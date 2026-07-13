@@ -16,7 +16,6 @@ from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
 )
-
 from tests.app.chat_streaming_helpers import _ui_chunks
 
 
@@ -41,9 +40,11 @@ def _state_with_started_tool_call(
     tool_input: dict[str, object],
 ) -> AssistantStreamState:
     state = AssistantStreamState()
-    state.tool_steps.start_tool_call(
+    state.start_tool_call(
         tool_call_id=tool_call_id,
         tool_name=tool_name,
+        tool_input=tool_input,
+        title=f"Using {tool_name}",
     )
     return state
 
@@ -99,6 +100,21 @@ def test_assistant_stream_state_streams_reasoning_parts() -> None:
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
     assert restarted_events[0].id.endswith("-2")
+
+
+def test_assistant_stream_state_joins_append_only_fragments_once() -> None:
+    state = AssistantStreamState()
+
+    for _ in range(2_000):
+        state.append_text_delta("x")
+        state.append_reasoning_delta("private")
+
+    assert len(state._text_fragments) == 2_000
+    assert len(state._reasoning_fragments) == 2_000
+    completed = state.completed()
+    assert completed.emitted_text == "x" * 2_000
+    assert completed.persisted_ui_parts == ()
+    assert state.completed() is completed
 
 
 def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:

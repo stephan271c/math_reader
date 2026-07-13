@@ -6,27 +6,28 @@ into app-owned context contracts used by chat runs.
 
 from __future__ import annotations
 
-from datetime import datetime
 import math
+from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import (
     SelectionExpansionInput,
     SelectionInput,
     SelectionStatementInput,
 )
+from app.chat.enums import ChatMessageRole
+from app.chat.streaming.protocol import StreamChunk
 from app.core.schemas import ORMModel
 from app.documents.schemas import SelectionOffsetRange
-from app.selection.geometry import StrictSelectionRect
-from app.selection.sentence_indices import SentenceIndex
 from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )
+from app.selection.geometry import StrictSelectionRect
+from app.selection.sentence_indices import SentenceIndex
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 StrictString = Annotated[str, Field(strict=True)]
@@ -260,63 +261,6 @@ class ChatRunAdmissionRead(BaseModel):
     human_message_id: UUID = Field(alias="humanMessageId")
 
 
-class ChatLiveTextPartRead(BaseModel):
-    type: Literal["text"]
-    id: str
-    text: str
-    state: Literal["streaming", "done"]
-
-
-class ChatLiveReasoningPartRead(BaseModel):
-    type: Literal["reasoning"]
-    id: str
-    text: str
-    state: Literal["streaming", "done"]
-
-
-class ChatLiveStepStartPartRead(BaseModel):
-    type: Literal["step-start"]
-
-
-class ChatLiveToolPartRead(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    type: str
-    tool_call_id: str = Field(alias="toolCallId")
-    state: Literal["input-available", "output-available", "output-error"]
-    input: dict[str, Any]
-    title: str | None = None
-    output: Any | None = None
-    error_text: str | None = Field(default=None, alias="errorText")
-
-
-class ChatLiveDataPartRead(BaseModel):
-    type: str
-    id: str | None = None
-    data: Any
-    transient: bool | None = None
-
-
-ChatLiveAssistantPartRead = Annotated[
-    ChatLiveTextPartRead
-    | ChatLiveReasoningPartRead
-    | ChatLiveStepStartPartRead
-    | ChatLiveToolPartRead
-    | ChatLiveDataPartRead,
-    Field(union_mode="left_to_right"),
-]
-
-
-class ChatLiveAssistantRead(BaseModel):
-    """Complete replace-in-place projection of the process-local assistant."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    id: UUID
-    metadata: dict[str, Any] | None = None
-    parts: list[ChatLiveAssistantPartRead] = Field(default_factory=list)
-
-
 class ChatRegenerateResponseTargetRead(BaseModel):
     """Latest canonical human turn that may regenerate once quiescent."""
 
@@ -350,14 +294,14 @@ ChatRegenerationAvailabilityRead = Annotated[
 ]
 
 
-class ChatThreadRunSnapshotRead(BaseModel):
-    """Current backend-owned lifecycle state for one chat thread."""
+class ChatThreadRunStatusRead(BaseModel):
+    """Current backend-owned lifecycle state without partial assistant data."""
 
     model_config = ConfigDict(populate_by_name=True)
 
     thread_id: UUID = Field(alias="threadId")
-    status: Literal["idle", "running", "failed", "cancelled"]
-    assistant: ChatLiveAssistantRead | None = None
+    activity: Literal["idle", "running"]
+    active_run_id: UUID | None = Field(default=None, alias="activeRunId")
     error: str | None = None
     regeneration: ChatRegenerationAvailabilityRead
 
@@ -365,29 +309,55 @@ class ChatThreadRunSnapshotRead(BaseModel):
 class _ChatThreadRunEventBase(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    snapshot: ChatThreadRunSnapshotRead
+    thread_id: UUID = Field(alias="threadId")
 
 
-class ChatThreadRunSnapshotEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.snapshot"] = "thread.run.snapshot"
+class ChatThreadRunStatusEventRead(ChatThreadRunStatusRead):
+    type: Literal["thread.run.status"] = "thread.run.status"
+
+
+class ChatThreadRunStartedEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.started"] = "thread.run.started"
+    run_id: UUID = Field(alias="runId")
+    assistant_id: UUID = Field(alias="assistantId")
+
+
+class ChatThreadRunChunkEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.chunk"] = "thread.run.chunk"
+    run_id: UUID = Field(alias="runId")
+    chunk: StreamChunk
 
 
 class ChatThreadMessagesChangedEventRead(_ChatThreadRunEventBase):
     type: Literal["thread.messages.changed"] = "thread.messages.changed"
+    run_id: UUID | None = Field(default=None, alias="runId")
 
 
 class ChatThreadRunFailedEventRead(_ChatThreadRunEventBase):
     type: Literal["thread.run.failed"] = "thread.run.failed"
+    run_id: UUID = Field(alias="runId")
+    error: str
 
 
 class ChatThreadRunCancelledEventRead(_ChatThreadRunEventBase):
     type: Literal["thread.run.cancelled"] = "thread.run.cancelled"
+    run_id: UUID = Field(alias="runId")
+
+
+class ChatThreadRunIdleEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.idle"] = "thread.run.idle"
+    run_id: UUID | None = Field(default=None, alias="runId")
+    error: str | None = None
+    regeneration: ChatRegenerationAvailabilityRead
 
 
 ChatThreadRunEventRead = Annotated[
-    ChatThreadRunSnapshotEventRead
+    ChatThreadRunStatusEventRead
+    | ChatThreadRunStartedEventRead
+    | ChatThreadRunChunkEventRead
     | ChatThreadMessagesChangedEventRead
     | ChatThreadRunFailedEventRead
-    | ChatThreadRunCancelledEventRead,
+    | ChatThreadRunCancelledEventRead
+    | ChatThreadRunIdleEventRead,
     Field(discriminator="type"),
 ]

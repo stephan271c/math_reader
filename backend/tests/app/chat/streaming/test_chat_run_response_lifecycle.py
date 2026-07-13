@@ -11,13 +11,12 @@ from app.chat.agent.checkpoint_history import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
-from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
-from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
+from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming import response as streaming_response
-from app.chat.streaming.projection import LiveAssistantProjection
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
@@ -65,14 +64,12 @@ class _CancellationSwallowingAgent:
             yield None
 
 
-def _projection_boundary():
-    projection = LiveAssistantProjection()
+def _completion_boundary():
+    async def publish(_chunk) -> None:
+        pass
 
-    async def publish(chunk) -> None:
-        projection.apply(chunk)
-
-    async def reserve():
-        return projection.commit_projection()
+    async def reserve(completed):
+        return completed
 
     return publish, reserve
 
@@ -106,7 +103,7 @@ async def test_assistant_commit_and_lifecycle_callback_settle_before_cancellatio
         context=_pdf_chat_context(project_id=str(uuid4())),
         canonical_base=CanonicalRunBase.initial(),
     )
-    publish, reserve = _projection_boundary()
+    publish, reserve = _completion_boundary()
     task = asyncio.create_task(
         streaming_response.execute_chat_run(
             agent=_EmptyAgent(),
@@ -146,7 +143,7 @@ async def test_cancellation_before_assistant_commit_records_cancelled(
             request_id="req-cancel-before-commit",
             prepared=_prepared(),
             publish=lambda _chunk: asyncio.sleep(0),
-            reserve_commit=lambda: asyncio.sleep(0),
+            reserve_commit=lambda _completed: asyncio.sleep(0),
             committed=lambda: asyncio.sleep(0),
             checkpoint_history=_CheckpointHistory(),
         )
@@ -178,7 +175,7 @@ async def test_missing_completed_checkpoint_aborts_assistant_persistence(
 
     monkeypatch.setattr(streaming_response, "persist_assistant_message", persist)
     monkeypatch.setattr(streaming_response, "record_chat_stream_timing", record_timing)
-    publish, reserve = _projection_boundary()
+    publish, reserve = _completion_boundary()
 
     with pytest.raises(CanonicalCheckpointError, match="missing completed checkpoint"):
         await streaming_response.execute_chat_run(
@@ -260,8 +257,10 @@ async def test_stop_wins_before_real_execute_persistence_when_provider_swallows_
     assert persistence_calls == []
     assert checkpoint_calls == 0
     events = subscription.events()
-    assert (await anext(events)).snapshot.status == "running"
+    assert (await anext(events)).activity == "running"
     terminal = await asyncio.wait_for(anext(events), timeout=1)
+    while terminal.type != "thread.run.cancelled":
+        terminal = await asyncio.wait_for(anext(events), timeout=1)
     assert terminal.type == "thread.run.cancelled"
     await events.aclose()
     await coordinator.shutdown()
@@ -350,7 +349,7 @@ async def test_provider_close_failure_does_not_mask_run_failure(
             request_id="req-provider-failure",
             prepared=_prepared(),
             publish=lambda _chunk: asyncio.sleep(0),
-            reserve_commit=lambda: asyncio.sleep(0),
+            reserve_commit=lambda _completed: asyncio.sleep(0),
             committed=lambda: asyncio.sleep(0),
             checkpoint_history=_CheckpointHistory(),
         )
@@ -371,7 +370,7 @@ async def test_provider_close_timeout_is_bounded_after_success(monkeypatch) -> N
     monkeypatch.setattr(streaming_response, "persist_assistant_message", persist)
     monkeypatch.setattr(streaming_response, "record_chat_stream_timing", record_timing)
     monkeypatch.setattr(streaming_response, "AGENT_STREAM_CLOSE_TIMEOUT_SECONDS", 0.01)
-    publish, reserve = _projection_boundary()
+    publish, reserve = _completion_boundary()
     await streaming_response.execute_chat_run(
         agent=_StreamAgent(stream),
         observability_service=object(),
@@ -402,7 +401,7 @@ async def test_observability_failure_does_not_change_success(monkeypatch) -> Non
 
     monkeypatch.setattr(streaming_response, "persist_assistant_message", persist)
     monkeypatch.setattr(streaming_response, "record_chat_stream_timing", fail_timing)
-    publish, reserve = _projection_boundary()
+    publish, reserve = _completion_boundary()
     await streaming_response.execute_chat_run(
         agent=_EmptyAgent(),
         observability_service=object(),
@@ -432,7 +431,7 @@ async def test_observability_timeout_is_bounded_after_success(monkeypatch) -> No
     monkeypatch.setattr(
         streaming_response, "OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS", 0.01
     )
-    publish, reserve = _projection_boundary()
+    publish, reserve = _completion_boundary()
     await asyncio.wait_for(
         streaming_response.execute_chat_run(
             agent=_EmptyAgent(),

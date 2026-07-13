@@ -18,7 +18,7 @@ from app.chat.runs.coordinator import (
     ThreadMutationLease,
     ThreadRunCoordinator,
 )
-from app.chat.runs.events import MAX_PENDING_SEMANTIC_EVENTS
+from app.chat.runs.events import MAX_PENDING_EVENTS
 from app.chat.runs.message_metadata import EditSelectionKind
 from app.chat.runs.regeneration import (
     EligibleRegeneration,
@@ -31,15 +31,8 @@ from app.chat.runs.replacement import (
     EditReplacementPlan,
 )
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
-from app.chat.streaming.protocol import (
-    ReasoningDeltaChunk,
-    ReasoningStartChunk,
-    StartChunk,
-    TextDeltaChunk,
-    TextStartChunk,
-    ToolInputAvailableChunk,
-    ToolOutputErrorChunk,
-)
+from app.chat.streaming.mapper import CompletedAssistant
+from app.chat.streaming.protocol import StartChunk, TextDeltaChunk, TextStartChunk
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.factories import AppTestFactory
 
@@ -100,6 +93,18 @@ async def _wait_until_quiescent(
 ) -> None:
     lease = await coordinator.acquire_mutation_lease(thread_id)
     await lease.release()
+
+
+async def _reserve_empty_assistant(publish, reserve) -> None:
+    assistant_id = uuid4()
+    await publish(StartChunk(messageId=str(assistant_id)))
+    await reserve(
+        CompletedAssistant(
+            assistant_message_id=assistant_id,
+            emitted_text="",
+            persisted_ui_parts=(),
+        )
+    )
 
 
 async def test_rejected_admission_owns_nothing_and_rolls_back(
@@ -298,10 +303,10 @@ async def test_accepted_command_is_retained_after_command_and_subscriber_disconn
     release = asyncio.Event()
     committed = asyncio.Event()
 
-    async def execute(_prepared, _publish, reserve, notify) -> None:
+    async def execute(_prepared, publish, reserve, notify) -> None:
         started.set()
         await release.wait()
-        await reserve()
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
         committed.set()
 
@@ -312,7 +317,10 @@ async def test_accepted_command_is_retained_after_command_and_subscriber_disconn
 
     subscription = await coordinator.subscribe(thread_id, _ineligible)
     events = subscription.events()
-    assert (await anext(events)).snapshot.status == "running"
+    initial = await anext(events)
+    assert initial.type == "thread.run.status"
+    assert initial.activity == "running"
+    assert initial.active_run_id is not None
     await events.aclose()
 
     release.set()
@@ -348,15 +356,15 @@ async def test_same_thread_conflicts_but_different_threads_run_concurrently(
     second_started = asyncio.Event()
     release = asyncio.Event()
 
-    async def first_execute(_prepared, _publish, reserve, notify) -> None:
+    async def first_execute(_prepared, publish, reserve, notify) -> None:
         first_started.set()
         await release.wait()
-        await reserve()
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
-    async def second_execute(_prepared, _publish, reserve, notify) -> None:
+    async def second_execute(_prepared, publish, reserve, notify) -> None:
         second_started.set()
-        await reserve()
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
     await _admit(coordinator, first, first_execute)
@@ -381,10 +389,10 @@ async def test_evict_requires_current_lease_and_cannot_dislodge_active_run(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, _publish, reserve, notify) -> None:
+    async def execute(_prepared, publish, reserve, notify) -> None:
         started.set()
         await release.wait()
-        await reserve()
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
     await _admit(coordinator, prepared, execute)
@@ -601,7 +609,8 @@ async def test_stop_keeps_authority_until_cancellation_resistant_executor_settle
     release.set()
     await _wait_until_quiescent(coordinator, thread_id)
     reconnect = await coordinator.subscribe(thread_id, _ineligible)
-    assert reconnect.initial.snapshot.status == "cancelled"
+    assert reconnect.initial.activity == "idle"
+    assert reconnect.initial.active_run_id is None
     await reconnect.events().aclose()
     await coordinator.shutdown()
 
@@ -652,20 +661,23 @@ async def test_stop_after_admission_during_session_exit_settles_cancelled_run(
 
     subscription = await coordinator.subscribe(thread_id, _ineligible)
     events = subscription.events()
-    assert (await anext(events)).snapshot.status == "running"
+    initial = await anext(events)
+    assert initial.activity == "running"
+    assert initial.active_run_id is not None
 
     await coordinator.stop(thread_id)
 
     cancelled = await asyncio.wait_for(anext(events), timeout=1)
     assert cancelled.type == "thread.run.cancelled"
-    assert cancelled.snapshot.status == "cancelled"
     execute.assert_not_awaited()
 
+    idle = await asyncio.wait_for(anext(events), timeout=1)
+    assert idle.type == "thread.run.idle"
+    assert idle.regeneration.availability == "unavailable"
     await asyncio.wait_for(eligibility_refreshed.wait(), timeout=1)
     refreshed = await asyncio.wait_for(anext(events), timeout=1)
-    assert refreshed.type == "thread.run.snapshot"
-    assert refreshed.snapshot.status == "cancelled"
-    assert refreshed.snapshot.regeneration.availability == "eligible"
+    assert refreshed.type == "thread.run.idle"
+    assert refreshed.regeneration.availability == "eligible"
 
     await events.aclose()
     await coordinator.shutdown()
@@ -696,7 +708,7 @@ async def test_generator_exit_before_commit_settles_cancelled_and_refreshes_elig
 
     subscription = await coordinator.subscribe(thread_id, _ineligible)
     events = subscription.events()
-    assert (await anext(events)).snapshot.status == "idle"
+    assert (await anext(events)).activity == "idle"
 
     await _admit(
         coordinator,
@@ -713,23 +725,22 @@ async def test_generator_exit_before_commit_settles_cancelled_and_refreshes_elig
 
     observed = []
     while not (
-        observed and observed[-1].snapshot.regeneration.availability == "eligible"
+        observed
+        and observed[-1].type == "thread.run.idle"
+        and observed[-1].regeneration.availability == "eligible"
     ):
         observed.append(await asyncio.wait_for(anext(events), timeout=1))
 
     cancelled = [event for event in observed if event.type == "thread.run.cancelled"]
     assert len(cancelled) == 1
-    assert cancelled[0].snapshot.status == "cancelled"
-    assert all(event.snapshot.status != "idle" for event in observed)
     assert eligibility_refreshed.is_set()
-    assert observed[-1].type == "thread.run.snapshot"
-    assert observed[-1].snapshot.status == "cancelled"
+    assert observed[-1].type == "thread.run.idle"
 
     await events.aclose()
     await coordinator.shutdown()
 
 
-async def test_commit_reservation_wins_stop_and_success_becomes_idle_snapshot(
+async def test_commit_reservation_wins_stop_and_success_becomes_idle(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
@@ -738,8 +749,8 @@ async def test_commit_reservation_wins_stop_and_success_becomes_idle_snapshot(
     reserved = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, _publish, reserve, notify) -> None:
-        await reserve()
+    async def execute(_prepared, publish, reserve, notify) -> None:
+        await _reserve_empty_assistant(publish, reserve)
         reserved.set()
         await release.wait()
         await notify()
@@ -753,222 +764,147 @@ async def test_commit_reservation_wins_stop_and_success_becomes_idle_snapshot(
     release.set()
 
     observed = []
-    while len(observed) < 3:
+    while True:
         event = await asyncio.wait_for(anext(events), timeout=1)
         observed.append(event)
-        if event.type == "thread.run.snapshot" and event.snapshot.status == "idle":
+        if event.type == "thread.run.idle":
             break
     assert any(event.type == "thread.messages.changed" for event in observed)
-    assert observed[-1].type == "thread.run.snapshot"
-    assert observed[-1].snapshot.status == "idle"
+    assert observed[-1].type == "thread.run.idle"
     assert all(event.type != "thread.run.cancelled" for event in observed)
     await events.aclose()
     await coordinator.shutdown()
 
 
-async def test_completion_fences_inflight_live_snapshot_before_canonical_events(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_observed_start_receives_ordered_chunks_before_canonical_settlement(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     prepared = _prepared(thread_id)
     assistant_id = uuid4()
-    publisher_started = asyncio.Event()
-    publisher_cancelled = asyncio.Event()
-    release_commit = asyncio.Event()
-    original_publish = coordinator._publish_live_snapshot
-
-    async def blocked_publish(active, revision, watermark) -> None:
-        publisher_started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            publisher_cancelled.set()
-        await original_publish(active, revision, watermark)
-
-    monkeypatch.setattr(coordinator, "_publish_live_snapshot", blocked_publish)
-
-    async def execute(_prepared, publish, reserve, notify) -> None:
-        await publish(StartChunk(messageId=str(assistant_id)))
-        await publish(TextStartChunk(id="text-1"))
-        await publish(TextDeltaChunk(id="text-1", delta="Answer"))
-        await release_commit.wait()
-        await reserve()
-        await notify()
-
-    subscription = await coordinator.subscribe(thread_id, _ineligible)
-    events = subscription.events()
-    assert (await anext(events)).snapshot.status == "idle"
-    await _admit(coordinator, prepared, execute)
-    await asyncio.wait_for(publisher_started.wait(), timeout=1)
-    release_commit.set()
-    await asyncio.wait_for(publisher_cancelled.wait(), timeout=1)
-    await _wait_until_quiescent(coordinator, thread_id)
-
-    observed = []
-    while not (
-        observed
-        and observed[-1].type == "thread.run.snapshot"
-        and observed[-1].snapshot.status == "idle"
-    ):
-        observed.append(await asyncio.wait_for(anext(events), timeout=1))
-
-    assert any(event.type == "thread.messages.changed" for event in observed)
-    assert all(event.snapshot.assistant is None for event in observed)
-    await events.aclose()
-    await coordinator.shutdown()
-
-
-async def test_stop_discards_projection_and_fences_inflight_live_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    publisher_started = asyncio.Event()
-    publisher_cancelled = asyncio.Event()
-
-    async def blocked_publish(_active, _revision, _watermark) -> None:
-        publisher_started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            publisher_cancelled.set()
-
-    monkeypatch.setattr(coordinator, "_publish_live_snapshot", blocked_publish)
-
-    async def execute(_prepared, publish, _reserve, _notify) -> None:
-        await publish(StartChunk(messageId=str(uuid4())))
-        await publish(TextStartChunk(id="text-1"))
-        await publish(TextDeltaChunk(id="text-1", delta="Discard me"))
-        await asyncio.Event().wait()
-
-    subscription = await coordinator.subscribe(thread_id, _ineligible)
-    events = subscription.events()
-    assert (await anext(events)).snapshot.status == "idle"
-    await _admit(coordinator, prepared, execute)
-    await asyncio.wait_for(publisher_started.wait(), timeout=1)
-    await coordinator.stop(thread_id)
-    await asyncio.wait_for(publisher_cancelled.wait(), timeout=1)
-
-    observed = []
-    while not (observed and observed[-1].type == "thread.run.cancelled"):
-        observed.append(await asyncio.wait_for(anext(events), timeout=1))
-
-    assert observed[-1].snapshot.status == "cancelled"
-    assert all(event.snapshot.assistant is None for event in observed)
-    await events.aclose()
-    await coordinator.shutdown()
-
-
-async def test_failure_discards_projection_and_fences_inflight_live_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    publisher_started = asyncio.Event()
-    publisher_cancelled = asyncio.Event()
-
-    async def blocked_publish(_active, _revision, _watermark) -> None:
-        publisher_started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            publisher_cancelled.set()
-
-    monkeypatch.setattr(coordinator, "_publish_live_snapshot", blocked_publish)
-
-    async def execute(_prepared, publish, _reserve, _notify) -> None:
-        await publish(StartChunk(messageId=str(uuid4())))
-        await publish(TextStartChunk(id="text-1"))
-        await publish(TextDeltaChunk(id="text-1", delta="Discard me"))
-        await publisher_started.wait()
-        raise RuntimeError("generation failed")
-
-    subscription = await coordinator.subscribe(thread_id, _ineligible)
-    events = subscription.events()
-    assert (await anext(events)).snapshot.status == "idle"
-    await _admit(coordinator, prepared, execute)
-    await asyncio.wait_for(publisher_cancelled.wait(), timeout=1)
-
-    observed = []
-    while not (observed and observed[-1].type == "thread.run.failed"):
-        observed.append(await asyncio.wait_for(anext(events), timeout=1))
-
-    assert observed[-1].snapshot.status == "failed"
-    assert all(event.snapshot.assistant is None for event in observed)
-    await events.aclose()
-    await coordinator.shutdown()
-
-
-async def test_reconnect_materializes_complete_live_assistant_projection(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    assistant_id = uuid4()
-    published = asyncio.Event()
-    continue_generation = asyncio.Event()
-    later_published = asyncio.Event()
     release = asyncio.Event()
 
     async def execute(_prepared, publish, reserve, notify) -> None:
         await publish(StartChunk(messageId=str(assistant_id)))
         await publish(TextStartChunk(id="text-1"))
         await publish(TextDeltaChunk(id="text-1", delta="Answer"))
-        await publish(ReasoningStartChunk(id="reasoning-1"))
-        await publish(ReasoningDeltaChunk(id="reasoning-1", delta="Private"))
-        await publish(
-            ToolInputAvailableChunk(
-                toolCallId="tool-1",
-                toolName="search",
-                input={"query": "q"},
+        await publish(TextDeltaChunk(id="text-1", delta=" later"))
+        await release.wait()
+        await reserve(
+            CompletedAssistant(
+                assistant_message_id=assistant_id,
+                emitted_text="Answer later",
+                persisted_ui_parts=(),
             )
         )
-        await publish(ToolOutputErrorChunk(toolCallId="tool-1", errorText="failed"))
-        published.set()
-        await continue_generation.wait()
-        await publish(TextDeltaChunk(id="text-1", delta=" later"))
-        later_published.set()
-        await release.wait()
-        await reserve()
         await notify()
 
-    await _admit(coordinator, prepared, execute)
-    await published.wait()
     subscription = await coordinator.subscribe(thread_id, _ineligible)
-    snapshot = subscription.initial.snapshot
-    assert snapshot.status == "running"
-    assert snapshot.assistant is not None
-    assert snapshot.assistant.id == assistant_id
-    assert [part.type for part in snapshot.assistant.parts] == [
-        "text",
-        "reasoning",
-        "tool-search",
-    ]
-    assert snapshot.assistant.parts[0].text == "Answer"
-    assert snapshot.assistant.parts[1].text == "Private"
-    assert snapshot.assistant.parts[2].state == "output-error"
     events = subscription.events()
-    assert (await anext(events)).snapshot == snapshot
-    continue_generation.set()
-    await asyncio.wait_for(later_published.wait(), timeout=1)
-    updated = await asyncio.wait_for(anext(events), timeout=1)
-    assert updated.type == "thread.run.snapshot"
-    assert updated.snapshot.assistant is not None
-    assert updated.snapshot.assistant.parts[0].text == "Answer later"
-    await events.aclose()
+    assert (await anext(events)).activity == "idle"
+    await _admit(coordinator, prepared, execute)
+    observed = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(6)]
+    assert [event.type for event in observed] == [
+        "thread.messages.changed",
+        "thread.run.started",
+        "thread.run.chunk",
+        "thread.run.chunk",
+        "thread.run.chunk",
+        "thread.run.chunk",
+    ]
+    started = observed[1]
+    assert started.assistant_id == assistant_id
+    run_ids = {event.run_id for event in observed if hasattr(event, "run_id")}
+    assert run_ids == {started.run_id}
+    assert [event.chunk.type for event in observed[2:]] == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-delta",
+    ]
+
     release.set()
-    await _wait_until_quiescent(coordinator, thread_id)
+    assert (await asyncio.wait_for(anext(events), timeout=1)).type == (
+        "thread.messages.changed"
+    )
+    assert (await asyncio.wait_for(anext(events), timeout=1)).type == "thread.run.idle"
+
+    async def next_execute(_prepared, publish, reserve, notify) -> None:
+        await _reserve_empty_assistant(publish, reserve)
+        await notify()
+
+    await _admit(coordinator, _prepared(thread_id), next_execute)
+    next_events = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(5)]
+    assert [event.type for event in next_events] == [
+        "thread.messages.changed",
+        "thread.run.started",
+        "thread.run.chunk",
+        "thread.messages.changed",
+        "thread.run.idle",
+    ]
+    assert next_events[1].run_id != started.run_id
+    await events.aclose()
     await coordinator.shutdown()
 
 
-async def test_initial_snapshot_precedes_events_published_during_materialization(
+async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    prepared = _prepared(thread_id)
+    assistant_id = uuid4()
+    initial_chunks_published = asyncio.Event()
+    publish_later = asyncio.Event()
+    later_published = asyncio.Event()
+    release = asyncio.Event()
+
+    async def execute(_prepared, publish, reserve, notify) -> None:
+        await publish(StartChunk(messageId=str(assistant_id)))
+        await publish(TextStartChunk(id="text-1"))
+        await publish(TextDeltaChunk(id="text-1", delta="missed"))
+        initial_chunks_published.set()
+        await publish_later.wait()
+        await publish(TextDeltaChunk(id="text-1", delta=" later"))
+        later_published.set()
+        await release.wait()
+        await reserve(
+            CompletedAssistant(
+                assistant_message_id=assistant_id,
+                emitted_text="missed later",
+                persisted_ui_parts=(),
+            )
+        )
+        await notify()
+
+    await _admit(coordinator, prepared, execute)
+    await initial_chunks_published.wait()
+    subscription = await coordinator.subscribe(thread_id, _ineligible)
+    events = subscription.events()
+    initial = await anext(events)
+    assert initial.activity == "running"
+    assert initial.active_run_id is not None
+
+    publish_later.set()
+    await later_published.wait()
+    later = await asyncio.wait_for(anext(events), timeout=1)
+    assert later.type == "thread.run.chunk"
+    assert later.run_id == initial.active_run_id
+    assert later.chunk.type == "text-delta"
+    assert later.chunk.delta == " later"
+
+    release.set()
+    terminal = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(2)]
+    assert [event.type for event in terminal] == [
+        "thread.messages.changed",
+        "thread.run.idle",
+    ]
+    await events.aclose()
+    await coordinator.shutdown()
+
+
+async def test_initial_status_capture_cannot_miss_settlement_during_eligibility_load(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
@@ -985,8 +921,8 @@ async def test_initial_snapshot_precedes_events_published_during_materialization
     await loader_started.wait()
     prepared = _prepared(thread_id)
 
-    async def execute(_prepared, _publish, reserve, notify) -> None:
-        await reserve()
+    async def execute(_prepared, publish, reserve, notify) -> None:
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
     await _admit(coordinator, prepared, execute)
@@ -995,34 +931,20 @@ async def test_initial_snapshot_precedes_events_published_during_materialization
     subscription = await subscribing
     events = subscription.events()
     initial = await anext(events)
-    assert initial.type == "thread.run.snapshot"
-    assert initial.snapshot.status == "idle"
-    later = await asyncio.wait_for(anext(events), timeout=1)
-    assert later.type == "thread.messages.changed"
+    assert initial.type == "thread.run.status"
+    assert initial.activity == "idle"
+    assert initial.active_run_id is None
     await events.aclose()
     await coordinator.shutdown()
 
 
-async def test_cancelled_initial_eligibility_load_aborts_subscription(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_cancelled_initial_eligibility_load_opens_no_subscription(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     loader_started = asyncio.Event()
     loader_cancelled = asyncio.Event()
-    abort_effects: list[bool] = []
-    original_abort = coordinator._events.abort_subscription_locked
-
-    def abort_subscription(thread_id, mailbox) -> None:
-        original_abort(thread_id, mailbox)
-        abort_effects.append(mailbox.closed)
-
-    monkeypatch.setattr(
-        coordinator._events,
-        "abort_subscription_locked",
-        abort_subscription,
-    )
 
     async def blocked_eligibility():
         loader_started.set()
@@ -1040,7 +962,7 @@ async def test_cancelled_initial_eligibility_load_aborts_subscription(
         await subscribing
 
     await asyncio.wait_for(loader_cancelled.wait(), timeout=1)
-    assert abort_effects == [True]
+    assert coordinator._events._channels == {}
     await coordinator.shutdown()
 
 
@@ -1051,18 +973,21 @@ async def test_slow_subscriber_retirement_does_not_cancel_runs(
     _, thread_id = await app_factory.create_thread()
     slow = await coordinator.subscribe(thread_id, _ineligible)
 
-    async def execute(_prepared, _publish, reserve, notify) -> None:
-        await reserve()
+    async def execute(_prepared, publish, reserve, notify) -> None:
+        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
-    for _ in range(MAX_PENDING_SEMANTIC_EVENTS + 1):
+    for _ in range(MAX_PENDING_EVENTS + 1):
         await _admit(coordinator, _prepared(thread_id), execute)
         await _wait_until_quiescent(coordinator, thread_id)
+        if slow.closed:
+            break
 
+    assert slow.closed is True
     received = [event async for event in slow.events()]
-    assert received[0].type == "thread.run.snapshot"
+    assert [event.type for event in received] == ["thread.run.status"]
     reconnect = await coordinator.subscribe(thread_id, _ineligible)
-    assert reconnect.initial.snapshot.status == "idle"
+    assert reconnect.initial.activity == "idle"
     await reconnect.events().aclose()
     await coordinator.shutdown()
 
@@ -1078,30 +1003,21 @@ async def test_eligibility_distinguishes_eligible_ineligible_and_unavailable(
         return EligibleRegeneration(RegenerationTarget(human_id, None))
 
     eligible_subscription = await coordinator.subscribe(thread_id, eligible)
+    assert eligible_subscription.initial.regeneration.availability == "eligible"
     assert (
-        eligible_subscription.initial.snapshot.regeneration.availability == "eligible"
-    )
-    assert (
-        eligible_subscription.initial.snapshot.regeneration.target.human_message_id
-        == human_id
+        eligible_subscription.initial.regeneration.target.human_message_id == human_id
     )
     await eligible_subscription.events().aclose()
 
     ineligible_subscription = await coordinator.subscribe(thread_id, _ineligible)
-    assert (
-        ineligible_subscription.initial.snapshot.regeneration.availability
-        == "ineligible"
-    )
+    assert ineligible_subscription.initial.regeneration.availability == "ineligible"
     await ineligible_subscription.events().aclose()
 
     async def unavailable():
         raise RuntimeError("database unavailable")
 
     unavailable_subscription = await coordinator.subscribe(thread_id, unavailable)
-    assert (
-        unavailable_subscription.initial.snapshot.regeneration.availability
-        == "unavailable"
-    )
+    assert unavailable_subscription.initial.regeneration.availability == "unavailable"
     await unavailable_subscription.events().aclose()
     await coordinator.shutdown()
 

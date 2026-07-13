@@ -11,8 +11,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from starlette.requests import ClientDisconnect
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
-from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -21,9 +21,9 @@ from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
+    _create_chat_thread,
     _EmptyAgent,
     _FailingAgent,
-    _create_chat_thread,
     _install_test_pdf_chat_agent,
     _message_stream_part,
 )
@@ -317,9 +317,9 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
         UUID(thread["id"]),
         lambda: asyncio.sleep(0, result=IneligibleRegeneration()),
     )
-    assert subscription.initial.snapshot.status == "idle"
-    assert subscription.initial.snapshot.error is None
-    assert subscription.initial.snapshot.regeneration.availability == "ineligible"
+    assert subscription.initial.activity == "idle"
+    assert subscription.initial.error is None
+    assert subscription.initial.regeneration.availability == "ineligible"
     await subscription.events().aclose()
 
 
@@ -405,6 +405,14 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
     assert assistant["metadata_json"]["citation_context"] == {
         "current_pdf_document_id": "doc-active"
     }
+    assert set(assistant["metadata_json"]) == {
+        "canonical_checkpoint",
+        "citation_context",
+        "ui_parts",
+    }
+    serialized_metadata = json.dumps(assistant["metadata_json"])
+    for live_only_key in ("delta", "reasoning", "sequence", "revision"):
+        assert live_only_key not in serialized_metadata
     assert assistant["metadata_json"]["ui_parts"][1] == {
         "type": "tool-list_project_documents",
         "toolCallId": "call-list",
@@ -1033,17 +1041,14 @@ async def test_events_endpoint_emits_real_retained_run_lifecycle(client, app) ->
     while True:
         record = _sse_record(await asyncio.wait_for(anext(event_body), timeout=1))
         records.append(record)
-        if (
-            record[0] == "thread.run.snapshot"
-            and record[1]["snapshot"]["status"] == "idle"
-        ):
+        if record[0] == "thread.run.idle":
             break
     await event_body.aclose()
     event_types = [event_type for event_type, _data in records]
-    assert records[0][1]["snapshot"]["status"] == "idle"
+    assert records[0][1]["activity"] == "idle"
+    assert "activeRunId" not in records[0][1]
     assert event_types.count("thread.messages.changed") == 2
-    assert event_types[-1] == "thread.run.snapshot"
-    assert records[-1][1]["snapshot"]["status"] == "idle"
+    assert event_types[-1] == "thread.run.idle"
     assert "thread.run.completed" not in event_types
 
 
@@ -1077,17 +1082,15 @@ async def test_events_reconnect_after_failure_observes_regeneration(
     while True:
         record = _sse_record(await asyncio.wait_for(anext(event_body), timeout=1))
         records.append(record)
-        if (
-            record[0] == "thread.run.snapshot"
-            and record[1]["snapshot"]["status"] == "idle"
-        ):
+        if record[0] == "thread.run.idle":
             break
     await event_body.aclose()
-    initial = initial_record[1]["snapshot"]
-    assert initial["status"] == "failed"
+    initial = initial_record[1]
+    assert initial["activity"] == "idle"
+    assert initial["error"] == "The assistant response failed."
     assert initial["regeneration"] == {
         "availability": "eligible",
         "target": {"humanMessageId": failed_messages[0]["id"]},
     }
-    assert records[-1][1]["snapshot"]["status"] == "idle"
+    assert records[-1][0] == "thread.run.idle"
     assert all(event_type != "thread.run.completed" for event_type, _ in records)

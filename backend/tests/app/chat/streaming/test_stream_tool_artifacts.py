@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.messages import ToolMessage
-from uuid import uuid4
 
-from app.chat.streaming.projection import LiveAssistantProjection
-from app.chat.streaming.protocol import StartChunk
+from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     RagSourcesArtifact,
@@ -44,16 +42,37 @@ def test_statement_search_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
     chunks = tool_data_chunks("call-statement", output_result)
-    projection = LiveAssistantProjection()
-    projection.apply(StartChunk(messageId=str(uuid4())))
-    projection.apply(chunks[0])
-    committed = projection.commit_projection()
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-statement",
+        tool_name="statement_search",
+        tool_input={"query": "lemma"},
+        title="Using statement search",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-statement",
+        output_result=output_result,
+        data_chunks=chunks,
+    )
+    committed = state.completed()
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-statement-search-source"
     assert chunks[0].id == "call-statement"
-    assert committed is not None
     assert committed.detached_ui_parts() == [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-statement",
+            "state": "output-available",
+            "input": {"query": "lemma"},
+            "title": "Using statement search",
+            "output": {
+                "name": "Lemma 4.4",
+                "references": [],
+                "used_by": [],
+            },
+        },
         {
             "type": "data-statement-search-source",
             "id": "call-statement",
@@ -61,7 +80,7 @@ def test_statement_search_data_part_persistence() -> None:
                 **artifact,
                 "toolCallId": "call-statement",
             },
-        }
+        },
     ]
 
 
@@ -125,16 +144,33 @@ def test_rag_sources_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, RagSourcesArtifact)
     chunks = tool_data_chunks("call-rag", output_result)
-    projection = LiveAssistantProjection()
-    projection.apply(StartChunk(messageId=str(uuid4())))
-    projection.apply(chunks[0])
-    committed = projection.commit_projection()
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "context"},
+        title="Retrieving context",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-rag",
+        output_result=output_result,
+        data_chunks=chunks,
+    )
+    committed = state.completed()
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
-    assert committed is not None
     assert committed.detached_ui_parts() == [
+        {"type": "step-start"},
+        {
+            "type": "tool-retrieve_project_context",
+            "toolCallId": "call-rag",
+            "state": "output-available",
+            "input": {"query": "context"},
+            "title": "Retrieving context",
+            "output": [{"chunk_id": "chunk_001", "statements": []}],
+        },
         {
             "type": "data-rag-sources",
             "id": "call-rag",
@@ -142,7 +178,7 @@ def test_rag_sources_data_part_persistence() -> None:
                 **artifact,
                 "toolCallId": "call-rag",
             },
-        }
+        },
     ]
 
 

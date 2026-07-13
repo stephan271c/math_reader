@@ -33,7 +33,7 @@ class IneligibleRegeneration:
 
 @dataclass(frozen=True, slots=True)
 class UnavailableRegeneration:
-    """Regeneration truth could not be established at this snapshot boundary."""
+    """Regeneration truth could not be established at this status boundary."""
 
 
 type RegenerationAvailability = (
@@ -43,7 +43,7 @@ type RegenerationAvailability = (
 
 @dataclass(frozen=True, slots=True)
 class RegenerationEligibility:
-    """Canonical target and replay facts shared by snapshots and admission."""
+    """Canonical target and replay facts shared by status and admission."""
 
     human_message: ChatMessage
     assistant_message: ChatMessage | None

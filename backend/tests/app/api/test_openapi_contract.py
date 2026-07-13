@@ -7,7 +7,6 @@ import pytest
 from app.core.config import Settings
 from app.main import create_app
 
-
 HTTP_METHODS = {"delete", "get", "patch", "post", "put"}
 ERROR_RESPONSE_REF = {"$ref": "#/components/schemas/ErrorResponse"}
 SHARED_ERROR_STATUS_CODES = {"400", "404", "409", "415", "422", "500", "503"}
@@ -220,16 +219,19 @@ def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
     assert {
         candidate["$ref"].rsplit("/", 1)[-1] for candidate in event_schema["oneOf"]
     } == {
-        "ChatThreadRunSnapshotEventRead",
+        "ChatThreadRunStatusEventRead",
+        "ChatThreadRunStartedEventRead",
+        "ChatThreadRunChunkEventRead",
         "ChatThreadMessagesChangedEventRead",
         "ChatThreadRunFailedEventRead",
         "ChatThreadRunCancelledEventRead",
+        "ChatThreadRunIdleEventRead",
     }
 
-    assistant_parts = openapi_schema["components"]["schemas"]["ChatLiveAssistantRead"][
-        "properties"
-    ]["parts"]["items"]
-    assert len(assistant_parts["anyOf"]) == 5
+    schemas = openapi_schema["components"]["schemas"]
+    assert "ChatLiveAssistantRead" not in schemas
+    chunk = schemas["ChatThreadRunChunkEventRead"]["properties"]["chunk"]
+    assert len(chunk["oneOf"]) >= 10
 
 
 def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
@@ -313,8 +315,10 @@ def test_openapi_regeneration_target_has_optional_assistant_guard(
     }
     assert target["required"] == ["humanMessageId"]
 
-    snapshot = openapi_schema["components"]["schemas"]["ChatThreadRunSnapshotRead"]
-    regeneration = snapshot["properties"]["regeneration"]
+    status_schema = openapi_schema["components"]["schemas"][
+        "ChatThreadRunStatusEventRead"
+    ]
+    regeneration = status_schema["properties"]["regeneration"]
     assert regeneration["discriminator"]["propertyName"] == "availability"
     assert {
         candidate["$ref"].rsplit("/", 1)[-1] for candidate in regeneration["oneOf"]

@@ -2,29 +2,28 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.tool import ToolCall
 
+from app.chat.context.message_metadata_types import (
+    PersistedDataPart,
+    PersistedStepStartPart,
+    PersistedToolPart,
+    PersistedUiPart,
+)
 from app.chat.streaming.langchain_adapter import (
     content_parts_from_message_stream_part,
     messages_from_update,
     stream_part,
 )
-from app.chat.streaming.tool_parts import (
-    ChatStreamArtifactContractError,
-    ToolStepLedger,
-    required_tool_name,
-    stream_tool_input_chunk,
-    stream_tool_output_chunk,
-    tool_data_chunks,
-    tool_output_result,
-    tool_step_title,
-)
 from app.chat.streaming.protocol import (
+    DataRagSourcesChunk,
+    DataStatementSearchSourceChunk,
     FinishStepChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
@@ -35,16 +34,40 @@ from app.chat.streaming.protocol import (
     TextEndChunk,
     TextStartChunk,
 )
+from app.chat.streaming.tool_parts import (
+    ChatStreamArtifactContractError,
+    ToolOutputResult,
+    ToolStepLedger,
+    required_tool_name,
+    stream_tool_input_chunk,
+    stream_tool_output_chunk,
+    tool_data_chunks,
+    tool_output_result,
+    tool_step_title,
+)
 
 __all__ = [
     "AssistantStreamState",
+    "CompletedAssistant",
     "StreamEventMapper",
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class CompletedAssistant:
+    """Canonical value assembled once from a completed assistant stream."""
+
+    assistant_message_id: UUID
+    emitted_text: str
+    persisted_ui_parts: tuple[PersistedUiPart, ...]
+
+    def detached_ui_parts(self) -> list[PersistedUiPart]:
+        return deepcopy(list(self.persisted_ui_parts))
+
+
 @dataclass(slots=True)
 class AssistantStreamState:
-    """Per-response assembly state for text, reasoning, and tool UI parts."""
+    """Sole per-response owner of live fragments and canonical UI parts."""
 
     assistant_message_id: UUID = field(default_factory=uuid4)
     text_part_id: str | None = None
@@ -52,6 +75,14 @@ class AssistantStreamState:
     reasoning_part_id: str | None = None
     reasoning_part_count: int = 0
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
+    _text_fragments: list[str] = field(default_factory=list, repr=False)
+    _reasoning_fragments: list[str] = field(default_factory=list, repr=False)
+    _persisted_ui_parts: list[PersistedUiPart] = field(
+        default_factory=list,
+        repr=False,
+    )
+    _tool_part_indexes: dict[str, int] = field(default_factory=dict, repr=False)
+    _completed: CompletedAssistant | None = field(default=None, repr=False)
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         """Append user-visible assistant text and emit matching text-part events."""
@@ -61,6 +92,8 @@ class AssistantStreamState:
         if text_part_id is None:
             text_part_id = self._start_text_part()
             events.append(TextStartChunk(id=text_part_id))
+        if text:
+            self._text_fragments.append(text)
         events.append(TextDeltaChunk(id=text_part_id, delta=text))
         return events
 
@@ -72,8 +105,101 @@ class AssistantStreamState:
         if reasoning_part_id is None:
             reasoning_part_id = self._start_reasoning_part()
             events.append(ReasoningStartChunk(id=reasoning_part_id))
+        if text:
+            self._reasoning_fragments.append(text)
         events.append(ReasoningDeltaChunk(id=reasoning_part_id, delta=text))
         return events
+
+    def start_tool_call(
+        self,
+        *,
+        tool_call_id: str,
+        tool_name: str,
+        tool_input: dict[str, Any],
+        title: str,
+    ) -> bool:
+        """Register one tool step for transport and final semantic persistence."""
+
+        started = self.tool_steps.start_tool_call(
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+        )
+        if not started:
+            return False
+        self._persisted_ui_parts.append(PersistedStepStartPart(type="step-start"))
+        self._tool_part_indexes[tool_call_id] = len(self._persisted_ui_parts)
+        self._persisted_ui_parts.append(
+            PersistedToolPart(
+                type=f"tool-{tool_name}",
+                toolCallId=tool_call_id,
+                state="input-available",
+                input=deepcopy(tool_input),
+                title=title,
+            )
+        )
+        return True
+
+    def complete_tool_call(
+        self,
+        *,
+        tool_call_id: str,
+        output_result: ToolOutputResult,
+        data_chunks: tuple[
+            DataStatementSearchSourceChunk | DataRagSourcesChunk,
+            ...,
+        ],
+    ) -> bool:
+        """Finalize one tool part and append durable structured data parts."""
+
+        completed = self.tool_steps.complete_tool_call(tool_call_id, output_result)
+        if not completed:
+            return False
+        index = self._tool_part_indexes.get(tool_call_id)
+        if index is None:
+            raise RuntimeError("Completed tool call is missing its persisted input.")
+        current = self._persisted_ui_parts[index]
+        if not isinstance(current, dict) or current.get("toolCallId") != tool_call_id:
+            raise RuntimeError("Persisted tool lifecycle state is inconsistent.")
+        current_tool = cast(PersistedToolPart, current)
+        updated = PersistedToolPart(
+            type=current_tool["type"],
+            toolCallId=tool_call_id,
+            state=(
+                "output-error"
+                if output_result.status == "error"
+                else "output-available"
+            ),
+            input=deepcopy(current_tool["input"]),
+            title=current_tool["title"],
+        )
+        if output_result.status == "error":
+            updated["errorText"] = output_result.error_text or ""
+        else:
+            updated["output"] = deepcopy(output_result.output)
+        self._persisted_ui_parts[index] = updated
+
+        for chunk in data_chunks:
+            if chunk.transient:
+                continue
+            persisted = PersistedDataPart(
+                type=chunk.type,
+                data=deepcopy(chunk.data.model_dump(by_alias=True)),
+            )
+            if chunk.id is not None:
+                persisted["id"] = chunk.id
+            self._persisted_ui_parts.append(persisted)
+        return True
+
+    def completed(self) -> CompletedAssistant:
+        """Join append-only fragments once at the durable completion boundary."""
+
+        if self._completed is None:
+            self._completed = CompletedAssistant(
+                assistant_message_id=self.assistant_message_id,
+                emitted_text="".join(self._text_fragments),
+                persisted_ui_parts=tuple(deepcopy(self._persisted_ui_parts)),
+            )
+        return self._completed
 
     def finish_active_content_parts(self) -> list[StreamChunk]:
         """Close open content parts before step boundaries or final persistence."""
@@ -146,9 +272,11 @@ class StreamEventMapper:
             tool_call_id, tool_name, tool_input = _required_tool_call_input(tool_call)
             title = tool_step_title(tool_name)
 
-            started = self.state.tool_steps.start_tool_call(
+            started = self.state.start_tool_call(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
+                tool_input=tool_input,
+                title=title,
             )
             if not started:
                 continue
@@ -173,9 +301,10 @@ class StreamEventMapper:
 
         output_result = tool_output_result(message)
         data_chunks = tool_data_chunks(tool_call_id, output_result)
-        completed = self.state.tool_steps.complete_tool_call(
-            tool_call_id,
-            output_result,
+        completed = self.state.complete_tool_call(
+            tool_call_id=tool_call_id,
+            output_result=output_result,
+            data_chunks=data_chunks,
         )
         if not completed:
             return []

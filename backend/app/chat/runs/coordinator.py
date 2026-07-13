@@ -1,4 +1,4 @@
-"""Process-local ownership and current-state projection for backend chat runs.
+"""Process-local ownership and current status for backend chat runs.
 
 Chat concurrency has deliberately separate, non-overlapping authorities:
 
@@ -8,8 +8,7 @@ Chat concurrency has deliberately separate, non-overlapping authorities:
   thread UUID when there are several) for create/fork/delete membership changes;
 * the repository's short database row lock serializes durable thread-metadata
   merges across sessions and processes;
-* the coordinator mutex, monotonic revision, and broadcaster barrier order live
-  snapshot publication; and
+* the coordinator mutex orders run lifecycle events and subscriber handoff; and
 * caller-provided IDs plus database uniqueness resolve ambiguous create replies.
 
 The coordinator and project membership authority are process-local.  They are
@@ -44,7 +43,6 @@ from app.chat.runs.active import (
 )
 from app.chat.runs.events import (
     ThreadEventBroadcaster,
-    ThreadEventType,
     ThreadRunSubscription,
 )
 from app.chat.runs.project_membership import (
@@ -63,24 +61,29 @@ from app.chat.schemas import (
     ChatRegenerationEligibleRead,
     ChatRegenerationIneligibleRead,
     ChatRegenerationUnavailableRead,
-    ChatThreadRunSnapshotRead,
+    ChatThreadMessagesChangedEventRead,
+    ChatThreadRunCancelledEventRead,
+    ChatThreadRunChunkEventRead,
+    ChatThreadRunFailedEventRead,
+    ChatThreadRunIdleEventRead,
+    ChatThreadRunStartedEventRead,
+    ChatThreadRunStatusEventRead,
 )
-from app.chat.streaming.projection import (
-    AssistantCommitProjection,
-    CapturedLiveAssistant,
-)
-from app.chat.streaming.protocol import StreamChunk
+from app.chat.streaming.mapper import CompletedAssistant
+from app.chat.streaming.protocol import StartChunk, StreamChunk
 
 STOP_SETTLEMENT_TIMEOUT_SECONDS = 1.0
 ELIGIBILITY_TIMEOUT_SECONDS = 1.0
 SHUTDOWN_SETTLEMENT_TIMEOUT_SECONDS = 2.0
 logger = logging.getLogger(__name__)
 
-type RunStatus = Literal["idle", "running", "failed", "cancelled"]
 type EligibilityLoader = Callable[[], Awaitable[RegenerationAvailability]]
 type ChunkPublisher = Callable[[StreamChunk], Awaitable[None]]
 type CommitPublisher = Callable[[], Awaitable[None]]
-type CommitReservation = Callable[[], Awaitable[AssistantCommitProjection | None]]
+type CommitReservation = Callable[
+    [CompletedAssistant],
+    Awaitable[CompletedAssistant],
+]
 type RunExecutor = Callable[
     [PreparedChatRun, ChunkPublisher, CommitReservation, CommitPublisher],
     Awaitable[None],
@@ -104,22 +107,12 @@ class ThreadMutationLease:
 class _ThreadState:
     authority: ActiveRun | ThreadMutationLease | None = None
     mutation_waiters: int = 0
-    status: Literal["idle", "failed", "cancelled"] = "idle"
     error: str | None = None
     regeneration: RegenerationAvailability = field(
         default_factory=UnavailableRegeneration
     )
     version: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class _SnapshotProjection:
-    thread_id: UUID
-    status: RunStatus
-    assistant: CapturedLiveAssistant | None
-    error: str | None
-    regeneration: RegenerationAvailability
-    version: int
+    last_run_id: UUID | None = None
 
 
 class ThreadRunCoordinator:
@@ -140,7 +133,7 @@ class ThreadRunCoordinator:
         self._events = ThreadEventBroadcaster(self._mutex)
         self._project_memberships = ProjectThreadMembershipAuthority()
         self._accepting = True
-        self._projection_tasks: set[asyncio.Task[Any]] = set()
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     async def admit(
         self,
@@ -202,7 +195,7 @@ class ThreadRunCoordinator:
             await execute(
                 prepared,
                 lambda chunk: self.publish_chunk(active, chunk),
-                lambda: self.reserve_assistant_commit(active),
+                lambda completed: self.reserve_assistant_commit(active, completed),
                 lambda: self.mark_assistant_committed(active),
             )
             async with self._mutex:
@@ -253,14 +246,16 @@ class ThreadRunCoordinator:
                 if state is None:
                     raise asyncio.CancelledError
                 active.finish_admission_commit(prepared)
-                state.status = "idle"
                 state.error = None
                 state.regeneration = UnavailableRegeneration()
+                state.last_run_id = active.run_id
                 state.version += 1
-                self._publish_current_locked(
-                    active.thread_id,
-                    state,
-                    "thread.messages.changed",
+                self._events.publish_locked(
+                    thread_id=active.thread_id,
+                    event=ChatThreadMessagesChangedEventRead(
+                        threadId=active.thread_id,
+                        runId=active.run_id,
+                    ),
                 )
                 if not active.admission.done():
                     active.admission.set_result(
@@ -292,15 +287,16 @@ class ThreadRunCoordinator:
     async def reserve_assistant_commit(
         self,
         active: ActiveRun,
-    ) -> AssistantCommitProjection | None:
+        completed: CompletedAssistant,
+    ) -> CompletedAssistant:
         """Order Stop before any durable assistant persistence can begin."""
 
         async with self._mutex:
             if self._active_state(active) is None:
                 raise asyncio.CancelledError
-            projection = active.reserve_assistant_commit()
+            reserved = active.reserve_assistant_commit(completed)
             self._states[active.thread_id].version += 1
-            return projection
+            return reserved
 
     async def mark_assistant_committed(self, active: ActiveRun) -> None:
         """Publish canonical message change only after its database commit."""
@@ -312,58 +308,44 @@ class ThreadRunCoordinator:
             if not active.mark_assistant_committed():
                 return
             state.version += 1
-            self._events.retire_snapshot_publisher_locked(active.thread_id)
-            self._publish_current_locked(
-                active.thread_id,
-                state,
-                "thread.messages.changed",
+            self._events.publish_locked(
+                thread_id=active.thread_id,
+                event=ChatThreadMessagesChangedEventRead(
+                    threadId=active.thread_id,
+                    runId=active.run_id,
+                ),
             )
 
     async def publish_chunk(self, active: ActiveRun, chunk: StreamChunk) -> None:
         async with self._mutex:
-            state = self._active_state(active)
-            if state is None:
+            if self._active_state(active) is None:
                 return
-            revision = active.apply_chunk(chunk)
-            if revision is None:
+            if not active.permits_chunk_publication():
                 return
-            self._events.request_snapshot_locked(
-                thread_id=active.thread_id,
-                revision=revision,
-                publisher=lambda requested_revision, watermark: (
-                    self._publish_live_snapshot(
-                        active,
-                        requested_revision,
-                        watermark,
+            if isinstance(chunk, StartChunk):
+                if chunk.message_id is None:
+                    raise RuntimeError(
+                        "Chat stream start is missing assistant identity."
                     )
-                ),
-            )
-
-    async def _publish_live_snapshot(
-        self,
-        active: ActiveRun,
-        requested_revision: int,
-        publication_watermark: int,
-    ) -> None:
-        async with self._mutex:
-            state = self._active_state(active)
-            if state is None:
-                return
-            projection = self._capture_projection_locked(active.thread_id, state)
-            captured = projection.assistant
-            if captured is None or captured.revision < requested_revision:
-                return
-        snapshot = self._materialize_projection(projection)
-        await asyncio.sleep(0)
-        async with self._mutex:
-            state = self._active_state(active)
-            if state is None or not active.permits_live_publication:
-                return
+                assistant_id = UUID(chunk.message_id)
+                if active.observe_stream_start(assistant_id):
+                    self._events.publish_locked(
+                        thread_id=active.thread_id,
+                        event=ChatThreadRunStartedEventRead(
+                            threadId=active.thread_id,
+                            runId=active.run_id,
+                            assistantId=assistant_id,
+                        ),
+                    )
+            elif active.assistant_id is None:
+                raise RuntimeError("Chat stream chunk preceded its start boundary.")
             self._events.publish_locked(
                 thread_id=active.thread_id,
-                event_type="thread.run.snapshot",
-                snapshot=snapshot,
-                watermark=publication_watermark,
+                event=ChatThreadRunChunkEventRead(
+                    threadId=active.thread_id,
+                    runId=active.run_id,
+                    chunk=chunk,
+                ),
             )
 
     async def _settle_uninterruptibly(
@@ -400,25 +382,33 @@ class ThreadRunCoordinator:
             if active.completion_won:
                 outcome = "completed"
                 error = None
-            active.discard_live_assistant()
-            self._events.retire_snapshot_publisher_locked(thread_id)
-            if outcome == "completed":
-                state.status = "idle"
-                state.error = None
-                event_type: ThreadEventType = "thread.run.snapshot"
-            elif outcome == "failed":
-                state.status = "failed"
-                state.error = error
-                event_type = "thread.run.failed"
-            else:
-                state.status = "cancelled"
-                state.error = None
-                event_type = "thread.run.cancelled"
+            state.last_run_id = active.run_id
             state.regeneration = UnavailableRegeneration()
             state.authority = None
             state.version += 1
+            if outcome == "completed":
+                state.error = None
+            elif outcome == "failed":
+                state.error = error
+                self._events.publish_locked(
+                    thread_id=thread_id,
+                    event=ChatThreadRunFailedEventRead(
+                        threadId=thread_id,
+                        runId=active.run_id,
+                        error=error or "The assistant response failed.",
+                    ),
+                )
+            else:
+                state.error = None
+                self._events.publish_locked(
+                    thread_id=thread_id,
+                    event=ChatThreadRunCancelledEventRead(
+                        threadId=thread_id,
+                        runId=active.run_id,
+                    ),
+                )
             terminal_version = state.version
-            self._publish_current_locked(thread_id, state, event_type)
+            self._publish_idle_locked(thread_id, state, run_id=active.run_id)
             self._authority_changed.notify_all()
         self._schedule_eligibility_refresh(
             thread_id=thread_id,
@@ -437,8 +427,6 @@ class ThreadRunCoordinator:
             if active is None or active.task is None:
                 return
             if active.request_stop():
-                active.discard_live_assistant()
-                self._events.retire_snapshot_publisher_locked(thread_id)
                 active.task.cancel()
             if not active.stop_waits_for_settlement:
                 return
@@ -452,61 +440,47 @@ class ThreadRunCoordinator:
         thread_id: UUID,
         eligibility_loader: EligibilityLoader,
     ) -> ThreadRunSubscription:
-        while True:
-            async with self._mutex:
-                if thread_id in self._evicted:
-                    raise ThreadNotFoundError()
-                if not self._accepting:
-                    raise RuntimeError("Chat run coordination is closed.")
-                state = self._states.setdefault(thread_id, _ThreadState())
-                mailbox = self._events.begin_subscription_locked(thread_id)
-                version = state.version
-                authority = state.authority
-                projection = self._capture_projection_locked(thread_id, state)
-                privately_owned = authority is not None
-            try:
-                regeneration = (
-                    projection.regeneration
-                    if privately_owned
-                    else await self._load_eligibility_bounded(eligibility_loader)
+        async with self._mutex:
+            if thread_id in self._evicted:
+                raise ThreadNotFoundError()
+            if not self._accepting:
+                raise RuntimeError("Chat run coordination is closed.")
+            state = self._states.setdefault(thread_id, _ThreadState())
+            should_load = state.authority is None
+            version = state.version
+
+        regeneration = (
+            await self._load_eligibility_bounded(eligibility_loader)
+            if should_load
+            else UnavailableRegeneration()
+        )
+
+        async with self._mutex:
+            state = self._states.get(thread_id)
+            if state is None or thread_id in self._evicted:
+                raise ThreadNotFoundError()
+            if not self._accepting:
+                raise RuntimeError("Chat run coordination is closed.")
+            if should_load and state.authority is None and state.version == version:
+                state.regeneration = regeneration
+                state.version += 1
+                self._publish_idle_locked(
+                    thread_id,
+                    state,
+                    run_id=state.last_run_id,
                 )
-                projection = _SnapshotProjection(
-                    thread_id=projection.thread_id,
-                    status=projection.status,
-                    assistant=projection.assistant,
-                    error=projection.error,
-                    regeneration=regeneration,
-                    version=projection.version,
+            mailbox = self._events.begin_subscription_locked(thread_id)
+            status = self._current_status_locked(thread_id, state)
+            subscription = self._events.complete_subscription_locked(
+                thread_id=thread_id,
+                mailbox=mailbox,
+                status=status,
+            )
+            if subscription is None:
+                raise RuntimeError(
+                    "Chat event subscription closed during registration."
                 )
-                snapshot = self._materialize_projection(projection)
-                async with self._mutex:
-                    state = self._states.get(thread_id)
-                    if state is None or thread_id in self._evicted:
-                        self._events.abort_subscription_locked(thread_id, mailbox)
-                        raise ThreadNotFoundError()
-                    if not self._accepting:
-                        self._events.abort_subscription_locked(thread_id, mailbox)
-                        raise RuntimeError("Chat run coordination is closed.")
-                    if mailbox.closed:
-                        self._events.abort_subscription_locked(thread_id, mailbox)
-                        continue
-                    if (
-                        not privately_owned
-                        and state.version == version
-                        and state.authority is authority
-                    ):
-                        state.regeneration = regeneration
-                    subscription = self._events.complete_subscription_locked(
-                        thread_id=thread_id,
-                        mailbox=mailbox,
-                        snapshot=snapshot,
-                    )
-                    if subscription is not None:
-                        return subscription
-            except BaseException:
-                async with self._mutex:
-                    self._events.abort_subscription_locked(thread_id, mailbox)
-                raise
+            return subscription
 
     async def evict(self, lease: ThreadMutationLease) -> None:
         await self.evict_all((lease,))
@@ -638,12 +612,12 @@ class ThreadRunCoordinator:
                 if active.request_stop():
                     active.task.cancel()
                 run_tasks.add(active.task)
-            projection_tasks = set(self._projection_tasks)
-            for task in projection_tasks:
+            background_tasks = set(self._background_tasks)
+            for task in background_tasks:
                 task.cancel()
             self._authority_changed.notify_all()
 
-        tasks = run_tasks | projection_tasks
+        tasks = run_tasks | background_tasks
         if tasks:
             _done, pending = await asyncio.wait(
                 tasks,
@@ -678,16 +652,16 @@ class ThreadRunCoordinator:
                     return
                 state.regeneration = regeneration
                 state.version += 1
-                self._publish_current_locked(
+                self._publish_idle_locked(
                     thread_id,
                     state,
-                    "thread.run.snapshot",
+                    run_id=state.last_run_id,
                 )
 
-        self._track_projection_task(
+        self._track_background_task(
             asyncio.create_task(
                 refresh(),
-                name=f"chat-regeneration-projection:{thread_id}",
+                name=f"chat-regeneration-status:{thread_id}",
             )
         )
 
@@ -699,7 +673,7 @@ class ThreadRunCoordinator:
             if not self._accepting:
                 return UnavailableRegeneration()
             task = asyncio.ensure_future(loader())
-            self._track_projection_task(task)
+            self._track_background_task(task)
         try:
             done, _pending = await asyncio.wait(
                 {task},
@@ -722,59 +696,47 @@ class ThreadRunCoordinator:
             )
             return UnavailableRegeneration()
 
-    def _track_projection_task(self, task: asyncio.Task[Any]) -> None:
-        self._projection_tasks.add(task)
-        task.add_done_callback(self._projection_tasks.discard)
+    def _track_background_task(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
         task.add_done_callback(_consume_background_result)
 
     def _active_state(self, active: ActiveRun) -> _ThreadState | None:
         state = self._states.get(active.thread_id)
         return state if state is not None and state.authority is active else None
 
-    def _capture_projection_locked(
+    def _current_status_locked(
         self,
         thread_id: UUID,
         state: _ThreadState,
-    ) -> _SnapshotProjection:
+    ) -> ChatThreadRunStatusEventRead:
         active = state.authority if isinstance(state.authority, ActiveRun) else None
         running = active is not None and active.is_admitted
-        assistant = None if active is None else active.capture_live_assistant()
-        return _SnapshotProjection(
-            thread_id=thread_id,
-            status="running" if running else state.status,
-            assistant=assistant,
+        return ChatThreadRunStatusEventRead(
+            threadId=thread_id,
+            activity="running" if running else "idle",
+            activeRunId=active.run_id if active is not None and running else None,
             error=None if running else state.error,
-            regeneration=(UnavailableRegeneration() if running else state.regeneration),
-            version=state.version,
+            regeneration=_serialize_regeneration(
+                UnavailableRegeneration() if running else state.regeneration
+            ),
         )
 
-    def _publish_current_locked(
+    def _publish_idle_locked(
         self,
         thread_id: UUID,
         state: _ThreadState,
-        event_type: ThreadEventType,
+        *,
+        run_id: UUID | None,
     ) -> None:
-        projection = self._capture_projection_locked(thread_id, state)
-        if projection.assistant is not None:
-            raise RuntimeError("Live assistant projection must occur outside mutex.")
         self._events.publish_locked(
             thread_id=thread_id,
-            event_type=event_type,
-            snapshot=self._materialize_projection(projection),
-        )
-
-    @staticmethod
-    def _materialize_projection(
-        projection: _SnapshotProjection,
-    ) -> ChatThreadRunSnapshotRead:
-        return ChatThreadRunSnapshotRead(
-            threadId=projection.thread_id,
-            status=projection.status,
-            assistant=(
-                None if projection.assistant is None else projection.assistant.read()
+            event=ChatThreadRunIdleEventRead(
+                threadId=thread_id,
+                runId=run_id,
+                error=state.error,
+                regeneration=_serialize_regeneration(state.regeneration),
             ),
-            error=projection.error,
-            regeneration=_serialize_regeneration(projection.regeneration),
         )
 
 

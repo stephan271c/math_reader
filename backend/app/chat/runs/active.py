@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -13,12 +13,7 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.service import PreparedChatRun
-from app.chat.streaming.projection import (
-    AssistantCommitProjection,
-    CapturedLiveAssistant,
-    LiveAssistantProjection,
-)
-from app.chat.streaming.protocol import StreamChunk
+from app.chat.streaming.mapper import CompletedAssistant
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,17 +100,15 @@ type ActiveRunPhase = (
 
 @dataclass(slots=True, eq=False)
 class ActiveRun:
-    """Own the exact task, admitted input, live projection, and phase ordering."""
+    """Own the exact task, transport identity, and phase ordering."""
 
     thread_id: UUID
     command: ChatRunCommand
     admission: asyncio.Future[RunAdmission]
+    run_id: UUID = field(default_factory=uuid4)
     phase: ActiveRunPhase = field(default_factory=_Preparing)
     task: asyncio.Task[None] | None = None
-    _assistant: LiveAssistantProjection | None = field(
-        default_factory=LiveAssistantProjection,
-        repr=False,
-    )
+    assistant_id: UUID | None = None
 
     @property
     def is_admitted(self) -> bool:
@@ -127,10 +120,6 @@ class ActiveRun:
     @property
     def completion_won(self) -> bool:
         return isinstance(self.phase, _Committed)
-
-    @property
-    def permits_live_publication(self) -> bool:
-        return isinstance(self.phase, (_Generating, _Committing))
 
     @property
     def stop_waits_for_settlement(self) -> bool:
@@ -201,14 +190,20 @@ class ActiveRun:
             return True
         return False
 
-    def reserve_assistant_commit(self) -> AssistantCommitProjection | None:
+    def reserve_assistant_commit(
+        self,
+        completed: CompletedAssistant,
+    ) -> CompletedAssistant:
         if isinstance(self.phase, _CancellingRun):
             raise asyncio.CancelledError
         if not isinstance(self.phase, _Generating):
             raise RuntimeError("Assistant commit reservation is out of order.")
+        if self.assistant_id != completed.assistant_message_id:
+            raise RuntimeError(
+                "Completed assistant does not match the run start boundary."
+            )
         self.phase = _Committing(self.phase.prepared)
-        assistant = self._assistant
-        return None if assistant is None else assistant.commit_projection()
+        return completed
 
     def mark_assistant_committed(self) -> bool:
         if isinstance(self.phase, _Committed):
@@ -216,30 +211,28 @@ class ActiveRun:
         if not isinstance(self.phase, _Committing):
             raise RuntimeError("Assistant commit notification is out of order.")
         self.phase = _Committed(self.phase.prepared)
-        self._assistant = None
         return True
 
-    def apply_chunk(self, chunk: StreamChunk) -> int | None:
+    def permits_chunk_publication(self) -> bool:
         if isinstance(self.phase, _Committed):
-            return None
+            return False
         if isinstance(self.phase, _CancellingRun):
             raise asyncio.CancelledError
         if not isinstance(self.phase, (_Generating, _Committing)):
-            return None
-        assistant = self._assistant
-        if assistant is None:
-            return None
-        return assistant.apply(chunk)
+            return False
+        return True
 
-    def capture_live_assistant(self) -> CapturedLiveAssistant | None:
-        assistant = self._assistant
-        if not self.permits_live_publication or assistant is None:
-            return None
-        captured = assistant.capture()
-        return captured if captured.assistant_id is not None else None
+    def observe_stream_start(self, assistant_id: UUID) -> bool:
+        """Record the sole live start boundary and reject identity changes."""
 
-    def discard_live_assistant(self) -> None:
-        self._assistant = None
+        if not self.permits_chunk_publication():
+            return False
+        if self.assistant_id is None:
+            self.assistant_id = assistant_id
+            return True
+        if self.assistant_id != assistant_id:
+            raise RuntimeError("Chat stream changed assistant identity mid-run.")
+        return False
 
     def matches_prepared_intent(self, prepared: PreparedChatRun) -> bool:
         """Match the complete admitted command to its immutable preparation."""

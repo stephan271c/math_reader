@@ -10,22 +10,25 @@ from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,
 )
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
-from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
+from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.observability import record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
-from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
+from app.chat.streaming.mapper import (
+    AssistantStreamState,
+    CompletedAssistant,
+    StreamEventMapper,
+)
 from app.chat.streaming.persistence import (
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
 )
-from app.chat.streaming.projection import AssistantCommitProjection
 from app.chat.streaming.protocol import (
     FinishChunk,
     MessageMetadataChunk,
@@ -148,7 +151,10 @@ async def execute_chat_run(
     request_id: str,
     prepared: PreparedChatRun,
     publish: Callable[[StreamChunk], Awaitable[None]],
-    reserve_commit: Callable[[], Awaitable[AssistantCommitProjection | None]],
+    reserve_commit: Callable[
+        [CompletedAssistant],
+        Awaitable[CompletedAssistant],
+    ],
     committed: Callable[[], Awaitable[None]],
     checkpoint_history: PdfChatCheckpointHistory,
 ) -> None:
@@ -228,12 +234,10 @@ async def execute_chat_run(
         # The hub owns the Stop-vs-persistence ordering. Once this reservation
         # succeeds Stop observes completion-in-progress and cannot cancel it;
         # if Stop won first, cancellation is raised before any DB write.
-        commit_projection = await reserve_commit()
-        if commit_projection is None:
-            raise RuntimeError("Completed assistant is missing its live projection.")
-        if commit_projection.assistant_message_id != state.assistant_message_id:
+        completed_assistant = await reserve_commit(state.completed())
+        if completed_assistant.assistant_message_id != state.assistant_message_id:
             raise RuntimeError(
-                "Live assistant projection does not match the executing response."
+                "Completed assistant does not match the executing response."
             )
 
         canonical_checkpoint = (
@@ -250,8 +254,8 @@ async def execute_chat_run(
                 thread_id=thread_id,
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
-                emitted_text=commit_projection.emitted_text,
-                persisted_ui_parts=commit_projection.detached_ui_parts(),
+                emitted_text=completed_assistant.emitted_text,
+                persisted_ui_parts=completed_assistant.detached_ui_parts(),
                 citation_context=citation_context,
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
