@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -15,6 +15,7 @@ import {
   stopCurrentChatRunForApi,
   type ChatEditSelectionMutation,
 } from "@/lib/chat-api";
+import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
 import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
@@ -43,7 +44,7 @@ type ChatRouteScope = Readonly<{
   threadId: string | null;
 }>;
 
-export type SubmitSettlement = Readonly<{
+export type SubmitOutcome = Readonly<{
   createdThreadId: string | null;
   error: Error | null;
   kind: "admitted" | "ambiguous" | "definitive-rejection";
@@ -71,11 +72,10 @@ export type ChatActions = Readonly<{
   ) => Promise<boolean>;
   fork: (assistantMessageId: string) => Promise<boolean>;
   generationError: string | null;
-  hasLiveStatus: boolean;
   isBackgroundGeneration: boolean;
   isBusy: boolean;
   isRunning: boolean;
-  isStopping: boolean;
+  isStopPending: boolean;
   liveAssistant: Message | null;
   regenerate: (
     target: RegenerateResponseTarget,
@@ -83,7 +83,7 @@ export type ChatActions = Readonly<{
   ) => Promise<boolean>;
   regeneration: ThreadRegenerationState;
   stop: () => Promise<boolean>;
-  submit: (intent: ChatSubmissionIntent) => Promise<SubmitSettlement>;
+  submit: (intent: ChatSubmissionIntent) => Promise<SubmitOutcome>;
 }>;
 
 export type UseChatActionsOptions = {
@@ -102,6 +102,12 @@ type StopRequest = Readonly<{
   threadId: string;
 }>;
 
+type PendingCommand = Readonly<{
+  createdThreadId: string | null;
+  requestId: symbol;
+  sourceScope: ChatRouteScope;
+}>;
+
 function sameScope(left: ChatRouteScope, right: ChatRouteScope): boolean {
   return (
     left.apiUrl === right.apiUrl &&
@@ -110,7 +116,7 @@ function sameScope(left: ChatRouteScope, right: ChatRouteScope): boolean {
   );
 }
 
-function scopeOwnsSettlement(
+function scopeOwnsOutcome(
   current: ChatRouteScope,
   source: ChatRouteScope,
   createdThreadId: string | null,
@@ -150,8 +156,10 @@ export function useChatActions({
   const navigation = useWorkspaceNavigation();
   const routeScope: ChatRouteScope = { apiUrl, projectId, threadId };
   const routeScopeRef = useLatestRef(routeScope);
-  const pendingCommandRef = useRef(false);
-  const [pendingCommand, setPendingCommand] = useState(false);
+  const pendingCommandRef = useRef<PendingCommand | null>(null);
+  const [pendingCommand, setPendingCommand] = useState<PendingCommand | null>(
+    null,
+  );
   const [scopedCommandError, setScopedCommandError] =
     useState<ScopedCommandError | null>(null);
   const [stopRequest, setStopRequest] = useState<StopRequest | null>(null);
@@ -167,12 +175,16 @@ export function useChatActions({
     stopRequest.threadId === threadId,
   );
   const isRunning = live?.activity === "running";
-  const isStopping = stopRequestIsCurrent && isRunning;
-  const existingThreadUnavailable = Boolean(
-    threadId && (!liveProjection.hasStatus || liveProjection.connectionError),
+  const pendingCommandIsCurrent = Boolean(
+    pendingCommand &&
+    scopeOwnsOutcome(
+      routeScope,
+      pendingCommand.sourceScope,
+      pendingCommand.createdThreadId,
+    ),
   );
   const isBusy = Boolean(
-    pendingCommand || existingThreadUnavailable || isRunning || isStopping,
+    pendingCommandIsCurrent || stopRequestIsCurrent || isRunning,
   );
   const regeneration = live?.regeneration ?? UNAVAILABLE_REGENERATION;
   const visibleCommandError =
@@ -180,31 +192,49 @@ export function useChatActions({
       ? scopedCommandError.error
       : null;
 
-  useEffect(() => {
-    if (
-      stopRequest &&
-      (stopRequest.apiUrl !== apiUrl ||
-        stopRequest.threadId !== threadId ||
-        live?.activity === "quiescent")
-    ) {
-      // Backend quiescence or route replacement retires the local Stop acknowledgement guard.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setStopRequest(null);
-    }
-  }, [apiUrl, live?.activity, stopRequest, threadId]);
+  const beginCommand = useCallback(
+    (sourceScope: ChatRouteScope): PendingCommand | null => {
+      const current = pendingCommandRef.current;
+      if (
+        current &&
+        scopeOwnsOutcome(
+          sourceScope,
+          current.sourceScope,
+          current.createdThreadId,
+        )
+      ) {
+        return null;
+      }
+      const request: PendingCommand = {
+        createdThreadId: null,
+        requestId: Symbol("chat-command"),
+        sourceScope,
+      };
+      pendingCommandRef.current = request;
+      setPendingCommand(request);
+      setScopedCommandError(null);
+      return request;
+    },
+    [],
+  );
 
-  const beginCommand = useCallback((): boolean => {
-    if (pendingCommandRef.current) return false;
-    pendingCommandRef.current = true;
-    setPendingCommand(true);
-    setScopedCommandError(null);
-    return true;
-  }, [setPendingCommand, setScopedCommandError]);
+  const markCommandThreadCreated = useCallback(
+    (request: PendingCommand, createdThreadId: string) => {
+      if (pendingCommandRef.current?.requestId !== request.requestId) return;
+      const updated = { ...request, createdThreadId };
+      pendingCommandRef.current = updated;
+      setPendingCommand(updated);
+    },
+    [],
+  );
 
-  const finishCommand = useCallback(() => {
-    pendingCommandRef.current = false;
-    setPendingCommand(false);
-  }, [setPendingCommand]);
+  const finishCommand = useCallback((request: PendingCommand) => {
+    if (pendingCommandRef.current?.requestId !== request.requestId) return;
+    pendingCommandRef.current = null;
+    setPendingCommand((current) =>
+      current?.requestId === request.requestId ? null : current,
+    );
+  }, []);
 
   const publishCommandError = useCallback(
     (
@@ -214,7 +244,7 @@ export function useChatActions({
     ) => {
       logApiError("Chat command failed", error);
       if (
-        scopeOwnsSettlement(routeScopeRef.current, sourceScope, createdThreadId)
+        scopeOwnsOutcome(routeScopeRef.current, sourceScope, createdThreadId)
       ) {
         setScopedCommandError({
           error,
@@ -287,7 +317,8 @@ export function useChatActions({
           sourceScope,
         };
       }
-      if (!sourceScope.projectId || !beginCommand()) {
+      const command = sourceScope.projectId ? beginCommand(sourceScope) : null;
+      if (!command) {
         return {
           createdThreadId,
           error: new Error("Another chat command is already pending."),
@@ -317,6 +348,7 @@ export function useChatActions({
               },
             );
             createdThreadId = createdThread.id;
+            markCommandThreadCreated(command, createdThreadId);
             queryClient.setQueryData(
               queryKeys.chatThread(sourceScope.apiUrl, createdThread.id),
               createdThread,
@@ -412,12 +444,13 @@ export function useChatActions({
           };
         }
       } finally {
-        finishCommand();
+        finishCommand(command);
       }
     },
     [
       beginCommand,
       finishCommand,
+      markCommandThreadCreated,
       navigation,
       publishCommandError,
       queryClient,
@@ -430,7 +463,9 @@ export function useChatActions({
   const edit = useCallback<ChatActions["edit"]>(
     async (humanMessageId, message, context, options = {}) => {
       const scope = { ...routeScopeRef.current };
-      if (!scope.threadId || isBusy || !beginCommand()) return false;
+      if (!scope.threadId || isBusy) return false;
+      const command = beginCommand(scope);
+      if (!command) return false;
       const selectionMutation = options.selectionMutation ?? {
         kind: "preserve",
       };
@@ -451,7 +486,7 @@ export function useChatActions({
         publishCommandError(commandError, scope);
         return false;
       } finally {
-        finishCommand();
+        finishCommand(command);
       }
     },
     [beginCommand, finishCommand, isBusy, publishCommandError, routeScopeRef],
@@ -473,11 +508,12 @@ export function useChatActions({
         regeneration.target.humanMessageId !== target.humanMessageId ||
         regeneration.target.expectedAssistantMessageId !==
           target.expectedAssistantMessageId ||
-        !targetMatchesCanonical ||
-        !beginCommand()
+        !targetMatchesCanonical
       ) {
         return false;
       }
+      const command = beginCommand(scope);
+      if (!command) return false;
       try {
         await regenerateChatResponseForApi(
           scope.apiUrl,
@@ -493,7 +529,7 @@ export function useChatActions({
         publishCommandError(commandError, scope);
         return false;
       } finally {
-        finishCommand();
+        finishCommand(command);
       }
     },
     [
@@ -514,9 +550,11 @@ export function useChatActions({
         (message) =>
           message.role === "assistant" && message.id === assistantMessageId,
       );
-      if (!scope.threadId || isBusy || !canonicalAssistant || !beginCommand()) {
+      if (!scope.threadId || isBusy || !canonicalAssistant) {
         return false;
       }
+      const command = beginCommand(scope);
+      if (!command) return false;
       try {
         const forkedThread = await forkChatThreadAtMessageForApi(
           scope.apiUrl,
@@ -537,12 +575,14 @@ export function useChatActions({
         }
         return true;
       } catch (error) {
-        const commandError =
-          error instanceof Error ? error : new Error(String(error));
+        const commandError = toDestructiveChatCommandError(
+          error,
+          "forking this conversation",
+        );
         publishCommandError(commandError, scope);
         return false;
       } finally {
-        finishCommand();
+        finishCommand(command);
       }
     },
     [
@@ -571,10 +611,9 @@ export function useChatActions({
       const commandError =
         error instanceof Error ? error : new Error(String(error));
       publishCommandError(commandError, scope);
-      if (isDefinitivePreAdmissionRejection(commandError)) {
-        setStopRequest((current) => (current === request ? null : current));
-      }
       return false;
+    } finally {
+      setStopRequest((current) => (current === request ? null : current));
     }
   }, [isRunning, publishCommandError, routeScopeRef, stopRequestIsCurrent]);
 
@@ -587,11 +626,10 @@ export function useChatActions({
     edit,
     fork,
     generationError: live?.error ?? null,
-    hasLiveStatus: liveProjection.hasStatus,
     isBusy,
     isBackgroundGeneration: live?.backgroundGeneration ?? false,
     isRunning,
-    isStopping,
+    isStopPending: stopRequestIsCurrent,
     liveAssistant: live?.assistant ?? null,
     regenerate,
     regeneration,

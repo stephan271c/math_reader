@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { ProjectRead } from "@/lib/backend-api";
+import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
 
@@ -90,11 +91,13 @@ export function useProjectDeleteDialog({
         ) {
           return;
         }
-        logApiError("Failed to delete project", error);
-        const message =
-          error instanceof Error ? error.message : "Project deletion failed.";
+        const commandError = toDestructiveChatCommandError(
+          error,
+          "deleting this project",
+        );
+        logApiError("Failed to delete project", commandError);
         toast.error("Could not delete project", {
-          description: message,
+          description: commandError.message,
         });
       });
   }, [

@@ -12,6 +12,7 @@ import { queryKeys } from "@/lib/query-keys";
 import type { ChatThread } from "@/lib/chat-types";
 import {
   captureFetchRequest,
+  jsonResponse,
   withMockFetch,
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
@@ -230,4 +231,39 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
 
   assert.equal(calls.length, 1);
   assert.equal(lastToast().title, "Could not delete thread");
+});
+
+test("active-run thread delete conflict reports stop-first without orchestration", async (t) => {
+  const calls: RecordedFetchRequest[] = [];
+  const { controls } = renderThreadDeleteHarness();
+  t.mock.method(console, "error", () => undefined);
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return jsonResponse(
+        {
+          error: {
+            code: "chat_turn_conflict",
+            message: "Thread is busy.",
+            request_id: "req_thread_delete_conflict",
+          },
+        },
+        { status: 409 },
+      );
+    },
+    async () => {
+      await act(async () => {
+        await assert.rejects(() => controls.current!.deleteThread(request));
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "DELETE");
+  assert.equal(lastToast().title, "Could not delete thread");
+  assert.equal(
+    lastToast().description,
+    "Stop generation before deleting this thread.",
+  );
 });

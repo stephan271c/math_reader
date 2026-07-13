@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { connectChatThreadEventsForApi } from "@/lib/chat-api";
@@ -33,7 +33,7 @@ export type ThreadRegenerationState =
   | Readonly<{ availability: "unavailable" }>;
 
 export type ThreadLiveState = Readonly<{
-  activity: "quiescent" | "running";
+  activity: "idle" | "running";
   assistant: AssistantChatMessage | null;
   backgroundGeneration: boolean;
   error: string | null;
@@ -43,13 +43,11 @@ export type ThreadLiveState = Readonly<{
 type ConnectionProjection = Readonly<{
   connectionError: Error | null;
   connectionKey: string;
-  hasStatus: boolean;
   live: ThreadLiveState | null;
 }>;
 
 export type ThreadLiveProjection = Readonly<{
   connectionError: Error | null;
-  hasStatus: boolean;
   live: ThreadLiveState | null;
 }>;
 
@@ -75,7 +73,7 @@ function regenerationState(
 
 function projectStatus(status: ChatThreadRunStatusEventRead): ThreadLiveState {
   return {
-    activity: status.activity === "running" ? "running" : "quiescent",
+    activity: status.activity,
     assistant: null,
     backgroundGeneration: status.activity === "running",
     error: status.error ?? null,
@@ -85,7 +83,7 @@ function projectStatus(status: ChatThreadRunStatusEventRead): ThreadLiveState {
 
 function projectIdle(event: ChatThreadRunIdleEventRead): ThreadLiveState {
   return {
-    activity: "quiescent",
+    activity: "idle",
     assistant: null,
     backgroundGeneration: false,
     error: event.error ?? null,
@@ -130,24 +128,32 @@ export function useThreadLiveState({
   threadId: string | null;
 }): ThreadLiveProjection {
   const queryClient = useQueryClient();
-  const generationRef = useRef(0);
   const key = threadId ? connectionKey(apiUrl, threadId) : "";
   const [projection, setProjection] = useState<ConnectionProjection>({
     connectionError: null,
     connectionKey: key,
-    hasStatus: false,
     live: null,
   });
 
   useEffect(() => {
-    const generation = ++generationRef.current;
     const controller = new AbortController();
+    const dispose = () => {
+      controller.abort();
+      setProjection((state) =>
+        state.connectionKey === key
+          ? {
+              connectionError: null,
+              connectionKey: key,
+              live: null,
+            }
+          : state,
+      );
+    };
     if (!threadId) {
-      return () => controller.abort();
+      return dispose;
     }
 
-    const current = () =>
-      generationRef.current === generation && !controller.signal.aborted;
+    const current = () => !controller.signal.aborted;
     const publishConnectionError = (error: Error) => {
       if (!current()) return;
       setProjection((state) =>
@@ -167,7 +173,6 @@ export function useThreadLiveState({
           : {
               connectionError: error,
               connectionKey: key,
-              hasStatus: false,
               live: null,
             },
       );
@@ -208,7 +213,6 @@ export function useThreadLiveState({
               setProjection({
                 connectionError: null,
                 connectionKey: key,
-                hasStatus: true,
                 live: projectStatus(event),
               });
               continue;
@@ -220,7 +224,6 @@ export function useThreadLiveState({
               setProjection({
                 connectionError: null,
                 connectionKey: key,
-                hasStatus: true,
                 live: {
                   activity: "running",
                   assistant: createEphemeralAssistant(event.assistantId),
@@ -287,7 +290,7 @@ export function useThreadLiveState({
                 ...state,
                 connectionError: null,
                 live: {
-                  activity: "quiescent",
+                  activity: "idle",
                   assistant: null,
                   backgroundGeneration: false,
                   error:
@@ -330,14 +333,13 @@ export function useThreadLiveState({
       }
     })();
 
-    return () => controller.abort();
+    return dispose;
   }, [apiUrl, key, projectId, queryClient, threadId]);
 
   return projection.connectionKey === key
     ? {
         connectionError: projection.connectionError,
-        hasStatus: projection.hasStatus,
         live: projection.live,
       }
-    : { connectionError: null, hasStatus: false, live: null };
+    : { connectionError: null, live: null };
 }

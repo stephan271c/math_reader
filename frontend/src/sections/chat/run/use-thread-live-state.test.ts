@@ -61,7 +61,7 @@ function renderLiveState(
   );
 }
 
-test("observed-start chunks render ephemerally and canonical settlement clears them", async () => {
+test("observed-start chunks render ephemerally and canonical change clears them", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -172,6 +172,77 @@ test("observed-start chunks render ephemerally and canonical settlement clears t
   }
 });
 
+for (const terminal of ["failed", "cancelled"] as const) {
+  test(`${terminal} observed run discards ephemeral output`, async () => {
+    const queryClient = new QueryClient();
+    const stream = controlledSse();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => stream.response;
+    const projections: ThreadLiveProjection[] = [];
+
+    try {
+      const view = renderLiveState(queryClient, (projection) => {
+        projections.push(projection);
+      });
+      act(() => {
+        stream.emit({
+          type: "thread.run.status",
+          threadId: "thread-1",
+          activity: "idle",
+          activeRunId: null,
+          regeneration: { availability: "ineligible" },
+        });
+        stream.emit({
+          type: "thread.run.started",
+          threadId: "thread-1",
+          runId: "run-1",
+          assistantId: "assistant-live",
+        });
+        stream.emit({
+          type: "thread.run.chunk",
+          threadId: "thread-1",
+          runId: "run-1",
+          chunk: { type: "text-start", id: "text-1" },
+        });
+        stream.emit({
+          type: "thread.run.chunk",
+          threadId: "thread-1",
+          runId: "run-1",
+          chunk: { type: "text-delta", id: "text-1", delta: "partial" },
+        });
+      });
+      await waitFor(() =>
+        assert.equal(projections.at(-1)?.live?.assistant?.id, "assistant-live"),
+      );
+
+      act(() => {
+        stream.emit({
+          type: `thread.run.${terminal}`,
+          threadId: "thread-1",
+          runId: "run-1",
+          ...(terminal === "failed"
+            ? { error: "The assistant response failed." }
+            : {}),
+        });
+      });
+      await waitFor(() => {
+        const live = projections.at(-1)?.live;
+        assert.equal(live?.activity, "idle");
+        assert.equal(live?.assistant, null);
+        assert.equal(live?.backgroundGeneration, false);
+        assert.equal(
+          live?.error,
+          terminal === "failed" ? "The assistant response failed." : null,
+        );
+      });
+      view.unmount();
+    } finally {
+      globalThis.fetch = originalFetch;
+      queryClient.clear();
+    }
+  });
+}
+
 test("mid-run status shows background generation and never renders a suffix", async () => {
   const queryClient = new QueryClient();
   const stream = controlledSse();
@@ -240,7 +311,7 @@ test("mid-run status shows background generation and never renders a suffix", as
     });
     await waitFor(() => {
       const live = projections.at(-1)?.live;
-      assert.equal(live?.activity, "quiescent");
+      assert.equal(live?.activity, "idle");
       assert.equal(live?.backgroundGeneration, false);
       assert.equal(live?.error, "The assistant response failed.");
       assert.equal(live?.regeneration.availability, "eligible");
@@ -272,7 +343,7 @@ test("rejects a connection whose first event is not current status", async () =>
         /begin with current run status/,
       );
     });
-    assert.equal(projections.at(-1)?.hasStatus, false);
+    assert.equal(projections.at(-1)?.live, null);
     view.unmount();
   } finally {
     globalThis.fetch = originalFetch;
@@ -401,18 +472,30 @@ test("clean stream EOF discards incomplete output before reconnecting", async ()
   }
 });
 
-test("route replacement and Strict Mode leave only current presentation state", async () => {
+test("route replacement and Strict Mode leave one effective visible subscription", async () => {
   const queryClient = new QueryClient();
-  const activeThreadIds = new Set<string>();
+  const activeCounts = new Map<string, number>();
+  let maximumActiveConnections = 0;
+  const requestMethods: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    requestMethods.push(request.method);
     const threadId = new URL(request.url).pathname.split("/").at(-2);
     assert.ok(threadId);
-    activeThreadIds.add(threadId);
+    const nextCount = (activeCounts.get(threadId) ?? 0) + 1;
+    activeCounts.set(threadId, nextCount);
+    maximumActiveConnections = Math.max(
+      maximumActiveConnections,
+      [...activeCounts.values()].reduce((total, count) => total + count, 0),
+    );
     request.signal.addEventListener(
       "abort",
-      () => activeThreadIds.delete(threadId),
+      () => {
+        const remaining = (activeCounts.get(threadId) ?? 1) - 1;
+        if (remaining > 0) activeCounts.set(threadId, remaining);
+        else activeCounts.delete(threadId);
+      },
       { once: true },
     );
     const event = {
@@ -458,14 +541,149 @@ test("route replacement and Strict Mode leave only current presentation state", 
         ),
       ),
     );
-    await waitFor(() => assert.deepEqual([...activeThreadIds], ["thread-1"]));
+    await waitFor(() =>
+      assert.deepEqual([...activeCounts.entries()], [["thread-1", 1]]),
+    );
     act(() => {
       assert.ok(selectThread);
       selectThread("thread-2");
     });
-    await waitFor(() => assert.deepEqual([...activeThreadIds], ["thread-2"]));
+    await waitFor(() =>
+      assert.deepEqual([...activeCounts.entries()], [["thread-2", 1]]),
+    );
     view.unmount();
-    await waitFor(() => assert.equal(activeThreadIds.size, 0));
+    await waitFor(() => assert.equal(activeCounts.size, 0));
+    assert.equal(maximumActiveConnections, 1);
+    assert.ok(requestMethods.every((method) => method === "GET"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("returning to a thread clears its prior live output before current status", async () => {
+  const queryClient = new QueryClient();
+  const visits = new Map<string, number>();
+  const streams = new Map<string, ReturnType<typeof controlledSse>[]>();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const threadId = new URL(request.url).pathname.split("/").at(-2);
+    assert.ok(threadId);
+    const visit = (visits.get(threadId) ?? 0) + 1;
+    visits.set(threadId, visit);
+    const stream = controlledSse();
+    streams.set(threadId, [...(streams.get(threadId) ?? []), stream]);
+    if (visit === 1) {
+      stream.emit({
+        type: "thread.run.status",
+        threadId,
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+    }
+    return stream.response;
+  };
+  const projections: ThreadLiveProjection[] = [];
+  let selectThread: ((threadId: string | null) => void) | null = null;
+
+  function Probe() {
+    const [threadId, setThreadId] = useState<string | null>("thread-1");
+    selectThread = setThreadId;
+    const projection = useThreadLiveState({
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId,
+    });
+    useEffect(() => {
+      projections.push(projection);
+    }, [projection]);
+    return null;
+  }
+
+  try {
+    const view = render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Probe),
+      ),
+    );
+    await waitFor(() =>
+      assert.equal(projections.at(-1)?.live?.activity, "idle"),
+    );
+    const initialStream = streams.get("thread-1")?.[0];
+    assert.ok(initialStream);
+    act(() => {
+      initialStream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-initial",
+        assistantId: "assistant-initial",
+      });
+      initialStream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-initial",
+        chunk: { type: "text-start", id: "text-initial" },
+      });
+      initialStream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-initial",
+        chunk: { type: "text-delta", id: "text-initial", delta: "stale" },
+      });
+    });
+    await waitFor(() => {
+      const part = projections.at(-1)?.live?.assistant?.parts[0];
+      assert.equal(part?.type === "text" ? part.text : null, "stale");
+    });
+
+    act(() => {
+      assert.ok(selectThread);
+      selectThread(null);
+    });
+    await waitFor(() => assert.equal(projections.at(-1)?.live, null));
+    act(() => {
+      assert.ok(selectThread);
+      selectThread("thread-1");
+    });
+    await waitFor(() => {
+      assert.equal(visits.get("thread-1"), 2);
+      assert.equal(projections.at(-1)?.live, null);
+    });
+
+    const returnedStream = streams.get("thread-1")?.at(-1);
+    assert.ok(returnedStream);
+    act(() => {
+      returnedStream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "running",
+        activeRunId: "run-returned",
+        regeneration: { availability: "unavailable" },
+      });
+      returnedStream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-returned",
+        assistantId: "assistant-returned",
+      });
+      returnedStream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-returned",
+        chunk: { type: "text-delta", id: "text-returned", delta: "suffix" },
+      });
+    });
+    await waitFor(() => {
+      const live = projections.at(-1)?.live;
+      assert.equal(live?.activity, "running");
+      assert.equal(live?.backgroundGeneration, true);
+      assert.equal(live?.assistant, null);
+    });
+    view.unmount();
   } finally {
     globalThis.fetch = originalFetch;
     queryClient.clear();

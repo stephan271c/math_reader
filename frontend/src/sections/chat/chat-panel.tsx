@@ -176,7 +176,7 @@ export function ChatPanel() {
       const draftCapture = captureAndClearDraft(input);
 
       void (async () => {
-        const settlement = await chatActions.submit({
+        const outcome = await chatActions.submit({
           context,
           humanMessageId,
           ...(initialWorkspaceState ? { initialWorkspaceState } : {}),
@@ -185,13 +185,13 @@ export function ChatPanel() {
         });
         const currentScope = routeScopeRef.current;
         const ownsCurrentScope =
-          currentScope.apiUrl === settlement.sourceScope.apiUrl &&
-          currentScope.projectId === settlement.sourceScope.projectId &&
-          (currentScope.threadId === settlement.sourceScope.threadId ||
-            (settlement.createdThreadId !== null &&
-              currentScope.threadId === settlement.createdThreadId));
+          currentScope.apiUrl === outcome.sourceScope.apiUrl &&
+          currentScope.projectId === outcome.sourceScope.projectId &&
+          (currentScope.threadId === outcome.sourceScope.threadId ||
+            (outcome.createdThreadId !== null &&
+              currentScope.threadId === outcome.createdThreadId));
 
-        if (settlement.kind === "definitive-rejection") {
+        if (outcome.kind === "definitive-rejection") {
           if (
             ownsCurrentScope &&
             draftRevisionRef.current === draftCapture.clearedRevision
@@ -305,7 +305,7 @@ export function ChatPanel() {
               hideToolCalls={hideToolCalls ?? false}
               input={input}
               isBusy={chatActions.isBusy}
-              isStopping={chatActions.isStopping}
+              isStopPending={chatActions.isStopPending}
               showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}
               onCancel={() => void chatActions.stop()}

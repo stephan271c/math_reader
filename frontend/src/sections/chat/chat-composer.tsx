@@ -12,7 +12,7 @@ interface ChatComposerProps {
   hideToolCalls: boolean;
   input: string;
   isBusy: boolean;
-  isStopping: boolean;
+  isStopPending: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onCancel: () => void;
@@ -27,7 +27,7 @@ export function ChatComposer({
   hideToolCalls,
   input,
   isBusy,
-  isStopping,
+  isStopPending,
   showReasoning,
   textareaRef,
   onCancel,
@@ -88,10 +88,12 @@ export function ChatComposer({
             </Label>
           </div>
 
-          {canStop || isStopping ? (
-            <Button type="button" disabled={isStopping} onClick={onCancel}>
-              <LoaderCircle className="h-4 w-4 animate-spin" />
-              {isStopping ? "Stopping…" : "Stop"}
+          {canStop || isStopPending ? (
+            <Button type="button" disabled={isStopPending} onClick={onCancel}>
+              {isStopPending ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : null}
+              {isStopPending ? "Requesting…" : "Stop"}
             </Button>
           ) : (
             <Button
@@ -102,7 +104,7 @@ export function ChatComposer({
               {isBusy ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : null}
-              {isBusy ? "Creating…" : "Send"}
+              {isBusy ? "Sending…" : "Send"}
             </Button>
           )}
         </div>

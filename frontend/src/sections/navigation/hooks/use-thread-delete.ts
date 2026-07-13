@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
+import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
 import {
   deleteThreadWithCache,
   type DeleteThreadRequest,
@@ -81,11 +82,13 @@ export function useThreadDelete({
       });
     },
     onError: (error) => {
-      logApiError("Failed to delete thread", error);
-      const message =
-        error instanceof Error ? error.message : "Thread deletion failed.";
+      const commandError = toDestructiveChatCommandError(
+        error,
+        "deleting this thread",
+      );
+      logApiError("Failed to delete thread", commandError);
       toast.error("Could not delete thread", {
-        description: message,
+        description: commandError.message,
       });
     },
     onSuccess: (_data, variables) => {
