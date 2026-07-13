@@ -180,6 +180,9 @@ export function useThreadLiveState({
 
     void (async () => {
       while (current()) {
+        // Every connection starts from backend status, not a partial-output
+        // replay. If that status is already running, keep only the background
+        // indicator and ignore later suffix chunks for the pre-existing run.
         let receivedInitialStatus = false;
         let initialActiveRunId: string | null = null;
         let currentRunId: string | null = null;

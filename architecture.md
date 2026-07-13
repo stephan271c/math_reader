@@ -44,11 +44,11 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 7. The chat runtime lives under `app/chat/agent`. It uses `langchain.agents.create_agent(...)` with middleware, runtime context, scoped tools, tool-call safety middleware, and a LangGraph checkpointer initialized by FastAPI lifespan.
 
-8. Chat streaming uses the Vercel AI SDK UI Message Stream Protocol v1. FastAPI emits AI SDK wire chunks over SSE, persists completed tool UI parts in `ChatMessage.metadata_json.ui_parts`, and leaves reasoning chunks live-only.
+8. Chat live events use the Vercel AI SDK UI Message Stream Protocol v1 for assistant chunks. FastAPI emits those chunks through a bounded thread-event SSE subscription, persists completed tool UI parts in `ChatMessage.metadata_json.ui_parts`, and leaves reasoning chunks live-only.
 
-9. Message edit and regenerate are explicit streaming operations. They are limited to the latest editable turn, use turn IDs and checkpoint history, replace generated context messages, and then stream the replacement assistant response.
+9. Message edit and regenerate are explicit background-generation commands. They are limited to the latest editable turn, use turn IDs and checkpoint history, keep the old frontend history visible during execution, and install canonical messages only after the backend atomically persists a successful replacement.
 
-10. REST client code generation is part of the frontend contract. FastAPI route `operation_id` values feed `@hey-api/openapi-ts`, producing `frontend/src/lib/api-client/`; handcrafted frontend API modules wrap generated REST calls while chat streaming keeps a raw `fetch` path.
+10. API client code generation is part of the frontend contract. FastAPI route `operation_id` values feed `@hey-api/openapi-ts`, producing `frontend/src/lib/api-client/`; handcrafted frontend modules wrap the generated REST and SSE calls.
 
 11. Reference analysis tooling expanded. Reference sweeps now surface one-sided structured/programmatic mismatches with nearest counterpart diagnostics, and new stage-6 utilities build gold review queues, aggregate reference verifier reports, build balanced eval sets, and inventory benchmark refactors.
 
@@ -61,24 +61,26 @@ Recent commits and working-tree changes materially shifted the system in these w
 This is the user-facing Next.js application.
 
 - `src/app/page.tsx`: renders the workspace shell behind a Suspense boundary.
-- `src/components/app-workspace.tsx`: composes project, selection, thread, stream, and PDF-viewer providers.
-- `src/components/reader-workspace.tsx`: CSS Grid shell for navigation, PDF viewer, and chat.
-- `src/components/navigation-sidebar.tsx`: project/thread navigation, document scope controls, upload entrypoint, status display, and retry affordances.
-- `src/components/document-upload.tsx`: validates local PDFs and submits multipart uploads with optional extraction settings.
-- `src/components/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection, annotation, highlight, and chat-anchor overlay support.
-- `src/components/chat-panel.tsx`: chat input, AI SDK stream rendering, pending selection display, regenerate, edit, stop/loading behavior, and settings integration.
-- `src/components/settings-dialog.tsx`: local configuration for agent and extraction LLM values.
-- `src/components/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, command bars, and agent-inbox UI.
-- `src/providers/Project.tsx`: project/document state loaded from FastAPI.
-- `src/providers/PdfViewer.tsx`: open-document tabs, active document, selection capture, annotation export/reset, chat-anchor loading, and highlight target coordination.
-- `src/providers/Thread.tsx`: thread discovery and URL-backed active thread state.
-- `src/providers/Stream.tsx`: FastAPI AI SDK stream client, optimistic message updates, edit/regenerate transitions, message reload, and chat-anchor creation after selection-backed messages.
+- `src/views/WorkspacePage/WorkspaceRuntime.tsx`: composes workspace scope, navigation, project actions, selection, PDF-viewer, and reader UI providers.
+- `src/sections/workspace/reader-workspace.tsx`: CSS Grid shell for navigation, PDF viewer, and chat.
+- `src/sections/navigation/navigation-sidebar.tsx`: project/thread navigation, document scope controls, upload entrypoint, status display, and retry affordances.
+- `src/sections/navigation/document-upload.tsx`: validates local PDFs and submits multipart uploads with optional extraction settings.
+- `src/sections/pdf-viewer/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection, annotation, highlight, and chat-anchor overlay support.
+- `src/sections/chat/chat-panel.tsx`: chat input, pending selection display, message rendering, edit/rerun/Stop affordances, and current-view error presentation.
+- `src/sections/navigation/settings-dialog.tsx`: local configuration for agent and extraction LLM values.
+- `src/sections/chat/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, and command bars.
+- `src/hooks/use-server-state.ts`: React Query hooks for project, document, thread, and message state loaded from FastAPI.
+- `src/sections/pdf-viewer/PdfViewerRuntime.tsx`: open-document tabs, active document, selection capture, annotation export/reset, chat-anchor loading, and highlight target coordination.
+- `src/sections/workspace/workspace-scope.tsx` and `workspace-navigation.tsx`: URL-backed project/thread scope and navigation used by chat.
+- `src/sections/chat/run/use-chat-actions.ts`: command-request state, canonical message reads, current-view errors, Stop, and explicit reconciliation of ambiguous submit admission.
+- `src/sections/chat/run/use-thread-live-state.ts`: the current route's one event subscription and visible ephemeral/background projection; it owns no backend task.
+- `src/sections/chat/run/thread-live-assistant.ts`: append-efficient assembly of assistant chunks observed from the beginning of a run.
+- `src/sections/chat/messages/chat-message-transforms.ts`: pure canonical-message projection helpers.
 - `.openapi/backend.json`, `openapi-ts.config.ts`, and `scripts/export-openapi.sh`: generated OpenAPI input and generation wiring for the frontend client.
-- `src/lib/api-client/`: generated Hey API TypeScript client for non-streaming FastAPI REST endpoints.
+- `src/lib/api-client/`: generated Hey API TypeScript client for FastAPI REST and SSE endpoints.
 - `src/lib/backend-api.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
-- `src/lib/chat-api.ts`: typed wrappers for generated chat REST calls plus raw `fetch`/AI SDK parsing for stream endpoints.
-- `src/lib/chat-scope.ts`: constructs `ChatRunContext`, human messages, and submit payloads from project/document/selection/settings state.
-- `src/lib/chat-stream-state.ts`: local AI SDK message list transitions for submit, edit, rerun, and streaming assistant updates.
+- `src/lib/chat-api.ts`: typed wrappers for the generated chat commands, canonical reads, and thread-event subscription.
+- `src/lib/chat-scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
 - `src/lib/embedpdf-selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
 - `src/lib/pdf-highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
@@ -98,10 +100,10 @@ Use these rules when adding, moving, or reviewing frontend modules:
 - Keep a `controller` when it owns cross-context orchestration, user-action policy, currentness checks, or side-effect sequencing. Inline or rename controllers that only forward an option bag to one hook.
 - Keep a `runtime` when it owns provider lifetime, remount semantics, side-effect registration, or context wiring order. Inline or rename runtimes that are only one-caller shims.
 - Extract a hook when it owns a lifecycle, external boundary, nontrivial state, or shared behavior. Keep simple local UI state in the component that renders it.
-- Create a context/provider when descendants need a stable product lifetime or facade, such as workspace, viewer document, annotation save, selection request, upload, or chat run ownership. Do not create a provider only to avoid prop passing inside a small local component tree.
+- Create a context/provider when descendants need a stable product lifetime or facade, such as workspace, viewer document, annotation save, selection request, upload, or chat-surface reset. Do not create a provider only to avoid prop passing inside a small local component tree.
 - Use pure transition modules for phase-heavy workflows where booleans, nullable values, and refs can represent impossible states. Prefer discriminated unions and pure functions before adding a state-machine framework.
 - Preserve large screen or runtime orchestrators when they make the main workflow visible. Extract mechanics, rules, and external boundaries, but avoid turning entry points into tables of contents made from pass-through files.
-- Do not introduce generic async-operation frameworks for product-specific lifecycles such as chat runs, first-thread submit, viewer document opens, annotation autosave, selection resolution, or local uploads.
+- Do not introduce generic async-operation frameworks for product-specific work such as chat event presentation, first-thread submit, viewer document opens, annotation autosave, selection resolution, or local uploads.
 
 Frontend tests should protect observable behavior, race/stale/abort handling,
 external adapter contracts, pure transitions, and lifecycle ownership. When
@@ -124,7 +126,7 @@ This package is the product backend.
   - `projects/`: project models, schemas, repository, routes, upload/link/remove endpoints.
   - `documents/`: document models, status enum, schemas, repository, routes, PDF bytes, annotations, chat anchors, OCR retry, selection endpoint wiring, alignment cache, and selection resolution.
   - `statement_index/`: normalized document statement rows, label index rows, sanitization, payload reconstruction, and query helpers.
-  - `chat/`: chat models, enum, schemas, repository, run preparation, streaming boundary, turn locks, and `agent/` runtime.
+  - `chat/`: chat models, enum, schemas, repository, run preparation, one process-local active-task map, one global local-chat mutation guard, and `agent/` runtime.
   - `ingestion/`: upload registration, OCR execution, OCR runtime management, statement extraction orchestration, and OCR/statement Celery tasks.
   - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, reindex CLI, and RAG task implementation.
   - `shared/` and `core/`: cross-cutting Pydantic/utility primitives.
@@ -279,19 +281,42 @@ Every chat run receives a `PdfChatContext` containing:
 - context baseline
 - agent model/API key/provider/base URL/reasoning effort
 
-Tools validate project membership before reading OCR markdown or retrieval chunks. FastAPI owns the HTTP streaming boundary around the agent. `app/chat/streaming/response.py` consumes LangGraph update/message streams, while `mapper.py` translates them into AI SDK UI Message Stream Protocol v1 chunks.
+Tools validate project membership before reading OCR markdown or retrieval chunks. A retained FastAPI task consumes the agent's LangGraph update/message streams in `app/chat/streaming/response.py`; `mapper.py` translates them into AI SDK UI Message Stream Protocol v1 chunks, and the thread-event route owns HTTP delivery.
 
-### 2.7 Chat Run Preparation and Streaming (`backend/app/chat`)
+### 2.7 Chat Run Preparation, Execution, and Projection (`backend/app/chat`)
 
-The chat route layer is split between preparation, response streaming, and
-successful settlement.
+The approved chat authority contract is:
+
+| Concern | Approved authority/behavior |
+| --- | --- |
+| thread/human request identity | caller UUID, first committed record wins |
+| assistant identity | backend active run, canonical after DB commit |
+| human/context admission | one database transaction |
+| active execution | one process-local task map |
+| same-thread concurrency | join exact submit identity or reject 409 |
+| different-thread concurrency | allowed after short serialized admission |
+| live output | bounded best-effort typed events |
+| mid-run reconnect | running indicator; no exact partial reconstruction |
+| canonical history | database messages and semantic UI parts |
+| Stop | cancel exact local task; DB truth decides outcome |
+| delete/Fork/project delete while active | fail 409; user Stops first |
+| membership mutation | one short non-nested local guard |
+| existing-thread metadata writes | one local write authority |
+| navigation/subscriber disconnect | closes presentation only |
+| process restart | loses live task/output; canonical transcript remains |
+| multi-worker execution | unsupported |
+| untrusted multi-user authorization | unsupported product boundary |
+
+The route layer is split between admission, retained execution, event
+presentation, and canonical persistence.
 
 - `routes.py`: thread CRUD, canonical message reads, retained run commands, Stop, and thread-event subscriptions.
 - `runs/active.py`: the small `ActiveThreadRun` task/admission/command identity owned for one thread.
 - `runs/coordinator.py`: one process-local active-task map, current status/events, Stop, and the single global local-chat mutation authority.
+- `runs/events.py`: bounded per-subscriber mailboxes whose overflow or disconnect cannot affect execution.
 - `runs/service.py`: validates thread/project scope, persists new human messages and hidden context, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
 - `runs/replacement.py`: typed edit/rerun replacement plans applied only inside successful assistant persistence.
-- `streaming/response.py`: owns the direct agent stream, SSE lifecycle, best-effort provider cleanup, and observability.
+- `streaming/response.py`: executes and assembles the agent stream independently of requests/subscribers, with best-effort provider cleanup and observability.
 - `streaming/persistence.py`: atomically applies a successful replacement, persists the assistant/tool UI parts, and commits canonical message state.
 - `repository.py`: persistence helpers for threads, visible messages, generated context, previews, tail checks, and message replacement.
 
@@ -302,7 +327,8 @@ subscriber disconnects do not cancel it; Stop cancels the exact retained task,
 and canonical database messages decide whether completion or cancellation won.
 Human/context admission and successful assistant persistence are separate short
 atomic transactions. Replaying an admitted human ID returns its canonical
-identity without another model call.
+identity without another model call. Canonical thread and message reads are pure
+and do not acquire metadata-write authority.
 
 Thread create/delete, Fork, project delete, title/workspace updates, and
 human/context admission share one process-local mutation authority. Existing
@@ -408,16 +434,17 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── enums.py                           # context/human/AI role enum
 │   │   │   ├── models.py                          # ChatThread, ChatMessage
 │   │   │   ├── repository.py                      # thread/message/context persistence
-│   │   │   ├── routes.py                          # threads/messages/AI SDK stream routes
+│   │   │   ├── routes.py                          # CRUD, commands, Stop, event subscription
 │   │   │   ├── schemas.py                         # chat route contracts
 │   │   │   ├── context/                           # generated/current-PDF/project context
 │   │   │   ├── runs/
 │   │   │   │   ├── active.py                      # retained task/command identity
 │   │   │   │   ├── coordinator.py                 # local task/status/mutation owner
+│   │   │   │   ├── events.py                      # bounded ephemeral subscriptions
 │   │   │   │   ├── service.py                     # new/edit/rerun preparation
 │   │   │   │   └── replacement.py                 # atomic success replacement plans
 │   │   │   ├── streaming/
-│   │   │   │   ├── response.py                    # direct agent SSE lifecycle
+│   │   │   │   ├── response.py                    # retained agent execution/assembly
 │   │   │   │   ├── mapper.py                      # LangGraph-to-AI-SDK events
 │   │   │   │   └── persistence.py                 # assistant/replacement settlement
 │   │   │   └── agent/                             # agent, checkpoint, tool runtime
@@ -493,16 +520,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │       │   ├── api/documents/[documentId]/pdf/route.ts
 │       │   ├── layout.tsx
 │       │   └── page.tsx
-│       ├── components/
-│       │   ├── app-workspace.tsx
-│       │   ├── reader-workspace.tsx
-│       │   ├── navigation-sidebar.tsx
-│       │   ├── document-upload.tsx
-│       │   ├── pdf-viewer-center.tsx
-│       │   ├── chat-panel.tsx
-│       │   ├── settings-dialog.tsx
-│       │   ├── thread/
-│       │   └── ui/
+│       ├── components/ui/                         # shared UI primitives
 │       ├── hooks/
 │       ├── lib/
 │       │   ├── api-client/                        # generated REST client
@@ -510,7 +528,6 @@ Generated data directories, caches, dependency folders, and large experiment out
 │       │   ├── chat-api.ts
 │       │   ├── chat-config.ts
 │       │   ├── chat-scope.ts
-│       │   ├── chat-stream-state.ts
 │       │   ├── chat-types.ts
 │       │   ├── document-status.ts
 │       │   ├── embedpdf-selection.ts
@@ -519,12 +536,18 @@ Generated data directories, caches, dependency folders, and large experiment out
 │       │   ├── projects.ts
 │       │   ├── settings-store.ts
 │       │   └── thread-preview.ts
-│       └── providers/
-│           ├── PdfViewer.tsx
-│           ├── Project.tsx
-│           ├── Stream.tsx
-│           ├── Thread.tsx
-│           └── client.ts
+│       ├── sections/
+│       │   ├── chat/
+│       │   │   ├── chat-panel.tsx                 # chat UI boundary
+│       │   │   ├── messages/                      # message transforms/cache/list
+│       │   │   ├── run/
+│       │   │   │   ├── thread-live-assistant.ts   # ephemeral chunk assembly
+│       │   │   │   ├── use-chat-actions.ts        # command/current-view actions
+│       │   │   │   └── use-thread-live-state.ts   # visible event projection
+│       │   │   └── thread/                        # message renderers
+│       │   └── workspace/                         # reader shell/scope/navigation
+│       ├── views/WorkspacePage/WorkspaceRuntime.tsx
+│       └── providers/                             # query/viewer/selection providers
 ├── data/                                          # downloaded sources/gold artifacts
 ├── processed_data/                                # OCR chunks/intermediate outputs
 ├── processed_output/                              # normalized/resolved model outputs
@@ -634,8 +657,11 @@ explicit `null`; the frontend keeps no last-sent map or delta ledger.
 - The retained task publishes AI SDK protocol chunks through the thread event
   broadcaster. A new event subscription starts with backend-owned running/idle
   status and regeneration availability; transient chunks are not replayed.
-- Command-request and subscriber disconnects do not cancel generation. Message
-  change and terminal events tell the frontend to refetch canonical messages.
+- Returning mid-run therefore shows canonical history plus background activity.
+  It does not render suffix-only output received after the reconnect.
+- Command-request and subscriber disconnects do not cancel generation.
+  `thread.messages.changed` invalidates/refetches canonical messages; terminal
+  events settle only the live presentation state.
 
 4. Edit, regenerate, and Fork:
 - Regenerate is limited to the backend-approved canonical target; edit is
@@ -700,7 +726,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 ### 4.6 Boundaries
 
 - Frontend state is optimistic and user-facing; FastAPI/database state is authoritative.
-- Frontend non-streaming REST calls should prefer the generated `src/lib/api-client/` wrappers; chat stream endpoints intentionally use raw `fetch` so the AI SDK can consume the response body.
+- Frontend API calls should prefer the generated `src/lib/api-client/` wrappers, including the typed chat event subscription.
 - App-domain packages own their models, schemas, repositories, routes, services, and tasks; code should import concrete modules rather than package-root re-exports.
 - `app/documents`, `app/statement_index`, `app/ingestion`, and `app/rag` bridge route/task orchestration to persistence and domain libraries.
 - Runtime `doc_processing` capability packages should remain free of database, Celery, and HTTP dependencies.
@@ -764,7 +790,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
   - route handlers stay thin and delegate persistence/service behavior
 - Background job pattern for OCR, statement extraction, and indexing.
 - Normalized runtime materialization for statements, labels, chunks, alignment pages, and chat context.
-- Agent runtime with middleware, scoped tools, tool-call safety, turn locks, and checkpointed state.
+- Agent runtime with middleware, scoped tools, tool-call safety, a process-local active-task map, one global local-chat mutation guard, and checkpointed state.
 - Context-scoped tools for project/document-bounded chat.
 - AI SDK UI Message Stream Protocol over SSE for chat events, tool lifecycle, reasoning deltas, and text deltas.
 - Generated REST client pattern for frontend/backend contract alignment.

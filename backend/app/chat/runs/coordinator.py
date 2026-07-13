@@ -1,9 +1,29 @@
 """Process-local ownership, mutation serialization, and chat-run status.
 
-The supported deployment has one chat-serving backend process.  This manager
-owns retained tasks and the one local chat mutation mutex inside that process.
-Canonical messages remain the truth after a restart, and no distributed
-execution or metadata fence is claimed.
+The supported deployment has one trusted user and one chat-serving backend
+process. Caller thread/human UUIDs are first-committed-wins identities. A new
+execution first reserves one retained task in ``_active``; that task then
+prepares the run and commits its preparation transaction under the short local
+mutation guard before provider execution. New submit preparation atomically
+admits its human/context records. Edit and regenerate instead preserve canonical
+history and prepare a replacement applied only with successful assistant
+persistence. An exact active submit joins its admission while another
+same-thread command fails with 409; different threads may execute concurrently
+after the guard releases.
+
+``ThreadEventBroadcaster`` publishes bounded, best-effort events. Subscriptions
+own presentation only: missed output is not replayed, reconnect reports running
+status without reconstructing a partial assistant, and disconnect never cancels
+execution. Canonical assistant identity becomes durable only with the database
+commit. Stop cancels the exact local task and database truth decides the race;
+delete, Fork, and project deletion fail while a relevant task is active.
+
+The one non-nested local mutation mutex serializes membership and existing-
+thread metadata commits. Canonical reads do not acquire metadata authority, and
+provider execution happens outside it. Process restart loses active tasks and
+live output while preserving canonical messages. Multi-worker execution,
+cross-process fencing, and authorization for mutually untrusted users are not
+supported.
 """
 
 from __future__ import annotations

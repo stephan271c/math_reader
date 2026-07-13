@@ -1,4 +1,11 @@
-"""SSE controller for one prepared PDF chat assistant turn."""
+"""Execute, assemble, and canonically commit one retained assistant turn.
+
+Thread-event HTTP delivery is owned by ``app.chat.routes``. This module runs
+independently of command requests and subscribers. It publishes the start,
+streamed content, and tool-lifecycle chunks before the canonical assistant
+commit, then publishes standalone message metadata and finish chunks after
+successful persistence.
+"""
 
 from __future__ import annotations
 
@@ -283,9 +290,9 @@ async def execute_chat_run(
         error_message = str(exc)
         raise
     finally:
-        # Provider iterators may block or fail while closing. Run close cleanup
-        # out of band so disconnect/error paths can release the thread lock and
-        # propagate the original stream outcome promptly.
+        # Provider iterators may block or fail while closing. Schedule cleanup
+        # out of band so it cannot delay retained-run settlement or replace the
+        # original execution outcome.
         _schedule_agent_stream_close(agent_stream)
         if correlation is not None:
             try:

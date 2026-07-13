@@ -283,11 +283,17 @@ cd backend
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-Chat run and project-thread membership coordination is process-local, so the
-supported backend topology uses one chat-serving Uvicorn worker. Do not add
-`--workers` or run multiple API replicas against the same chat database without
-first replacing those authorities with an approved cross-process fencing design.
-Short database row locks still protect thread-metadata merges across sessions.
+Chat run, membership, and thread-metadata coordination is process-local, so the
+supported topology uses one trusted local user and exactly one chat-serving
+Uvicorn process. Do not add `--workers` or run multiple API replicas against the
+same chat database; there is no cross-process execution or metadata fence.
+
+Backend-owned generation continues when a command request, navigation, or event
+subscriber disconnects. Live events are bounded and best effort: missed output
+is not replayed, and returning mid-run shows background activity until canonical
+messages settle. Delete, Fork, and project deletion require Stop first while a
+relevant run is active. A process restart loses active generation and live
+output, but already committed canonical messages remain in the database.
 
 Observability retention:
 

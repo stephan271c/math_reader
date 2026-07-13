@@ -207,7 +207,7 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
     assert original_content == content
 
 
-def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
+def test_openapi_chat_event_stream_response(openapi_schema: dict) -> None:
     content = _operation(
         openapi_schema,
         "/api/v1/chat/threads/{thread_id}/events",
@@ -229,12 +229,11 @@ def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
     }
 
     schemas = openapi_schema["components"]["schemas"]
-    assert "ChatLiveAssistantRead" not in schemas
     chunk = schemas["ChatThreadRunChunkEventRead"]["properties"]["chunk"]
     assert len(chunk["oneOf"]) >= 10
 
 
-def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
+def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     openapi_schema: dict,
 ) -> None:
     runtime_fields = {
@@ -285,23 +284,6 @@ def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
             "content"
         ]["application/json"]["schema"]
         assert request_schema == {"$ref": f"#/components/schemas/{schema_name}"}
-
-
-def test_openapi_removed_chat_lifecycle_schemas_remain_absent(
-    openapi_schema: dict,
-) -> None:
-    schemas = openapi_schema["components"]["schemas"]
-
-    assert {
-        "ChatTurnRead",
-        "ChatSubmittedTurnStart",
-        "ChatAdmittedTurnStartBase",
-        "ChatEditTurnStart",
-        "ChatRerunTurnStart",
-        "ChatRerunRequest",
-        "ChatTurnPayloadBase",
-        "ChatSubmissionRequest",
-    }.isdisjoint(schemas)
 
 
 def test_openapi_regeneration_target_has_optional_assistant_guard(

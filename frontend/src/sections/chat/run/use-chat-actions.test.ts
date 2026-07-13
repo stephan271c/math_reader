@@ -436,7 +436,7 @@ test("accepted submit ends command pending before assistant completion", async (
   }
 });
 
-test("ambiguous submit reconciles once by exact human id and never replays", async () => {
+test("ambiguous submit reconciles once by exact human id and never resubmits", async () => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
@@ -560,86 +560,6 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
   }
 });
 
-test("new-thread create response loss retries one thread identity and keeps canonical messages", async () => {
-  const newThreadId = "thread-new";
-  const live = liveEventStream(runEvent("idle", { threadId: newThreadId }));
-  const originalFetch = globalThis.fetch;
-  const ensurePaths: string[] = [];
-  const humanIds: string[] = [];
-  let messageReads = 0;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (url.pathname.endsWith("/events")) return live.response;
-    if (request.method === "PUT" && url.pathname.includes("/chat/threads/")) {
-      ensurePaths.push(url.pathname);
-      if (ensurePaths.length === 1) throw new TypeError("response lost");
-      return jsonResponse(threadFixture(newThreadId));
-    }
-    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
-      const body = (await request.clone().json()) as { message_id: string };
-      humanIds.push(body.message_id);
-      return jsonResponse(
-        { humanMessageId: body.message_id, threadId: newThreadId },
-        { status: 202 },
-      );
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
-      messageReads += 1;
-      return jsonResponse([
-        {
-          content: "Already canonical",
-          created_at: now,
-          id: "canonical-human",
-          metadata_json: null,
-          role: "human",
-          thread_id: newThreadId,
-          updated_at: now,
-        },
-      ]);
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/chat/threads")) {
-      return jsonResponse([threadFixture(newThreadId)]);
-    }
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const harness = createHarness([], null);
-  harness.queryClient.setQueryData(
-    queryKeys.threadMessages(apiUrl, newThreadId),
-    [human("canonical-human", "Already canonical")],
-  );
-
-  try {
-    let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
-    await act(async () => {
-      outcome = await harness.actions.submit({
-        context,
-        humanMessageId: "human-stable",
-        text: "Question",
-        threadId: newThreadId,
-      });
-    });
-
-    assert.equal(outcome.kind, "admitted");
-    assert.deepEqual(ensurePaths, [
-      `/api/v1/projects/project-1/chat/threads/${newThreadId}`,
-      `/api/v1/projects/project-1/chat/threads/${newThreadId}`,
-    ]);
-    assert.deepEqual(humanIds, ["human-stable"]);
-    assert.ok(messageReads >= 1);
-    assert.deepEqual(
-      harness.queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, newThreadId))
-        ?.map((message) => message.id),
-      ["canonical-human"],
-    );
-  } finally {
-    harness.unmount();
-    globalThis.fetch = originalFetch;
-    harness.queryClient.clear();
-  }
-});
-
 test("unresolved new-thread transport failure remains ambiguous without a run", async (t) => {
   const originalFetch = globalThis.fetch;
   let ensureCalls = 0;
@@ -670,7 +590,7 @@ test("unresolved new-thread transport failure remains ambiguous without a run", 
       });
     });
     assert.equal(outcome.kind, "ambiguous");
-    assert.equal(ensureCalls, 2);
+    assert.equal(ensureCalls, 1);
     assert.equal(startCalls, 0);
     assert.equal(outcome.createdThreadId, null);
   } finally {

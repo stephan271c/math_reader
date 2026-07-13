@@ -1,4 +1,9 @@
-"""Bounded process-local event delivery for retained chat runs."""
+"""Bounded, best-effort presentation events for retained local chat runs.
+
+Each subscriber owns one lossy mailbox. Overflow or disconnect retires only
+that mailbox; it cannot cancel, slow, or otherwise mutate backend execution.
+Events are not durable history and reconnect never reconstructs missed output.
+"""
 
 from __future__ import annotations
 

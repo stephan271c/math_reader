@@ -196,35 +196,24 @@ export async function ensureProjectChatThreadForApi(
       : {}),
   } satisfies ChatThreadCreate;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const thread = await ensureProjectChatThread({
-        body,
-        client: commandClient(apiUrl, "Failed to ensure thread"),
-        path: {
-          project_id: projectId,
-          thread_id: threadId,
-        } satisfies EnsureProjectChatThreadData["path"],
-        signal,
-        throwOnError: true,
-      });
-      if (thread.id !== threadId || thread.project_id !== projectId) {
-        throw new ApiError("Thread creation returned mismatched identity.");
-      }
-      return normalizeChatThread(thread);
-    } catch (error) {
-      const apiError = toApiError(error, "Failed to ensure thread");
-      const definitiveRejection =
-        apiError instanceof ApiError &&
-        apiError.status !== undefined &&
-        apiError.status >= 400 &&
-        apiError.status < 500;
-      if (definitiveRejection || attempt === 1) {
-        throw apiError;
-      }
+  try {
+    const thread = await ensureProjectChatThread({
+      body,
+      client: commandClient(apiUrl, "Failed to ensure thread"),
+      path: {
+        project_id: projectId,
+        thread_id: threadId,
+      } satisfies EnsureProjectChatThreadData["path"],
+      signal,
+      throwOnError: true,
+    });
+    if (thread.id !== threadId || thread.project_id !== projectId) {
+      throw new ApiError("Thread creation returned mismatched identity.");
     }
+    return normalizeChatThread(thread);
+  } catch (error) {
+    throw toApiError(error, "Failed to ensure thread");
   }
-  throw new Error("Unreachable thread ensure retry state.");
 }
 
 export async function updateChatThreadWorkspaceStateForApi(

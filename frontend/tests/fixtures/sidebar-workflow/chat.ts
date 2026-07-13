@@ -124,17 +124,17 @@ async function fulfillThreadEvents(
   });
 }
 
-function appendAssistantAfterDelay(
+function commitAssistantAfterDelay(
   state: SidebarWorkflowState,
   threadId: string,
+  canonicalBase: ChatMessageRead[],
   text: string,
   delay: number,
 ) {
   setTimeout(() => {
     if (state.stoppedThreadIds.has(threadId)) return;
-    const messages = canonicalMessages(state, threadId);
     state.messagesByThread[threadId] = [
-      ...messages.filter((message) => message.id !== MESSAGE_STREAMED_ID),
+      ...canonicalBase.filter((message) => message.id !== MESSAGE_STREAMED_ID),
       {
         content: text,
         created_at: now,
@@ -213,9 +213,10 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
             updated_at: now,
           },
         ];
-        appendAssistantAfterDelay(
+        commitAssistantAfterDelay(
           state,
           startMatch.threadId,
+          canonicalMessages(state, startMatch.threadId),
           message.includes("Markdown verification")
             ? markdownVerificationResponse()
             : `Streamed answer for ${message}`,
@@ -250,12 +251,11 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         }
         state.log.regenerateBodies.push(request.postDataJSON());
         state.runningThreadIds.add(regenerateMatch.threadId);
-        state.messagesByThread[regenerateMatch.threadId] = messages.filter(
-          (message) => message.role !== "ai",
-        );
-        appendAssistantAfterDelay(
+        const humanIndex = messages.indexOf(human);
+        commitAssistantAfterDelay(
           state,
           regenerateMatch.threadId,
+          messages.slice(0, humanIndex + 1),
           "Regenerated answer",
           10,
         );
@@ -293,10 +293,10 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           updated_at: now,
         };
         state.runningThreadIds.add(editMatch.threadId);
-        state.messagesByThread[editMatch.threadId] = [human];
-        appendAssistantAfterDelay(
+        commitAssistantAfterDelay(
           state,
           editMatch.threadId,
+          [...messages.slice(0, humanIndex), human],
           "Edited answer",
           10,
         );

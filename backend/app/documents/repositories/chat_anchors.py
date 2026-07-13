@@ -137,7 +137,7 @@ class DocumentChatAnchorRepository:
         source_offsets_json: dict[str, int | None] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
-        """Create once for a message, relying on the local thread lock for writes."""
+        """Create once under the coordinator's global local-chat mutation guard."""
 
         existing = await self.get_submitted_selection_anchor_for_message(
             document_id=document_id,

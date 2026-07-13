@@ -95,38 +95,35 @@ test("chat command adapters send one generated command with stable human identit
   });
 });
 
-test("ensure thread retries malformed success with the exact caller identity", async () => {
+test("ensure thread rejects a malformed response without issuing a second command", async () => {
   const requests: Awaited<ReturnType<typeof captureFetchRequest>>[] = [];
 
-  const thread = await withMockFetch(
-    async (input, init) => {
-      requests.push(await captureFetchRequest(input, init));
-      return requests.length === 1
-        ? jsonResponse({})
-        : jsonResponse(threadResponse());
-    },
-    () =>
-      ensureProjectChatThreadForApi(
-        apiUrl,
-        "project-1",
-        "thread-1",
-        "Question",
-      ),
+  await assert.rejects(
+    withMockFetch(
+      async (input, init) => {
+        requests.push(await captureFetchRequest(input, init));
+        return jsonResponse({});
+      },
+      () =>
+        ensureProjectChatThreadForApi(
+          apiUrl,
+          "project-1",
+          "thread-1",
+          "Question",
+        ),
+    ),
   );
 
-  assert.equal(thread.id, "thread-1");
-  assert.equal(requests.length, 2);
-  for (const request of requests) {
-    assert.equal(request.method, "PUT");
-    assert.equal(
-      request.url,
-      `${apiUrl}/api/v1/projects/project-1/chat/threads/thread-1`,
-    );
-    assert.deepEqual(request.jsonBody, { title: "Question" });
-  }
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "PUT");
+  assert.equal(
+    requests[0].url,
+    `${apiUrl}/api/v1/projects/project-1/chat/threads/thread-1`,
+  );
+  assert.deepEqual(requests[0].jsonBody, { title: "Question" });
 });
 
-test("ensure thread rejects repeated mismatched success identities", async () => {
+test("ensure thread rejects a mismatched success identity after one command", async () => {
   let calls = 0;
 
   await assert.rejects(
@@ -145,10 +142,10 @@ test("ensure thread rejects repeated mismatched success identities", async () =>
     ),
     /mismatched identity/,
   );
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
 });
 
-test("ensure thread does not retry a definitive request rejection", async () => {
+test("ensure thread returns a definitive request rejection after one command", async () => {
   let calls = 0;
 
   await assert.rejects(

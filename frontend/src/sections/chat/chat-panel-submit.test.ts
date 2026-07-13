@@ -331,7 +331,7 @@ test("unresolved thread-create transport failure leaves the captured draft clear
     ) as HTMLTextAreaElement;
     await user.type(composer, "Do not restore");
     await user.click(view.getByRole("button", { name: "Send" }));
-    await waitFor(() => assert.equal(ensureCalls, 2));
+    await waitFor(() => assert.equal(ensureCalls, 1));
     assert.equal(composer.value, "");
   } finally {
     view.unmount();
@@ -380,7 +380,7 @@ test("a replacement draft wins over late definitive rejection", async (t) => {
   }
 });
 
-test("503 without the exact canonical human reconciles once without replay or draft restoration", async (t) => {
+test("503 without the exact canonical human reconciles once without a second command or draft restoration", async (t) => {
   const originalFetch = globalThis.fetch;
   let starts = 0;
   let messageReads = 0;

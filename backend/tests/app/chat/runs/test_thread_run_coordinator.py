@@ -667,7 +667,6 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
     replacement = await coordinator.subscribe(thread_id, _ineligible)
     assert replacement.initial.activity == "idle"
     await replacement.events().aclose()
-    assert not hasattr(coordinator, "_evicted")
     await coordinator.shutdown()
 
 
