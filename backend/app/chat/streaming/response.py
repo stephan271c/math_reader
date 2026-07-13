@@ -21,7 +21,6 @@ from app.chat.observability import record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
     AssistantStreamState,
-    CompletedAssistant,
     StreamEventMapper,
 )
 from app.chat.streaming.persistence import (
@@ -151,10 +150,6 @@ async def execute_chat_run(
     request_id: str,
     prepared: PreparedChatRun,
     publish: Callable[[StreamChunk], Awaitable[None]],
-    reserve_commit: Callable[
-        [CompletedAssistant],
-        Awaitable[CompletedAssistant],
-    ],
     committed: Callable[[], Awaitable[None]],
     checkpoint_history: PdfChatCheckpointHistory,
 ) -> None:
@@ -231,10 +226,14 @@ async def execute_chat_run(
         for event_chunk in state.finish_active_content_parts():
             await publish(event_chunk)
 
-        # The hub owns the Stop-vs-persistence ordering. Once this reservation
-        # succeeds Stop observes completion-in-progress and cannot cancel it;
-        # if Stop won first, cancellation is raised before any DB write.
-        completed_assistant = await reserve_commit(state.completed())
+        # A provider iterator may catch CancelledError internally.  The retained
+        # task still records the Stop request, so honor it before any canonical
+        # checkpoint lookup or assistant database write begins.
+        current_task = asyncio.current_task()
+        if current_task is not None and current_task.cancelling():
+            raise asyncio.CancelledError
+
+        completed_assistant = state.completed()
         if completed_assistant.assistant_message_id != state.assistant_message_id:
             raise RuntimeError(
                 "Completed assistant does not match the executing response."
@@ -273,9 +272,10 @@ async def execute_chat_run(
         status = "completed"
     except (asyncio.CancelledError, GeneratorExit) as exc:
         status = "completed" if durable_committed else "cancelled"
-        if not durable_committed:
-            error_type = type(exc).__name__
-            error_message = str(exc) or None
+        if durable_committed:
+            return
+        error_type = type(exc).__name__
+        error_message = str(exc) or None
         raise
     except Exception as exc:
         status = "failed"

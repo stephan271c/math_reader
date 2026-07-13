@@ -279,19 +279,40 @@ Every chat run receives a `PdfChatContext` containing:
 - context baseline
 - agent model/API key/provider/base URL/reasoning effort
 
-Tools validate project membership before reading OCR markdown or retrieval chunks. FastAPI owns the HTTP streaming boundary around the agent. `app/chat/streaming.py` consumes LangGraph update/message streams and translates them into AI SDK UI Message Stream Protocol v1 chunks.
+Tools validate project membership before reading OCR markdown or retrieval chunks. FastAPI owns the HTTP streaming boundary around the agent. `app/chat/streaming/response.py` consumes LangGraph update/message streams, while `mapper.py` translates them into AI SDK UI Message Stream Protocol v1 chunks.
 
 ### 2.7 Chat Run Preparation and Streaming (`backend/app/chat`)
 
-The chat route layer is split between preparation and streaming.
+The chat route layer is split between preparation, response streaming, and
+successful settlement.
 
-- `routes.py`: thread CRUD, message listing, stream start, edit stream, and rerun stream endpoints.
-- `run_service.py`: validates the thread/project scope, creates or updates human messages, creates hidden generated-context messages, resolves context baseline, enforces latest-turn edit/rerun rules, and computes checkpoint IDs for replay.
-- `streaming.py`: emits AI SDK SSE chunks, tracks tool step lifecycle, persists assistant text and completed tool UI parts, applies edit/rerun replacement plans, and hides reasoning chunks from storage.
-- `turn_locks.py`: serializes stream operations per thread to avoid overlapping writes.
-- `repository.py`: persistence helpers for visible messages, generated context, previews, tail checks, and message replacement.
+- `routes.py`: thread CRUD, canonical message reads, retained run commands, Stop, and thread-event subscriptions.
+- `runs/active.py`: the small `ActiveThreadRun` task/admission/command identity owned for one thread.
+- `runs/coordinator.py`: one process-local active-task map, current status/events, Stop, and one global lifecycle mutation guard.
+- `runs/service.py`: validates thread/project scope, persists new human messages and hidden context, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
+- `runs/replacement.py`: typed edit/rerun replacement plans applied only inside successful assistant persistence.
+- `streaming/response.py`: owns the direct agent stream, SSE lifecycle, best-effort provider cleanup, and observability.
+- `streaming/persistence.py`: atomically applies a successful replacement, persists the assistant/tool UI parts, and commits canonical message state.
+- `repository.py`: persistence helpers for threads, visible messages, generated context, previews, tail checks, and message replacement.
 
 The public message list excludes `ChatMessageRole.context` so generated context participates in agent replay without appearing as user-visible chat history.
+
+Each accepted command installs one retained backend task. Command-request and
+subscriber disconnects do not cancel it; Stop cancels the exact retained task,
+and canonical database messages decide whether completion or cancellation won.
+Human/context admission and successful assistant persistence are separate short
+atomic transactions. Replaying an admitted human ID returns its canonical
+identity without another model call.
+
+Thread create/delete, Fork, and project delete share one process-local lifecycle
+mutation guard. Destructive operations return 409 while a relevant run is
+active; clients Stop, observe backend idle status, and retry. Deleted UUIDs are
+not retained as in-memory tombstones and may be created again.
+
+These guarantees require one trusted local user and exactly one chat-serving
+backend worker. There is no durable active-run row, distributed lock, automatic
+restart recovery, or cross-process fencing. A process restart may lose active
+task/status state while the canonical transcript remains truthful.
 
 ### 2.8 RAG, Statement, Selection, and Annotation Services
 
@@ -381,26 +402,18 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── models.py                          # ChatThread, ChatMessage
 │   │   │   ├── repository.py                      # thread/message/context persistence
 │   │   │   ├── routes.py                          # threads/messages/AI SDK stream routes
-│   │   │   ├── run_service.py                     # run/edit/rerun preparation
 │   │   │   ├── schemas.py                         # chat route contracts
-│   │   │   ├── streaming.py                       # AI SDK SSE streaming boundary
-│   │   │   ├── turn_locks.py                      # per-thread stream serialization
-│   │   │   └── agent/
-│   │   │       ├── chat_model.py                  # ChatLiteLLM factory/test model
-│   │   │       ├── checkpoint_history.py          # checkpoint lookup for replay
-│   │   │       ├── checkpointer.py                # Postgres/memory checkpointer
-│   │   │       ├── context_rendering.py           # project/page context rendering
-│   │   │       ├── generated_context.py           # hidden context message generation
-│   │   │       ├── middleware.py                  # prompt/model middleware
-│   │   │       ├── page_context.py                # current page line-window context
-│   │   │       ├── pdf_chat.py                    # create_agent runtime
-│   │   │       ├── prompt.py                      # system prompt
-│   │   │       ├── runtime.py                     # FastAPI app-state runtime access
-│   │   │       ├── runtime_config.py              # checkpoint/thread config
-│   │   │       ├── scope.py                       # scope dataclass/helpers
-│   │   │       ├── tool_call_safety.py            # tool-call repair/repetition safety
-│   │   │       ├── tools.py                       # scoped project/RAG/read tools
-│   │   │       └── types.py                       # PdfChatContext and result types
+│   │   │   ├── context/                           # generated/current-PDF/project context
+│   │   │   ├── runs/
+│   │   │   │   ├── active.py                      # retained task/command identity
+│   │   │   │   ├── coordinator.py                 # local task/status/mutation owner
+│   │   │   │   ├── service.py                     # new/edit/rerun preparation
+│   │   │   │   └── replacement.py                 # atomic success replacement plans
+│   │   │   ├── streaming/
+│   │   │   │   ├── response.py                    # direct agent SSE lifecycle
+│   │   │   │   ├── mapper.py                      # LangGraph-to-AI-SDK events
+│   │   │   │   └── persistence.py                 # assistant/replacement settlement
+│   │   │   └── agent/                             # agent, checkpoint, tool runtime
 │   │   ├── documents/
 │   │   │   ├── alignment.py                       # page-sharded selection alignment cache
 │   │   │   ├── enums.py                           # document status enum
@@ -572,56 +585,81 @@ Open PDF tabs and current PDF state influence default retrieval/read scopes for 
 
 ### 4.3 Chat Flow
 
-1. The frontend builds a `ChatRunContext` from:
-- project ID
-- current/open document IDs and current PDF metadata
-- optional pending selection
-- agent LLM settings from local storage
+The thread-creation, execution, and message endpoints involved in this flow
+are listed below. This is not an exhaustive inventory of the public chat API.
 
-2. For a new message:
-- `StreamProvider` optimistically appends the human message.
-- It creates a thread if none is active.
-- It posts to `POST /api/v1/chat/threads/{thread_id}/runs/stream`.
+- `PUT /api/v1/projects/{project_id}/chat/threads/{thread_id}`
+- `POST /api/v1/chat/threads/{thread_id}/runs`
+- `POST /api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate`
+- `POST /api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit`
+- `DELETE /api/v1/chat/threads/{thread_id}/runs/current`
+- `GET /api/v1/chat/threads/{thread_id}/events`
+- `GET /api/v1/chat/threads/{thread_id}/messages`
 
-3. FastAPI preparation:
-- acquires a per-thread turn lock
-- validates project/document scope
-- persists the human message with a fresh turn ID
-- builds or reuses thread-level context baseline
-- creates hidden generated-context messages for active selection, reading position, and project document changes
-- builds `PdfChatContext`
-- commits and closes the route session before streaming starts
+Every submit, edit, and rerun builds a complete `ChatRunContext` at action
+time. It includes project scope, optional selection, agent settings, and the
+current PDF name/document/page snapshot. Cleared PDF fields are sent as
+explicit `null`; the frontend keeps no last-sent map or delta ledger.
 
-4. Agent execution:
-- `streaming.py` pulls the FastAPI-owned agent from app state.
-- The agent receives context through `runtime.context`.
-- Middleware renders the system prompt and selects the chat model from frontend context settings or backend defaults.
-- Tools can list project documents, retrieve semantic context, or read OCR markdown line windows.
-- Tool-call safety middleware repairs invalid tool calls and stops repeated loops.
-- LangGraph checkpoint state is stored under the thread ID and turn ID config.
+1. New thread:
+- The frontend allocates the thread UUID and creates it with an idempotent PUT.
+- Creation runs through the coordinator's single lifecycle mutation guard, so
+  it cannot overlap project deletion or admission for the same caller-provided
+  thread identity.
 
-5. Streaming:
-- FastAPI streams Vercel AI SDK UI Message Stream Protocol v1 SSE chunks:
-  - `start`
-  - `start-step` / `finish-step`
-  - `tool-input-available`
-  - `tool-output-available` / `tool-output-error`
-  - `reasoning-start` / `reasoning-delta` / `reasoning-end`
-  - `text-start` / `text-delta` / `text-end`
-  - `message-metadata`
-  - `error`
-  - `finish`
-  - `[DONE]`
+2. Submit and admission:
+- The frontend allocates a stable human message UUID and may show that human
+  message optimistically.
+- FastAPI reserves the thread's one process-local `ActiveThreadRun`; a different
+  active command returns 409, while an exact active submit replay joins the same
+  admission future.
+- The retained task validates scope and atomically commits the human message,
+  selection anchor, generated context, and immutable prepared inputs before any
+  model call. The command endpoint returns 202 after that commit.
+- Replaying an already committed human UUID returns its canonical identity and
+  never starts a second model call, even if current thread state later changes.
 
-6. Completion:
-- FastAPI accumulates streamed assistant text.
-- On successful completion, it writes a `ChatMessage(role=ai)` row, persists completed tool UI parts in metadata, and updates the thread preview/timestamp.
-- The frontend reads AI SDK UI messages, upserts the streaming assistant message, and refreshes thread previews.
+3. Agent execution and events:
+- `streaming/response.py` pulls the FastAPI-owned agent from app state;
+  middleware renders the scoped prompt and tools remain inside the requested
+  project/document scope.
+- LangGraph checkpoint state uses the canonical thread and turn ancestry.
+- The retained task publishes AI SDK protocol chunks through the thread event
+  broadcaster. A new event subscription starts with backend-owned running/idle
+  status and regeneration availability; transient chunks are not replayed.
+- Command-request and subscriber disconnects do not cancel generation. Message
+  change and terminal events tell the frontend to refetch canonical messages.
 
-7. Edit/regenerate:
-- Regenerate is allowed for the latest assistant message only.
-- Edit is allowed for the latest human message only.
-- Both operations require checkpoint history for the target turn, replace generated context messages, delete or update persisted visible messages according to a replacement plan, and stream a new assistant answer.
+4. Edit, regenerate, and Fork:
+- Regenerate is limited to the backend-approved canonical target; edit is
+  limited to the latest eligible human message. Both resolve the checkpoint
+  before the target turn.
+- After successful generation, `streaming/persistence.py` applies the prepared
+  replacement and creates the new assistant in one short transaction. Failure
+  before that commit leaves the previous conversation intact.
+- Fork clones relational history and checkpoint ancestry under the lifecycle
+  guard because the checkpoint API needs the newly cloned message mapping. An
+  active source thread returns 409 instead of waiting.
+
+5. Stop and failure:
+- Stop looks up the exact retained task, calls `cancel()` once, and waits under
+  a bounded cooperative-cleanup policy. The task removes itself only during
+  exact-owner settlement.
+- Cancellation before assistant persistence leaves the admitted human
+  unanswered. If assistant persistence commits, canonical completion wins.
+- Provider and request errors are reflected in backend-owned status; canonical
+  message reads remain the durable source of transcript truth.
+
+6. Deletion and deployment boundary:
+- Thread and project deletion share the lifecycle mutation guard with create,
+  Fork, and run admission. They return 409 while a relevant retained task is
+  active; the client must Stop, observe idle status, and retry.
+- Successful deletion clears quiescent runtime/event state without remembering
+  a permanent tombstone, so a later caller-addressed PUT can reuse the UUID.
+- Chat task ownership is correct only for one trusted local user and one
+  chat-serving backend worker. There is no distributed fence or automatic
+  active-run recovery after process restart; canonical database state remains
+  authoritative.
 
 ### 4.4 Retrieval and Selection Flow
 

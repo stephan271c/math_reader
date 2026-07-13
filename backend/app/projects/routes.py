@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Annotated
 from uuid import UUID
 
@@ -13,10 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_upload_extraction_config
-from app.chat.runs.coordinator import (
-    ThreadMutationLease,
-    get_thread_run_coordinator,
-)
+from app.chat.runs.coordinator import get_thread_run_coordinator
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
@@ -134,47 +130,22 @@ async def delete_project(
 ) -> None:
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
-    acquired_locks: list[ThreadMutationLease] = []
     coordinator = get_thread_run_coordinator(request)
-    membership = await coordinator.acquire_project_membership_lease(project_id)
-
-    try:
-        await _require_project(projects, project_id)
-        # Stable lock acquisition order keeps multi-thread project deletion predictable.
-        thread_ids = sorted(
-            await projects.list_project_thread_ids(project_id),
-            key=lambda thread_id: str(thread_id),
-        )
-        # The thread-id read only discovers which process-local leases to request.
-        # Do not retain its database transaction as authority while waiting.
-        await session.rollback()
-        for thread_id in thread_ids:
-            acquired_locks.append(await coordinator.acquire_mutation_lease(thread_id))
-        project = await _require_project(projects, project_id)
-        revalidated_thread_ids = sorted(
-            await projects.list_project_thread_ids(project_id),
-            key=str,
-        )
-        if revalidated_thread_ids != thread_ids:
-            raise RuntimeError(
-                "Project thread membership changed outside its process-local authority."
-            )
-        document_ids = await projects.list_project_document_ids(project_id)
-        await projects.delete(project)
-        # Documents are shared across projects, so only rows orphaned by the
-        # project deletion are removed with their derived metadata.
-        await DocumentsRepository(session).delete_orphaned_documents(document_ids)
-        await coordinator.commit_then_evict(
-            commit=session.commit,
-            leases=tuple(acquired_locks),
-        )
-    except BaseException:
-        await asyncio.shield(session.rollback())
-        raise
-    finally:
-        for turn_lock in reversed(acquired_locks):
-            await asyncio.shield(turn_lock.release())
-        await asyncio.shield(membership.release())
+    async with coordinator.lifecycle_mutation():
+        try:
+            project = await _require_project(projects, project_id)
+            thread_ids = tuple(await projects.list_project_thread_ids(project_id))
+            await coordinator.ensure_threads_inactive(thread_ids)
+            document_ids = await projects.list_project_document_ids(project_id)
+            await projects.delete(project)
+            # Documents are shared across projects, so only rows orphaned by the
+            # project deletion are removed with their derived metadata.
+            await DocumentsRepository(session).delete_orphaned_documents(document_ids)
+            await session.commit()
+            await coordinator.remove_threads_runtime(thread_ids)
+        except BaseException:
+            await session.rollback()
+            raise
 
 
 @router.get(

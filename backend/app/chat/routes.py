@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Any
@@ -147,10 +146,8 @@ async def ensure_project_chat_thread(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
-    membership = await get_thread_run_coordinator(
-        request
-    ).acquire_project_membership_lease(project_id)
-    try:
+    coordinator = get_thread_run_coordinator(request)
+    async with coordinator.lifecycle_mutation():
         repository = ChatRepository(session)
         workspace_state = payload.workspace_state
         thread_read = await repository.create_or_get_thread(
@@ -181,8 +178,6 @@ async def ensure_project_chat_thread(
         )
         await session.commit()
         return serialized_thread
-    finally:
-        await asyncio.shield(membership.release())
 
 
 @router.delete(
@@ -197,27 +192,20 @@ async def delete_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     coordinator = get_thread_run_coordinator(request)
-    membership = await coordinator.acquire_project_membership_lease(project_id)
-    turn_lock = None
-    try:
-        turn_lock = await coordinator.acquire_mutation_lease(thread_id)
-        await _require_project(session, project_id)
-        repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        if thread is None or UUID(str(thread.project_id)) != project_id:
-            raise ThreadNotFoundError()
-        await repository.delete_thread(thread)
-        await coordinator.commit_then_evict(
-            commit=session.commit,
-            leases=(turn_lock,),
-        )
-    except BaseException:
-        await asyncio.shield(session.rollback())
-        raise
-    finally:
-        if turn_lock is not None:
-            await asyncio.shield(turn_lock.release())
-        await asyncio.shield(membership.release())
+    async with coordinator.lifecycle_mutation():
+        await coordinator.ensure_threads_inactive((thread_id,))
+        try:
+            await _require_project(session, project_id)
+            repository = ChatRepository(session)
+            thread = await repository.get_thread_basic(thread_id)
+            if thread is None or UUID(str(thread.project_id)) != project_id:
+                raise ThreadNotFoundError()
+            await repository.delete_thread(thread)
+            await session.commit()
+            await coordinator.remove_threads_runtime((thread_id,))
+        except BaseException:
+            await session.rollback()
+            raise
 
 
 @router.get(
@@ -375,32 +363,23 @@ async def fork_chat_thread_at_message(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     fork_service = ChatForkService(session, request)
-    project_id = await fork_service.require_persisted_assistant_target(
-        source_thread_id=thread_id,
-        assistant_message_id=assistant_message_id,
-    )
-    # Release the preflight read transaction before waiting behind an unrelated
-    # source-thread run. The target is loaded and fully revalidated under lease.
-    await session.rollback()
     coordinator = get_thread_run_coordinator(request)
-    membership = await coordinator.acquire_project_membership_lease(project_id)
-    try:
-        turn_lock = await coordinator.acquire_mutation_lease(thread_id)
-        try:
-            forked = await fork_service.fork_at_assistant_message(
-                source_thread_id=thread_id,
-                assistant_message_id=assistant_message_id,
-                project_id=project_id,
-            )
-            return _serialize_thread(
-                forked.thread,
-                preview=forked.thread.title,
-                workspace_state=forked.workspace_state,
-            )
-        finally:
-            await asyncio.shield(turn_lock.release())
-    finally:
-        await asyncio.shield(membership.release())
+    async with coordinator.lifecycle_mutation():
+        await coordinator.ensure_threads_inactive((thread_id,))
+        project_id = await fork_service.require_persisted_assistant_target(
+            source_thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+        )
+        forked = await fork_service.fork_at_assistant_message(
+            source_thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+            project_id=project_id,
+        )
+        return _serialize_thread(
+            forked.thread,
+            preview=forked.thread.title,
+            workspace_state=forked.workspace_state,
+        )
 
 
 @router.post(
@@ -450,14 +429,13 @@ async def observe_chat_thread_events(
     thread_id: UUID,
     request: Request,
 ) -> StreamingResponse:
-    async with get_session_factory()() as session:
-        await require_thread(ChatRepository(session), thread_id)
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     eligibility_loader = _eligibility_loader(thread_id, checkpoint_history)
-    subscription = await get_thread_run_coordinator(request).subscribe(
-        thread_id,
-        eligibility_loader,
-    )
+    coordinator = get_thread_run_coordinator(request)
+    async with coordinator.lifecycle_mutation():
+        async with get_session_factory()() as session:
+            await require_thread(ChatRepository(session), thread_id)
+        subscription = await coordinator.subscribe(thread_id, eligibility_loader)
 
     async def event_body() -> AsyncIterator[str]:
         async with subscription:
@@ -488,14 +466,13 @@ async def _admit_run(
     async def prepare_with_dependencies(preparation_session):
         return await prepare(preparation_session, checkpoint_history)
 
-    async def execute(prepared, publish, reserve_commit, committed) -> None:
+    async def execute(prepared, publish, committed) -> None:
         await execute_chat_run(
             agent=agent,
             observability_service=observability_service,
             request_id=request_id,
             prepared=prepared,
             publish=publish,
-            reserve_commit=reserve_commit,
             committed=committed,
             checkpoint_history=checkpoint_history,
         )

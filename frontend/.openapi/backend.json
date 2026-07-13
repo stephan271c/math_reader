@@ -689,7 +689,7 @@
         "type": "object"
       },
       "ChatRunAdmissionRead": {
-        "description": "Stable identity returned after a backend chat run is retained.",
+        "description": "Stable canonical identity for a newly admitted or replayed human turn.",
         "properties": {
           "humanMessageId": {
             "format": "uuid",

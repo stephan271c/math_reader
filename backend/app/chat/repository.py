@@ -635,6 +635,11 @@ class ChatRepository:
             .where(ChatMessage.id == message_id)
         )
 
+    async def get_message_by_id(self, message_id: UUID) -> ChatMessage | None:
+        """Load a globally unique message identity for scoped replay validation."""
+
+        return await self.session.get(ChatMessage, message_id)
+
     async def get_message_by_role(
         self,
         *,

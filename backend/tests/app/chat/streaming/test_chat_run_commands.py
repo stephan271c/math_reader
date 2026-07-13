@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from uuid import UUID
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import Request
@@ -30,10 +31,18 @@ from tests.app.chat_streaming_helpers import (
 
 
 async def _wait_for_run(app, thread_id: str) -> None:
-    lock = await app.state.thread_run_coordinator.acquire_mutation_lease(
-        UUID(thread_id)
+    async def ineligible():
+        return IneligibleRegeneration()
+
+    subscription = await app.state.thread_run_coordinator.subscribe(
+        UUID(thread_id), ineligible
     )
-    await lock.release()
+    events = subscription.events()
+    event = await anext(events)
+    if event.activity != "idle":
+        while event.type != "thread.run.idle":
+            event = await asyncio.wait_for(anext(events), timeout=1)
+    await events.aclose()
 
 
 async def _messages(client, thread_id: str):
@@ -241,6 +250,46 @@ async def test_start_command_returns_accepted_and_persists_in_background(
         "Detached",
         "Answer 1: Detached",
     ]
+
+
+async def test_committed_human_id_replay_returns_canonical_without_model_call(
+    client,
+    app,
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Submit replay"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    first_human_id = uuid4()
+
+    first = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs",
+        json={"message": "First payload", "message_id": str(first_human_id)},
+    )
+    assert first.status_code == 202
+    await _wait_for_run(app, thread["id"])
+
+    later = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs",
+        json={"message": "Later mutable state"},
+    )
+    assert later.status_code == 202
+    await _wait_for_run(app, thread["id"])
+    assert model._calls == 2
+
+    replay = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs",
+        json={"message": "Changed replay payload", "message_id": str(first_human_id)},
+    )
+    assert replay.status_code == 202
+    assert replay.json() == {
+        "threadId": thread["id"],
+        "humanMessageId": str(first_human_id),
+    }
+    assert model._calls == 2
+    assert len(await _messages(client, thread["id"])) == 4
 
 
 async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
@@ -928,7 +977,7 @@ async def test_stop_cancels_exact_active_run_and_idle_stop_is_harmless(
     assert len(await _messages(client, thread["id"])) == 2
 
 
-async def test_thread_deletion_waits_for_run_and_fences_later_observation(
+async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry(
     client, app
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Delete"})).json()
@@ -941,13 +990,21 @@ async def test_thread_deletion_waits_for_run_and_fences_later_observation(
     )
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
 
-    deletion = asyncio.create_task(
-        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    deletion = await client.delete(
+        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
     )
-    await asyncio.sleep(0)
-    assert not deletion.done()
-    blocking.release.set()
-    assert (await asyncio.wait_for(deletion, timeout=2)).status_code == 204
+    assert deletion.status_code == 409
+    assert deletion.json()["error"]["code"] == "chat_turn_conflict"
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
+
+    assert (
+        await client.delete(f"/api/v1/chat/threads/{thread['id']}/runs/current")
+    ).status_code == 204
+    await _wait_for_run(app, thread["id"])
+    retry = await client.delete(
+        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+    )
+    assert retry.status_code == 204
 
     assert (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/events")
@@ -958,6 +1015,72 @@ async def test_thread_deletion_waits_for_run_and_fences_later_observation(
             json={"message": "Do not recreate"},
         )
     ).status_code == 404
+
+
+async def test_event_subscription_orders_delete_after_final_scope_validation(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Event subscription deletion race"},
+        )
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    coordinator = app.state.thread_run_coordinator
+    original_lifecycle_mutation = coordinator.lifecycle_mutation
+    original_subscribe = coordinator.subscribe
+    registration_reached = asyncio.Event()
+    allow_registration = asyncio.Event()
+    deletion_attempted = asyncio.Event()
+
+    @asynccontextmanager
+    async def observed_lifecycle_mutation():
+        if registration_reached.is_set():
+            deletion_attempted.set()
+        async with original_lifecycle_mutation():
+            yield
+
+    async def blocked_subscribe(thread_id, eligibility_loader):
+        registration_reached.set()
+        assert coordinator._lifecycle_mutation_guard.locked()
+        await allow_registration.wait()
+        return await original_subscribe(thread_id, eligibility_loader)
+
+    monkeypatch.setattr(
+        coordinator,
+        "lifecycle_mutation",
+        observed_lifecycle_mutation,
+    )
+    monkeypatch.setattr(coordinator, "subscribe", blocked_subscribe)
+
+    observing = asyncio.create_task(_event_response(app, thread["id"]))
+    await registration_reached.wait()
+    deleting = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await deletion_attempted.wait()
+    allow_registration.set()
+
+    response, event_body = await observing
+    deleted = await deleting
+    assert response.status_code == 200
+    assert deleted.status_code == 204
+
+    initial = _sse_record(await anext(event_body))
+    assert initial[1]["threadId"] == thread["id"]
+    with pytest.raises(StopAsyncIteration):
+        await anext(event_body)
+
+    recreated = await client.put(
+        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}",
+        json={"title": "Recreated after stale subscriber closed"},
+    )
+    assert recreated.status_code == 200
+    with pytest.raises(StopAsyncIteration):
+        await anext(event_body)
 
 
 async def test_command_request_validation_remains_strict(client, app) -> None:

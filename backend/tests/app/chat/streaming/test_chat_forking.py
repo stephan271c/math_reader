@@ -12,8 +12,8 @@ from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.regeneration import IneligibleRegeneration
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 
 
@@ -98,10 +98,18 @@ async def _messages(client, thread_id: str) -> list[dict]:
 
 
 async def _wait_for_run(app, thread_id: str) -> None:
-    lock = await app.state.thread_run_coordinator.acquire_mutation_lease(
-        UUID(thread_id)
+    async def ineligible():
+        return IneligibleRegeneration()
+
+    subscription = await app.state.thread_run_coordinator.subscribe(
+        UUID(thread_id), ineligible
     )
-    await lock.release()
+    events = subscription.events()
+    event = await anext(events)
+    if event.activity != "idle":
+        while event.type != "thread.run.idle":
+            event = await asyncio.wait_for(anext(events), timeout=1)
+    await events.aclose()
 
 
 async def _checkpoint_contents(app, thread_id: str, assistant: dict) -> list[str]:
@@ -427,7 +435,7 @@ async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -
         timeout=1,
     )
     assert live_response.status_code == 409
-    assert live_response.json()["error"]["code"] == "chat_invalid_fork_target"
+    assert live_response.json()["error"]["code"] == "chat_turn_conflict"
     await client.delete(f"/api/v1/chat/threads/{live_thread['id']}/runs/current")
     await _wait_for_run(app, live_thread["id"])
 
@@ -474,69 +482,40 @@ async def test_fork_rolls_back_thread_when_checkpoint_history_is_missing(
     assert [thread["id"] for thread in threads] == [source["id"]]
 
 
-async def test_fork_revalidates_assistant_after_membership_and_source_lease(
+async def test_fork_rejects_active_source_then_stop_and_idle_allow_retry(
     client,
     app,
-    session_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
-        await client.post("/api/v1/projects", json={"name": "Fork revalidation"})
+        await client.post("/api/v1/projects", json={"name": "Active fork source"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "Question")
+    await _run(client, source["id"], "First question")
     assistant = (await _messages(client, source["id"]))[-1]
-    coordinator = app.state.thread_run_coordinator
-    history = app.state.pdf_chat_checkpoint_history
-    membership_attempted = asyncio.Event()
-    allow_membership = asyncio.Event()
-    original_membership_acquire = coordinator.acquire_project_membership_lease
-    original_checkpoint_fork = history.fork_thread_at_assistant_turn
-    checkpoint_fork_calls = 0
 
-    async def paused_membership_acquire(project_id: UUID):
-        membership_attempted.set()
-        await allow_membership.wait()
-        return await original_membership_acquire(project_id)
-
-    async def observed_checkpoint_fork(*args, **kwargs):
-        nonlocal checkpoint_fork_calls
-        checkpoint_fork_calls += 1
-        return await original_checkpoint_fork(*args, **kwargs)
-
-    monkeypatch.setattr(
-        coordinator,
-        "acquire_project_membership_lease",
-        paused_membership_acquire,
+    blocking = _RecordingBlockingAgent()
+    app.state.pdf_chat_agent = blocking
+    admitted = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/runs",
+        json={"message": "Active follow-up"},
     )
-    monkeypatch.setattr(
-        history,
-        "fork_thread_at_assistant_turn",
-        observed_checkpoint_fork,
+    assert admitted.status_code == 202
+    await blocking.started.wait()
+
+    rejected = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork"
     )
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "chat_turn_conflict"
 
-    fork = asyncio.create_task(
-        client.post(
-            f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork"
-        )
+    assert (
+        await client.delete(f"/api/v1/chat/threads/{source['id']}/runs/current")
+    ).status_code == 204
+    await _wait_for_run(app, source["id"])
+    retry = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork"
     )
-    await asyncio.wait_for(membership_attempted.wait(), timeout=2)
-    async with session_factory() as session:
-        persisted_assistant = await session.get(ChatMessage, UUID(assistant["id"]))
-        assert persisted_assistant is not None
-        await session.delete(persisted_assistant)
-        await session.commit()
-    allow_membership.set()
-
-    response = await fork
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "chat_invalid_fork_target"
-    assert checkpoint_fork_calls == 0
-    threads = (
-        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
-    ).json()
-    assert [thread["id"] for thread in threads] == [source["id"]]
+    assert retry.status_code == 201
 
 
 async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespace(

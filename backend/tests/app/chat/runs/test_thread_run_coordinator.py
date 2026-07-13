@@ -8,14 +8,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatTurnConflictError
+from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.repository import ChatRepository
 from app.chat.runs import coordinator as coordinator_module
 from app.chat.runs.coordinator import (
     EditRunCommand,
     RegenerateRunCommand,
     SubmitRunCommand,
-    ThreadMutationLease,
     ThreadRunCoordinator,
 )
 from app.chat.runs.events import MAX_PENDING_EVENTS
@@ -31,7 +30,6 @@ from app.chat.runs.replacement import (
     EditReplacementPlan,
 )
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
-from app.chat.streaming.mapper import CompletedAssistant
 from app.chat.streaming.protocol import StartChunk, TextDeltaChunk, TextStartChunk
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.factories import AppTestFactory
@@ -91,20 +89,18 @@ async def _wait_until_quiescent(
     coordinator: ThreadRunCoordinator,
     thread_id: UUID,
 ) -> None:
-    lease = await coordinator.acquire_mutation_lease(thread_id)
-    await lease.release()
+    subscription = await coordinator.subscribe(thread_id, _ineligible)
+    events = subscription.events()
+    event = await anext(events)
+    if event.activity != "idle":
+        while event.type != "thread.run.idle":
+            event = await asyncio.wait_for(anext(events), timeout=1)
+    await events.aclose()
 
 
-async def _reserve_empty_assistant(publish, reserve) -> None:
+async def _publish_empty_assistant(publish) -> None:
     assistant_id = uuid4()
     await publish(StartChunk(messageId=str(assistant_id)))
-    await reserve(
-        CompletedAssistant(
-            assistant_message_id=assistant_id,
-            emitted_text="",
-            persisted_ui_parts=(),
-        )
-    )
 
 
 async def test_rejected_admission_owns_nothing_and_rolls_back(
@@ -127,8 +123,7 @@ async def test_rejected_admission_owns_nothing_and_rolls_back(
             eligibility_loader=_ineligible,
         )
 
-    lease = await coordinator.acquire_mutation_lease(thread_id)
-    await lease.release()
+    await coordinator.ensure_threads_inactive((thread_id,))
     async with session_factory() as session:
         assert await ChatRepository(session).list_messages(thread_id) == []
     await coordinator.shutdown()
@@ -303,10 +298,10 @@ async def test_accepted_command_is_retained_after_command_and_subscriber_disconn
     release = asyncio.Event()
     committed = asyncio.Event()
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
+    async def execute(_prepared, publish, notify) -> None:
         started.set()
         await release.wait()
-        await _reserve_empty_assistant(publish, reserve)
+        await _publish_empty_assistant(publish)
         await notify()
         committed.set()
 
@@ -326,6 +321,182 @@ async def test_accepted_command_is_retained_after_command_and_subscriber_disconn
     release.set()
     await asyncio.wait_for(committed.wait(), timeout=1)
     await _wait_until_quiescent(coordinator, thread_id)
+    await coordinator.shutdown()
+
+
+async def test_command_cancellation_before_admission_does_not_cancel_retained_task(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+    session_factory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    prepared = _prepared(thread_id)
+    preparation_started = asyncio.Event()
+    release_preparation = asyncio.Event()
+    execution_finished = asyncio.Event()
+
+    async def prepare(session: AsyncSession) -> PreparedChatRun:
+        preparation_started.set()
+        await release_preparation.wait()
+        return await _prepare_durable(session, prepared)
+
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
+        await notify()
+        execution_finished.set()
+
+    request = asyncio.create_task(
+        coordinator.admit(
+            thread_id=thread_id,
+            command=SubmitRunCommand(prepared.human_message_id),
+            prepare=prepare,
+            execute=execute,
+            eligibility_loader=_ineligible,
+        )
+    )
+    await preparation_started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    release_preparation.set()
+    await asyncio.wait_for(execution_finished.wait(), timeout=1)
+    await _wait_until_quiescent(coordinator, thread_id)
+    async with session_factory() as session:
+        persisted = await ChatRepository(session).get_message_by_role(
+            thread_id=thread_id,
+            message_id=prepared.human_message_id,
+            role=ChatMessageRole.human,
+        )
+    assert persisted is not None
+    await coordinator.shutdown()
+
+
+async def test_exact_inflight_submit_replay_joins_one_admission_and_execution(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    prepared = _prepared(thread_id)
+    preparation_started = asyncio.Event()
+    release_preparation = asyncio.Event()
+    execution_count = 0
+
+    async def prepare(session: AsyncSession) -> PreparedChatRun:
+        preparation_started.set()
+        await release_preparation.wait()
+        return await _prepare_durable(session, prepared)
+
+    async def execute(_prepared, publish, notify) -> None:
+        nonlocal execution_count
+        execution_count += 1
+        await _publish_empty_assistant(publish)
+        await notify()
+
+    async def admit() -> object:
+        return await coordinator.admit(
+            thread_id=thread_id,
+            command=SubmitRunCommand(prepared.human_message_id),
+            prepare=prepare,
+            execute=execute,
+            eligibility_loader=_ineligible,
+        )
+
+    first = asyncio.create_task(admit())
+    await preparation_started.wait()
+    replay = asyncio.create_task(admit())
+    release_preparation.set()
+    first_admission, replay_admission = await asyncio.gather(first, replay)
+
+    assert first_admission == replay_admission
+    await _wait_until_quiescent(coordinator, thread_id)
+    assert execution_count == 1
+    await coordinator.shutdown()
+
+
+async def test_committed_submit_replay_ignores_later_thread_state(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+    session_factory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    prepared = _prepared(thread_id)
+
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
+        await notify()
+
+    original = await _admit(coordinator, prepared, execute)
+    await _wait_until_quiescent(coordinator, thread_id)
+    async with session_factory() as session:
+        await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Later mutable state",
+            message_id=uuid4(),
+            turn_id=uuid4(),
+        )
+        await session.commit()
+
+    prepare = AsyncMock(side_effect=AssertionError("replay prepared a new run"))
+    replay_execute = AsyncMock()
+    replay = await coordinator.admit(
+        thread_id=thread_id,
+        command=SubmitRunCommand(prepared.human_message_id),
+        prepare=prepare,
+        execute=replay_execute,
+        eligibility_loader=_ineligible,
+    )
+
+    assert replay == original
+    prepare.assert_not_awaited()
+    replay_execute.assert_not_awaited()
+    await coordinator.shutdown()
+
+
+async def test_submit_identity_reuse_in_another_thread_or_role_is_controlled(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+    session_factory,
+) -> None:
+    _, first_thread = await app_factory.create_thread()
+    _, second_thread = await app_factory.create_thread()
+    human_id = uuid4()
+    assistant_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=first_thread,
+            role=ChatMessageRole.human,
+            content="Scoped human",
+            message_id=human_id,
+            turn_id=uuid4(),
+        )
+        await repository.create_message(
+            thread_id=first_thread,
+            role=ChatMessageRole.ai,
+            content="Scoped assistant",
+            message_id=assistant_id,
+            turn_id=uuid4(),
+        )
+        await session.commit()
+
+    with pytest.raises(ThreadNotFoundError):
+        await coordinator.admit(
+            thread_id=second_thread,
+            command=SubmitRunCommand(human_id),
+            prepare=AsyncMock(),
+            execute=AsyncMock(),
+            eligibility_loader=_ineligible,
+        )
+    with pytest.raises(ChatTurnConflictError):
+        await coordinator.admit(
+            thread_id=first_thread,
+            command=SubmitRunCommand(assistant_id),
+            prepare=AsyncMock(),
+            execute=AsyncMock(),
+            eligibility_loader=_ineligible,
+        )
     await coordinator.shutdown()
 
 
@@ -356,15 +527,15 @@ async def test_same_thread_conflicts_but_different_threads_run_concurrently(
     second_started = asyncio.Event()
     release = asyncio.Event()
 
-    async def first_execute(_prepared, publish, reserve, notify) -> None:
+    async def first_execute(_prepared, publish, notify) -> None:
         first_started.set()
         await release.wait()
-        await _reserve_empty_assistant(publish, reserve)
+        await _publish_empty_assistant(publish)
         await notify()
 
-    async def second_execute(_prepared, publish, reserve, notify) -> None:
+    async def second_execute(_prepared, publish, notify) -> None:
         second_started.set()
-        await _reserve_empty_assistant(publish, reserve)
+        await _publish_empty_assistant(publish)
         await notify()
 
     await _admit(coordinator, first, first_execute)
@@ -380,7 +551,7 @@ async def test_same_thread_conflicts_but_different_threads_run_concurrently(
     await coordinator.shutdown()
 
 
-async def test_evict_requires_current_lease_and_cannot_dislodge_active_run(
+async def test_lifecycle_mutation_rejects_active_thread_without_waiting(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
@@ -389,192 +560,67 @@ async def test_evict_requires_current_lease_and_cannot_dislodge_active_run(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
+    async def execute(_prepared, _publish, notify) -> None:
         started.set()
         await release.wait()
-        await _reserve_empty_assistant(publish, reserve)
         await notify()
 
     await _admit(coordinator, prepared, execute)
     await started.wait()
-    non_authoritative = ThreadMutationLease(coordinator, thread_id)
 
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.evict(non_authoritative)
-    with pytest.raises(ChatTurnConflictError):
-        await _admit(coordinator, _prepared(thread_id), execute)
+    async with coordinator.lifecycle_mutation():
+        with pytest.raises(ChatTurnConflictError):
+            await coordinator.ensure_threads_inactive((thread_id,))
 
     release.set()
     await _wait_until_quiescent(coordinator, thread_id)
     await coordinator.shutdown()
 
 
-async def test_cancelled_mutation_lease_release_can_be_retried(
+async def test_cancelled_lifecycle_waiter_releases_the_single_guard(
+    coordinator: ThreadRunCoordinator,
+) -> None:
+    held = coordinator.lifecycle_mutation()
+    await held.__aenter__()
+    attempted = asyncio.Event()
+
+    async def wait_for_guard() -> None:
+        attempted.set()
+        async with coordinator.lifecycle_mutation():
+            pass
+
+    waiter = asyncio.create_task(wait_for_guard())
+    await attempted.wait()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    await held.__aexit__(None, None, None)
+
+    async with asyncio.timeout(1):
+        async with coordinator.lifecycle_mutation():
+            pass
+    await coordinator.shutdown()
+
+
+async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
-    lease = await coordinator.acquire_mutation_lease(thread_id)
+    old_subscription = await coordinator.subscribe(thread_id, _ineligible)
+    old_events = old_subscription.events()
+    await anext(old_events)
 
-    await coordinator._mutex.acquire()
-    try:
-        releasing = asyncio.create_task(lease.release())
-        await asyncio.sleep(0)
-        releasing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await releasing
-    finally:
-        coordinator._mutex.release()
+    async with coordinator.lifecycle_mutation():
+        await coordinator.ensure_threads_inactive((thread_id,))
+        await coordinator.remove_threads_runtime((thread_id,))
 
-    assert lease.released is False
-    await lease.release()
-    assert lease.released is True
-
-    replacement = await asyncio.wait_for(
-        coordinator.acquire_mutation_lease(thread_id),
-        timeout=1,
-    )
-    await replacement.release()
-    await coordinator.shutdown()
-
-
-async def test_evict_rejects_stale_foreign_absent_and_non_authoritative_leases(
-    coordinator: ThreadRunCoordinator,
-    session_factory,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    current = await coordinator.acquire_mutation_lease(thread_id)
-    non_authoritative = ThreadMutationLease(coordinator, thread_id)
-
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.evict(non_authoritative)
-
-    foreign_coordinator = ThreadRunCoordinator(session_factory)
-    foreign = await foreign_coordinator.acquire_mutation_lease(thread_id)
-    with pytest.raises(RuntimeError, match="another coordinator"):
-        await coordinator.evict(foreign)
-    await foreign.release()
-    await foreign_coordinator.shutdown()
-
-    absent = ThreadMutationLease(coordinator, uuid4())
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.evict(absent)
-
-    await current.release()
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.evict(current)
-
-    replacement = await coordinator.acquire_mutation_lease(thread_id)
-    await replacement.release()
-    await coordinator.shutdown()
-
-
-async def test_evict_all_validates_every_lease_before_evicting_any_thread(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, first_thread_id = await app_factory.create_thread()
-    _, second_thread_id = await app_factory.create_thread()
-    first = await coordinator.acquire_mutation_lease(first_thread_id)
-    stale_second = await coordinator.acquire_mutation_lease(second_thread_id)
-    await stale_second.release()
-
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.evict_all((first, stale_second))
-
-    await first.release()
-    replacement = await coordinator.acquire_mutation_lease(first_thread_id)
-    await replacement.release()
-    await coordinator.shutdown()
-
-
-async def test_commit_then_evict_rejects_stale_lease_before_commit(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, first_thread_id = await app_factory.create_thread()
-    _, second_thread_id = await app_factory.create_thread()
-    first = await coordinator.acquire_mutation_lease(first_thread_id)
-    second = await coordinator.acquire_mutation_lease(second_thread_id)
-    stale_second = ThreadMutationLease(coordinator, second_thread_id)
-    commit = AsyncMock()
-
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.commit_then_evict(
-            commit=commit,
-            leases=(first, stale_second),
-        )
-
-    commit.assert_not_awaited()
-    await second.release()
-    await first.release()
-    await coordinator.shutdown()
-
-
-async def test_commit_then_evict_rejects_foreign_lease_before_commit(
-    coordinator: ThreadRunCoordinator,
-    session_factory,
-    app_factory: AppTestFactory,
-) -> None:
-    _, first_thread_id = await app_factory.create_thread()
-    _, second_thread_id = await app_factory.create_thread()
-    first = await coordinator.acquire_mutation_lease(first_thread_id)
-    foreign_coordinator = ThreadRunCoordinator(session_factory)
-    foreign_second = await foreign_coordinator.acquire_mutation_lease(second_thread_id)
-    commit = AsyncMock()
-
-    with pytest.raises(RuntimeError, match="another coordinator"):
-        await coordinator.commit_then_evict(
-            commit=commit,
-            leases=(first, foreign_second),
-        )
-
-    commit.assert_not_awaited()
-    await foreign_second.release()
-    await foreign_coordinator.shutdown()
-    await first.release()
-    await coordinator.shutdown()
-
-
-async def test_commit_then_evict_rejects_released_lease_before_commit(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, first_thread_id = await app_factory.create_thread()
-    _, second_thread_id = await app_factory.create_thread()
-    first = await coordinator.acquire_mutation_lease(first_thread_id)
-    released_second = await coordinator.acquire_mutation_lease(second_thread_id)
-    await released_second.release()
-    commit = AsyncMock()
-
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.commit_then_evict(
-            commit=commit,
-            leases=(first, released_second),
-        )
-
-    commit.assert_not_awaited()
-    await first.release()
-    await coordinator.shutdown()
-
-
-async def test_commit_then_evict_rejects_duplicate_lease_before_commit(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    lease = await coordinator.acquire_mutation_lease(thread_id)
-    commit = AsyncMock()
-
-    with pytest.raises(RuntimeError, match="active mutation lease"):
-        await coordinator.commit_then_evict(
-            commit=commit,
-            leases=(lease, lease),
-        )
-
-    commit.assert_not_awaited()
-    await lease.release()
+    with pytest.raises(StopAsyncIteration):
+        await anext(old_events)
+    replacement = await coordinator.subscribe(thread_id, _ineligible)
+    assert replacement.initial.activity == "idle"
+    await replacement.events().aclose()
+    assert not hasattr(coordinator, "_evicted")
     await coordinator.shutdown()
 
 
@@ -590,7 +636,7 @@ async def test_stop_keeps_authority_until_cancellation_resistant_executor_settle
     cancellation_seen = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, _publish, _reserve, _notify) -> None:
+    async def execute(_prepared, _publish, _notify) -> None:
         started.set()
         try:
             await release.wait()
@@ -621,6 +667,7 @@ async def test_stop_after_admission_during_session_exit_settles_cancelled_run(
 ) -> None:
     exit_started = asyncio.Event()
     release_exit = asyncio.Event()
+    exit_count = 0
 
     class SuspendedSessionExit:
         def __init__(self) -> None:
@@ -630,11 +677,16 @@ async def test_stop_after_admission_during_session_exit_settles_cancelled_run(
             return await self.session.__aenter__()
 
         async def __aexit__(self, exc_type, exc, traceback) -> None:
-            exit_started.set()
-            try:
-                await release_exit.wait()
-            finally:
-                await self.session.__aexit__(exc_type, exc, traceback)
+            nonlocal exit_count
+            exit_count += 1
+            if exit_count == 2:
+                exit_started.set()
+                try:
+                    await release_exit.wait()
+                finally:
+                    await self.session.__aexit__(exc_type, exc, traceback)
+                return
+            await self.session.__aexit__(exc_type, exc, traceback)
 
     coordinator = ThreadRunCoordinator(SuspendedSessionExit)
     _, thread_id = await app_factory.create_thread()
@@ -695,7 +747,7 @@ async def test_generator_exit_before_commit_settles_cancelled_and_refreshes_elig
     eligible_target = RegenerationTarget(prepared.human_message_id, None)
     retained_task: asyncio.Task | None = None
 
-    async def execute(_prepared, _publish, _reserve, _notify) -> None:
+    async def execute(_prepared, _publish, _notify) -> None:
         nonlocal retained_task
         retained_task = asyncio.current_task()
         started.set()
@@ -740,26 +792,26 @@ async def test_generator_exit_before_commit_settles_cancelled_and_refreshes_elig
     await coordinator.shutdown()
 
 
-async def test_commit_reservation_wins_stop_and_success_becomes_idle(
+async def test_committed_assistant_wins_stop_and_success_becomes_idle(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     prepared = _prepared(thread_id)
-    reserved = asyncio.Event()
+    committed = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
-        await _reserve_empty_assistant(publish, reserve)
-        reserved.set()
-        await release.wait()
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
         await notify()
+        committed.set()
+        await release.wait()
 
     subscription = await coordinator.subscribe(thread_id, _ineligible)
     events = subscription.events()
     await anext(events)
     await _admit(coordinator, prepared, execute)
-    await reserved.wait()
+    await committed.wait()
     await coordinator.stop(thread_id)
     release.set()
 
@@ -785,19 +837,12 @@ async def test_observed_start_receives_ordered_chunks_before_canonical_settlemen
     assistant_id = uuid4()
     release = asyncio.Event()
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
+    async def execute(_prepared, publish, notify) -> None:
         await publish(StartChunk(messageId=str(assistant_id)))
         await publish(TextStartChunk(id="text-1"))
         await publish(TextDeltaChunk(id="text-1", delta="Answer"))
         await publish(TextDeltaChunk(id="text-1", delta=" later"))
         await release.wait()
-        await reserve(
-            CompletedAssistant(
-                assistant_message_id=assistant_id,
-                emitted_text="Answer later",
-                persisted_ui_parts=(),
-            )
-        )
         await notify()
 
     subscription = await coordinator.subscribe(thread_id, _ineligible)
@@ -830,12 +875,17 @@ async def test_observed_start_receives_ordered_chunks_before_canonical_settlemen
     )
     assert (await asyncio.wait_for(anext(events), timeout=1)).type == "thread.run.idle"
 
-    async def next_execute(_prepared, publish, reserve, notify) -> None:
-        await _reserve_empty_assistant(publish, reserve)
+    async def next_execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
         await notify()
 
     await _admit(coordinator, _prepared(thread_id), next_execute)
-    next_events = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(5)]
+    next_events = []
+    while len(next_events) < 5:
+        event = await asyncio.wait_for(anext(events), timeout=1)
+        if not next_events and event.type == "thread.run.idle":
+            continue
+        next_events.append(event)
     assert [event.type for event in next_events] == [
         "thread.messages.changed",
         "thread.run.started",
@@ -860,7 +910,7 @@ async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
     later_published = asyncio.Event()
     release = asyncio.Event()
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
+    async def execute(_prepared, publish, notify) -> None:
         await publish(StartChunk(messageId=str(assistant_id)))
         await publish(TextStartChunk(id="text-1"))
         await publish(TextDeltaChunk(id="text-1", delta="missed"))
@@ -869,13 +919,6 @@ async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
         await publish(TextDeltaChunk(id="text-1", delta=" later"))
         later_published.set()
         await release.wait()
-        await reserve(
-            CompletedAssistant(
-                assistant_message_id=assistant_id,
-                emitted_text="missed later",
-                persisted_ui_parts=(),
-            )
-        )
         await notify()
 
     await _admit(coordinator, prepared, execute)
@@ -921,8 +964,8 @@ async def test_initial_status_capture_cannot_miss_settlement_during_eligibility_
     await loader_started.wait()
     prepared = _prepared(thread_id)
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
-        await _reserve_empty_assistant(publish, reserve)
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
         await notify()
 
     await _admit(coordinator, prepared, execute)
@@ -973,8 +1016,8 @@ async def test_slow_subscriber_retirement_does_not_cancel_runs(
     _, thread_id = await app_factory.create_thread()
     slow = await coordinator.subscribe(thread_id, _ineligible)
 
-    async def execute(_prepared, publish, reserve, notify) -> None:
-        await _reserve_empty_assistant(publish, reserve)
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
         await notify()
 
     for _ in range(MAX_PENDING_EVENTS + 1):
@@ -1039,7 +1082,7 @@ async def test_shutdown_drains_cooperative_runs_and_bounds_contract_violations(
     cancellation_seen = asyncio.Event()
     release = asyncio.Event()
 
-    async def resistant(_prepared, _publish, _reserve, _notify) -> None:
+    async def resistant(_prepared, _publish, _notify) -> None:
         started.set()
         try:
             await release.wait()
@@ -1052,7 +1095,7 @@ async def test_shutdown_drains_cooperative_runs_and_bounds_contract_violations(
     with pytest.raises(RuntimeError, match="cooperative settlement timeout"):
         await coordinator.shutdown()
     assert cancellation_seen.is_set()
-    with pytest.raises(RuntimeError, match="admission is closed"):
+    with pytest.raises(RuntimeError, match="coordination is closed"):
         await _admit(coordinator, _prepared(thread_id), resistant)
 
     release.set()
@@ -1070,7 +1113,7 @@ async def test_shutdown_cancels_and_drains_supported_cooperative_executor(
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def cooperative(_prepared, _publish, _reserve, _notify) -> None:
+    async def cooperative(_prepared, _publish, _notify) -> None:
         started.set()
         try:
             await asyncio.Event().wait()
@@ -1083,7 +1126,8 @@ async def test_shutdown_cancels_and_drains_supported_cooperative_executor(
 
     assert cancelled.is_set()
     with pytest.raises(RuntimeError, match="coordination is closed"):
-        await coordinator.acquire_mutation_lease(thread_id)
+        async with coordinator.lifecycle_mutation():
+            pass
 
 
 async def test_subscribe_after_shutdown_is_rejected_without_opening_stream(

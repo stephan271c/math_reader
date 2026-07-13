@@ -49,10 +49,10 @@ class ChatTurnReplayUnavailableError(ConflictError):
 
 
 class ChatTurnConflictError(ConflictError):
-    """Raised when a per-thread turn lock already protects an active stream."""
+    """Raised when a retained task already owns the relevant thread."""
 
     code = "chat_turn_conflict"
-    message = "Thread is busy. Wait for the active chat turn to finish."
+    message = "Thread is busy. Stop the active response, wait for idle, and retry."
 
 
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):

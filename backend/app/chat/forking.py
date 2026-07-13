@@ -26,7 +26,13 @@ from app.projects.repository import ProjectsRepository
 
 
 class ChatForkService:
-    """Coordinate relational history cloning with LangGraph checkpoint copying."""
+    """Coordinate relational history cloning with LangGraph checkpoint copying.
+
+    The checkpoint API needs the target thread and cloned message ID mapping
+    produced by the relational clone.  The local lifecycle guard therefore
+    remains held through this copy; the supported single-user deployment
+    accepts that global membership-serialization cost.
+    """
 
     def __init__(self, session: AsyncSession, request: Request) -> None:
         self.session = session

@@ -1,28 +1,16 @@
 """Process-local ownership and current status for backend chat runs.
 
-Chat concurrency has deliberately separate, non-overlapping authorities:
-
-* this coordinator's sole thread slot orders submit/edit/regenerate, Stop, and
-  destructive same-thread mutations;
-* project membership is acquired before thread mutation leases (sorted by
-  thread UUID when there are several) for create/fork/delete membership changes;
-* the repository's short database row lock serializes durable thread-metadata
-  merges across sessions and processes;
-* the coordinator mutex orders run lifecycle events and subscriber handoff; and
-* caller-provided IDs plus database uniqueness resolve ambiguous create replies.
-
-The coordinator and project membership authority are process-local.  They are
-correct for the supported single chat-serving worker deployment and do not
-claim to fence a second API worker; only the database metadata boundary is
-cross-process.
+The supported deployment has one chat-serving backend process.  This manager
+owns retained tasks only inside that process; canonical messages remain the
+truth after a restart, and no distributed execution fence is claimed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -34,21 +22,15 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.repository import ChatRepository
 from app.chat.runs.active import (
-    ActiveRun,
+    ActiveThreadRun,
     ChatRunCommand,
     EditRunCommand,
     RegenerateRunCommand,
     RunAdmission,
     SubmitRunCommand,
+    prepared_command_intent,
 )
-from app.chat.runs.events import (
-    ThreadEventBroadcaster,
-    ThreadRunSubscription,
-)
-from app.chat.runs.project_membership import (
-    ProjectThreadMembershipAuthority,
-    ProjectThreadMembershipLease,
-)
+from app.chat.runs.events import ThreadEventBroadcaster, ThreadRunSubscription
 from app.chat.runs.regeneration import (
     EligibleRegeneration,
     IneligibleRegeneration,
@@ -69,7 +51,6 @@ from app.chat.schemas import (
     ChatThreadRunStartedEventRead,
     ChatThreadRunStatusEventRead,
 )
-from app.chat.streaming.mapper import CompletedAssistant
 from app.chat.streaming.protocol import StartChunk, StreamChunk
 
 STOP_SETTLEMENT_TIMEOUT_SECONDS = 1.0
@@ -80,33 +61,15 @@ logger = logging.getLogger(__name__)
 type EligibilityLoader = Callable[[], Awaitable[RegenerationAvailability]]
 type ChunkPublisher = Callable[[StreamChunk], Awaitable[None]]
 type CommitPublisher = Callable[[], Awaitable[None]]
-type CommitReservation = Callable[
-    [CompletedAssistant],
-    Awaitable[CompletedAssistant],
-]
 type RunExecutor = Callable[
-    [PreparedChatRun, ChunkPublisher, CommitReservation, CommitPublisher],
+    [PreparedChatRun, ChunkPublisher, CommitPublisher],
     Awaitable[None],
 ]
 type RunPreparer = Callable[[AsyncSession], Awaitable[PreparedChatRun]]
 
 
 @dataclass(slots=True, eq=False)
-class ThreadMutationLease:
-    coordinator: ThreadRunCoordinator
-    thread_id: UUID
-    released: bool = False
-
-    async def release(self) -> None:
-        if self.released:
-            return
-        await self.coordinator._release_mutation_lease(self)
-
-
-@dataclass(slots=True)
 class _ThreadState:
-    authority: ActiveRun | ThreadMutationLease | None = None
-    mutation_waiters: int = 0
     error: str | None = None
     regeneration: RegenerationAvailability = field(
         default_factory=UnavailableRegeneration
@@ -116,24 +79,49 @@ class _ThreadState:
 
 
 class ThreadRunCoordinator:
-    """Own one exact retained attempt or destructive mutation per thread.
-
-    Run executors are application-owned collaborators and must cooperate with
-    task cancellation before the assistant commit reservation. Shutdown is
-    bounded and reports a contract violation rather than claiming it can stop
-    arbitrary cancellation-resistant Python code.
-    """
+    """Own one retained task per thread and one short membership guard."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
+        self._active: dict[UUID, ActiveThreadRun] = {}
         self._states: dict[UUID, _ThreadState] = {}
-        self._evicted: set[UUID] = set()
         self._mutex = asyncio.Lock()
-        self._authority_changed = asyncio.Condition(self._mutex)
+        self._lifecycle_mutation_guard = asyncio.Lock()
         self._events = ThreadEventBroadcaster(self._mutex)
-        self._project_memberships = ProjectThreadMembershipAuthority()
         self._accepting = True
         self._background_tasks: set[asyncio.Task[Any]] = set()
+
+    @asynccontextmanager
+    async def lifecycle_mutation(self) -> AsyncIterator[None]:
+        """Serialize one short project/thread membership transaction.
+
+        Run reservation uses this same guard briefly, so an admission cannot
+        slip between a destructive active check and its database commit.
+        """
+
+        async with self._lifecycle_mutation_guard:
+            async with self._mutex:
+                if not self._accepting:
+                    raise RuntimeError("Chat lifecycle coordination is closed.")
+            yield
+
+    async def ensure_threads_inactive(self, thread_ids: tuple[UUID, ...]) -> None:
+        """Fail fast when any relevant thread currently owns a retained task."""
+
+        async with self._mutex:
+            if any(thread_id in self._active for thread_id in set(thread_ids)):
+                raise ChatTurnConflictError()
+
+    async def remove_threads_runtime(self, thread_ids: tuple[UUID, ...]) -> None:
+        """Remove quiescent event/status state without poisoning deleted UUIDs."""
+
+        async with self._mutex:
+            unique_ids = set(thread_ids)
+            if any(thread_id in self._active for thread_id in unique_ids):
+                raise ChatTurnConflictError()
+            for thread_id in unique_ids:
+                self._states.pop(thread_id, None)
+                self._events.remove_thread_locked(thread_id)
 
     async def admit(
         self,
@@ -144,108 +132,174 @@ class ThreadRunCoordinator:
         execute: RunExecutor,
         eligibility_loader: EligibilityLoader,
     ) -> RunAdmission:
-        loop = asyncio.get_running_loop()
-        active = ActiveRun(
-            thread_id=thread_id,
-            command=command,
-            admission=loop.create_future(),
-        )
-        active.admission.add_done_callback(_consume_future_exception)
-        async with self._authority_changed:
-            if not self._accepting:
-                raise RuntimeError("Chat run admission is closed.")
-            if thread_id in self._evicted:
-                raise ThreadNotFoundError()
-            state = self._states.setdefault(thread_id, _ThreadState())
-            if state.authority is not None or state.mutation_waiters:
-                raise ChatTurnConflictError()
-            state.authority = active
-            state.version += 1
-            active.task = asyncio.create_task(
-                self._coordinate(
-                    active=active,
-                    prepare=prepare,
-                    execute=execute,
-                    eligibility_loader=eligibility_loader,
-                ),
-                name=f"chat-run:{thread_id}",
-            )
+        joined_admission: asyncio.Future[RunAdmission] | None = None
+        active: ActiveThreadRun | None = None
 
-        try:
-            return await asyncio.shield(active.admission)
-        except asyncio.CancelledError:
-            await self._cancel_from_request(active)
-            raise
+        async with self.lifecycle_mutation():
+            async with self._mutex:
+                existing = self._active.get(thread_id)
+                if existing is not None:
+                    if isinstance(command, SubmitRunCommand) and (
+                        existing.command == command
+                    ):
+                        joined_admission = existing.admission
+                    else:
+                        raise ChatTurnConflictError()
+                elif self._human_id_is_active_in_another_thread_locked(
+                    thread_id=thread_id,
+                    human_message_id=command.human_message_id,
+                ):
+                    raise ThreadNotFoundError()
+
+            if joined_admission is None and isinstance(command, SubmitRunCommand):
+                canonical = await self._canonical_submit_admission(
+                    thread_id=thread_id,
+                    human_message_id=command.human_message_id,
+                )
+                if canonical is not None:
+                    return canonical
+
+            if joined_admission is None:
+                loop = asyncio.get_running_loop()
+                active = ActiveThreadRun(
+                    thread_id=thread_id,
+                    command=command,
+                    admission=loop.create_future(),
+                )
+                active.admission.add_done_callback(_consume_future_exception)
+                async with self._mutex:
+                    if not self._accepting:
+                        raise RuntimeError("Chat run admission is closed.")
+                    if thread_id in self._active:
+                        raise RuntimeError(
+                            "Chat lifecycle guard lost exclusive run reservation."
+                        )
+                    state = self._states.setdefault(thread_id, _ThreadState())
+                    state.error = None
+                    state.regeneration = UnavailableRegeneration()
+                    state.version += 1
+                    self._active[thread_id] = active
+                    active.task = asyncio.create_task(
+                        self._coordinate(
+                            active=active,
+                            prepare=prepare,
+                            execute=execute,
+                            eligibility_loader=eligibility_loader,
+                        ),
+                        name=f"chat-run:{thread_id}",
+                    )
+
+        admission = joined_admission or (
+            active.admission if active is not None else None
+        )
+        if admission is None:
+            raise RuntimeError("Chat admission did not retain or join a task.")
+        return await asyncio.shield(admission)
+
+    async def _canonical_submit_admission(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> RunAdmission | None:
+        async with self._session_factory() as session:
+            message = await ChatRepository(session).get_message_by_id(human_message_id)
+        if message is None:
+            return None
+        if UUID(str(message.thread_id)) != thread_id:
+            raise ThreadNotFoundError()
+        if message.role != ChatMessageRole.human:
+            raise ChatTurnConflictError(
+                "The submitted message ID already belongs to a non-human message."
+            )
+        return RunAdmission(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+        )
+
+    def _human_id_is_active_in_another_thread_locked(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> bool:
+        return any(
+            owner.thread_id != thread_id
+            and owner.command.human_message_id == human_message_id
+            for owner in self._active.values()
+        )
 
     async def _coordinate(
         self,
         *,
-        active: ActiveRun,
+        active: ActiveThreadRun,
         prepare: RunPreparer,
         execute: RunExecutor,
         eligibility_loader: EligibilityLoader,
     ) -> None:
-        outcome: Literal["completed", "failed", "cancelled"] = "failed"
+        outcome: Literal["completed", "failed", "cancelled", "rejected"] = "failed"
         error: str | None = None
+        assistant_committed = False
+
+        async def committed() -> None:
+            nonlocal assistant_committed
+            await self._mark_assistant_committed(active)
+            assistant_committed = True
+
         try:
             async with self._session_factory() as session:
                 prepared = await prepare(session)
+                if active.command != prepared_command_intent(prepared):
+                    raise RuntimeError(
+                        "Prepared chat run does not match the complete command intent."
+                    )
+                await _validate_prepared_human_identity(session, prepared)
                 await self._commit_admission(active, prepared, session)
-            active.ensure_execution_allowed()
+
             await execute(
                 prepared,
                 lambda chunk: self.publish_chunk(active, chunk),
-                lambda completed: self.reserve_assistant_commit(active, completed),
-                lambda: self.mark_assistant_committed(active),
+                committed,
             )
-            async with self._mutex:
-                active.verify_executor_completion()
+            if not assistant_committed:
+                raise RuntimeError(
+                    "Chat executor returned without a durable assistant commit."
+                )
             outcome = "completed"
         except (asyncio.CancelledError, GeneratorExit):
-            outcome = "cancelled"
+            outcome = "completed" if assistant_committed else "cancelled"
+            if not active.admission.done():
+                active.admission.cancel()
         except Exception as exc:
-            if active.is_admitted:
+            admitted = _admission_succeeded(active.admission)
+            if admitted:
                 logger.exception("Retained chat run failed.")
-                outcome = "failed"
-                error = _public_error(exc)
-            elif not active.admission.done():
+            if not active.admission.done():
                 active.admission.set_exception(exc)
+            outcome = "failed" if admitted else "rejected"
+            error = _public_error(exc) if admitted else None
         finally:
-            if not active.is_admitted:
-                if not active.admission.done():
-                    active.admission.cancel()
-                await self._reject_preparation(active)
-            else:
-                await self._settle_uninterruptibly(
-                    active=active,
-                    outcome=outcome,
-                    error=error,
-                    eligibility_loader=eligibility_loader,
-                )
+            if not active.admission.done():
+                active.admission.cancel()
+            await self._settle_uninterruptibly(
+                active=active,
+                outcome=outcome,
+                error=error,
+                eligibility_loader=eligibility_loader,
+            )
 
     async def _commit_admission(
         self,
-        active: ActiveRun,
+        active: ActiveThreadRun,
         prepared: PreparedChatRun,
         session: AsyncSession,
     ) -> None:
-        if not active.matches_prepared_intent(prepared):
-            raise RuntimeError(
-                "Prepared chat run does not match the complete command intent."
-            )
-        await _validate_prepared_human_identity(session, prepared)
-        async with self._mutex:
-            if self._active_state(active) is None or not self._accepting:
-                raise asyncio.CancelledError
-            active.begin_admission_commit(prepared)
-
         async def commit_publish_and_fulfill() -> None:
             await session.commit()
             async with self._mutex:
-                state = self._active_state(active)
-                if state is None:
+                if self._active.get(active.thread_id) is not active:
                     raise asyncio.CancelledError
-                active.finish_admission_commit(prepared)
+                state = self._states.setdefault(active.thread_id, _ThreadState())
                 state.error = None
                 state.regeneration = UnavailableRegeneration()
                 state.last_run_id = active.run_id
@@ -265,48 +319,17 @@ class ThreadRunCoordinator:
                         )
                     )
 
-        boundary = asyncio.create_task(commit_publish_and_fulfill())
-        await _await_uninterruptibly(boundary)
+        boundary = asyncio.create_task(
+            commit_publish_and_fulfill(),
+            name=f"chat-admission-commit:{active.thread_id}",
+        )
+        await _finish_before_propagating_cancellation(boundary)
 
-    async def _cancel_from_request(self, active: ActiveRun) -> None:
+    async def _mark_assistant_committed(self, active: ActiveThreadRun) -> None:
         async with self._mutex:
-            if self._active_state(active) is None:
-                return
-            if active.cancel_from_request() and active.task is not None:
-                active.task.cancel()
-
-    async def _reject_preparation(self, active: ActiveRun) -> None:
-        async with self._authority_changed:
-            state = self._active_state(active)
-            if state is None:
-                return
-            state.authority = None
-            state.version += 1
-            self._authority_changed.notify_all()
-
-    async def reserve_assistant_commit(
-        self,
-        active: ActiveRun,
-        completed: CompletedAssistant,
-    ) -> CompletedAssistant:
-        """Order Stop before any durable assistant persistence can begin."""
-
-        async with self._mutex:
-            if self._active_state(active) is None:
-                raise asyncio.CancelledError
-            reserved = active.reserve_assistant_commit(completed)
-            self._states[active.thread_id].version += 1
-            return reserved
-
-    async def mark_assistant_committed(self, active: ActiveRun) -> None:
-        """Publish canonical message change only after its database commit."""
-
-        async with self._mutex:
-            state = self._active_state(active)
-            if state is None:
-                return
-            if not active.mark_assistant_committed():
-                return
+            state = self._states.get(active.thread_id)
+            if self._active.get(active.thread_id) is not active or state is None:
+                raise RuntimeError("Committed chat run lost its active owner.")
             state.version += 1
             self._events.publish_locked(
                 thread_id=active.thread_id,
@@ -316,29 +339,27 @@ class ThreadRunCoordinator:
                 ),
             )
 
-    async def publish_chunk(self, active: ActiveRun, chunk: StreamChunk) -> None:
+    async def publish_chunk(
+        self,
+        active: ActiveThreadRun,
+        chunk: StreamChunk,
+    ) -> None:
         async with self._mutex:
-            if self._active_state(active) is None:
-                return
-            if not active.permits_chunk_publication():
+            if self._active.get(active.thread_id) is not active:
                 return
             if isinstance(chunk, StartChunk):
                 if chunk.message_id is None:
                     raise RuntimeError(
                         "Chat stream start is missing assistant identity."
                     )
-                assistant_id = UUID(chunk.message_id)
-                if active.observe_stream_start(assistant_id):
-                    self._events.publish_locked(
-                        thread_id=active.thread_id,
-                        event=ChatThreadRunStartedEventRead(
-                            threadId=active.thread_id,
-                            runId=active.run_id,
-                            assistantId=assistant_id,
-                        ),
-                    )
-            elif active.assistant_id is None:
-                raise RuntimeError("Chat stream chunk preceded its start boundary.")
+                self._events.publish_locked(
+                    thread_id=active.thread_id,
+                    event=ChatThreadRunStartedEventRead(
+                        threadId=active.thread_id,
+                        runId=active.run_id,
+                        assistantId=UUID(chunk.message_id),
+                    ),
+                )
             self._events.publish_locked(
                 thread_id=active.thread_id,
                 event=ChatThreadRunChunkEventRead(
@@ -351,8 +372,8 @@ class ThreadRunCoordinator:
     async def _settle_uninterruptibly(
         self,
         *,
-        active: ActiveRun,
-        outcome: Literal["completed", "failed", "cancelled"],
+        active: ActiveThreadRun,
+        outcome: Literal["completed", "failed", "cancelled", "rejected"],
         error: str | None,
         eligibility_loader: EligibilityLoader,
     ) -> None:
@@ -362,29 +383,27 @@ class ThreadRunCoordinator:
                 outcome=outcome,
                 error=error,
                 eligibility_loader=eligibility_loader,
-            )
+            ),
+            name=f"chat-run-settlement:{active.thread_id}",
         )
-        await _await_uninterruptibly(cleanup)
+        await _finish_before_propagating_cancellation(cleanup, propagate=False)
 
     async def _settle(
         self,
         *,
-        active: ActiveRun,
-        outcome: Literal["completed", "failed", "cancelled"],
+        active: ActiveThreadRun,
+        outcome: Literal["completed", "failed", "cancelled", "rejected"],
         error: str | None,
         eligibility_loader: EligibilityLoader,
     ) -> None:
         thread_id = active.thread_id
-        async with self._authority_changed:
-            state = self._active_state(active)
-            if state is None:
+        async with self._mutex:
+            if self._active.get(thread_id) is not active:
                 return
-            if active.completion_won:
-                outcome = "completed"
-                error = None
+            del self._active[thread_id]
+            state = self._states.setdefault(thread_id, _ThreadState())
             state.last_run_id = active.run_id
             state.regeneration = UnavailableRegeneration()
-            state.authority = None
             state.version += 1
             if outcome == "completed":
                 state.error = None
@@ -398,7 +417,7 @@ class ThreadRunCoordinator:
                         error=error or "The assistant response failed.",
                     ),
                 )
-            else:
+            elif outcome == "cancelled":
                 state.error = None
                 self._events.publish_locked(
                     thread_id=thread_id,
@@ -407,30 +426,26 @@ class ThreadRunCoordinator:
                         runId=active.run_id,
                     ),
                 )
+            else:
+                state.error = None
             terminal_version = state.version
             self._publish_idle_locked(thread_id, state, run_id=active.run_id)
-            self._authority_changed.notify_all()
+
         self._schedule_eligibility_refresh(
             thread_id=thread_id,
+            expected_state=state,
             expected_version=terminal_version,
             loader=eligibility_loader,
         )
 
     async def stop(self, thread_id: UUID) -> None:
         async with self._mutex:
-            state = self._states.get(thread_id)
-            active = (
-                state.authority
-                if state is not None and isinstance(state.authority, ActiveRun)
-                else None
-            )
-            if active is None or active.task is None:
+            active = self._active.get(thread_id)
+            task = active.task if active is not None else None
+            if task is None:
                 return
-            if active.request_stop():
-                active.task.cancel()
-            if not active.stop_waits_for_settlement:
-                return
-            task = active.task
+            if not task.done() and task.cancelling() == 0:
+                task.cancel()
         if task is asyncio.current_task():
             return
         await _await_task_bounded(task, STOP_SETTLEMENT_TIMEOUT_SECONDS)
@@ -441,12 +456,10 @@ class ThreadRunCoordinator:
         eligibility_loader: EligibilityLoader,
     ) -> ThreadRunSubscription:
         async with self._mutex:
-            if thread_id in self._evicted:
-                raise ThreadNotFoundError()
             if not self._accepting:
                 raise RuntimeError("Chat run coordination is closed.")
             state = self._states.setdefault(thread_id, _ThreadState())
-            should_load = state.authority is None
+            should_load = thread_id not in self._active
             version = state.version
 
         regeneration = (
@@ -456,12 +469,16 @@ class ThreadRunCoordinator:
         )
 
         async with self._mutex:
-            state = self._states.get(thread_id)
-            if state is None or thread_id in self._evicted:
+            current = self._states.get(thread_id)
+            if current is not state:
                 raise ThreadNotFoundError()
             if not self._accepting:
                 raise RuntimeError("Chat run coordination is closed.")
-            if should_load and state.authority is None and state.version == version:
+            if (
+                should_load
+                and thread_id not in self._active
+                and state.version == version
+            ):
                 state.regeneration = regeneration
                 state.version += 1
                 self._publish_idle_locked(
@@ -482,140 +499,20 @@ class ThreadRunCoordinator:
                 )
             return subscription
 
-    async def evict(self, lease: ThreadMutationLease) -> None:
-        await self.evict_all((lease,))
-
-    async def evict_all(self, leases: tuple[ThreadMutationLease, ...]) -> None:
-        """Atomically consume exact mutation leases and fence their threads."""
-
-        async with self._authority_changed:
-            self._validate_eviction_leases_locked(leases)
-
-            for lease in leases:
-                lease.released = True
-                thread_id = lease.thread_id
-                self._evicted.add(thread_id)
-                self._states.pop(thread_id, None)
-                self._events.evict_locked(thread_id)
-            self._authority_changed.notify_all()
-
-    async def commit_then_evict(
-        self,
-        *,
-        commit: Callable[[], Awaitable[None]],
-        leases: tuple[ThreadMutationLease, ...],
-    ) -> None:
-        """Settle durable deletion and coordinator eviction before cancellation."""
-
-        async def settle() -> None:
-            async with self._authority_changed:
-                self._validate_eviction_leases_locked(leases)
-            await commit()
-            await self.evict_all(leases)
-
-        task = asyncio.create_task(settle(), name="chat-thread-deletion-settlement")
-        cancelled = False
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-        task.result()
-        if cancelled:
-            raise asyncio.CancelledError
-
-    def _validate_eviction_leases_locked(
-        self,
-        leases: tuple[ThreadMutationLease, ...],
-    ) -> None:
-        thread_ids: set[UUID] = set()
-        for lease in leases:
-            if lease.coordinator is not self:
-                raise RuntimeError(
-                    "Thread eviction lease belongs to another coordinator."
-                )
-            state = self._states.get(lease.thread_id)
-            if (
-                lease.thread_id in thread_ids
-                or lease.released
-                or state is None
-                or state.authority is not lease
-            ):
-                raise RuntimeError(
-                    "Thread eviction requires its active mutation lease."
-                )
-            thread_ids.add(lease.thread_id)
-
-    async def acquire_mutation_lease(self, thread_id: UUID) -> ThreadMutationLease:
-        """Wait for and reserve the coordinator's sole per-thread authority."""
-
-        async with self._authority_changed:
-            if thread_id in self._evicted:
-                raise ThreadNotFoundError()
-            if not self._accepting:
-                raise RuntimeError("Chat run coordination is closed.")
-            state = self._states.setdefault(thread_id, _ThreadState())
-            state.mutation_waiters += 1
-            try:
-                await self._authority_changed.wait_for(
-                    lambda: (
-                        state.authority is None
-                        or thread_id in self._evicted
-                        or not self._accepting
-                    )
-                )
-                if thread_id in self._evicted:
-                    raise ThreadNotFoundError()
-                if not self._accepting:
-                    raise RuntimeError("Chat run coordination is closed.")
-                lease = ThreadMutationLease(
-                    coordinator=self,
-                    thread_id=thread_id,
-                )
-                state.authority = lease
-                state.version += 1
-                return lease
-            finally:
-                state.mutation_waiters -= 1
-                self._authority_changed.notify_all()
-
-    async def acquire_project_membership_lease(
-        self,
-        project_id: UUID,
-    ) -> ProjectThreadMembershipLease:
-        """Fence one project's thread membership through its transaction."""
-
-        return await self._project_memberships.acquire(project_id)
-
-    async def _release_mutation_lease(self, lease: ThreadMutationLease) -> None:
-        async with self._authority_changed:
-            if lease.released:
-                return
-            state = self._states.get(lease.thread_id)
-            if state is not None and state.authority is lease:
-                state.authority = None
-                state.version += 1
-                self._authority_changed.notify_all()
-            lease.released = True
-
     async def shutdown(self) -> None:
-        await self._project_memberships.shutdown()
-        async with self._authority_changed:
+        async with self._mutex:
             self._accepting = False
             run_tasks: set[asyncio.Task[Any]] = set()
-            for state in self._states.values():
-                active = (
-                    state.authority if isinstance(state.authority, ActiveRun) else None
-                )
-                if active is None or active.task is None:
+            for active in self._active.values():
+                task = active.task
+                if task is None:
                     continue
-                if active.request_stop():
-                    active.task.cancel()
-                run_tasks.add(active.task)
+                if not task.done() and task.cancelling() == 0:
+                    task.cancel()
+                run_tasks.add(task)
             background_tasks = set(self._background_tasks)
             for task in background_tasks:
                 task.cancel()
-            self._authority_changed.notify_all()
 
         tasks = run_tasks | background_tasks
         if tasks:
@@ -633,6 +530,7 @@ class ThreadRunCoordinator:
         self,
         *,
         thread_id: UUID,
+        expected_state: _ThreadState,
         expected_version: int,
         loader: EligibilityLoader,
     ) -> None:
@@ -645,7 +543,8 @@ class ThreadRunCoordinator:
                 state = self._states.get(thread_id)
                 if (
                     state is None
-                    or state.authority is not None
+                    or state is not expected_state
+                    or thread_id in self._active
                     or state.version != expected_version
                     or not self._accepting
                 ):
@@ -701,21 +600,17 @@ class ThreadRunCoordinator:
         task.add_done_callback(self._background_tasks.discard)
         task.add_done_callback(_consume_background_result)
 
-    def _active_state(self, active: ActiveRun) -> _ThreadState | None:
-        state = self._states.get(active.thread_id)
-        return state if state is not None and state.authority is active else None
-
     def _current_status_locked(
         self,
         thread_id: UUID,
         state: _ThreadState,
     ) -> ChatThreadRunStatusEventRead:
-        active = state.authority if isinstance(state.authority, ActiveRun) else None
-        running = active is not None and active.is_admitted
+        active = self._active.get(thread_id)
+        running = active is not None
         return ChatThreadRunStatusEventRead(
             threadId=thread_id,
             activity="running" if running else "idle",
-            activeRunId=active.run_id if active is not None and running else None,
+            activeRunId=active.run_id if active is not None else None,
             error=None if running else state.error,
             regeneration=_serialize_regeneration(
                 UnavailableRegeneration() if running else state.regeneration
@@ -773,6 +668,12 @@ async def _validate_prepared_human_identity(
         raise RuntimeError("Prepared chat run turn does not match admission.")
 
 
+def _admission_succeeded(admission: asyncio.Future[RunAdmission]) -> bool:
+    if not admission.done() or admission.cancelled():
+        return False
+    return admission.exception() is None
+
+
 def _consume_future_exception(future: asyncio.Future[Any]) -> None:
     if future.cancelled():
         return
@@ -785,14 +686,21 @@ def _consume_background_result(task: asyncio.Future[Any]) -> None:
         task.result()
 
 
-async def _await_uninterruptibly(task: asyncio.Task[Any]) -> None:
+async def _finish_before_propagating_cancellation(
+    task: asyncio.Task[Any],
+    *,
+    propagate: bool = True,
+) -> Any:
+    cancelled = False
     while not task.done():
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
-            continue
-    with suppress(asyncio.CancelledError):
-        task.result()
+            cancelled = True
+    result = task.result()
+    if cancelled and propagate:
+        raise asyncio.CancelledError
+    return result
 
 
 async def _await_task_bounded(task: asyncio.Task[Any], timeout: float) -> bool:
@@ -823,10 +731,8 @@ __all__ = [
     "ChatRunCommand",
     "EditRunCommand",
     "RegenerateRunCommand",
-    "ProjectThreadMembershipLease",
     "RunAdmission",
     "SubmitRunCommand",
-    "ThreadMutationLease",
     "ThreadRunCoordinator",
     "ThreadRunSubscription",
     "get_thread_run_coordinator",

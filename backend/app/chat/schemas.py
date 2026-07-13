@@ -253,7 +253,7 @@ class ChatEditRequest(_SelectionChatRuntimeContextRequest):
 
 
 class ChatRunAdmissionRead(BaseModel):
-    """Stable identity returned after a backend chat run is retained."""
+    """Stable canonical identity for a newly admitted or replayed human turn."""
 
     model_config = ConfigDict(populate_by_name=True)
 

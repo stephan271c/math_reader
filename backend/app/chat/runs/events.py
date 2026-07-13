@@ -161,7 +161,9 @@ class ThreadEventBroadcaster:
                 channel.subscribers.discard(mailbox)
             mailbox.close()
 
-    def evict_locked(self, thread_id: UUID) -> None:
+    def remove_thread_locked(self, thread_id: UUID) -> None:
+        """Close and forget quiescent subscribers for a deleted thread."""
+
         channel = self._channels.pop(thread_id, None)
         if channel is None:
             return

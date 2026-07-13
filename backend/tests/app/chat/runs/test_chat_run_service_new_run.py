@@ -636,8 +636,7 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
                 eligibility_loader=ineligible,
             )
 
-        lease = await coordinator.acquire_mutation_lease(thread_id)
-        await lease.release()
+        await coordinator.ensure_threads_inactive((thread_id,))
     finally:
         await coordinator.shutdown()
 

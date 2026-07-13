@@ -359,7 +359,7 @@ export type ChatRegenerationUnavailableRead = {
 /**
  * ChatRunAdmissionRead
  *
- * Stable identity returned after a backend chat run is retained.
+ * Stable canonical identity for a newly admitted or replayed human turn.
  */
 export type ChatRunAdmissionRead = {
     /**
