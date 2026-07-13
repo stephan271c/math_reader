@@ -72,7 +72,6 @@ interface UseProjectMutationsOptions {
     capture: ProjectSelectionCapture,
   ) => Promise<void>;
   removeProjectWorkspace?: (projectId: string) => void;
-  retireRunsForProject: (scope: { apiUrl: string; projectId: string }) => void;
 }
 
 export function normalizeProjectName(name: string): string {
@@ -123,7 +122,6 @@ export function useProjectMutations({
   completeProjectDelete,
   completeProjectSelection,
   removeProjectWorkspace,
-  retireRunsForProject,
 }: UseProjectMutationsOptions): ProjectMutations {
   const queryClient = useQueryClient();
   const admittedRequestsRef = useRef(new Map<string, Promise<unknown>>());
@@ -220,10 +218,6 @@ export function useProjectMutations({
   >({
     mutationKey: projectMutationKeys.delete,
     mutationFn: async (variables) => {
-      retireRunsForProject({
-        apiUrl: variables.apiUrl,
-        projectId: variables.projectId,
-      });
       await deleteProjectRequest(variables.apiUrl, variables.projectId);
     },
     onSuccess: async (_result, variables) => {

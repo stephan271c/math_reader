@@ -1,10 +1,15 @@
 import {
   createProjectChatThread,
   deleteProjectChatThread,
+  editChatMessage as editChatMessageCommand,
   forkChatThreadAtMessage,
   getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
+  observeChatThreadEvents,
+  regenerateChatResponse,
+  startChatRun,
+  stopCurrentChatRun,
   updateChatThread,
   updateChatThreadWorkspaceState,
 } from "./api-client/sdk.gen";
@@ -12,8 +17,10 @@ import { createClient } from "./api-client/client";
 import type {
   ActiveSelectionRequest,
   ChatEditRequest,
+  ChatLiveAssistantRead,
   ChatMessageRead,
-  ChatRerunRequest,
+  ChatRegenerateRequest,
+  ChatRunAdmissionRead,
   ChatRunRequest,
   ChatThreadCreate,
   ChatThreadRead,
@@ -22,28 +29,22 @@ import type {
   GetChatThreadData,
   ForkChatThreadAtMessageData,
   ListProjectChatThreadsData,
+  ObserveChatThreadEventsResponse,
   UpdateChatThreadData,
   UpdateChatThreadWorkspaceStateData,
 } from "./api-client/types.gen";
-import {
-  parseJsonEventStream,
-  readUIMessageStream,
-  uiMessageChunkSchema,
-  type UIMessageChunk,
-} from "ai";
-import type { ChatRunContext } from "./chat-scope";
-import type { ChatThread, PdfChatMessage } from "./chat-types";
+import type { AgentSettingsInput, ChatRunContext } from "./chat-scope";
+import type {
+  AssistantChatMessage,
+  ChatThread,
+  PdfChatMessage,
+} from "./chat-types";
 import { ApiError, toApiError } from "./api-errors";
 import {
   decodeCitationContext,
   decodeMessageSelection,
   decodePersistedUiParts,
 } from "./chat-metadata";
-import {
-  buildEditChatMessageStreamUrl,
-  buildRerunChatMessageStreamUrl,
-  buildStreamChatRunUrl,
-} from "./api-routes";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
 export type ChatThreadWorkspaceStateUpdateForApi =
@@ -67,10 +68,11 @@ export const PRESERVE_CHAT_EDIT_SELECTION = {
   kind: "preserve",
 } as const satisfies ChatEditSelectionMutation;
 
-export interface ChatUiMessageStream {
-  messages: AsyncIterable<PdfChatMessage>;
-  requestId?: string;
-}
+export type ChatThreadRunEvent = ObserveChatThreadEventsResponse;
+
+export type ChatThreadEventConnection = Readonly<{
+  events: AsyncIterable<ChatThreadRunEvent>;
+}>;
 
 export type ProjectThreadListPagination = NonNullable<
   ListProjectChatThreadsData["query"]
@@ -319,16 +321,31 @@ export async function listChatThreadMessagesForApi(
   }
 }
 
-function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
+function agentSettingsBody(
+  settings: AgentSettingsInput | ChatRunContext,
+): Pick<
+  ChatRunRequest,
+  | "agentApiKey"
+  | "agentBaseUrl"
+  | "agentModel"
+  | "agentProvider"
+  | "agentReasoningEffort"
+> {
   return {
+    agentModel: settings.agentModel || null,
+    agentApiKey: settings.agentApiKey || null,
+    agentProvider: settings.agentProvider || null,
+    agentBaseUrl: settings.agentBaseUrl || null,
+    agentReasoningEffort: settings.agentReasoningEffort || null,
+  };
+}
+
+function runContextBody(context: ChatRunContext) {
+  return {
+    ...agentSettingsBody(context),
     currentPdfName: context.currentPdfName,
     currentPdfDocumentId: context.currentPdfDocumentId,
     currentPdfPage: context.currentPdfPage,
-    agentModel: context.agentModel,
-    agentApiKey: context.agentApiKey,
-    agentProvider: context.agentProvider,
-    agentBaseUrl: context.agentBaseUrl,
-    agentReasoningEffort: context.agentReasoningEffort,
   };
 }
 
@@ -342,32 +359,6 @@ function editSelectionRequestFields(
       return { selection: mutation.selection };
     case "clear":
       return { selection: null };
-  }
-}
-
-function parseUiMessageChunkStream(
-  stream: ReadableStream<Uint8Array>,
-): ReadableStream<UIMessageChunk> {
-  return parseJsonEventStream({
-    stream,
-    schema: uiMessageChunkSchema,
-  }).pipeThrough(
-    new TransformStream({
-      transform(chunk, controller) {
-        if (!chunk.success) {
-          throw chunk.error;
-        }
-        controller.enqueue(chunk.value);
-      },
-    }),
-  );
-}
-
-function parseJsonText(text: string): unknown {
-  try {
-    return text ? JSON.parse(text) : undefined;
-  } catch {
-    return text;
   }
 }
 
@@ -390,114 +381,70 @@ function toApiErrorWithStatus(
   });
 }
 
-function isAbortError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    error.name === "AbortError"
+function commandClient(apiUrl: string, fallback: string) {
+  const client = createClient({ baseUrl: apiUrl });
+  client.interceptors.error.use((error, response) =>
+    toApiErrorWithStatus(error, fallback, response),
   );
+  return client;
 }
 
-async function postUiMessageStream(
-  url: string,
-  body: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-  signal?: AbortSignal,
-): Promise<ChatUiMessageStream> {
-  // Streaming uses raw fetch because the AI SDK needs the response body's
-  // ReadableStream<Uint8Array>; the generated Hey client consumes responses.
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-  const requestId = response.headers.get("X-Request-ID") ?? undefined;
-  if (!response.ok) {
-    throw toApiErrorWithStatus(
-      parseJsonText(await response.text()),
-      "Chat stream request failed",
-      response,
-    );
-  }
-  if (!response.body) {
-    throw new ApiError("Chat stream response body is empty", {
-      requestId,
-    });
-  }
-  return {
-    messages: readUIMessageStream<PdfChatMessage>({
-      stream: parseUiMessageChunkStream(response.body),
-      terminateOnError: true,
-    }),
-    ...(requestId ? { requestId } : {}),
-  };
-}
-
-export async function* readChatSse(
-  source: ChatUiMessageStream,
-): AsyncIterable<PdfChatMessage> {
-  try {
-    for await (const message of source.messages) {
-      yield message;
-    }
-  } catch (error) {
-    if (
-      source.requestId &&
-      !(error instanceof ApiError) &&
-      !isAbortError(error)
-    ) {
-      const message =
-        error instanceof Error ? error.message : "Chat stream read failed";
-      throw new ApiError(message, {
-        cause: error,
-        requestId: source.requestId,
-      });
-    }
-    throw error;
-  }
-}
-
-export async function streamChatRun(
+export async function startChatRunForApi(
   apiUrl: string,
   threadId: string,
   message: string,
   context: ChatRunContext,
-  humanMessageId?: string,
+  humanMessageId: string,
   signal?: AbortSignal,
-): Promise<ChatUiMessageStream> {
+): Promise<ChatRunAdmissionRead> {
   const body: ChatRunRequest = {
-    ...rerunRunBody(context),
+    ...runContextBody(context),
     message,
     selection: context.selection,
-    ...(humanMessageId ? { message_id: humanMessageId } : {}),
+    message_id: humanMessageId,
   };
-
-  return postUiMessageStream(
-    buildStreamChatRunUrl(apiUrl, { thread_id: threadId }),
-    body,
-    signal,
-  );
+  try {
+    return await startChatRun({
+      body,
+      client: commandClient(apiUrl, "Failed to start chat response"),
+      path: { thread_id: threadId },
+      signal,
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw toApiError(error, "Failed to start chat response");
+  }
 }
 
-export async function rerunChatMessage(
+export async function regenerateChatResponseForApi(
   apiUrl: string,
   threadId: string,
-  assistantMessageId: string,
-  context: ChatRunContext,
+  humanMessageId: string,
+  expectedAssistantMessageId: string | null,
+  settings: AgentSettingsInput,
   signal?: AbortSignal,
-): Promise<ChatUiMessageStream> {
-  return postUiMessageStream(
-    buildRerunChatMessageStreamUrl(apiUrl, {
-      assistant_message_id: assistantMessageId,
-      thread_id: threadId,
-    }),
-    rerunRunBody(context),
-    signal,
-  );
+): Promise<ChatRunAdmissionRead> {
+  const body: ChatRegenerateRequest = {
+    ...agentSettingsBody(settings),
+    expected_assistant_message_id: expectedAssistantMessageId,
+  };
+  try {
+    return await regenerateChatResponse({
+      body,
+      client: commandClient(apiUrl, "Failed to regenerate response"),
+      path: {
+        human_message_id: humanMessageId,
+        thread_id: threadId,
+      },
+      signal,
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw toApiError(error, "Failed to regenerate response");
+  }
 }
 
-export async function editChatMessage(
+export async function editChatMessageForApi(
   apiUrl: string,
   threadId: string,
   humanMessageId: string,
@@ -505,19 +452,72 @@ export async function editChatMessage(
   context: ChatRunContext,
   signal?: AbortSignal,
   selectionMutation: ChatEditSelectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
-): Promise<ChatUiMessageStream> {
+): Promise<ChatRunAdmissionRead> {
   const body: ChatEditRequest = {
-    ...rerunRunBody(context),
+    ...runContextBody(context),
     message,
     ...editSelectionRequestFields(selectionMutation),
   };
+  try {
+    return await editChatMessageCommand({
+      body,
+      client: commandClient(apiUrl, "Failed to edit chat message"),
+      path: {
+        human_message_id: humanMessageId,
+        thread_id: threadId,
+      },
+      signal,
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw toApiError(error, "Failed to edit chat message");
+  }
+}
 
-  return postUiMessageStream(
-    buildEditChatMessageStreamUrl(apiUrl, {
-      human_message_id: humanMessageId,
-      thread_id: threadId,
-    }),
-    body,
+export async function stopCurrentChatRunForApi(
+  apiUrl: string,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await stopCurrentChatRun({
+      client: commandClient(apiUrl, "Failed to stop chat response"),
+      path: { thread_id: threadId },
+      signal,
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw toApiError(error, "Failed to stop chat response");
+  }
+}
+
+export async function connectChatThreadEventsForApi(
+  apiUrl: string,
+  threadId: string,
+  signal: AbortSignal,
+  onConnectionError: (error: Error) => void,
+): Promise<ChatThreadEventConnection> {
+  const result = await observeChatThreadEvents({
+    baseUrl: apiUrl,
+    onSseError: (error) =>
+      onConnectionError(toApiError(error, "Chat live updates disconnected")),
+    path: { thread_id: threadId },
     signal,
-  );
+    sseMaxRetryAttempts: 1,
+  });
+  return { events: result.stream };
+}
+
+export function toLiveAssistantMessage(
+  assistant: ChatLiveAssistantRead,
+): AssistantChatMessage {
+  // The generated event schema is the backend's validated UIMessage snapshot.
+  // Generic tool/data part names cannot be expressed by the generated union,
+  // so keep the assertion isolated at this transport boundary.
+  return {
+    id: assistant.id,
+    role: "assistant",
+    metadata: assistant.metadata ?? {},
+    parts: assistant.parts ?? [],
+  } as AssistantChatMessage;
 }

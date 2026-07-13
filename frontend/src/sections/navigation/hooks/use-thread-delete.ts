@@ -10,7 +10,6 @@ import {
   type DeleteThreadRequest,
 } from "@/sections/navigation/delete-thread";
 import { logApiError } from "@/lib/frontend-logger";
-import { useChatRunRegistryCommands } from "@/sections/chat/run/active-chat-run";
 
 type ThreadDeleteRouteScope = {
   apiUrl: string;
@@ -45,7 +44,6 @@ export function useThreadDelete({
   threadId,
 }: UseThreadDeleteOptions) {
   const queryClient = useQueryClient();
-  const { retireRunsForThread } = useChatRunRegistryCommands();
   const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
     apiUrl,
     projectId,
@@ -80,7 +78,6 @@ export function useThreadDelete({
         getCurrentThreadId: () => latestRouteScopeRef.current.threadId,
         queryClient,
         request,
-        retireRunsForThread,
       });
     },
     onError: (error) => {

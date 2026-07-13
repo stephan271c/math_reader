@@ -1,20 +1,27 @@
 "use client";
 
+/* eslint-disable react-hooks/refs -- use-stick-to-bottom intentionally exposes DOM refs for render-time attachment. */
+
 import type { ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 import { Button } from "@/components/ui/button";
+import type { DocumentRead } from "@/lib/backend-api";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
+import type { AssistantChatMessage, Message } from "@/lib/chat-types";
+import { cn } from "@/lib/utils";
+import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
+import { requireRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";
+import type {
+  RegenerateResponseTarget,
+  ThreadRegenerationState,
+} from "@/sections/chat/run/use-thread-live-state";
 import {
   AssistantMessage,
   AssistantMessageLoading,
 } from "@/sections/chat/thread/messages/ai";
 import { HumanMessage } from "@/sections/chat/thread/messages/human";
-import type { DocumentRead } from "@/lib/backend-api";
-import type { CitationTarget } from "@/lib/chat-citation-targets";
-import type { Message } from "@/lib/chat-types";
-import { cn } from "@/lib/utils";
-import { requireRenderableMessageId } from "./renderable-message-id";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -55,29 +62,48 @@ export function ScrollToBottom(props: { className?: string }) {
 }
 
 interface MessageListProps {
+  canonicalMessages: Message[];
   chatStarted: boolean;
   footer: ReactNode;
+  generationError: string | null;
   hideToolCalls: boolean;
-  isLoading: boolean;
-  interruptedResponse?: Readonly<{
-    humanMessageId: string;
-    provisionalAssistantMessageId: string;
-  }> | null;
-  latestAssistantMessageId?: string;
-  latestHumanMessageId?: string;
-  messages: Message[];
+  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
+  isBusy: boolean;
+  isRunning: boolean;
+  liveAssistant: Message | null;
   projectDocuments: DocumentRead[];
+  regeneration: ThreadRegenerationState;
   showLoadingAssistantMessage: boolean;
   showReasoning: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
-  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
-  onRegenerate: () => void;
   onFork: (assistantMessageId: string) => void;
-  onRetryHuman?: (messageId: string) => void;
+  onRegenerate: (target: RegenerateResponseTarget) => void;
   onSubmitEdit: (messageId: string, content: string) => void;
 }
 
 export function MessageList(props: MessageListProps) {
+  const tail = chatMessageTail(props.canonicalMessages);
+  const eligibleTarget =
+    props.regeneration.availability === "eligible"
+      ? props.regeneration.target
+      : null;
+  const targetMatchesTail = Boolean(
+    eligibleTarget &&
+    tail.human?.id === eligibleTarget.humanMessageId &&
+    (eligibleTarget.expectedAssistantMessageId === null
+      ? !tail.assistant
+      : tail.assistant?.id === eligibleTarget.expectedAssistantMessageId),
+  );
+  const visibleTarget = targetMatchesTail ? eligibleTarget : null;
+  const liveAssistant =
+    props.isRunning &&
+    props.liveAssistant?.role === "assistant" &&
+    !props.canonicalMessages.some(
+      (message) => message.id === props.liveAssistant?.id,
+    )
+      ? (props.liveAssistant as AssistantChatMessage)
+      : null;
+
   return (
     <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
       <StickyToBottomContent
@@ -88,48 +114,53 @@ export function MessageList(props: MessageListProps) {
         contentClassName="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20"
         content={
           <>
-            {props.messages.map((message: Message) => {
+            {props.canonicalMessages.map((message) => {
               switch (message.role) {
                 case "user": {
                   const messageId = requireRenderableMessageId(message);
-                  const canEdit = messageId === props.latestHumanMessageId;
-                  const canRetry = canEdit && Boolean(props.onRetryHuman);
+                  const canEdit = !props.isBusy && messageId === tail.human?.id;
+                  const canRegenerate =
+                    !props.isBusy &&
+                    visibleTarget?.expectedAssistantMessageId === null &&
+                    visibleTarget.humanMessageId === messageId;
                   return (
                     <HumanMessage
                       key={messageId}
                       messageId={messageId}
                       message={message}
-                      isLoading={props.isLoading}
+                      isLoading={props.isBusy}
                       canEdit={canEdit}
-                      canRetry={canRetry}
+                      canRegenerate={canRegenerate}
                       projectDocuments={props.projectDocuments}
                       onSubmitEdit={canEdit ? props.onSubmitEdit : undefined}
-                      onRetry={canRetry ? props.onRetryHuman : undefined}
+                      onRegenerate={
+                        canRegenerate && visibleTarget
+                          ? () => props.onRegenerate(visibleTarget)
+                          : undefined
+                      }
                     />
                   );
                 }
 
                 case "assistant": {
                   const messageId = requireRenderableMessageId(message);
-                  const isInterrupted =
-                    messageId ===
-                    props.interruptedResponse?.provisionalAssistantMessageId;
-                  const canFork = !props.isLoading && !isInterrupted;
                   const canRegenerate =
-                    messageId === props.latestAssistantMessageId &&
-                    !isInterrupted;
+                    !props.isBusy &&
+                    visibleTarget?.expectedAssistantMessageId === messageId;
                   return (
                     <AssistantMessage
                       key={messageId}
                       message={message}
-                      isLoading={props.isLoading}
-                      canFork={canFork}
+                      isLoading={props.isBusy}
+                      canFork={!props.isBusy}
                       canRegenerate={canRegenerate}
                       handleFork={
-                        canFork ? () => props.onFork(messageId) : undefined
+                        props.isBusy ? undefined : () => props.onFork(messageId)
                       }
                       handleRegenerate={
-                        canRegenerate ? props.onRegenerate : undefined
+                        canRegenerate && visibleTarget
+                          ? () => props.onRegenerate(visibleTarget)
+                          : undefined
                       }
                       hideToolCalls={props.hideToolCalls}
                       showReasoning={props.showReasoning}
@@ -145,26 +176,26 @@ export function MessageList(props: MessageListProps) {
                   return null;
               }
             })}
-            {props.interruptedResponse ? (
+            {liveAssistant ? (
+              <AssistantMessage
+                message={liveAssistant}
+                isLoading
+                hideToolCalls={props.hideToolCalls}
+                showReasoning={props.showReasoning}
+                statementCitationTargetsByDocument={
+                  props.statementCitationTargetsByDocument
+                }
+                hydrateCitationTarget={props.hydrateCitationTarget}
+              />
+            ) : null}
+            {props.generationError ? (
               <p className="text-sm text-amber-800" role="status">
-                Response interrupted{" "}
-                {props.onRetryHuman ? (
-                  <Button
-                    className="h-auto p-0 text-amber-900 underline"
-                    onClick={() =>
-                      props.onRetryHuman?.(
-                        props.interruptedResponse!.humanMessageId,
-                      )
-                    }
-                    type="button"
-                    variant="link"
-                  >
-                    Retry
-                  </Button>
-                ) : null}
+                {props.generationError}
               </p>
             ) : null}
-            {props.showLoadingAssistantMessage && <AssistantMessageLoading />}
+            {props.showLoadingAssistantMessage ? (
+              <AssistantMessageLoading />
+            ) : null}
           </>
         }
         footer={props.footer}

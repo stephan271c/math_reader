@@ -63,7 +63,7 @@ export function AssistantActionRow({
       {!!handleRegenerate && (
         <TooltipIconButton
           disabled={isLoading}
-          tooltip="Refresh"
+          tooltip="Regenerate response"
           variant="ghost"
           onClick={handleRegenerate}
         >

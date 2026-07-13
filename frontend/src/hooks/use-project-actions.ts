@@ -14,7 +14,6 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import { useChatRunRegistryCommands } from "@/sections/chat/run/active-chat-run";
 
 interface ProjectActionOptions {
   apiUrl?: string;
@@ -56,7 +55,6 @@ const ProjectActionsContext = createContext<ProjectActions | undefined>(
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const { activeProjectId, apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { retireRunsForProject } = useChatRunRegistryCommands();
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );
@@ -66,7 +64,6 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
     completeProjectDelete: navigation.completeProjectDelete,
     completeProjectSelection: navigation.afterProjectSelected,
     removeProjectWorkspace,
-    retireRunsForProject,
   });
   const {
     createProject: mutateCreateProject,

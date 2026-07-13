@@ -11,7 +11,15 @@ import { v4 as uuidv4 } from "uuid";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import {
+  backendSelectionForChat,
+  buildHumanMessage,
+  highlightTargetForPendingSelection,
+  pendingSelectionDocumentTitle,
+} from "@/lib/chat-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
+import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
 import {
@@ -19,26 +27,21 @@ import {
   ScrollToBottom,
 } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
+import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
-import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
-import {
-  backendSelectionForChat,
-  buildHumanMessage,
-  highlightTargetForPendingSelection,
-  pendingSelectionDocumentTitle,
-} from "@/lib/chat-scope";
-import {
-  chatMessageTail,
-  contentToString,
-} from "@/sections/chat/messages/chat-message-transforms";
+import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
+import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useSelection } from "@/providers/selection";
-import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
-const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
+
+type DraftCapture = Readonly<{
+  clearedRevision: number;
+  text: string;
+}>;
 
 export function ChatPanel() {
   const {
@@ -47,6 +50,11 @@ export function ChatPanel() {
     projectDocuments,
     threadId,
   } = useWorkspaceScope();
+  const routeScopeRef = useLatestRef({
+    apiUrl,
+    projectId,
+    threadId: threadId ?? null,
+  });
   const { startNewChatFromHeader } = useWorkspaceNavigation();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
@@ -56,160 +64,172 @@ export function ChatPanel() {
     "showReasoning",
     parseAsBoolean.withDefault(false),
   );
-  const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
-    useState(false);
+  const [input, setInput] = useState("");
+  const draftRevisionRef = useRef(0);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const lastError = useRef<string | undefined>(undefined);
 
   const { clearPendingSelection, pendingSelection } = useSelection();
+  const pendingSelectionRef = useLatestRef(pendingSelection);
   const { clearDocumentHighlights } = usePdfViewerHighlights();
   const chatActions = useChatActions({
     apiUrl,
     projectId,
     threadId: threadId ?? null,
   });
-  const input = chatActions.draft;
-  const messages = chatActions.messages;
-  const editChat = chatActions.edit;
-  const forkChat = chatActions.fork;
-  const isBusy = chatActions.isBusy;
-  const isLoading = chatActions.isLoading;
-  const rerunChat = chatActions.rerun;
-  const retryResponse = chatActions.retryResponse;
-  const submitChat = chatActions.submit;
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
       composerTextareaRef.current?.focus();
     });
   }, []);
-  const handleInputChange = chatActions.updateDraft;
-  const handleHeaderNewThread = useCallback(() => {
-    startNewChatFromHeader();
-  }, [startNewChatFromHeader]);
-  const lastError = useRef<string | undefined>(undefined);
+  const resetChatSurface = useCallback(() => {
+    draftRevisionRef.current += 1;
+    setInput("");
+    focusComposer();
+  }, [focusComposer]);
+  useRegisterChatSurfaceReset(resetChatSurface);
 
-  useEffect(() => {
-    if (chatActions.focusRequest) {
-      focusComposer();
-    }
-  }, [chatActions.focusRequest, focusComposer]);
+  const updateDraft = useCallback((text: string) => {
+    draftRevisionRef.current += 1;
+    setInput(text);
+  }, []);
+  const captureAndClearDraft = useCallback((text: string): DraftCapture => {
+    draftRevisionRef.current += 1;
+    const clearedRevision = draftRevisionRef.current;
+    setInput("");
+    return { clearedRevision, text };
+  }, []);
 
-  const { buildCurrentRunContext, buildRunContextForSelection } =
-    useChatRunContext({ projectId });
+  const {
+    buildCurrentRunContext,
+    buildRunContextForSelection,
+    settingsPayload,
+  } = useChatRunContext({ projectId });
+  const citationMessages = chatActions.liveAssistant
+    ? [...chatActions.canonicalMessages, chatActions.liveAssistant]
+    : chatActions.canonicalMessages;
   const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
-    useStatementCitationTargets({ apiUrl, messages });
+    useStatementCitationTargets({
+      apiUrl,
+      messages: citationMessages,
+    });
 
   const pendingSelectionTitle = pendingSelection
     ? pendingSelectionDocumentTitle(pendingSelection, projectDocuments)
     : null;
 
   useEffect(() => {
-    showStreamErrorToastOnce(chatActions.error, lastError);
-  }, [chatActions.error]);
+    const error =
+      chatActions.commandError ??
+      chatActions.connectionError ??
+      (chatActions.generationError
+        ? new Error(chatActions.generationError)
+        : null);
+    showStreamErrorToastOnce(error, lastError);
+  }, [
+    chatActions.commandError,
+    chatActions.connectionError,
+    chatActions.generationError,
+  ]);
 
-  useEffect(() => {
-    setShowStalledStreamIndicator(false);
-
-    if (!isLoading) {
-      return;
-    }
-
-    const timeout = window.setTimeout(() => {
-      setShowStalledStreamIndicator(true);
-    }, STREAM_STALL_MS);
-
-    return () => window.clearTimeout(timeout);
-  }, [isLoading, messages]);
-
-  const chatStarted = !!threadId || !!messages.length;
-  const messageTail = chatMessageTail(messages);
-  const latestAssistantMessageId =
-    threadId && messageTail.assistant ? messageTail.assistant.id : undefined;
-  const latestHumanMessageId = threadId ? messageTail.human?.id : undefined;
-  const assistantTextAfterLatestHuman = Boolean(
-    messageTail.assistant && contentToString(messageTail.assistant),
+  const chatStarted = Boolean(
+    threadId ||
+    chatActions.canonicalMessages.length ||
+    chatActions.liveAssistant,
   );
-  const showLoadingAssistantMessage =
-    isLoading && (!assistantTextAfterLatestHuman || showStalledStreamIndicator);
+  const showLoadingAssistantMessage = Boolean(
+    chatActions.isRunning && !chatActions.liveAssistant?.parts.length,
+  );
 
   const handleSubmit = useCallback(
     (event: FormEvent) => {
       event.preventDefault();
-
-      if (!input.trim() || isBusy) {
-        return;
-      }
-
+      const submittedText = input.trim();
+      if (!submittedText || chatActions.isBusy) return;
       if (!projectId) {
         toast.error(MISSING_PROJECT_MESSAGE);
         return;
       }
 
+      const capturedSelection = pendingSelection;
       const humanMessageId = uuidv4();
       const newHumanMessage = buildHumanMessage(
         humanMessageId,
         input,
-        backendSelectionForChat(pendingSelection),
+        backendSelectionForChat(capturedSelection),
       );
-      const context = buildRunContextForSelection(pendingSelection);
+      const context = buildRunContextForSelection(capturedSelection);
+      const draftCapture = captureAndClearDraft(input);
 
-      if (!submitChat(newHumanMessage, context)) {
-        return;
-      }
+      void (async () => {
+        const settlement = await chatActions.submit(newHumanMessage, context);
+        const currentScope = routeScopeRef.current;
+        const ownsCurrentScope =
+          currentScope.apiUrl === settlement.sourceScope.apiUrl &&
+          currentScope.projectId === settlement.sourceScope.projectId &&
+          (currentScope.threadId === settlement.sourceScope.threadId ||
+            (settlement.createdThreadId !== null &&
+              currentScope.threadId === settlement.createdThreadId));
 
-      if (pendingSelection) {
-        clearDocumentHighlights(
-          highlightTargetForPendingSelection(pendingSelection),
-        );
-      }
-      clearPendingSelection();
+        if (settlement.kind === "definitive-rejection") {
+          if (
+            ownsCurrentScope &&
+            draftRevisionRef.current === draftCapture.clearedRevision
+          ) {
+            draftRevisionRef.current += 1;
+            setInput(draftCapture.text);
+          }
+          return;
+        }
+        if (
+          !ownsCurrentScope ||
+          pendingSelectionRef.current !== capturedSelection
+        ) {
+          return;
+        }
+        if (capturedSelection) {
+          clearDocumentHighlights(
+            highlightTargetForPendingSelection(capturedSelection),
+          );
+        }
+        clearPendingSelection();
+      })();
     },
     [
       buildRunContextForSelection,
-      clearPendingSelection,
+      captureAndClearDraft,
+      chatActions,
       clearDocumentHighlights,
+      clearPendingSelection,
       input,
-      isBusy,
       pendingSelection,
+      pendingSelectionRef,
       projectId,
-      submitChat,
+      routeScopeRef,
     ],
   );
 
-  const handleRegenerate = useCallback(() => {
-    if (!threadId || !latestAssistantMessageId || isBusy) return;
-    rerunChat(latestAssistantMessageId, buildCurrentRunContext());
-  }, [
-    buildCurrentRunContext,
-    isBusy,
-    latestAssistantMessageId,
-    rerunChat,
-    threadId,
-  ]);
+  const handleRegenerate = useCallback(
+    (target: RegenerateResponseTarget) => {
+      void chatActions.regenerate(target, settingsPayload);
+    },
+    [chatActions, settingsPayload],
+  );
 
   const handleFork = useCallback(
     (assistantMessageId: string) => {
-      if (!threadId || isBusy) return;
-      forkChat(assistantMessageId);
+      void chatActions.fork(assistantMessageId);
     },
-    [forkChat, isBusy, threadId],
+    [chatActions],
   );
 
   const handleSubmitEdit = useCallback(
     (messageId: string, content: string) => {
-      if (!threadId || isBusy) return;
-      editChat(messageId, content, buildCurrentRunContext(), {
+      void chatActions.edit(messageId, content, buildCurrentRunContext(), {
         selectionMutation: { kind: "preserve" },
       });
     },
-    [buildCurrentRunContext, editChat, isBusy, threadId],
-  );
-
-  const handleRetryHuman = useCallback(
-    (messageId: string) => {
-      if (!threadId || isBusy) return;
-      retryResponse(messageId, buildCurrentRunContext());
-    },
-    [buildCurrentRunContext, isBusy, retryResponse, threadId],
+    [buildCurrentRunContext, chatActions],
   );
 
   const handleHideToolCallsChange = useCallback(
@@ -225,25 +245,26 @@ export function ChatPanel() {
       if (nextShowReasoning === (showReasoning ?? false)) return;
       setShowReasoning(nextShowReasoning);
     },
-    [showReasoning, setShowReasoning],
+    [setShowReasoning, showReasoning],
   );
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
-      <ChatHeader onNewThread={handleHeaderNewThread} />
+      <ChatHeader onNewThread={startNewChatFromHeader} />
 
       <MessageList
+        canonicalMessages={chatActions.canonicalMessages}
         chatStarted={chatStarted}
         footer={
           <div className="sticky bottom-0 flex w-full min-w-0 flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
-            {!chatStarted && (
+            {!chatStarted ? (
               <div className="flex w-full min-w-0 max-w-full items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
                 Ask questions about the open PDFs. Active viewer tabs define the
                 document scope for this thread.
               </div>
-            )}
+            ) : null}
 
-            {pendingSelection && pendingSelectionTitle && (
+            {pendingSelection && pendingSelectionTitle ? (
               <PendingSelectionCard
                 pendingSelection={pendingSelection}
                 title={pendingSelectionTitle}
@@ -254,7 +275,7 @@ export function ChatPanel() {
                   clearPendingSelection();
                 }}
               />
-            )}
+            ) : null}
 
             <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
 
@@ -262,33 +283,31 @@ export function ChatPanel() {
               canStop={chatActions.canStop}
               hideToolCalls={hideToolCalls ?? false}
               input={input}
-              isBusy={isBusy}
+              isBusy={chatActions.isBusy}
+              isStopping={chatActions.isStopping}
               showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}
-              onCancel={() => chatActions.stop()}
+              onCancel={() => void chatActions.stop()}
               onHideToolCallsChange={handleHideToolCallsChange}
-              onInputChange={handleInputChange}
+              onInputChange={updateDraft}
               onShowReasoningChange={handleShowReasoningChange}
               onSubmit={handleSubmit}
             />
           </div>
         }
+        generationError={chatActions.generationError}
         hideToolCalls={hideToolCalls ?? false}
         hydrateCitationTarget={hydrateStatementCitationTarget}
-        isLoading={isLoading}
-        interruptedResponse={chatActions.interruptedResponse}
-        latestAssistantMessageId={latestAssistantMessageId}
-        latestHumanMessageId={latestHumanMessageId}
-        messages={messages}
+        isBusy={chatActions.isBusy}
+        isRunning={chatActions.isRunning}
+        liveAssistant={chatActions.liveAssistant}
         projectDocuments={projectDocuments}
+        regeneration={chatActions.regeneration}
         showLoadingAssistantMessage={showLoadingAssistantMessage}
         showReasoning={showReasoning ?? false}
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
-        onRegenerate={handleRegenerate}
         onFork={handleFork}
-        onRetryHuman={
-          chatActions.canRetryResponse ? handleRetryHuman : undefined
-        }
+        onRegenerate={handleRegenerate}
         onSubmitEdit={handleSubmitEdit}
       />
     </div>

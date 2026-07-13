@@ -19,8 +19,8 @@ interface HumanMessageProps {
   message: HumanChatMessage;
   isLoading: boolean;
   canEdit?: boolean;
-  canRetry?: boolean;
-  onRetry?: (messageId: string) => void;
+  canRegenerate?: boolean;
+  onRegenerate?: (messageId: string) => void;
   onSubmitEdit?: (messageId: string, content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }
@@ -30,8 +30,8 @@ export const HumanMessage = memo(function HumanMessage({
   message,
   isLoading,
   canEdit,
-  canRetry,
-  onRetry,
+  canRegenerate,
+  onRegenerate,
   onSubmitEdit,
   projectDocuments = emptyProjectDocuments,
 }: HumanMessageProps) {
@@ -139,15 +139,15 @@ export const HumanMessage = memo(function HumanMessage({
             </div>
           </div>
         )}
-        {!isEditing && (canEdit || canRetry) && (
+        {!isEditing && (canEdit || canRegenerate) && (
           <div className="ml-auto opacity-0 transition-opacity group-hover:opacity-100">
-            {canRetry && (
+            {canRegenerate && (
               <TooltipIconButton
                 variant="ghost"
                 className="size-8"
                 disabled={isLoading}
-                tooltip="Retry response"
-                onClick={() => onRetry?.(messageId)}
+                tooltip="Regenerate response"
+                onClick={() => onRegenerate?.(messageId)}
               >
                 <RotateCcw className="size-4" />
               </TooltipIconButton>

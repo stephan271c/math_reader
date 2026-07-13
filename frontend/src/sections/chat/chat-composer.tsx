@@ -12,6 +12,7 @@ interface ChatComposerProps {
   hideToolCalls: boolean;
   input: string;
   isBusy: boolean;
+  isStopping: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onCancel: () => void;
@@ -21,7 +22,20 @@ interface ChatComposerProps {
   onSubmit: (event: FormEvent) => void;
 }
 
-export function ChatComposer(props: ChatComposerProps) {
+export function ChatComposer({
+  canStop,
+  hideToolCalls,
+  input,
+  isBusy,
+  isStopping,
+  showReasoning,
+  textareaRef,
+  onCancel,
+  onHideToolCallsChange,
+  onInputChange,
+  onShowReasoningChange,
+  onSubmit,
+}: ChatComposerProps) {
   const composerId = useId();
   const formId = `${composerId}-form`;
   const hideToolCallsId = `${composerId}-render-tool-calls`;
@@ -30,11 +44,11 @@ export function ChatComposer(props: ChatComposerProps) {
   return (
     <div className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
-        <form id={formId} onSubmit={props.onSubmit}>
+        <form id={formId} onSubmit={onSubmit}>
           <textarea
-            ref={props.textareaRef}
-            value={props.input}
-            onChange={(event) => props.onInputChange(event.target.value)}
+            ref={textareaRef}
+            value={input}
+            onChange={(event) => onInputChange(event.target.value)}
             onKeyDown={(event) => {
               if (
                 event.key === "Enter" &&
@@ -56,8 +70,8 @@ export function ChatComposer(props: ChatComposerProps) {
           <div className="flex min-w-0 items-center space-x-2">
             <Switch
               id={hideToolCallsId}
-              checked={props.hideToolCalls}
-              onCheckedChange={props.onHideToolCallsChange}
+              checked={hideToolCalls}
+              onCheckedChange={onHideToolCallsChange}
             />
             <Label htmlFor={hideToolCallsId} className="text-sm text-slate-600">
               Hide Steps
@@ -66,29 +80,29 @@ export function ChatComposer(props: ChatComposerProps) {
           <div className="flex min-w-0 items-center space-x-2">
             <Switch
               id={showReasoningId}
-              checked={props.showReasoning}
-              onCheckedChange={props.onShowReasoningChange}
+              checked={showReasoning}
+              onCheckedChange={onShowReasoningChange}
             />
             <Label htmlFor={showReasoningId} className="text-sm text-slate-600">
               Show Reasoning
             </Label>
           </div>
 
-          {props.canStop ? (
-            <Button type="button" onClick={props.onCancel}>
+          {canStop || isStopping ? (
+            <Button type="button" disabled={isStopping} onClick={onCancel}>
               <LoaderCircle className="h-4 w-4 animate-spin" />
-              Cancel
+              {isStopping ? "Stopping…" : "Stop"}
             </Button>
           ) : (
             <Button
               form={formId}
               type="submit"
-              disabled={props.isBusy || !props.input.trim()}
+              disabled={isBusy || !input.trim()}
             >
-              {props.isBusy ? (
+              {isBusy ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : null}
-              {props.isBusy ? "Creating…" : "Send"}
+              {isBusy ? "Creating…" : "Send"}
             </Button>
           )}
         </div>

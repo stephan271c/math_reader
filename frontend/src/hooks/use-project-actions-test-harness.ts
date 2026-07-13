@@ -27,13 +27,6 @@ import {
   useWorkspaceNavigationPresentation,
   type NavigationPresentation,
 } from "@/sections/workspace/workspace-navigation";
-import {
-  ChatRunRegistryProvider,
-  useChatRunRegistryCommands,
-  type ChatRunRegistryCommands,
-} from "@/sections/chat/run/active-chat-run";
-import { useChatActionController } from "@/sections/chat/run/chat-action-controller-context";
-import type { ChatActionController } from "@/sections/chat/run/chat-action-controller";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useUploadTargetProject } from "@/sections/pdf-viewer/upload/use-upload-target-project";
 import {
@@ -95,27 +88,17 @@ function initialWorkspaceData({
 }
 
 function ProjectActionsProbe({
-  onChatActionController,
   onControls,
   onPresentation,
-  onRunRegistry,
   onRouteState,
 }: {
-  onChatActionController: (controller: ChatActionController) => void;
   onControls: (controls: ProjectActions) => void;
   onPresentation: (presentation: NavigationPresentation) => void;
-  onRunRegistry: (registry: ChatRunRegistryCommands) => void;
   onRouteState: (routeState: ReturnType<typeof useWorkspaceRouteState>) => void;
 }) {
   const actions = useProjectActions();
-  const chatActionController = useChatActionController();
   const presentation = useWorkspaceNavigationPresentation();
-  const runRegistry = useChatRunRegistryCommands();
   const routeState = useWorkspaceRouteState();
-
-  useEffect(() => {
-    onChatActionController(chatActionController);
-  }, [chatActionController, onChatActionController]);
 
   useEffect(() => {
     onControls(actions);
@@ -124,10 +107,6 @@ function ProjectActionsProbe({
   useEffect(() => {
     onPresentation(presentation);
   }, [onPresentation, presentation]);
-
-  useEffect(() => {
-    onRunRegistry(runRegistry);
-  }, [onRunRegistry, runRegistry]);
 
   useEffect(() => {
     onRouteState(routeState);
@@ -187,18 +166,13 @@ export function renderProjectActionsHarness(
   const queryClient = createTestQueryClient();
   installWorkspaceQueryFixture(queryClient, initialWorkspaceData(initialProps));
   let controls: ProjectActions | null = null;
-  let chatActionController: ChatActionController | null = null;
   let secondaryControls: ProjectActions | null = null;
   let getUploadProjectId: GetUploadProjectId | null = null;
   let latestPresentation: NavigationPresentation | null = null;
-  let runRegistry: ChatRunRegistryCommands | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
   const observeControls = (nextControls: ProjectActions) => {
     controls = nextControls;
-  };
-  const observeChatActionController = (controller: ChatActionController) => {
-    chatActionController = controller;
   };
   const observeSecondaryControls = (nextControls: ProjectActions) => {
     secondaryControls = nextControls;
@@ -210,9 +184,6 @@ export function renderProjectActionsHarness(
   };
   const observePresentation = (presentation: NavigationPresentation) => {
     latestPresentation = presentation;
-  };
-  const observeRunRegistry = (nextRegistry: ChatRunRegistryCommands) => {
-    runRegistry = nextRegistry;
   };
   const observeRouteState = (
     routeState: ReturnType<typeof useWorkspaceRouteState>,
@@ -255,28 +226,22 @@ export function renderProjectActionsHarness(
             WorkspaceScopeProvider,
             null,
             createElement(
-              ChatRunRegistryProvider,
+              WorkspaceNavigationProvider,
               null,
               createElement(
-                WorkspaceNavigationProvider,
+                ProjectActionsProvider,
                 null,
-                createElement(
-                  ProjectActionsProvider,
-                  null,
-                  createElement(ProjectActionsProbe, {
-                    onChatActionController: observeChatActionController,
-                    onControls: observeControls,
-                    onPresentation: observePresentation,
-                    onRunRegistry: observeRunRegistry,
-                    onRouteState: observeRouteState,
-                  }),
-                  createElement(SecondaryProjectActionsProbe, {
-                    onControls: observeSecondaryControls,
-                  }),
-                  createElement(UploadRuntimeProjectProbe, {
-                    onGetUploadProjectId: observeGetUploadProjectId,
-                  }),
-                ),
+                createElement(ProjectActionsProbe, {
+                  onControls: observeControls,
+                  onPresentation: observePresentation,
+                  onRouteState: observeRouteState,
+                }),
+                createElement(SecondaryProjectActionsProbe, {
+                  onControls: observeSecondaryControls,
+                }),
+                createElement(UploadRuntimeProjectProbe, {
+                  onGetUploadProjectId: observeGetUploadProjectId,
+                }),
               ),
             ),
           ),
@@ -292,10 +257,6 @@ export function renderProjectActionsHarness(
   return {
     queryClient,
     urlUpdates,
-    get chatActionController() {
-      assert.ok(chatActionController);
-      return chatActionController;
-    },
     get controls() {
       assert.ok(controls);
       return controls;
@@ -315,10 +276,6 @@ export function renderProjectActionsHarness(
     get getUploadProjectId() {
       assert.ok(getUploadProjectId);
       return getUploadProjectId;
-    },
-    get runRegistry() {
-      assert.ok(runRegistry);
-      return runRegistry;
     },
     rerenderActions: (props: ProjectActionHarnessProps) => {
       installWorkspaceQueryFixture(queryClient, initialWorkspaceData(props));

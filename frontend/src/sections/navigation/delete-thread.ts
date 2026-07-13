@@ -11,15 +11,12 @@ export type DeleteThreadRequest = ProjectThreadScope & {
   threadId: string;
 };
 
-type RetireRunsForThread = (scope: DeleteThreadRequest) => void;
-
 export interface DeleteThreadOptions {
   clearThreadId: () => Promise<void> | void;
   deleteThread?: typeof deleteProjectChatThreadForApi;
   getCurrentThreadId: () => string | null;
   queryClient: QueryClient;
   request: DeleteThreadRequest;
-  retireRunsForThread: RetireRunsForThread;
 }
 
 export async function deleteThreadWithCache({
@@ -28,7 +25,6 @@ export async function deleteThreadWithCache({
   getCurrentThreadId,
   queryClient,
   request,
-  retireRunsForThread,
 }: DeleteThreadOptions): Promise<void> {
   const scope = { apiUrl: request.apiUrl, projectId: request.projectId };
   if (!scope.apiUrl || !scope.projectId) {
@@ -37,8 +33,6 @@ export async function deleteThreadWithCache({
   if (!request.threadId) {
     throw new Error("No thread is selected.");
   }
-
-  retireRunsForThread(request);
 
   try {
     await deleteThread(request.apiUrl, request.projectId, request.threadId);

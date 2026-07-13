@@ -1,14 +1,14 @@
 "use client";
 
+/* eslint-disable react-refresh/only-export-components -- the provider and its navigation hooks form one feature boundary. */
+
 import {
   createContext,
   use,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useReducer,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -25,10 +25,9 @@ import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/thread-list-cache";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
-  ChatActionControllerProvider,
-  useCreateWorkspaceChatActionController,
-} from "@/sections/chat/run/chat-action-controller-context";
-import type { ChatRunScope } from "@/sections/chat/run/chat-run-transport";
+  ChatSurfaceProvider,
+  useCreateChatSurfaceContext,
+} from "@/sections/chat/run/chat-surface-context";
 import {
   INITIAL_NAVIGATION_PRESENTATION,
   WorkspaceNavigationCoordinator,
@@ -92,6 +91,10 @@ type WorkspaceNavigationCommands = {
   }) => Promise<void>;
   returnToProjectList: () => void;
   selectProject: (projectId: string) => Promise<void>;
+  selectCreatedChatThread: (
+    projectId: string,
+    threadId: string,
+  ) => Promise<void>;
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
   selectThreadById: (threadId: string) => void;
   setSelectedDocumentIds: (input: {
@@ -154,39 +157,15 @@ export function WorkspaceNavigationProvider({
     () => createWorkspaceNavigationRouteAdapter(setProjectScopedRouteState),
     [setProjectScopedRouteState],
   );
-  const coordinatorRef = useRef<WorkspaceNavigationCoordinator | null>(null);
   const onChatThreadNavigationRef = useLatestRef(onChatThreadNavigation);
 
-  const requestThreadNavigation = useCallback(
-    (sourceScope: ChatRunScope & { threadId: null }, nextThreadId: string) => {
-      const commit = async () => {
-        await coordinatorRef.current?.selectProjectThread(
-          sourceScope.projectId,
-          nextThreadId,
-        );
-      };
-      const interceptNavigation = onChatThreadNavigationRef.current;
-      void (interceptNavigation
-        ? interceptNavigation(nextThreadId, commit)
-        : commit());
-    },
-    [onChatThreadNavigationRef],
-  );
-  const chatActionControllerContext = useCreateWorkspaceChatActionController({
-    initialScope: {
-      apiUrl,
-      projectId: requestedProjectId,
-      threadId: threadId ?? null,
-    },
-    requestThreadNavigation,
-  });
+  const chatSurfaceContext = useCreateChatSurfaceContext();
   const coordinatorPorts = useMemo<WorkspaceNavigationCoordinatorPorts>(
     () => ({
       commitRoute: routeAdapter.commit,
       logFailure: logApiError,
       readLatestRoute: () => visibleRoute,
-      resetChatSurface: () =>
-        chatActionControllerContext.controller.resetForNewChat(),
+      resetChatSurface: chatSurfaceContext.resetChatSurface,
       resolveThreadProjectId: async (requestApiUrl, requestThreadId) => {
         const cachedThread = findCachedChatThread(
           queryClient,
@@ -207,7 +186,7 @@ export function WorkspaceNavigationProvider({
       transitionPresentation: dispatchPresentation,
     }),
     [
-      chatActionControllerContext.controller,
+      chatSurfaceContext.resetChatSurface,
       queryClient,
       routeAdapter.commit,
       visibleRoute,
@@ -218,10 +197,6 @@ export function WorkspaceNavigationProvider({
   );
   useLayoutEffect(() => {
     coordinator.updatePorts(coordinatorPorts);
-    coordinatorRef.current = coordinator;
-    return () => {
-      coordinatorRef.current = null;
-    };
   }, [coordinator, coordinatorPorts]);
 
   const commands = useMemo<WorkspaceNavigationCommands>(
@@ -258,6 +233,17 @@ export function WorkspaceNavigationProvider({
       selectProject: async (projectId) => {
         await coordinator.selectProject(projectId);
       },
+      selectCreatedChatThread: async (projectId, nextThreadId) => {
+        const commit = async () => {
+          await coordinator.selectProjectThread(projectId, nextThreadId);
+        };
+        const interceptNavigation = onChatThreadNavigationRef.current;
+        await Promise.resolve(
+          interceptNavigation
+            ? interceptNavigation(nextThreadId, commit)
+            : commit(),
+        );
+      },
       selectProjectThread: async (projectId, nextThreadId) => {
         await coordinator.selectProjectThread(projectId, nextThreadId);
       },
@@ -275,7 +261,7 @@ export function WorkspaceNavigationProvider({
         await coordinator.startNewThreadInProject(projectId);
       },
     }),
-    [coordinator, requestedProjectId],
+    [coordinator, onChatThreadNavigationRef, requestedProjectId],
   );
 
   useEffect(() => {
@@ -345,13 +331,13 @@ export function WorkspaceNavigationProvider({
   ]);
 
   return (
-    <ChatActionControllerProvider value={chatActionControllerContext}>
+    <ChatSurfaceProvider value={chatSurfaceContext}>
       <WorkspaceNavigationCommandContext.Provider value={commands}>
         <WorkspaceNavigationPresentationContext.Provider value={presentation}>
           {children}
         </WorkspaceNavigationPresentationContext.Provider>
       </WorkspaceNavigationCommandContext.Provider>
-    </ChatActionControllerProvider>
+    </ChatSurfaceProvider>
   );
 }
 
