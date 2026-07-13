@@ -6,7 +6,9 @@ from collections.abc import AsyncIterator
 from uuid import UUID
 
 import pytest
+from fastapi import Request
 from langchain_core.messages import AIMessage, AIMessageChunk
+from starlette.requests import ClientDisconnect
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -14,6 +16,8 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.routes import observe_chat_thread_events
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
@@ -26,7 +30,9 @@ from tests.app.chat_streaming_helpers import (
 
 
 async def _wait_for_run(app, thread_id: str) -> None:
-    lock = await app.state.thread_run_hub.acquire_mutation_lease(UUID(thread_id))
+    lock = await app.state.thread_run_coordinator.acquire_mutation_lease(
+        UUID(thread_id)
+    )
     await lock.release()
 
 
@@ -47,21 +53,100 @@ async def _canonical_checkpoint_contents(app, thread_id: str, assistant: dict):
     ]
 
 
-def _sse_records(body: str) -> list[tuple[str, dict]]:
-    records: list[tuple[str, dict]] = []
-    for block in body.strip().split("\n\n"):
-        fields = dict(line.split(": ", 1) for line in block.splitlines())
-        records.append((fields["event"], json.loads(fields["data"])))
-    return records
+def _sse_record(chunk: str) -> tuple[str, dict]:
+    fields = dict(line.split(": ", 1) for line in chunk.strip().splitlines())
+    return fields["event"], json.loads(fields["data"])
 
 
-async def _wait_for_event_subscriber(app, thread_id: str) -> None:
-    for _ in range(100):
-        state = app.state.thread_run_hub._states.get(UUID(thread_id))
-        if state is not None and state.subscribers:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("event endpoint did not subscribe")
+async def _event_response(app, thread_id: str):
+    request = Request({"type": "http", "app": app, "headers": []})
+    response = await observe_chat_thread_events(UUID(thread_id), request)
+    return response, response.body_iterator
+
+
+async def test_event_response_cancellation_before_first_yield_closes_subscription(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Early disconnect"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    coordinator = app.state.thread_run_coordinator
+    original_subscribe = coordinator.subscribe
+    subscriptions = []
+
+    async def observed_subscribe(*args, **kwargs):
+        subscription = await original_subscribe(*args, **kwargs)
+        subscriptions.append(subscription)
+        return subscription
+
+    monkeypatch.setattr(coordinator, "subscribe", observed_subscribe)
+    response, _event_body = await _event_response(app, thread["id"])
+    response_started = asyncio.Event()
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message) -> None:
+        assert message["type"] == "http.response.start"
+        response_started.set()
+        await asyncio.Event().wait()
+
+    response_task = asyncio.create_task(
+        response(
+            {"type": "http", "asgi": {"spec_version": "2.4"}},
+            receive,
+            send,
+        )
+    )
+    await asyncio.wait_for(response_started.wait(), timeout=1)
+    response_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await response_task
+
+    assert len(subscriptions) == 1
+    assert subscriptions[0].closed is True
+
+
+async def test_event_response_disconnect_before_first_yield_closes_subscription(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Early send failure"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    coordinator = app.state.thread_run_coordinator
+    original_subscribe = coordinator.subscribe
+    subscriptions = []
+
+    async def observed_subscribe(*args, **kwargs):
+        subscription = await original_subscribe(*args, **kwargs)
+        subscriptions.append(subscription)
+        return subscription
+
+    monkeypatch.setattr(coordinator, "subscribe", observed_subscribe)
+    response, _event_body = await _event_response(app, thread["id"])
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message) -> None:
+        assert message["type"] == "http.response.start"
+        raise OSError("client disconnected")
+
+    with pytest.raises(ClientDisconnect):
+        await response(
+            {"type": "http", "asgi": {"spec_version": "2.4"}},
+            receive,
+            send,
+        )
+
+    assert len(subscriptions) == 1
+    assert subscriptions[0].closed is True
 
 
 class _BlockingAgent:
@@ -144,7 +229,6 @@ async def test_start_command_returns_accepted_and_persists_in_background(
     assert response.json() == {
         "threadId": thread["id"],
         "humanMessageId": response.json()["humanMessageId"],
-        "status": "accepted",
     }
     for _ in range(100):
         messages = (
@@ -229,10 +313,14 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
         )
 
     assert await _messages(client, thread["id"]) == []
-    state = app.state.thread_run_hub._states[UUID(thread["id"])]
-    assert state.status == "idle"
-    assert state.regeneration_target is None
-    assert state.authority is None
+    subscription = await app.state.thread_run_coordinator.subscribe(
+        UUID(thread["id"]),
+        lambda: asyncio.sleep(0, result=IneligibleRegeneration()),
+    )
+    assert subscription.initial.snapshot.status == "idle"
+    assert subscription.initial.snapshot.error is None
+    assert subscription.initial.snapshot.regeneration.availability == "ineligible"
+    await subscription.events().aclose()
 
 
 async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
@@ -927,10 +1015,8 @@ async def test_events_endpoint_emits_real_retained_run_lifecycle(client, app) ->
     app.state.pdf_chat_agent = blocking
     _install_completed_checkpoint_history(app)
 
-    event_request = asyncio.create_task(
-        client.get(f"/api/v1/chat/threads/{thread['id']}/events")
-    )
-    await _wait_for_event_subscriber(app, thread["id"])
+    response, event_body = await _event_response(app, thread["id"])
+    first = _sse_record(await anext(event_body))
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
         json={"message": "Watch me"},
@@ -941,27 +1027,24 @@ async def test_events_endpoint_emits_real_retained_run_lifecycle(client, app) ->
     blocking.release.set()
     await _wait_for_run(app, thread["id"])
 
-    # ASGITransport buffers streaming responses. Eviction closes only this
-    # test subscription after the real retained lifecycle has completed.
-    await app.state.thread_run_hub.evict(UUID(thread["id"]))
-    response = await asyncio.wait_for(event_request, timeout=1)
-
-    assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
-    records = _sse_records(response.text)
+    records = [first]
+    while True:
+        record = _sse_record(await asyncio.wait_for(anext(event_body), timeout=1))
+        records.append(record)
+        if (
+            record[0] == "thread.run.snapshot"
+            and record[1]["snapshot"]["status"] == "idle"
+        ):
+            break
+    await event_body.aclose()
     event_types = [event_type for event_type, _data in records]
-    # Subscription initialization deliberately rebases if admission wins the
-    # snapshot barrier, so the first snapshot may already be running.
-    assert records[0][1]["snapshot"]["status"] in {"idle", "running"}
-    assert any(
-        data["snapshot"]["status"] == "running"
-        and data["snapshot"].get("assistant") is not None
-        for _event_type, data in records
-    )
-    completed_index = event_types.index("thread.run.completed")
-    assert event_types[completed_index - 1] == "thread.messages.changed"
-    assert records[completed_index][1]["snapshot"]["status"] == "completed"
+    assert records[0][1]["snapshot"]["status"] == "idle"
+    assert event_types.count("thread.messages.changed") == 2
+    assert event_types[-1] == "thread.run.snapshot"
+    assert records[-1][1]["snapshot"]["status"] == "idle"
+    assert "thread.run.completed" not in event_types
 
 
 async def test_events_reconnect_after_failure_observes_regeneration(
@@ -980,10 +1063,9 @@ async def test_events_reconnect_after_failure_observes_regeneration(
     await _wait_for_run(app, thread["id"])
     failed_messages = await _messages(client, thread["id"])
 
-    reconnect = asyncio.create_task(
-        client.get(f"/api/v1/chat/threads/{thread['id']}/events")
-    )
-    await _wait_for_event_subscriber(app, thread["id"])
+    response, event_body = await _event_response(app, thread["id"])
+    assert response.headers["content-type"].startswith("text/event-stream")
+    initial_record = _sse_record(await anext(event_body))
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     regenerated = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{failed_messages[0]['id']}/regenerate",
@@ -991,13 +1073,21 @@ async def test_events_reconnect_after_failure_observes_regeneration(
     )
     assert regenerated.status_code == 202
     await _wait_for_run(app, thread["id"])
-    await app.state.thread_run_hub.evict(UUID(thread["id"]))
-    response = await asyncio.wait_for(reconnect, timeout=1)
-
-    records = _sse_records(response.text)
-    initial = records[0][1]["snapshot"]
+    records = [initial_record]
+    while True:
+        record = _sse_record(await asyncio.wait_for(anext(event_body), timeout=1))
+        records.append(record)
+        if (
+            record[0] == "thread.run.snapshot"
+            and record[1]["snapshot"]["status"] == "idle"
+        ):
+            break
+    await event_body.aclose()
+    initial = initial_record[1]["snapshot"]
     assert initial["status"] == "failed"
-    assert initial["regenerateResponseTarget"] == {
-        "humanMessageId": failed_messages[0]["id"]
+    assert initial["regeneration"] == {
+        "availability": "eligible",
+        "target": {"humanMessageId": failed_messages[0]["id"]},
     }
-    assert any(event_type == "thread.run.completed" for event_type, _ in records)
+    assert records[-1][1]["snapshot"]["status"] == "idle"
+    assert all(event_type != "thread.run.completed" for event_type, _ in records)

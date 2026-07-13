@@ -815,18 +815,54 @@
         "title": "ChatRegenerateResponseTargetRead",
         "type": "object"
       },
+      "ChatRegenerationEligibleRead": {
+        "properties": {
+          "availability": {
+            "const": "eligible",
+            "default": "eligible",
+            "title": "Availability",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ChatRegenerateResponseTargetRead"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "ChatRegenerationEligibleRead",
+        "type": "object"
+      },
+      "ChatRegenerationIneligibleRead": {
+        "properties": {
+          "availability": {
+            "const": "ineligible",
+            "default": "ineligible",
+            "title": "Availability",
+            "type": "string"
+          }
+        },
+        "title": "ChatRegenerationIneligibleRead",
+        "type": "object"
+      },
+      "ChatRegenerationUnavailableRead": {
+        "properties": {
+          "availability": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Availability",
+            "type": "string"
+          }
+        },
+        "title": "ChatRegenerationUnavailableRead",
+        "type": "object"
+      },
       "ChatRunAdmissionRead": {
         "description": "Stable identity returned after a backend chat run is retained.",
         "properties": {
           "humanMessageId": {
             "format": "uuid",
             "title": "Humanmessageid",
-            "type": "string"
-          },
-          "status": {
-            "const": "accepted",
-            "default": "accepted",
-            "title": "Status",
             "type": "string"
           },
           "threadId": {
@@ -994,11 +1030,6 @@
       },
       "ChatThreadMessagesChangedEventRead": {
         "properties": {
-          "sequence": {
-            "minimum": 0.0,
-            "title": "Sequence",
-            "type": "integer"
-          },
           "snapshot": {
             "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
           },
@@ -1010,7 +1041,6 @@
           }
         },
         "required": [
-          "sequence",
           "snapshot"
         ],
         "title": "ChatThreadMessagesChangedEventRead",
@@ -1070,11 +1100,6 @@
       },
       "ChatThreadRunCancelledEventRead": {
         "properties": {
-          "sequence": {
-            "minimum": 0.0,
-            "title": "Sequence",
-            "type": "integer"
-          },
           "snapshot": {
             "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
           },
@@ -1086,43 +1111,13 @@
           }
         },
         "required": [
-          "sequence",
           "snapshot"
         ],
         "title": "ChatThreadRunCancelledEventRead",
         "type": "object"
       },
-      "ChatThreadRunCompletedEventRead": {
-        "properties": {
-          "sequence": {
-            "minimum": 0.0,
-            "title": "Sequence",
-            "type": "integer"
-          },
-          "snapshot": {
-            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
-          },
-          "type": {
-            "const": "thread.run.completed",
-            "default": "thread.run.completed",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sequence",
-          "snapshot"
-        ],
-        "title": "ChatThreadRunCompletedEventRead",
-        "type": "object"
-      },
       "ChatThreadRunFailedEventRead": {
         "properties": {
-          "sequence": {
-            "minimum": 0.0,
-            "title": "Sequence",
-            "type": "integer"
-          },
           "snapshot": {
             "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
           },
@@ -1134,7 +1129,6 @@
           }
         },
         "required": [
-          "sequence",
           "snapshot"
         ],
         "title": "ChatThreadRunFailedEventRead",
@@ -1142,11 +1136,6 @@
       },
       "ChatThreadRunSnapshotEventRead": {
         "properties": {
-          "sequence": {
-            "minimum": 0.0,
-            "title": "Sequence",
-            "type": "integer"
-          },
           "snapshot": {
             "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
           },
@@ -1158,7 +1147,6 @@
           }
         },
         "required": [
-          "sequence",
           "snapshot"
         ],
         "title": "ChatThreadRunSnapshotEventRead",
@@ -1188,21 +1176,32 @@
             ],
             "title": "Error"
           },
-          "regenerateResponseTarget": {
-            "anyOf": [
+          "regeneration": {
+            "discriminator": {
+              "mapping": {
+                "eligible": "#/components/schemas/ChatRegenerationEligibleRead",
+                "ineligible": "#/components/schemas/ChatRegenerationIneligibleRead",
+                "unavailable": "#/components/schemas/ChatRegenerationUnavailableRead"
+              },
+              "propertyName": "availability"
+            },
+            "oneOf": [
               {
-                "$ref": "#/components/schemas/ChatRegenerateResponseTargetRead"
+                "$ref": "#/components/schemas/ChatRegenerationEligibleRead"
               },
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ChatRegenerationIneligibleRead"
+              },
+              {
+                "$ref": "#/components/schemas/ChatRegenerationUnavailableRead"
               }
-            ]
+            ],
+            "title": "Regeneration"
           },
           "status": {
             "enum": [
               "idle",
               "running",
-              "completed",
               "failed",
               "cancelled"
             ],
@@ -1218,7 +1217,7 @@
         "required": [
           "threadId",
           "status",
-          "regenerateResponseTarget"
+          "regeneration"
         ],
         "title": "ChatThreadRunSnapshotRead",
         "type": "object"
@@ -4676,7 +4675,6 @@
                     "mapping": {
                       "thread.messages.changed": "#/components/schemas/ChatThreadMessagesChangedEventRead",
                       "thread.run.cancelled": "#/components/schemas/ChatThreadRunCancelledEventRead",
-                      "thread.run.completed": "#/components/schemas/ChatThreadRunCompletedEventRead",
                       "thread.run.failed": "#/components/schemas/ChatThreadRunFailedEventRead",
                       "thread.run.snapshot": "#/components/schemas/ChatThreadRunSnapshotEventRead"
                     },
@@ -4688,9 +4686,6 @@
                     },
                     {
                       "$ref": "#/components/schemas/ChatThreadMessagesChangedEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunCompletedEventRead"
                     },
                     {
                       "$ref": "#/components/schemas/ChatThreadRunFailedEventRead"

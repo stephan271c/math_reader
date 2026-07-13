@@ -20,6 +20,7 @@ from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
     InvalidChatEditError,
+    InvalidChatRegenerationError,
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
@@ -46,6 +47,9 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.regeneration import (
+    EligibleRegeneration,
+    IneligibleRegeneration,
+    RegenerationAvailability,
     RegenerationEligibility,
     RegenerationTarget,
     require_regeneration_eligibility,
@@ -500,6 +504,17 @@ class ChatRunService:
             eligibility=eligibility,
         )
         return eligibility.target
+
+    async def regeneration_availability(
+        self, *, thread_id: UUID
+    ) -> RegenerationAvailability:
+        """Distinguish proven ineligibility from unavailable canonical state."""
+
+        try:
+            target = await self.regeneration_target(thread_id=thread_id)
+        except InvalidChatRegenerationError:
+            return IneligibleRegeneration()
+        return EligibleRegeneration(target)
 
     async def prepare_edit_for_streaming(
         self,

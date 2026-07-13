@@ -258,7 +258,6 @@ class ChatRunAdmissionRead(BaseModel):
 
     thread_id: UUID = Field(alias="threadId")
     human_message_id: UUID = Field(alias="humanMessageId")
-    status: Literal["accepted"] = "accepted"
 
 
 class ChatLiveTextPartRead(BaseModel):
@@ -330,24 +329,42 @@ class ChatRegenerateResponseTargetRead(BaseModel):
     )
 
 
+class ChatRegenerationEligibleRead(BaseModel):
+    availability: Literal["eligible"] = "eligible"
+    target: ChatRegenerateResponseTargetRead
+
+
+class ChatRegenerationIneligibleRead(BaseModel):
+    availability: Literal["ineligible"] = "ineligible"
+
+
+class ChatRegenerationUnavailableRead(BaseModel):
+    availability: Literal["unavailable"] = "unavailable"
+
+
+ChatRegenerationAvailabilityRead = Annotated[
+    ChatRegenerationEligibleRead
+    | ChatRegenerationIneligibleRead
+    | ChatRegenerationUnavailableRead,
+    Field(discriminator="availability"),
+]
+
+
 class ChatThreadRunSnapshotRead(BaseModel):
     """Current backend-owned lifecycle state for one chat thread."""
 
     model_config = ConfigDict(populate_by_name=True)
 
     thread_id: UUID = Field(alias="threadId")
-    status: Literal["idle", "running", "completed", "failed", "cancelled"]
+    status: Literal["idle", "running", "failed", "cancelled"]
     assistant: ChatLiveAssistantRead | None = None
     error: str | None = None
-    regenerate_response_target: ChatRegenerateResponseTargetRead | None = Field(
-        alias="regenerateResponseTarget"
-    )
+    regeneration: ChatRegenerationAvailabilityRead
 
 
 class _ChatThreadRunEventBase(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    sequence: int = Field(ge=0)
     snapshot: ChatThreadRunSnapshotRead
 
 
@@ -357,10 +374,6 @@ class ChatThreadRunSnapshotEventRead(_ChatThreadRunEventBase):
 
 class ChatThreadMessagesChangedEventRead(_ChatThreadRunEventBase):
     type: Literal["thread.messages.changed"] = "thread.messages.changed"
-
-
-class ChatThreadRunCompletedEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.completed"] = "thread.run.completed"
 
 
 class ChatThreadRunFailedEventRead(_ChatThreadRunEventBase):
@@ -374,7 +387,6 @@ class ChatThreadRunCancelledEventRead(_ChatThreadRunEventBase):
 ChatThreadRunEventRead = Annotated[
     ChatThreadRunSnapshotEventRead
     | ChatThreadMessagesChangedEventRead
-    | ChatThreadRunCompletedEventRead
     | ChatThreadRunFailedEventRead
     | ChatThreadRunCancelledEventRead,
     Field(discriminator="type"),

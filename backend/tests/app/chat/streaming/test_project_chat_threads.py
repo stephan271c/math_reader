@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ThreadNotFoundError
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 
@@ -566,6 +570,61 @@ async def test_project_chat_thread_delete_requires_matching_project(client) -> N
         await client.get(f"/api/v1/projects/{first_project['id']}/chat/threads")
     ).json()
     assert [item["id"] for item in threads] == [thread["id"]]
+
+
+async def test_thread_delete_cancellation_after_commit_still_fences_and_closes_events(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Cancel delete"})
+    ).json()
+    thread = await _create_chat_thread(
+        client,
+        project["id"],
+        title="Delete despite cancellation",
+    )
+    thread_id = UUID(thread["id"])
+    coordinator = app.state.thread_run_coordinator
+
+    async def ineligible():
+        return IneligibleRegeneration()
+
+    subscription = await coordinator.subscribe(thread_id, ineligible)
+    events = subscription.events()
+    await anext(events)
+
+    eviction_started = asyncio.Event()
+    allow_eviction = asyncio.Event()
+    evict_all = coordinator.evict_all
+
+    async def delayed_evict_all(leases):
+        eviction_started.set()
+        await allow_eviction.wait()
+        await evict_all(leases)
+
+    monkeypatch.setattr(coordinator, "evict_all", delayed_evict_all)
+    deletion = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(eviction_started.wait(), timeout=2)
+
+    async with session_factory() as session:
+        assert await session.get(ChatThread, thread_id) is None
+
+    deletion.cancel()
+    await asyncio.sleep(0)
+    assert not deletion.done()
+    allow_eviction.set()
+    with pytest.raises(asyncio.CancelledError):
+        await deletion
+
+    with pytest.raises(ThreadNotFoundError):
+        await coordinator.acquire_mutation_lease(thread_id)
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(events), timeout=1)
 
 
 async def _create_threads_with_updated_at_order(

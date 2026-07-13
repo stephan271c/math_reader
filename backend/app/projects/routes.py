@@ -13,7 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_upload_extraction_config
-from app.chat.runs.hub import ThreadMutationLease, get_thread_run_hub
+from app.chat.runs.coordinator import (
+    ThreadMutationLease,
+    get_thread_run_coordinator,
+)
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
@@ -131,32 +134,35 @@ async def delete_project(
 ) -> None:
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
-    project = await _require_project(projects, project_id)
-    document_ids = await projects.list_project_document_ids(project_id)
-    # Stable lock acquisition order keeps multi-thread project deletion predictable.
-    thread_ids = sorted(
-        await projects.list_project_thread_ids(project_id),
-        key=lambda thread_id: str(thread_id),
-    )
     acquired_locks: list[ThreadMutationLease] = []
-    hub = get_thread_run_hub(request)
+    coordinator = get_thread_run_coordinator(request)
+    membership = await coordinator.acquire_project_membership_lease(project_id)
 
     try:
+        project = await _require_project(projects, project_id)
+        document_ids = await projects.list_project_document_ids(project_id)
+        # Stable lock acquisition order keeps multi-thread project deletion predictable.
+        thread_ids = sorted(
+            await projects.list_project_thread_ids(project_id),
+            key=lambda thread_id: str(thread_id),
+        )
         for thread_id in thread_ids:
-            acquired_locks.append(await hub.acquire_mutation_lease(thread_id))
+            acquired_locks.append(await coordinator.acquire_mutation_lease(thread_id))
         await projects.delete(project)
         # Documents are shared across projects, so only rows orphaned by the
         # project deletion are removed with their derived metadata.
         await DocumentsRepository(session).delete_orphaned_documents(document_ids)
-        await session.commit()
-        for thread_id in thread_ids:
-            await hub.evict(thread_id)
+        await coordinator.commit_then_evict(
+            commit=session.commit,
+            leases=tuple(acquired_locks),
+        )
     except Exception:
         await session.rollback()
         raise
     finally:
         for turn_lock in reversed(acquired_locks):
             await asyncio.shield(turn_lock.release())
+        await asyncio.shield(membership.release())
 
 
 @router.get(

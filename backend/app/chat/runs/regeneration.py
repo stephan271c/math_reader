@@ -20,6 +20,28 @@ class RegenerationTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class EligibleRegeneration:
+    """A canonically proven regeneration target."""
+
+    target: RegenerationTarget
+
+
+@dataclass(frozen=True, slots=True)
+class IneligibleRegeneration:
+    """Canonical transcript state proves regeneration is not available."""
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableRegeneration:
+    """Regeneration truth could not be established at this snapshot boundary."""
+
+
+type RegenerationAvailability = (
+    EligibleRegeneration | IneligibleRegeneration | UnavailableRegeneration
+)
+
+
+@dataclass(frozen=True, slots=True)
 class RegenerationEligibility:
     """Canonical target and replay facts shared by snapshots and admission."""
 
@@ -133,8 +155,12 @@ async def require_regeneration_eligibility(
 
 
 __all__ = [
+    "EligibleRegeneration",
+    "IneligibleRegeneration",
+    "RegenerationAvailability",
     "RegenerationEligibility",
     "RegenerationTarget",
+    "UnavailableRegeneration",
     "require_regeneration_eligibility",
     "resolve_regeneration_eligibility",
 ]

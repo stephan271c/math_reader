@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
@@ -35,8 +36,146 @@ from app.chat.streaming.protocol import (
     TextEndChunk,
     TextStartChunk,
 )
+from app.chat.schemas import ChatLiveAssistantRead
 
-__all__ = ["AssistantStreamState", "StreamEventMapper"]
+__all__ = [
+    "AssistantStreamState",
+    "CapturedLiveAssistant",
+    "LiveAssistantProjection",
+    "StreamEventMapper",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _AssistantChunkNode:
+    payload_json: str
+    previous: _AssistantChunkNode | None
+
+
+@dataclass(frozen=True, slots=True)
+class CapturedLiveAssistant:
+    """Immutable, cheaply captured input for materializing a live snapshot."""
+
+    head: _AssistantChunkNode | None
+
+    def read(self) -> ChatLiveAssistantRead | None:
+        payloads: list[str] = []
+        node = self.head
+        while node is not None:
+            payloads.append(node.payload_json)
+            node = node.previous
+
+        assistant = _ProjectedAssistant()
+        for payload_json in reversed(payloads):
+            assistant.apply(json.loads(payload_json))
+        return assistant.read()
+
+
+@dataclass(slots=True)
+class LiveAssistantProjection:
+    """Reduce the mapper's UI protocol chunks into a reconnect snapshot."""
+
+    _head: _AssistantChunkNode | None = None
+
+    def apply(self, chunk: StreamChunk) -> None:
+        self._head = _AssistantChunkNode(
+            payload_json=chunk.model_dump_json(by_alias=True, exclude_none=True),
+            previous=self._head,
+        )
+
+    def capture(self) -> CapturedLiveAssistant:
+        return CapturedLiveAssistant(head=self._head)
+
+
+@dataclass(slots=True)
+class _ProjectedAssistant:
+    id: UUID | None = None
+    metadata: dict[str, Any] | None = None
+    parts: list[dict[str, Any]] = field(default_factory=list)
+
+    def apply(self, payload: dict[str, Any]) -> None:
+        chunk_type = payload["type"]
+        if chunk_type == "start":
+            message_id = payload.get("messageId")
+            if message_id is not None:
+                self.id = UUID(str(message_id))
+            self.metadata = payload.get("messageMetadata")
+            return
+        if chunk_type in {"text-start", "reasoning-start"}:
+            self.parts.append(
+                {
+                    "type": "text" if chunk_type == "text-start" else "reasoning",
+                    "id": payload["id"],
+                    "text_fragments": [],
+                    "state": "streaming",
+                }
+            )
+            return
+        if chunk_type in {"text-delta", "reasoning-delta"}:
+            part = self._part_by_id(str(payload["id"]))
+            if part is not None:
+                part["text_fragments"].append(payload["delta"])
+            return
+        if chunk_type in {"text-end", "reasoning-end"}:
+            part = self._part_by_id(str(payload["id"]))
+            if part is not None:
+                part["state"] = "done"
+            return
+        if chunk_type == "start-step":
+            self.parts.append({"type": "step-start"})
+            return
+        if chunk_type == "tool-input-available":
+            self.parts.append(
+                {
+                    "type": f"tool-{payload['toolName']}",
+                    "toolCallId": payload["toolCallId"],
+                    "state": "input-available",
+                    "input": payload["input"],
+                    **({"title": payload["title"]} if "title" in payload else {}),
+                }
+            )
+            return
+        if chunk_type in {"tool-output-available", "tool-output-error"}:
+            part = self._tool_part(str(payload["toolCallId"]))
+            if part is not None:
+                if chunk_type == "tool-output-available":
+                    part.update(state="output-available", output=payload["output"])
+                else:
+                    part.update(state="output-error", errorText=payload["errorText"])
+            return
+        if chunk_type.startswith("data-"):
+            self.parts.append(payload)
+
+    def read(self) -> ChatLiveAssistantRead | None:
+        if self.id is None:
+            return None
+        for part in self.parts:
+            fragments = part.pop("text_fragments", None)
+            if fragments is not None:
+                part["text"] = "".join(fragments)
+        return ChatLiveAssistantRead.model_validate(
+            {
+                "id": self.id,
+                "metadata": None if self.metadata is None else dict(self.metadata),
+                "parts": self.parts,
+            }
+        )
+
+    def _part_by_id(self, part_id: str) -> dict[str, Any] | None:
+        return next(
+            (part for part in reversed(self.parts) if part.get("id") == part_id),
+            None,
+        )
+
+    def _tool_part(self, tool_call_id: str) -> dict[str, Any] | None:
+        return next(
+            (
+                part
+                for part in reversed(self.parts)
+                if part.get("toolCallId") == tool_call_id
+            ),
+            None,
+        )
 
 
 @dataclass(slots=True)

@@ -35,13 +35,14 @@ class ChatForkService:
         *,
         source_thread_id: UUID,
         assistant_message_id: UUID,
-    ) -> None:
+    ) -> UUID:
         """Reject ids that are not already persisted assistant responses."""
 
-        await self._load_assistant_target(
+        source_thread, _assistant = await self._load_assistant_target(
             source_thread_id=source_thread_id,
             assistant_message_id=assistant_message_id,
         )
+        return UUID(str(source_thread.project_id))
 
     async def fork_at_assistant_message(
         self,

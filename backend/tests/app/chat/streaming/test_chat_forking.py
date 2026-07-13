@@ -97,7 +97,9 @@ async def _messages(client, thread_id: str) -> list[dict]:
 
 
 async def _wait_for_run(app, thread_id: str) -> None:
-    lock = await app.state.thread_run_hub.acquire_mutation_lease(UUID(thread_id))
+    lock = await app.state.thread_run_coordinator.acquire_mutation_lease(
+        UUID(thread_id)
+    )
     await lock.release()
 
 

@@ -7,8 +7,18 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
-from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
-from app.chat.streaming.protocol import encode_ui_sse_chunk
+from app.chat.streaming.mapper import (
+    AssistantStreamState,
+    LiveAssistantProjection,
+    StreamEventMapper,
+)
+from app.chat.streaming.protocol import (
+    StartChunk,
+    TextDeltaChunk,
+    TextEndChunk,
+    TextStartChunk,
+    encode_ui_sse_chunk,
+)
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
@@ -81,6 +91,26 @@ def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
     assert restarted_events[0].id.endswith("-2")
+
+
+def test_live_assistant_projection_reuses_mapper_protocol_for_reconnect() -> None:
+    projection = LiveAssistantProjection()
+    state = AssistantStreamState()
+    projection.apply(StartChunk(messageId=str(state.assistant_message_id)))
+    projection.apply(TextStartChunk(id="text-1"))
+    projection.apply(TextDeltaChunk(id="text-1", delta="Projected"))
+
+    streaming = projection.capture().read()
+    assert streaming is not None
+    assert streaming.id == state.assistant_message_id
+    assert streaming.parts[0].type == "text"
+    assert streaming.parts[0].text == "Projected"
+    assert streaming.parts[0].state == "streaming"
+
+    projection.apply(TextEndChunk(id="text-1"))
+    completed = projection.capture().read()
+    assert completed is not None
+    assert completed.parts[0].state == "done"
 
 
 def test_assistant_stream_state_streams_reasoning_without_emitted_text() -> None:

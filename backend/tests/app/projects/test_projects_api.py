@@ -8,7 +8,9 @@ import pytest
 from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ThreadNotFoundError
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -334,8 +336,8 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
             json={"title": "Busy thread"},
         )
     ).json()
-    hub = app.state.thread_run_hub
-    acquire = hub.acquire_mutation_lease
+    coordinator = app.state.thread_run_coordinator
+    acquire = coordinator.acquire_mutation_lease
     turn_lock = await acquire(UUID(thread["id"]))
     waiting_acquire_started = asyncio.Event()
 
@@ -343,7 +345,11 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
         waiting_acquire_started.set()
         return await acquire(thread_id)
 
-    monkeypatch.setattr(hub, "acquire_mutation_lease", observed_acquire)
+    monkeypatch.setattr(
+        coordinator,
+        "acquire_mutation_lease",
+        observed_acquire,
+    )
 
     delete_task = asyncio.create_task(
         client.delete(f"/api/v1/projects/{project['id']}")
@@ -359,6 +365,86 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
     assert projects == []
     thread_response = await client.get(f"/api/v1/chat/threads/{thread['id']}")
     assert thread_response.status_code == 404
+
+
+async def test_project_delete_fences_new_threads_and_assistant_forks(
+    client,
+    app,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Membership deletion race"},
+        )
+    ).json()
+    source = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "Source"},
+        )
+    ).json()
+    source_thread_id = UUID(source["id"])
+    assistant_message_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=assistant_message_id,
+                thread_id=source_thread_id,
+                role=ChatMessageRole.ai,
+                content="Persisted fork target",
+                turn_id=uuid4(),
+            )
+        )
+        await session.commit()
+
+    coordinator = app.state.thread_run_coordinator
+    acquire_mutation_lease = coordinator.acquire_mutation_lease
+    source_lease = await acquire_mutation_lease(source_thread_id)
+    deletion_waiting = asyncio.Event()
+
+    async def observed_acquire(thread_id: UUID):
+        if thread_id == source_thread_id:
+            deletion_waiting.set()
+        return await acquire_mutation_lease(thread_id)
+
+    monkeypatch.setattr(coordinator, "acquire_mutation_lease", observed_acquire)
+    deletion = asyncio.create_task(client.delete(f"/api/v1/projects/{project['id']}"))
+    await asyncio.wait_for(deletion_waiting.wait(), timeout=2)
+
+    creation = asyncio.create_task(
+        client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "Must not escape"},
+        )
+    )
+    fork = asyncio.create_task(
+        client.post(
+            f"/api/v1/chat/threads/{source['id']}/messages/{assistant_message_id}/fork"
+        )
+    )
+    await asyncio.sleep(0.05)
+    assert not creation.done()
+    assert not fork.done()
+
+    await source_lease.release()
+    delete_response, create_response, fork_response = await asyncio.gather(
+        deletion,
+        creation,
+        fork,
+    )
+
+    assert delete_response.status_code == 204
+    assert create_response.status_code == 404
+    assert fork_response.status_code == 404
+    assert (await client.get("/api/v1/projects")).json() == []
+    assert (await client.get(f"/api/v1/chat/threads/{source['id']}")).status_code == 404
+    async with session_factory() as session:
+        thread_count = await session.scalar(
+            select(func.count()).select_from(ChatThread)
+        )
+    assert thread_count == 0
 
 
 async def test_delete_project_acquires_thread_locks_in_deterministic_order(
@@ -378,20 +464,89 @@ async def test_delete_project_acquires_thread_locks_in_deterministic_order(
             )
         ).json()
         thread_ids.append(UUID(thread["id"]))
-    hub = app.state.thread_run_hub
-    acquire = hub.acquire_mutation_lease
+    coordinator = app.state.thread_run_coordinator
+    acquire = coordinator.acquire_mutation_lease
     acquired_thread_ids: list[UUID] = []
 
     async def observed_acquire(thread_id: UUID):
         acquired_thread_ids.append(thread_id)
         return await acquire(thread_id)
 
-    monkeypatch.setattr(hub, "acquire_mutation_lease", observed_acquire)
+    monkeypatch.setattr(
+        coordinator,
+        "acquire_mutation_lease",
+        observed_acquire,
+    )
 
     response = await client.delete(f"/api/v1/projects/{project['id']}")
 
     assert response.status_code == 204
     assert acquired_thread_ids == sorted(thread_ids, key=str)
+
+
+async def test_project_delete_cancellation_after_commit_evicts_every_thread(
+    client,
+    app,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Cancel multi-thread delete"},
+        )
+    ).json()
+    thread_ids: list[UUID] = []
+    event_streams = []
+    coordinator = app.state.thread_run_coordinator
+
+    async def ineligible():
+        return IneligibleRegeneration()
+
+    for title in ("First", "Second"):
+        thread = (
+            await client.post(
+                f"/api/v1/projects/{project['id']}/chat/threads",
+                json={"title": title},
+            )
+        ).json()
+        thread_id = UUID(thread["id"])
+        thread_ids.append(thread_id)
+        subscription = await coordinator.subscribe(thread_id, ineligible)
+        events = subscription.events()
+        await anext(events)
+        event_streams.append(events)
+
+    eviction_started = asyncio.Event()
+    allow_eviction = asyncio.Event()
+    evict_all = coordinator.evict_all
+
+    async def delayed_evict_all(leases):
+        eviction_started.set()
+        await allow_eviction.wait()
+        await evict_all(leases)
+
+    monkeypatch.setattr(coordinator, "evict_all", delayed_evict_all)
+    deletion = asyncio.create_task(client.delete(f"/api/v1/projects/{project['id']}"))
+    await asyncio.wait_for(eviction_started.wait(), timeout=2)
+
+    async with session_factory() as session:
+        assert await session.get(Project, UUID(project["id"])) is None
+        for thread_id in thread_ids:
+            assert await session.get(ChatThread, thread_id) is None
+
+    deletion.cancel()
+    await asyncio.sleep(0)
+    assert not deletion.done()
+    allow_eviction.set()
+    with pytest.raises(asyncio.CancelledError):
+        await deletion
+
+    for thread_id, events in zip(thread_ids, event_streams, strict=True):
+        with pytest.raises(ThreadNotFoundError):
+            await coordinator.acquire_mutation_lease(thread_id)
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(events), timeout=1)
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:

@@ -222,7 +222,6 @@ def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
     } == {
         "ChatThreadRunSnapshotEventRead",
         "ChatThreadMessagesChangedEventRead",
-        "ChatThreadRunCompletedEventRead",
         "ChatThreadRunFailedEventRead",
         "ChatThreadRunCancelledEventRead",
     }
@@ -313,6 +312,26 @@ def test_openapi_regeneration_target_has_optional_assistant_guard(
         "expectedAssistantMessageId",
     }
     assert target["required"] == ["humanMessageId"]
+
+    snapshot = openapi_schema["components"]["schemas"]["ChatThreadRunSnapshotRead"]
+    regeneration = snapshot["properties"]["regeneration"]
+    assert regeneration["discriminator"]["propertyName"] == "availability"
+    assert {
+        candidate["$ref"].rsplit("/", 1)[-1] for candidate in regeneration["oneOf"]
+    } == {
+        "ChatRegenerationEligibleRead",
+        "ChatRegenerationIneligibleRead",
+        "ChatRegenerationUnavailableRead",
+    }
+
+
+def test_openapi_chat_admission_contains_only_stable_identity(
+    openapi_schema: dict,
+) -> None:
+    admission = openapi_schema["components"]["schemas"]["ChatRunAdmissionRead"]
+
+    assert set(admission["properties"]) == {"threadId", "humanMessageId"}
+    assert set(admission["required"]) == {"threadId", "humanMessageId"}
 
 
 @pytest.mark.parametrize(

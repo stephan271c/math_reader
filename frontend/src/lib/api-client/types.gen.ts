@@ -416,6 +416,37 @@ export type ChatRegenerateResponseTargetRead = {
 };
 
 /**
+ * ChatRegenerationEligibleRead
+ */
+export type ChatRegenerationEligibleRead = {
+    /**
+     * Availability
+     */
+    availability?: 'eligible';
+    target: ChatRegenerateResponseTargetRead;
+};
+
+/**
+ * ChatRegenerationIneligibleRead
+ */
+export type ChatRegenerationIneligibleRead = {
+    /**
+     * Availability
+     */
+    availability?: 'ineligible';
+};
+
+/**
+ * ChatRegenerationUnavailableRead
+ */
+export type ChatRegenerationUnavailableRead = {
+    /**
+     * Availability
+     */
+    availability?: 'unavailable';
+};
+
+/**
  * ChatRunAdmissionRead
  *
  * Stable identity returned after a backend chat run is retained.
@@ -425,10 +456,6 @@ export type ChatRunAdmissionRead = {
      * Humanmessageid
      */
     humanMessageId: string;
-    /**
-     * Status
-     */
-    status?: 'accepted';
     /**
      * Threadid
      */
@@ -496,10 +523,6 @@ export type ChatThreadCreate = {
  * ChatThreadMessagesChangedEventRead
  */
 export type ChatThreadMessagesChangedEventRead = {
-    /**
-     * Sequence
-     */
-    sequence: number;
     snapshot: ChatThreadRunSnapshotRead;
     /**
      * Type
@@ -542,10 +565,6 @@ export type ChatThreadRead = {
  * ChatThreadRunCancelledEventRead
  */
 export type ChatThreadRunCancelledEventRead = {
-    /**
-     * Sequence
-     */
-    sequence: number;
     snapshot: ChatThreadRunSnapshotRead;
     /**
      * Type
@@ -554,28 +573,9 @@ export type ChatThreadRunCancelledEventRead = {
 };
 
 /**
- * ChatThreadRunCompletedEventRead
- */
-export type ChatThreadRunCompletedEventRead = {
-    /**
-     * Sequence
-     */
-    sequence: number;
-    snapshot: ChatThreadRunSnapshotRead;
-    /**
-     * Type
-     */
-    type?: 'thread.run.completed';
-};
-
-/**
  * ChatThreadRunFailedEventRead
  */
 export type ChatThreadRunFailedEventRead = {
-    /**
-     * Sequence
-     */
-    sequence: number;
     snapshot: ChatThreadRunSnapshotRead;
     /**
      * Type
@@ -587,10 +587,6 @@ export type ChatThreadRunFailedEventRead = {
  * ChatThreadRunSnapshotEventRead
  */
 export type ChatThreadRunSnapshotEventRead = {
-    /**
-     * Sequence
-     */
-    sequence: number;
     snapshot: ChatThreadRunSnapshotRead;
     /**
      * Type
@@ -609,11 +605,20 @@ export type ChatThreadRunSnapshotRead = {
      * Error
      */
     error?: string | null;
-    regenerateResponseTarget: ChatRegenerateResponseTargetRead | null;
+    /**
+     * Regeneration
+     */
+    regeneration: ({
+        availability: 'eligible';
+    } & ChatRegenerationEligibleRead) | ({
+        availability: 'ineligible';
+    } & ChatRegenerationIneligibleRead) | ({
+        availability: 'unavailable';
+    } & ChatRegenerationUnavailableRead);
     /**
      * Status
      */
-    status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
+    status: 'idle' | 'running' | 'failed' | 'cancelled';
     /**
      * Threadid
      */
@@ -2586,8 +2591,6 @@ export type ObserveChatThreadEventsResponses = {
     } & ChatThreadRunSnapshotEventRead) | ({
         type: 'thread.messages.changed';
     } & ChatThreadMessagesChangedEventRead) | ({
-        type: 'thread.run.completed';
-    } & ChatThreadRunCompletedEventRead) | ({
         type: 'thread.run.failed';
     } & ChatThreadRunFailedEventRead) | ({
         type: 'thread.run.cancelled';

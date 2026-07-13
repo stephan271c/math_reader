@@ -11,11 +11,11 @@ from app.chat.agent.checkpoint_history import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
-from app.chat.runs.hub import ThreadRunHub
+from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
-from app.chat.routes import _ChatRunAdmissionResponse
 from app.chat.streaming import response as streaming_response
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
@@ -62,88 +62,6 @@ class _CancellationSwallowingAgent:
             self.cancellation_seen.set()
         if False:
             yield None
-
-
-async def test_admission_response_acknowledges_after_final_body_send(
-    session_factory,
-    app_factory,
-) -> None:
-    hub = ThreadRunHub(session_factory)
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    started = asyncio.Event()
-    release = asyncio.Event()
-    sent: list[dict] = []
-
-    async def execute(*_args) -> None:
-        started.set()
-        await release.wait()
-
-    async def no_retry():
-        return None
-
-    admission = await hub.admit(
-        thread_id=prepared.thread_id,
-        prepare=lambda session: _prepare_durable_admission(session, prepared),
-        execute=execute,
-        eligibility_loader=no_retry,
-        wait_for_response_ack=True,
-    )
-    response = _ChatRunAdmissionResponse(admission)
-
-    async def send(message: dict) -> None:
-        assert not started.is_set()
-        sent.append(message)
-
-    await response({"type": "http"}, lambda: asyncio.sleep(0), send)
-    assert sent[-1]["type"] == "http.response.body"
-    await asyncio.wait_for(started.wait(), timeout=1)
-    release.set()
-    await hub.shutdown()
-
-
-async def test_cancelled_admission_response_cannot_strand_committed_run(
-    session_factory,
-    app_factory,
-) -> None:
-    hub = ThreadRunHub(session_factory)
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    body_send_started = asyncio.Event()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def execute(*_args) -> None:
-        started.set()
-        await release.wait()
-
-    async def no_retry():
-        return None
-
-    admission = await hub.admit(
-        thread_id=prepared.thread_id,
-        prepare=lambda session: _prepare_durable_admission(session, prepared),
-        execute=execute,
-        eligibility_loader=no_retry,
-        wait_for_response_ack=True,
-    )
-    response = _ChatRunAdmissionResponse(admission)
-
-    async def send(message: dict) -> None:
-        if message["type"] == "http.response.body":
-            body_send_started.set()
-            await asyncio.Event().wait()
-
-    response_task = asyncio.create_task(
-        response({"type": "http"}, lambda: asyncio.sleep(0), send)
-    )
-    await body_send_started.wait()
-    response_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await response_task
-    await asyncio.wait_for(started.wait(), timeout=1)
-    release.set()
-    await hub.shutdown()
 
 
 async def test_assistant_commit_and_lifecycle_callback_settle_before_cancellation(
@@ -267,7 +185,7 @@ async def test_stop_wins_before_real_execute_persistence_when_provider_swallows_
     session_factory,
     app_factory,
 ) -> None:
-    hub = ThreadRunHub(session_factory)
+    coordinator = ThreadRunCoordinator(session_factory)
     _, thread_id = await app_factory.create_thread()
     prepared = _prepared(thread_id)
     agent = _CancellationSwallowingAgent()
@@ -306,20 +224,21 @@ async def test_stop_wins_before_real_execute_persistence_when_provider_swallows_
         )
 
     async def no_retry():
-        return None
+        return IneligibleRegeneration()
 
-    await hub.admit(
+    await coordinator.admit(
         thread_id=prepared.thread_id,
+        command=SubmitRunCommand(prepared.human_message_id),
         prepare=lambda session: _prepare_durable_admission(session, prepared),
         execute=execute,
         eligibility_loader=no_retry,
     )
-    subscription = await hub.subscribe(prepared.thread_id, no_retry)
+    subscription = await coordinator.subscribe(prepared.thread_id, no_retry)
     await agent.started.wait()
-    await hub.stop(prepared.thread_id)
+    await coordinator.stop(prepared.thread_id)
     await agent.cancellation_seen.wait()
     lock = await asyncio.wait_for(
-        hub.acquire_mutation_lease(prepared.thread_id), timeout=1
+        coordinator.acquire_mutation_lease(prepared.thread_id), timeout=1
     )
     await lock.release()
 
@@ -330,7 +249,7 @@ async def test_stop_wins_before_real_execute_persistence_when_provider_swallows_
     terminal = await asyncio.wait_for(anext(events), timeout=1)
     assert terminal.type == "thread.run.cancelled"
     await events.aclose()
-    await hub.shutdown()
+    await coordinator.shutdown()
 
 
 class _CloseControlledStream:
