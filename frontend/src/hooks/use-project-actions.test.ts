@@ -12,7 +12,6 @@ import {
 import type { ProjectRead } from "@/lib/backend-api";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 
 for (const mutationKind of ["create", "ensure", "delete"] as const) {
   const mutationDescription =
@@ -103,13 +102,6 @@ for (const mutationKind of ["create", "ensure", "delete"] as const) {
       });
       const supersedingPresentation = harness.presentation;
       const urlUpdateCountAfterSuperseding = harness.urlUpdates.length;
-      act(() => {
-        harness.chatActionController.updateDraft("superseding draft");
-      });
-      const supersedingFocusRequest =
-        harness.chatActionController.getSnapshot().focusRequest;
-      assert.ok(supersedingFocusRequest);
-
       await act(async () => {
         backendCompletion.resolve();
         await mutation;
@@ -129,14 +121,6 @@ for (const mutationKind of ["create", "ensure", "delete"] as const) {
       );
       assert.equal(harness.urlUpdates.length, urlUpdateCountAfterSuperseding);
       assert.deepEqual(harness.presentation, supersedingPresentation);
-      assert.equal(
-        harness.chatActionController.getSnapshot().draft,
-        "superseding draft",
-      );
-      assert.strictEqual(
-        harness.chatActionController.getSnapshot().focusRequest,
-        supersedingFocusRequest,
-      );
     } finally {
       globalThis.fetch = originalFetch;
       harness.unmount();
@@ -487,23 +471,6 @@ test("deleteProject removes visible project state and persists fallback workspac
     await waitFor(() => {
       assert.ok(harness.controls);
     });
-    const projectAScope = {
-      apiUrl,
-      projectId: "project-a",
-      threadId: "thread-a",
-    };
-    const projectBScope = {
-      apiUrl,
-      projectId: "project-b",
-      threadId: "thread-b",
-    };
-    let projectAHandle!: ChatRunHandle;
-    let projectBHandle!: ChatRunHandle;
-    act(() => {
-      projectAHandle = harness.runRegistry.tryStartThreadRun(projectAScope)!;
-      projectBHandle = harness.runRegistry.tryStartThreadRun(projectBScope)!;
-    });
-
     await act(async () => {
       await harness.controls.deleteProject("project-a");
     });
@@ -541,10 +508,6 @@ test("deleteProject removes visible project state and persists fallback workspac
       useWorkspaceStateStore.getState().activeProjectId,
       "project-b",
     );
-    assert.equal(projectAHandle.signal.aborted, true);
-    assert.equal(projectBHandle.signal.aborted, false);
-    assert.equal(projectAHandle.canApplyResult(), false);
-    assert.equal(projectBHandle.canApplyResult(), true);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

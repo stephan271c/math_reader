@@ -10,7 +10,6 @@ import {
   createElement,
   useCallback,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,12 +30,8 @@ import {
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
-import {
-  useChatActionController,
-  useChatActionControllerSnapshot,
-} from "@/sections/chat/run/chat-action-controller-context";
+import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
 import type { ChatThread } from "@/lib/chat-types";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
@@ -120,25 +115,7 @@ function initialData(options: InitialDataOptions = {}): NavigationInitialData {
 }
 
 function NewChatResetProbe({ onReset }: { onReset?: () => void }) {
-  const controller = useChatActionController();
-  const snapshot = useChatActionControllerSnapshot();
-  const observedDraftRef = useRef(false);
-
-  useEffect(() => {
-    if (onReset) {
-      controller.updateDraft("pending draft");
-    }
-  }, [controller, onReset]);
-
-  useEffect(() => {
-    if (snapshot.draft) {
-      observedDraftRef.current = true;
-    } else if (observedDraftRef.current) {
-      observedDraftRef.current = false;
-      onReset?.();
-    }
-  }, [onReset, snapshot.draft]);
-
+  useRegisterChatSurfaceReset(() => onReset?.());
   return null;
 }
 
@@ -197,20 +174,16 @@ function SidebarHarness({
       WorkspaceScopeProvider,
       null,
       createElement(
-        ChatRunRegistryProvider,
+        WorkspaceNavigationProvider,
         null,
         createElement(
-          WorkspaceNavigationProvider,
+          ProjectActionsProvider,
           null,
           createElement(
-            ProjectActionsProvider,
+            PdfViewerProvider,
             null,
-            createElement(
-              PdfViewerProvider,
-              null,
-              createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
-              createElement(NavigationSidebar),
-            ),
+            createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
+            createElement(NavigationSidebar),
           ),
         ),
       ),
@@ -945,7 +918,7 @@ test("selected project tab click is not overwritten by thread route completion",
   assert.ok(view.getByRole("button", { name: "Upload PDF" }));
 });
 
-test("selected project header delete returns to the project list", async (t) => {
+test("selected project header delete opens the fallback project", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -994,9 +967,9 @@ test("selected project header delete returns to the project list", async (t) => 
 
   await waitFor(() => {
     assert.deepEqual(deleteCalls, ["project-1"]);
-    assert.ok(view.getByRole("heading", { name: "Projects" }));
+    assert.ok(view.getByRole("heading", { name: "Project 2" }));
   });
-  assert.equal(view.queryAllByLabelText("Back to projects").length, 0);
+  assert.ok(view.getByLabelText("Back to projects"));
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
 });

@@ -16,12 +16,6 @@ import {
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
 import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
-import {
-  ChatRunRegistryProvider,
-  useChatRunRegistryCommands,
-  type ChatRunRegistryCommands,
-} from "@/sections/chat/run/active-chat-run";
-import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 import { useThreadDelete } from "./use-thread-delete";
 
 type ThreadDeleteControls = ReturnType<typeof useThreadDelete>;
@@ -87,7 +81,6 @@ function renderThreadDeleteHarness(
   } = {},
 ) {
   const controls: { current?: ThreadDeleteControls } = {};
-  const runRegistry: { current?: ChatRunRegistryCommands } = {};
   const queryClient = options.queryClient ?? createQueryClient();
   const clearActiveThreadId = options.clearActiveThreadId ?? (() => {});
 
@@ -102,7 +95,6 @@ function renderThreadDeleteHarness(
       projectId: props.projectId,
       threadId: props.threadId,
     });
-    runRegistry.current = useChatRunRegistryCommands();
     return null;
   }
 
@@ -114,11 +106,7 @@ function renderThreadDeleteHarness(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(
-        ChatRunRegistryProvider,
-        null,
-        createElement(Harness, props),
-      ),
+      createElement(Harness, props),
     );
 
   const initialProps = {
@@ -132,10 +120,6 @@ function renderThreadDeleteHarness(
   return {
     controls,
     queryClient,
-    get runRegistry() {
-      assert.ok(runRegistry.current);
-      return runRegistry.current;
-    },
     rerender: (props: Partial<typeof initialProps>) => {
       view.rerender(renderHarness({ ...initialProps, ...props }));
       assert.ok(controls.current);
@@ -150,8 +134,6 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
   const response = createDeferred<Response>();
   let clearedActiveThread = false;
   let deleteRequest: Promise<void> | undefined;
-  let deletedHandle!: ChatRunHandle;
-  let backgroundHandle!: ChatRunHandle;
   queryClient.setQueryData(key, [
     threadFixture("thread-1"),
     threadFixture("thread-2"),
@@ -162,21 +144,6 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     },
     queryClient,
   });
-  const deletedScope = {
-    apiUrl: request.apiUrl,
-    projectId: request.projectId,
-    threadId: "thread-1",
-  };
-  const backgroundScope = {
-    apiUrl: request.apiUrl,
-    projectId: request.projectId,
-    threadId: "thread-2",
-  };
-  act(() => {
-    deletedHandle = harness.runRegistry.tryStartThreadRun(deletedScope)!;
-    backgroundHandle = harness.runRegistry.tryStartThreadRun(backgroundScope)!;
-  });
-
   await withMockFetch(
     async (input, init) => {
       calls.push(await captureFetchRequest(input, init));
@@ -211,10 +178,6 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     })}`,
   );
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
-  assert.equal(deletedHandle.signal.aborted, true);
-  assert.equal(backgroundHandle.signal.aborted, false);
-  assert.equal(deletedHandle.canApplyResult(), false);
-  assert.equal(backgroundHandle.canApplyResult(), true);
   assert.equal(clearedActiveThread, true);
   await waitFor(() => {
     assert.equal(harness.controls.current!.deletingThreadId, null);

@@ -37,7 +37,6 @@ import {
 } from "@/test/workspace-query-fixture";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
-import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
 import {
   WorkspaceNavigationProvider,
@@ -187,11 +186,7 @@ function WorkspaceScopeHarness({
         createElement(
           WorkspaceScopeProvider,
           null,
-          createElement(
-            ChatRunRegistryProvider,
-            null,
-            createElement(WorkspaceNavigationProvider, null, children),
-          ),
+          createElement(WorkspaceNavigationProvider, null, children),
         ),
       ),
     ),
