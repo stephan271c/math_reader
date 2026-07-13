@@ -48,6 +48,7 @@ function renderList(
     onSubmitEdit: () => undefined,
     projectDocuments: [],
     regeneration: { availability: "ineligible" },
+    showBackgroundGeneration: false,
     showLoadingAssistantMessage: false,
     showReasoning: false,
     statementCitationTargetsByDocument: {},
@@ -95,6 +96,7 @@ test("renders canonical history plus one distinct running assistant overlay", ()
           onSubmitEdit: () => undefined,
           projectDocuments: [],
           regeneration: { availability: "ineligible" },
+          showBackgroundGeneration: false,
           showLoadingAssistantMessage: false,
           showReasoning: false,
           statementCitationTargetsByDocument: {},
@@ -104,6 +106,19 @@ test("renders canonical history plus one distinct running assistant overlay", ()
   );
 
   assert.equal(view.queryByText("Duplicate"), null);
+});
+
+test("renders an explicit background indicator without a live suffix", () => {
+  const view = renderList({
+    canonicalMessages: [human("human-1", "Question")],
+    isBusy: true,
+    isRunning: true,
+    liveAssistant: null,
+    showBackgroundGeneration: true,
+  });
+
+  assert.ok(view.getByText("Generating in background..."));
+  assert.equal(view.queryByText("Streaming"), null);
 });
 
 test("offers regenerate only for the exact backend-eligible canonical tail", () => {

@@ -7,28 +7,35 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
 import { queryKeys } from "@/lib/query-keys";
+import type { Message } from "@/lib/chat-types";
 import {
   useThreadLiveState,
   type ThreadLiveProjection,
 } from "./use-thread-live-state";
 
-function sse(events: unknown[]): Response {
-  return new Response(
-    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+function controlledSse() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    }),
     { headers: { "content-type": "text/event-stream" } },
   );
-}
-
-function snapshot(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
   return {
-    assistant: null,
-    error: null,
-    regeneration: { availability: "ineligible" },
-    status: "idle",
-    threadId: "thread-1",
-    ...overrides,
+    emit(event: unknown) {
+      controller.enqueue(
+        new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+      );
+    },
+    fail(error: Error) {
+      controller.error(error);
+    },
+    close() {
+      controller.close();
+    },
+    response,
   };
 }
 
@@ -54,81 +61,110 @@ function renderLiveState(
   );
 }
 
-test("projects full replacement snapshots and invalidates canonical messages", async () => {
+test("observed-start chunks render ephemerally and canonical settlement clears them", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  const projections: ThreadLiveProjection[] = [];
+  const canonical: Message[] = [
+    { id: "human-1", role: "user", metadata: {}, parts: [] },
+  ];
+  queryClient.setQueryData(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    canonical,
+  );
+  const stream = controlledSse();
   const originalFetch = globalThis.fetch;
-  let eventRequests = 0;
-  globalThis.fetch = async () => {
-    eventRequests += 1;
-    return sse([
-      {
-        type: "thread.run.snapshot",
-        snapshot: snapshot({
-          assistant: {
-            id: "assistant-live",
-            metadata: {},
-            parts: [{ type: "text", text: "partial" }],
-          },
-          regeneration: { availability: "unavailable" },
-          status: "running",
-        }),
-      },
-      {
-        type: "thread.messages.changed",
-        snapshot: snapshot({
-          regeneration: {
-            availability: "eligible",
-            target: {
-              expectedAssistantMessageId: "assistant-1",
-              humanMessageId: "human-1",
-            },
-          },
-        }),
-      },
-    ]);
-  };
+  globalThis.fetch = async () => stream.response;
+  const projections: ThreadLiveProjection[] = [];
 
   try {
-    queryClient.setQueryData(
-      queryKeys.threadMessages("http://api.test", "thread-1"),
-      [],
-    );
-    queryClient.setQueryData(
-      queryKeys.documentChatAnchors("http://api.test", "document-1"),
-      [],
-    );
     const view = renderLiveState(queryClient, (projection) => {
       projections.push(projection);
     });
-    await waitFor(() => {
-      const projection = projections.at(-1);
-      assert.equal(projection?.hasSnapshot, true);
-      assert.equal(projection?.live?.activity, "quiescent");
-      assert.equal(projection?.live?.assistant, null);
-      assert.deepEqual(projection?.live?.regeneration, {
-        availability: "eligible",
-        target: {
-          expectedAssistantMessageId: "assistant-1",
-          humanMessageId: "human-1",
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-1",
+        assistantId: "assistant-live",
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "wrong-run",
+        chunk: { type: "text-delta", id: "text-1", delta: "wrong" },
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-1",
+        chunk: {
+          type: "start",
+          messageId: "assistant-live",
+          messageMetadata: { backend_message_id: "assistant-live" },
         },
       });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-1",
+        chunk: { type: "text-start", id: "text-1" },
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-1",
+        chunk: { type: "text-delta", id: "text-1", delta: "partial" },
+      });
     });
-    assert.equal(
-      queryClient.getQueryState(
+
+    await waitFor(() => {
+      const live = projections.at(-1)?.live;
+      assert.equal(live?.assistant?.id, "assistant-live");
+      assert.equal(live?.assistant?.parts[0]?.type, "text");
+      assert.equal(
+        live?.assistant?.parts[0]?.type === "text"
+          ? live.assistant.parts[0].text
+          : null,
+        "partial",
+      );
+    });
+    assert.deepEqual(
+      queryClient.getQueryData(
         queryKeys.threadMessages("http://api.test", "thread-1"),
-      )?.isInvalidated,
-      true,
+      ),
+      canonical,
     );
-    assert.equal(
-      queryClient.getQueryState(
-        queryKeys.documentChatAnchors("http://api.test", "document-1"),
-      )?.isInvalidated,
-      true,
+
+    act(() => {
+      stream.emit({
+        type: "thread.messages.changed",
+        threadId: "thread-1",
+        runId: "run-1",
+      });
+    });
+    await waitFor(() => {
+      assert.equal(projections.at(-1)?.live?.assistant, null);
+      assert.equal(
+        queryClient.getQueryState(
+          queryKeys.threadMessages("http://api.test", "thread-1"),
+        )?.isInvalidated,
+        true,
+      );
+    });
+    assert.deepEqual(
+      queryClient.getQueryData(
+        queryKeys.threadMessages("http://api.test", "thread-1"),
+      ),
+      canonical,
     );
-    assert.equal(eventRequests, 1);
     view.unmount();
   } finally {
     globalThis.fetch = originalFetch;
@@ -136,29 +172,107 @@ test("projects full replacement snapshots and invalidates canonical messages", a
   }
 });
 
-test("rejects a connection whose first event is not the required snapshot", async () => {
+test("mid-run status shows background generation and never renders a suffix", async () => {
   const queryClient = new QueryClient();
-  const projections: ThreadLiveProjection[] = [];
+  const stream = controlledSse();
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    sse([
-      {
-        type: "thread.messages.changed",
-        snapshot: snapshot(),
-      },
-    ]);
+  globalThis.fetch = async () => stream.response;
+  const projections: ThreadLiveProjection[] = [];
 
   try {
     const view = renderLiveState(queryClient, (projection) => {
       projections.push(projection);
+    });
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "running",
+        activeRunId: "run-late",
+        regeneration: { availability: "unavailable" },
+      });
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-late",
+        assistantId: "assistant-late",
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-late",
+        chunk: { type: "text-start", id: "text-late" },
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-late",
+        chunk: { type: "text-delta", id: "text-late", delta: "suffix" },
+      });
+    });
+    await waitFor(() => {
+      const live = projections.at(-1)?.live;
+      assert.equal(live?.activity, "running");
+      assert.equal(live?.backgroundGeneration, true);
+      assert.equal(live?.assistant, null);
+    });
+
+    act(() => {
+      stream.emit({
+        type: "thread.run.failed",
+        threadId: "thread-1",
+        runId: "run-late",
+        error: "The assistant response failed.",
+      });
+      stream.emit({
+        type: "thread.run.idle",
+        threadId: "thread-1",
+        runId: "run-late",
+        error: "The assistant response failed.",
+        regeneration: {
+          availability: "eligible",
+          target: {
+            humanMessageId: "human-1",
+            expectedAssistantMessageId: null,
+          },
+        },
+      });
+    });
+    await waitFor(() => {
+      const live = projections.at(-1)?.live;
+      assert.equal(live?.activity, "quiescent");
+      assert.equal(live?.backgroundGeneration, false);
+      assert.equal(live?.error, "The assistant response failed.");
+      assert.equal(live?.regeneration.availability, "eligible");
+    });
+    view.unmount();
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("rejects a connection whose first event is not current status", async () => {
+  const queryClient = new QueryClient();
+  const stream = controlledSse();
+  const projections: ThreadLiveProjection[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => stream.response;
+
+  try {
+    const view = renderLiveState(queryClient, (projection) => {
+      projections.push(projection);
+    });
+    act(() => {
+      stream.emit({ type: "thread.messages.changed", threadId: "thread-1" });
     });
     await waitFor(() => {
       assert.match(
         projections.at(-1)?.connectionError?.message ?? "",
-        /begin with a snapshot/,
+        /begin with current run status/,
       );
     });
-    assert.equal(projections.at(-1)?.hasSnapshot, false);
+    assert.equal(projections.at(-1)?.hasStatus, false);
     view.unmount();
   } finally {
     globalThis.fetch = originalFetch;
@@ -166,7 +280,128 @@ test("rejects a connection whose first event is not the required snapshot", asyn
   }
 });
 
-test("route replacement and Strict Mode leave only the current subscription live", async () => {
+test("connection failure does not manufacture a generation failure", async () => {
+  const queryClient = new QueryClient();
+  const stream = controlledSse();
+  const projections: ThreadLiveProjection[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => stream.response;
+
+  try {
+    const view = renderLiveState(queryClient, (projection) => {
+      projections.push(projection);
+    });
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-observed",
+        assistantId: "assistant-observed",
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-observed",
+        chunk: { type: "text-start", id: "text-observed" },
+      });
+    });
+    await waitFor(() =>
+      assert.equal(
+        projections.at(-1)?.live?.assistant?.id,
+        "assistant-observed",
+      ),
+    );
+
+    act(() => stream.fail(new Error("mailbox overflow")));
+    await waitFor(() => assert.ok(projections.at(-1)?.connectionError));
+    assert.equal(projections.at(-1)?.live?.activity, "running");
+    assert.equal(projections.at(-1)?.live?.assistant, null);
+    assert.equal(projections.at(-1)?.live?.backgroundGeneration, true);
+    assert.equal(projections.at(-1)?.live?.error, null);
+    view.unmount();
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("clean stream EOF discards incomplete output before reconnecting", async () => {
+  const queryClient = new QueryClient();
+  const stream = controlledSse();
+  const projections: ThreadLiveProjection[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => stream.response;
+
+  try {
+    const view = renderLiveState(queryClient, (projection) => {
+      projections.push(projection);
+    });
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-observed",
+        assistantId: "assistant-observed",
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-observed",
+        chunk: { type: "text-start", id: "text-observed" },
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-observed",
+        chunk: {
+          type: "text-delta",
+          id: "text-observed",
+          delta: "incomplete",
+        },
+      });
+    });
+    await waitFor(() => {
+      const assistant = projections.at(-1)?.live?.assistant;
+      assert.equal(assistant?.parts[0]?.type, "text");
+      assert.equal(
+        assistant?.parts[0]?.type === "text" ? assistant.parts[0].text : null,
+        "incomplete",
+      );
+    });
+
+    act(() => stream.close());
+    await waitFor(() =>
+      assert.equal(
+        projections.at(-1)?.connectionError?.message,
+        "Chat live updates disconnected.",
+      ),
+    );
+    assert.equal(projections.at(-1)?.live?.activity, "running");
+    assert.equal(projections.at(-1)?.live?.assistant, null);
+    assert.equal(projections.at(-1)?.live?.backgroundGeneration, true);
+    assert.equal(projections.at(-1)?.live?.error, null);
+    view.unmount();
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("route replacement and Strict Mode leave only current presentation state", async () => {
   const queryClient = new QueryClient();
   const activeThreadIds = new Set<string>();
   const originalFetch = globalThis.fetch;
@@ -181,8 +416,11 @@ test("route replacement and Strict Mode leave only the current subscription live
       { once: true },
     );
     const event = {
-      type: "thread.run.snapshot",
-      snapshot: snapshot({ threadId }),
+      type: "thread.run.status",
+      threadId,
+      activity: "idle",
+      activeRunId: null,
+      regeneration: { availability: "ineligible" },
     };
     return new Response(
       new ReadableStream<Uint8Array>({

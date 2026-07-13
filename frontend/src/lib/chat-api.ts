@@ -17,7 +17,6 @@ import { createClient } from "./api-client/client";
 import type {
   ActiveSelectionRequest,
   ChatEditRequest,
-  ChatLiveAssistantRead,
   ChatMessageRead,
   ChatRegenerateRequest,
   ChatRunAdmissionRead,
@@ -35,11 +34,7 @@ import type {
   UpdateChatThreadWorkspaceStateData,
 } from "./api-client/types.gen";
 import type { AgentSettingsInput, ChatRunContext } from "./chat-scope";
-import type {
-  AssistantChatMessage,
-  ChatThread,
-  PdfChatMessage,
-} from "./chat-types";
+import type { ChatThread, PdfChatMessage } from "./chat-types";
 import { ApiError, toApiError } from "./api-errors";
 import {
   decodeCitationContext,
@@ -525,18 +520,4 @@ export async function connectChatThreadEventsForApi(
     sseMaxRetryAttempts: 1,
   });
   return { events: result.stream };
-}
-
-export function toLiveAssistantMessage(
-  assistant: ChatLiveAssistantRead,
-): AssistantChatMessage {
-  // The generated event schema is the backend's validated UIMessage snapshot.
-  // Generic tool/data part names cannot be expressed by the generated union,
-  // so keep the assertion isolated at this transport boundary.
-  return {
-    id: assistant.id,
-    role: "assistant",
-    metadata: assistant.metadata ?? {},
-    parts: assistant.parts ?? [],
-  } as AssistantChatMessage;
 }

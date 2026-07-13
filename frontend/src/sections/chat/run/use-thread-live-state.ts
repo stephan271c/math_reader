@@ -3,15 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  connectChatThreadEventsForApi,
-  toLiveAssistantMessage,
-} from "@/lib/chat-api";
-import type { ChatThreadRunSnapshotRead } from "@/lib/api-client/types.gen";
+import { connectChatThreadEventsForApi } from "@/lib/chat-api";
+import type {
+  ChatThreadRunIdleEventRead,
+  ChatThreadRunStatusEventRead,
+} from "@/lib/api-client/types.gen";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import { invalidateProjectThreads } from "@/lib/thread-list-cache";
+import {
+  applyEphemeralChunk,
+  createEphemeralAssistant,
+} from "./thread-live-assistant";
 
 const RECONNECT_DELAY_MS = 500;
 
@@ -31,6 +35,7 @@ export type ThreadRegenerationState =
 export type ThreadLiveState = Readonly<{
   activity: "quiescent" | "running";
   assistant: AssistantChatMessage | null;
+  backgroundGeneration: boolean;
   error: string | null;
   regeneration: ThreadRegenerationState;
 }>;
@@ -38,13 +43,13 @@ export type ThreadLiveState = Readonly<{
 type ConnectionProjection = Readonly<{
   connectionError: Error | null;
   connectionKey: string;
-  hasSnapshot: boolean;
+  hasStatus: boolean;
   live: ThreadLiveState | null;
 }>;
 
 export type ThreadLiveProjection = Readonly<{
   connectionError: Error | null;
-  hasSnapshot: boolean;
+  hasStatus: boolean;
   live: ThreadLiveState | null;
 }>;
 
@@ -53,9 +58,8 @@ function connectionKey(apiUrl: string, threadId: string): string {
 }
 
 function regenerationState(
-  snapshot: ChatThreadRunSnapshotRead,
+  regeneration: ChatThreadRunStatusEventRead["regeneration"],
 ): ThreadRegenerationState {
-  const regeneration = snapshot.regeneration;
   if (regeneration.availability === "eligible") {
     return {
       availability: "eligible",
@@ -69,15 +73,23 @@ function regenerationState(
   return { availability: regeneration.availability };
 }
 
-function projectSnapshot(snapshot: ChatThreadRunSnapshotRead): ThreadLiveState {
+function projectStatus(status: ChatThreadRunStatusEventRead): ThreadLiveState {
   return {
-    activity: snapshot.status === "running" ? "running" : "quiescent",
-    assistant:
-      snapshot.status === "running" && snapshot.assistant
-        ? toLiveAssistantMessage(snapshot.assistant)
-        : null,
-    error: snapshot.error ?? null,
-    regeneration: regenerationState(snapshot),
+    activity: status.activity === "running" ? "running" : "quiescent",
+    assistant: null,
+    backgroundGeneration: status.activity === "running",
+    error: status.error ?? null,
+    regeneration: regenerationState(status.regeneration),
+  };
+}
+
+function projectIdle(event: ChatThreadRunIdleEventRead): ThreadLiveState {
+  return {
+    activity: "quiescent",
+    assistant: null,
+    backgroundGeneration: false,
+    error: event.error ?? null,
+    regeneration: regenerationState(event.regeneration),
   };
 }
 
@@ -123,7 +135,7 @@ export function useThreadLiveState({
   const [projection, setProjection] = useState<ConnectionProjection>({
     connectionError: null,
     connectionKey: key,
-    hasSnapshot: false,
+    hasStatus: false,
     live: null,
   });
 
@@ -140,11 +152,22 @@ export function useThreadLiveState({
       if (!current()) return;
       setProjection((state) =>
         state.connectionKey === key
-          ? { ...state, connectionError: error }
+          ? {
+              ...state,
+              connectionError: error,
+              live:
+                state.live?.activity === "running"
+                  ? {
+                      ...state.live,
+                      assistant: null,
+                      backgroundGeneration: true,
+                    }
+                  : state.live,
+            }
           : {
               connectionError: error,
               connectionKey: key,
-              hasSnapshot: false,
+              hasStatus: false,
               live: null,
             },
       );
@@ -152,7 +175,10 @@ export function useThreadLiveState({
 
     void (async () => {
       while (current()) {
-        let receivedInitialSnapshot = false;
+        let receivedInitialStatus = false;
+        let initialActiveRunId: string | null = null;
+        let currentRunId: string | null = null;
+        let observedRunId: string | null = null;
         try {
           const connection = await connectChatThreadEventsForApi(
             apiUrl,
@@ -162,25 +188,77 @@ export function useThreadLiveState({
           );
           for await (const event of connection.events) {
             if (!current()) return;
-            if (event.snapshot.threadId !== threadId) {
+            if (event.threadId !== threadId) {
               continue;
             }
-            if (
-              !receivedInitialSnapshot &&
-              event.type !== "thread.run.snapshot"
-            ) {
+            if (!receivedInitialStatus && event.type !== "thread.run.status") {
               throw new Error(
-                "Chat live updates did not begin with a snapshot.",
+                "Chat live updates did not begin with current run status.",
               );
             }
-            receivedInitialSnapshot = true;
-            setProjection({
-              connectionError: null,
-              connectionKey: key,
-              hasSnapshot: true,
-              live: projectSnapshot(event.snapshot),
-            });
+            if (event.type === "thread.run.status") {
+              if (receivedInitialStatus) {
+                throw new Error(
+                  "Chat live updates repeated initial run status.",
+                );
+              }
+              receivedInitialStatus = true;
+              initialActiveRunId = event.activeRunId ?? null;
+              currentRunId = initialActiveRunId;
+              setProjection({
+                connectionError: null,
+                connectionKey: key,
+                hasStatus: true,
+                live: projectStatus(event),
+              });
+              continue;
+            }
+            if (event.type === "thread.run.started") {
+              currentRunId = event.runId;
+              if (event.runId === initialActiveRunId) continue;
+              observedRunId = event.runId;
+              setProjection({
+                connectionError: null,
+                connectionKey: key,
+                hasStatus: true,
+                live: {
+                  activity: "running",
+                  assistant: createEphemeralAssistant(event.assistantId),
+                  backgroundGeneration: false,
+                  error: null,
+                  regeneration: { availability: "unavailable" },
+                },
+              });
+              continue;
+            }
+            if (event.type === "thread.run.chunk") {
+              if (event.runId !== observedRunId) continue;
+              setProjection((state) => {
+                const assistant = state.live?.assistant;
+                return !assistant
+                  ? state
+                  : {
+                      ...state,
+                      live: {
+                        ...state.live,
+                        assistant: applyEphemeralChunk(assistant, event.chunk),
+                      },
+                    };
+              });
+              continue;
+            }
             if (event.type === "thread.messages.changed") {
+              if (!event.runId || event.runId === observedRunId) {
+                observedRunId = null;
+                setProjection((state) =>
+                  state.live
+                    ? {
+                        ...state,
+                        live: { ...state.live, assistant: null },
+                      }
+                    : state,
+                );
+              }
               void queryClient.invalidateQueries({
                 exact: true,
                 queryKey: queryKeys.threadMessages(apiUrl, threadId),
@@ -196,11 +274,47 @@ export function useThreadLiveState({
                   logApiError("Failed to refresh chat threads", error);
                 });
               }
+              continue;
+            }
+            if (
+              event.type === "thread.run.failed" ||
+              event.type === "thread.run.cancelled"
+            ) {
+              if (event.runId !== currentRunId) continue;
+              observedRunId = null;
+              currentRunId = null;
+              setProjection((state) => ({
+                ...state,
+                connectionError: null,
+                live: {
+                  activity: "quiescent",
+                  assistant: null,
+                  backgroundGeneration: false,
+                  error:
+                    event.type === "thread.run.failed" ? event.error : null,
+                  regeneration: { availability: "unavailable" },
+                },
+              }));
+              continue;
+            }
+            if (event.type === "thread.run.idle") {
+              if (event.runId && currentRunId && event.runId !== currentRunId) {
+                continue;
+              }
+              observedRunId = null;
+              currentRunId = null;
+              setProjection((state) => ({
+                ...state,
+                connectionError: null,
+                live: projectIdle(event),
+              }));
             }
           }
-          if (current() && !receivedInitialSnapshot) {
+          if (current()) {
             throw new Error(
-              "Chat live updates ended before the initial snapshot.",
+              receivedInitialStatus
+                ? "Chat live updates disconnected."
+                : "Chat live updates ended before the initial run status.",
             );
           }
         } catch (error) {
@@ -222,8 +336,8 @@ export function useThreadLiveState({
   return projection.connectionKey === key
     ? {
         connectionError: projection.connectionError,
-        hasSnapshot: projection.hasSnapshot,
+        hasStatus: projection.hasStatus,
         live: projection.live,
       }
-    : { connectionError: null, hasSnapshot: false, live: null };
+    : { connectionError: null, hasStatus: false, live: null };
 }

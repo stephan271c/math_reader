@@ -71,7 +71,8 @@ export type ChatActions = Readonly<{
   ) => Promise<boolean>;
   fork: (assistantMessageId: string) => Promise<boolean>;
   generationError: string | null;
-  hasLiveSnapshot: boolean;
+  hasLiveStatus: boolean;
+  isBackgroundGeneration: boolean;
   isBusy: boolean;
   isRunning: boolean;
   isStopping: boolean;
@@ -168,7 +169,7 @@ export function useChatActions({
   const isRunning = live?.activity === "running";
   const isStopping = stopRequestIsCurrent && isRunning;
   const existingThreadUnavailable = Boolean(
-    threadId && (!liveProjection.hasSnapshot || liveProjection.connectionError),
+    threadId && (!liveProjection.hasStatus || liveProjection.connectionError),
   );
   const isBusy = Boolean(
     pendingCommand || existingThreadUnavailable || isRunning || isStopping,
@@ -586,8 +587,9 @@ export function useChatActions({
     edit,
     fork,
     generationError: live?.error ?? null,
-    hasLiveSnapshot: liveProjection.hasSnapshot,
+    hasLiveStatus: liveProjection.hasStatus,
     isBusy,
+    isBackgroundGeneration: live?.backgroundGeneration ?? false,
     isRunning,
     isStopping,
     liveAssistant: live?.assistant ?? null,

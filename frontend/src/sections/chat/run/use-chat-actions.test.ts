@@ -102,7 +102,7 @@ function threadFixture(
   };
 }
 
-function liveEventStream(initialSnapshot: Record<string, unknown>) {
+function liveEventStream(initialStatus: Record<string, unknown>) {
   const encoder = new TextEncoder();
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const response = new Response(
@@ -112,8 +112,8 @@ function liveEventStream(initialSnapshot: Record<string, unknown>) {
         nextController.enqueue(
           encoder.encode(
             `data: ${JSON.stringify({
-              type: "thread.run.snapshot",
-              snapshot: initialSnapshot,
+              type: "thread.run.status",
+              ...initialStatus,
             })}\n\n`,
           ),
         );
@@ -122,26 +122,27 @@ function liveEventStream(initialSnapshot: Record<string, unknown>) {
     { headers: { "content-type": "text/event-stream" } },
   );
   return {
-    emit(type: string, snapshot: Record<string, unknown>) {
+    emit(type: string, payload: Record<string, unknown>) {
       controller.enqueue(
-        encoder.encode(`data: ${JSON.stringify({ type, snapshot })}\n\n`),
+        encoder.encode(`data: ${JSON.stringify({ type, ...payload })}\n\n`),
       );
     },
     response,
   };
 }
 
-function snapshot(
+function runEvent(
   status: "cancelled" | "failed" | "idle" | "running",
   overrides: Record<string, unknown> = {},
 ) {
   return {
-    assistant: null,
+    activeRunId: status === "running" ? "run-1" : null,
+    activity: status === "running" ? "running" : "idle",
     error: null,
     regeneration: {
       availability: status === "running" ? "unavailable" : "ineligible",
     },
-    status,
+    runId: "run-1",
     threadId,
     ...overrides,
   };
@@ -251,9 +252,9 @@ function createHarness(
   };
 }
 
-test("204 Stop keeps conflicts gated until the terminal snapshot, then regenerate is eligible", async () => {
+test("204 Stop keeps conflicts gated until terminal idle, then regenerate is eligible", async () => {
   const live = liveEventStream(
-    snapshot("running", {
+    runEvent("running", {
       assistant: {
         id: "assistant-live",
         metadata: {},
@@ -299,21 +300,21 @@ test("204 Stop keeps conflicts gated until the terminal snapshot, then regenerat
     act(() => {
       live.emit(
         "thread.run.cancelled",
-        snapshot("cancelled", {
-          assistant: {
-            id: "assistant-live",
-            metadata: {},
-            parts: [{ type: "text", text: "partial" }],
-          },
-          regeneration: {
-            availability: "eligible",
-            target: {
-              expectedAssistantMessageId: null,
-              humanMessageId: "human-1",
-            },
-          },
+        runEvent("cancelled", {
+          runId: "run-1",
         }),
       );
+      live.emit("thread.run.idle", {
+        threadId,
+        runId: "run-1",
+        regeneration: {
+          availability: "eligible",
+          target: {
+            expectedAssistantMessageId: null,
+            humanMessageId: "human-1",
+          },
+        },
+      });
     });
     await waitFor(() => {
       assert.equal(harness.actions.isStopping, false);
@@ -341,7 +342,7 @@ test("204 Stop keeps conflicts gated until the terminal snapshot, then regenerat
 });
 
 test("terminal completion wins even when it arrives before the Stop command settles", async () => {
-  const live = liveEventStream(snapshot("running"));
+  const live = liveEventStream(runEvent("running"));
   const originalFetch = globalThis.fetch;
   let resolveStop!: (response: Response) => void;
   const stopResponse = new Promise<Response>((resolve) => {
@@ -365,7 +366,10 @@ test("terminal completion wins even when it arrives before the Stop command sett
       stop = harness.actions.stop();
     });
     await waitFor(() => assert.equal(harness.actions.isStopping, true));
-    act(() => live.emit("thread.messages.changed", snapshot("idle")));
+    act(() => {
+      live.emit("thread.messages.changed", runEvent("idle"));
+      live.emit("thread.run.idle", runEvent("idle"));
+    });
     await waitFor(() => {
       assert.equal(harness.actions.isRunning, false);
       assert.equal(harness.actions.isStopping, false);
@@ -383,7 +387,7 @@ test("terminal completion wins even when it arrives before the Stop command sett
 });
 
 test("ambiguous submit reconciles once by exact human id and never replays", async () => {
-  const live = liveEventStream(snapshot("idle"));
+  const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
   let messageReads = 0;
@@ -442,7 +446,7 @@ test("ambiguous submit reconciles once by exact human id and never replays", asy
 });
 
 test("500 submit with the exact canonical human reconciles once and refreshes selection anchors", async (t) => {
-  const live = liveEventStream(snapshot("idle"));
+  const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   const anchorKey = queryKeys.documentChatAnchors(apiUrl, "document-1");
   let startCalls = 0;
@@ -508,7 +512,7 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
 
 test("new-thread create response loss retries one thread identity and keeps canonical messages", async () => {
   const newThreadId = "thread-new";
-  const live = liveEventStream(snapshot("idle", { threadId: newThreadId }));
+  const live = liveEventStream(runEvent("idle", { threadId: newThreadId }));
   const originalFetch = globalThis.fetch;
   const ensurePaths: string[] = [];
   const humanIds: string[] = [];
@@ -733,7 +737,7 @@ test("route replacement during thread ensure does not navigate the replacement r
 });
 
 test("definitive pre-admission rejection is classified without reconciliation", async (t) => {
-  const live = liveEventStream(snapshot("idle"));
+  const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let messageReads = 0;
   globalThis.fetch = async (input, init) => {
@@ -783,7 +787,7 @@ for (const selectionMutation of [
   { kind: "clear" },
 ] as const) {
   test(`successful edit ${selectionMutation.kind} refreshes anchors only after canonical messages change`, async () => {
-    const live = liveEventStream(snapshot("idle"));
+    const live = liveEventStream(runEvent("idle"));
     const originalFetch = globalThis.fetch;
     const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
     const newAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-new");
@@ -838,7 +842,7 @@ for (const selectionMutation of [
         false,
       );
 
-      act(() => live.emit("thread.messages.changed", snapshot("idle")));
+      act(() => live.emit("thread.messages.changed", runEvent("idle")));
       await waitFor(() => {
         assert.equal(
           harness.queryClient.getQueryState(oldAnchorKey)?.isInvalidated,
@@ -858,7 +862,7 @@ for (const selectionMutation of [
 }
 
 test("fork accepts canonical assistants only", async () => {
-  const live = liveEventStream(snapshot("idle"));
+  const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let forkCalls = 0;
   globalThis.fetch = async (input, init) => {

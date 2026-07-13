@@ -80,7 +80,7 @@ function canonicalMessages(
   return initial;
 }
 
-function snapshot(state: SidebarWorkflowState, threadId: string) {
+function runStatus(state: SidebarWorkflowState, threadId: string) {
   const messages = canonicalMessages(state, threadId);
   const human = [...messages]
     .reverse()
@@ -90,7 +90,8 @@ function snapshot(state: SidebarWorkflowState, threadId: string) {
     .find((message) => message.role === "ai");
   const running = state.runningThreadIds.has(threadId);
   return {
-    assistant: null,
+    activeRunId: running ? `run-${threadId}` : null,
+    activity: running ? "running" : "idle",
     error: null,
     regeneration: running
       ? { availability: "unavailable" }
@@ -103,7 +104,6 @@ function snapshot(state: SidebarWorkflowState, threadId: string) {
             },
           }
         : { availability: "ineligible" },
-    status: running ? "running" : "idle",
     threadId,
   };
 }
@@ -113,11 +113,11 @@ async function fulfillThreadEvents(
   state: SidebarWorkflowState,
   threadId: string,
 ) {
-  const current = snapshot(state, threadId);
+  const current = runStatus(state, threadId);
   await route.fulfill({
     body: [
-      `event: thread.run.snapshot\ndata: ${JSON.stringify({ type: "thread.run.snapshot", snapshot: current })}\n\n`,
-      `event: thread.messages.changed\ndata: ${JSON.stringify({ type: "thread.messages.changed", snapshot: current })}\n\n`,
+      `event: thread.run.status\ndata: ${JSON.stringify({ type: "thread.run.status", ...current })}\n\n`,
+      `event: thread.messages.changed\ndata: ${JSON.stringify({ type: "thread.messages.changed", threadId })}\n\n`,
     ].join(""),
     headers: { ...corsHeaders, "content-type": "text/event-stream" },
     status: 200,

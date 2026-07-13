@@ -73,6 +73,7 @@ interface MessageListProps {
   liveAssistant: Message | null;
   projectDocuments: DocumentRead[];
   regeneration: ThreadRegenerationState;
+  showBackgroundGeneration: boolean;
   showLoadingAssistantMessage: boolean;
   showReasoning: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
@@ -191,6 +192,11 @@ export function MessageList(props: MessageListProps) {
             {props.generationError ? (
               <p className="text-sm text-amber-800" role="status">
                 {props.generationError}
+              </p>
+            ) : null}
+            {props.showBackgroundGeneration ? (
+              <p className="text-sm text-muted-foreground" role="status">
+                Generating in background...
               </p>
             ) : null}
             {props.showLoadingAssistantMessage ? (

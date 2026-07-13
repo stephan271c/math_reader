@@ -68,14 +68,12 @@ function threadFixture(): ChatThread {
 
 function idleEvents(): Response {
   const event = {
-    type: "thread.run.snapshot",
-    snapshot: {
-      assistant: null,
-      error: null,
-      regeneration: { availability: "ineligible" },
-      status: "idle",
-      threadId,
-    },
+    type: "thread.run.status",
+    activity: "idle",
+    activeRunId: null,
+    error: null,
+    regeneration: { availability: "ineligible" },
+    threadId,
   };
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -423,29 +421,64 @@ test("503 without the exact canonical human reconciles once without replay or dr
 test("live assistant citation context loads its statement catalog without entering canonical messages", async () => {
   const originalFetch = globalThis.fetch;
   let catalogReads = 0;
-  const liveEvent = {
-    type: "thread.run.snapshot",
-    snapshot: {
-      assistant: {
-        id: "assistant-live",
-        metadata: {
-          citation_context: { current_pdf_document_id: "document-live" },
-        },
-        parts: [{ type: "text", text: "Partial answer" }],
-      },
-      error: null,
-      regeneration: { availability: "unavailable" },
-      status: "running",
+  const liveEvents = [
+    {
+      type: "thread.run.status",
+      activity: "idle",
+      activeRunId: null,
+      regeneration: { availability: "ineligible" },
       threadId,
     },
-  };
+    {
+      type: "thread.run.started",
+      threadId,
+      runId: "run-live",
+      assistantId: "assistant-live",
+    },
+    {
+      type: "thread.run.chunk",
+      threadId,
+      runId: "run-live",
+      chunk: {
+        type: "start",
+        messageId: "assistant-live",
+        messageMetadata: {
+          backend_message_id: "assistant-live",
+          citation_context: { current_pdf_document_id: "document-live" },
+        },
+      },
+    },
+    {
+      type: "thread.run.chunk",
+      threadId,
+      runId: "run-live",
+      chunk: { type: "text-start", id: "text-live" },
+    },
+    {
+      type: "thread.run.chunk",
+      threadId,
+      runId: "run-live",
+      chunk: { type: "text-delta", id: "text-live", delta: "Partial answer" },
+    },
+  ];
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) {
-      return new Response(`data: ${JSON.stringify(liveEvent)}\n\n`, {
-        headers: { "content-type": "text/event-stream" },
-      });
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                liveEvents
+                  .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                  .join(""),
+              ),
+            );
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
     }
     if (
       request.method === "GET" &&

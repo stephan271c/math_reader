@@ -217,15 +217,15 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
 }
 
 async function fulfillThreadEvents(route: Route, threadId: string) {
-  const snapshot = {
-    assistant: null,
+  const status = {
+    activeRunId: null,
+    activity: "idle",
     error: null,
     regeneration: { availability: "ineligible" },
-    status: "idle",
     threadId,
   };
   await route.fulfill({
-    body: `event: thread.run.snapshot\ndata: ${JSON.stringify({ type: "thread.run.snapshot", snapshot })}\n\n`,
+    body: `event: thread.run.status\ndata: ${JSON.stringify({ type: "thread.run.status", ...status })}\n\n`,
     headers: {
       ...corsHeaders,
       "content-type": "text/event-stream",

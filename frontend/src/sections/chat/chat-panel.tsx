@@ -140,7 +140,10 @@ export function ChatPanel() {
     chatActions.liveAssistant,
   );
   const showLoadingAssistantMessage = Boolean(
-    chatActions.isRunning && !chatActions.liveAssistant?.parts.length,
+    chatActions.isRunning &&
+    !chatActions.isBackgroundGeneration &&
+    chatActions.liveAssistant &&
+    !chatActions.liveAssistant.parts.length,
   );
 
   const handleSubmit = useCallback(
@@ -321,6 +324,7 @@ export function ChatPanel() {
         liveAssistant={chatActions.liveAssistant}
         projectDocuments={projectDocuments}
         regeneration={chatActions.regeneration}
+        showBackgroundGeneration={chatActions.isBackgroundGeneration}
         showLoadingAssistantMessage={showLoadingAssistantMessage}
         showReasoning={showReasoning ?? false}
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
