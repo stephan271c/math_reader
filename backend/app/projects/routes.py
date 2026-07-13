@@ -141,8 +141,8 @@ async def delete_project(
             # Documents are shared across projects, so only rows orphaned by the
             # project deletion are removed with their derived metadata.
             await DocumentsRepository(session).delete_orphaned_documents(document_ids)
-            await session.commit()
             await coordinator.remove_threads_runtime(thread_ids)
+            await session.commit()
         except BaseException:
             await session.rollback()
             raise

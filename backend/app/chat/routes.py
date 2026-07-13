@@ -193,16 +193,16 @@ async def delete_project_chat_thread(
 ) -> None:
     coordinator = get_thread_run_coordinator(request)
     async with coordinator.local_chat_mutation():
-        await coordinator.ensure_threads_inactive((thread_id,))
         try:
             await _require_project(session, project_id)
             repository = ChatRepository(session)
             thread = await repository.get_thread_basic(thread_id)
             if thread is None or UUID(str(thread.project_id)) != project_id:
                 raise ThreadNotFoundError()
+            await coordinator.ensure_threads_inactive((thread_id,))
             await repository.delete_thread(thread)
-            await session.commit()
             await coordinator.remove_threads_runtime((thread_id,))
+            await session.commit()
         except BaseException:
             await session.rollback()
             raise
