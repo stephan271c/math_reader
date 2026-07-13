@@ -11,8 +11,10 @@ from langchain_litellm import ChatLiteLLM
 
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
+    ProviderRetryChatLiteLLM,
     create_chat_model,
 )
+from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import Settings
 from tests.app.chat_agent_helpers import _pdf_chat_context
@@ -102,7 +104,9 @@ def test_create_chat_model_builds_openai_chat_model() -> None:
     assert model.custom_llm_provider == "openai"
     assert model.request_timeout == 1200.0
     assert model.temperature is None
-    assert model.max_retries == 3
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.max_retries == 0
+    assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
     assert model.streaming is True
     assert model.extra_headers is None
     assert model.model_kwargs == {"drop_params": True}
@@ -301,10 +305,12 @@ def test_create_chat_model_routes_configured_provider(case: dict[str, object]) -
         assert model.api_key == "key"
         assert model.base_url == case["expected_base_url"]
         assert model.request_timeout == 1200.0
-        assert model.max_retries == 3
+        assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
         assert model.extra_body == case["expected_extra_body"]
     else:
-        assert isinstance(model, ChatLiteLLM)
+        assert isinstance(model, ProviderRetryChatLiteLLM)
+        assert model.max_retries == 0
+        assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
         assert model.custom_llm_provider == case["expected_provider"]
         assert model.api_base == case["expected_base_url"]
         assert model.model_kwargs == case["expected_model_kwargs"]

@@ -27,6 +27,11 @@ from doc_processing.llm_io.usage import (
     langchain_usage_metadata_from_raw_usage,
     safe_zai_response_metadata,
 )
+from app.chat.agent.provider_retry import (
+    PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    astream_provider_call,
+    retry_provider_call,
+)
 
 
 class ZaiChatModel(BaseChatModel):
@@ -40,7 +45,7 @@ class ZaiChatModel(BaseChatModel):
     api_key: str
     base_url: str
     request_timeout: float
-    max_retries: int = 3
+    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
     extra_body: dict[str, Any] | None = None
 
     @property
@@ -52,7 +57,7 @@ class ZaiChatModel(BaseChatModel):
         return {
             "model": self.model,
             "base_url": self.base_url,
-            "max_retries": self.max_retries,
+            "maximum_attempts": self.maximum_attempts,
         }
 
     def bind_tools(
@@ -81,8 +86,11 @@ class ZaiChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del run_manager
-        response = completion(
-            **self._request_payload(messages, stop=stop, stream=False, **kwargs)
+        response = retry_provider_call(
+            lambda: completion(
+                **self._request_payload(messages, stop=stop, stream=False, **kwargs)
+            ),
+            maximum_attempts=self.maximum_attempts,
         )
         choices = _attr(response, "choices") or []
         choice = choices[0]
@@ -99,13 +107,23 @@ class ZaiChatModel(BaseChatModel):
     ) -> AsyncIterator[ChatGenerationChunk]:
         # LiteLLM stubs expose the non-streaming response type here, but
         # stream=True returns an async iterator at runtime.
-        stream = cast(
-            AsyncIterator[Any],
-            await acompletion(
-                **self._request_payload(messages, stop=stop, stream=True, **kwargs)
-            ),
-        )
-        async for response_chunk in stream:
+        async def create_stream() -> AsyncIterator[Any]:
+            return cast(
+                AsyncIterator[Any],
+                await acompletion(
+                    **self._request_payload(
+                        messages,
+                        stop=stop,
+                        stream=True,
+                        **kwargs,
+                    )
+                ),
+            )
+
+        async for response_chunk in astream_provider_call(
+            create_stream,
+            maximum_attempts=self.maximum_attempts,
+        ):
             for generation_chunk in _generation_chunks_from_zai_chunk(response_chunk):
                 if run_manager is not None:
                     await run_manager.on_llm_new_token(
@@ -139,7 +157,9 @@ class ZaiChatModel(BaseChatModel):
             "base_url": self.base_url,
             "api_key": self.api_key,
             "timeout": self.request_timeout,
-            "max_retries": self.max_retries,
+            # Disable LiteLLM's retry-count policy; the adapter owns one named
+            # maximum-attempt policy with pre-output stream semantics.
+            "max_retries": 0,
         }
         extra_body = dict(self.extra_body or {})
         if stream:

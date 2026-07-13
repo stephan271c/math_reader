@@ -10,9 +10,16 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from litellm.exceptions import Timeout
 
+import app.chat.agent.provider_retry as provider_retry_module
 import app.chat.agent.zai_chat_model as zai_chat_model_module
+from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel, messages_to_zai_payload
+
+
+def _timeout() -> Timeout:
+    return Timeout("transient", model="test-model", llm_provider="test-provider")
 
 
 def test_zai_message_serialization_preserves_reasoning_outside_content() -> None:
@@ -65,7 +72,7 @@ def test_zai_request_payload_uses_raw_litellm_fields() -> None:
         api_key="key",
         base_url="https://api.z.ai/api/paas/v4/",
         request_timeout=1200,
-        max_retries=5,
+        maximum_attempts=5,
         extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
     )
 
@@ -93,7 +100,7 @@ def test_zai_request_payload_uses_raw_litellm_fields() -> None:
         "base_url": "https://api.z.ai/api/paas/v4/",
         "api_key": "key",
         "timeout": 1200.0,
-        "max_retries": 5,
+        "max_retries": 0,
         "stream": True,
         "stream_options": {"include_usage": True},
         "tools": [
@@ -147,7 +154,7 @@ def test_zai_generate_calls_raw_litellm_completion(
         api_key="key",
         base_url="https://api.z.ai/api/paas/v4/",
         request_timeout=1200,
-        max_retries=5,
+        maximum_attempts=5,
         extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
     )
 
@@ -160,7 +167,7 @@ def test_zai_generate_calls_raw_litellm_completion(
         "base_url": "https://api.z.ai/api/paas/v4/",
         "api_key": "key",
         "timeout": 1200.0,
-        "max_retries": 5,
+        "max_retries": 0,
         "stop": ["END"],
         "extra_body": {"thinking": {"type": "enabled", "clear_thinking": False}},
     }
@@ -223,7 +230,7 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
         api_key="key",
         base_url="https://api.z.ai/api/paas/v4/",
         request_timeout=1200,
-        max_retries=5,
+        maximum_attempts=5,
         extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
     )
 
@@ -238,7 +245,7 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
         "base_url": "https://api.z.ai/api/paas/v4/",
         "api_key": "key",
         "timeout": 1200.0,
-        "max_retries": 5,
+        "max_retries": 0,
         "stream": True,
         "stream_options": {"include_usage": True},
         "extra_body": {"thinking": {"type": "enabled", "clear_thinking": False}},
@@ -259,6 +266,36 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
             "total_tokens": 12,
         }
     }
+
+
+async def test_zai_adapter_exhausts_exact_attempt_count_without_hidden_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    request_retry_counts: list[int] = []
+
+    async def failing_acompletion(**payload: Any):
+        request_retry_counts.append(payload["max_retries"])
+        raise _timeout()
+
+    monkeypatch.setattr(zai_chat_model_module, "acompletion", failing_acompletion)
+    model = ZaiChatModel(
+        model="glm-5.1",
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=1200,
+        maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    )
+
+    with pytest.raises(Timeout):
+        async for _ in model._astream([HumanMessage(content="question")]):
+            pass
+
+    assert request_retry_counts == [0] * PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 
 
 def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:

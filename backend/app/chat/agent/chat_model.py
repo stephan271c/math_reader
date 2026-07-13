@@ -7,7 +7,7 @@ adapters normalize the small API differences the agent relies on.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,6 +18,13 @@ from langchain_litellm import ChatLiteLLM
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
+from app.chat.agent.provider_retry import (
+    PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    aretry_provider_call,
+    astream_provider_call,
+    retry_provider_call,
+    stream_provider_call,
+)
 from app.chat.context.types import PdfChatContext
 from app.core.config import Settings, get_settings
 
@@ -58,7 +65,43 @@ class EchoChatModel(BaseChatModel):
         return self
 
 
-class OpenRouterChatLiteLLM(ChatLiteLLM):
+class ProviderRetryChatLiteLLM(ChatLiteLLM):
+    """ChatLiteLLM with one explicit total-attempt policy per model call."""
+
+    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+
+    def completion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
+        del run_manager
+        kwargs["max_retries"] = 0
+        if kwargs.get("stream") is True:
+            return stream_provider_call(
+                lambda: self.client.completion(**kwargs),
+                maximum_attempts=self.maximum_attempts,
+            )
+        return retry_provider_call(
+            lambda: self.client.completion(**kwargs),
+            maximum_attempts=self.maximum_attempts,
+        )
+
+    async def acompletion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
+        del run_manager
+        kwargs["max_retries"] = 0
+        if kwargs.get("stream") is True:
+
+            async def create_stream() -> AsyncIterator[Any]:
+                return await self.client.acompletion(**kwargs)
+
+            return astream_provider_call(
+                create_stream,
+                maximum_attempts=self.maximum_attempts,
+            )
+        return await aretry_provider_call(
+            lambda: self.client.acompletion(**kwargs),
+            maximum_attempts=self.maximum_attempts,
+        )
+
+
+class OpenRouterChatLiteLLM(ProviderRetryChatLiteLLM):
     """ChatLiteLLM variant for OpenRouter providers with strict content parsing."""
 
     def _create_message_dicts(
@@ -113,7 +156,7 @@ def create_chat_model(
             api_key=str(api_key),
             base_url=base_url,
             request_timeout=settings.llm_timeout_seconds,
-            max_retries=3,
+            maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
             extra_body=_zai_extra_body(
                 reasoning_effort=reasoning_effort,
                 raw_model_kwargs_json=settings.llm_model_kwargs_json,
@@ -123,14 +166,16 @@ def create_chat_model(
     model_class = (
         OpenRouterChatLiteLLM
         if _is_openrouter_route(custom_llm_provider, base_url, resolved_model_name)
-        else ChatLiteLLM
+        else ProviderRetryChatLiteLLM
     )
     return model_class(
         model=resolved_model_name,
         api_key=str(api_key),
         api_base=base_url,
         request_timeout=settings.llm_timeout_seconds,
-        max_retries=3,
+        # ProviderRetryChatLiteLLM owns the explicit total-attempt policy.
+        max_retries=0,
+        maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
         streaming=True,
         stream_options={"include_usage": True},
         custom_llm_provider=custom_llm_provider,
