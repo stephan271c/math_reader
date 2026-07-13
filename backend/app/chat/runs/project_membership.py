@@ -20,7 +20,12 @@ class ProjectThreadMembershipLease:
 
 
 class ProjectThreadMembershipAuthority:
-    """Fence project deletion against thread creation and assistant forks."""
+    """Process-locally fence project membership before any thread lease.
+
+    A membership-changing caller must acquire this lease first, acquire thread
+    mutation leases in stable UUID order, commit and evict, then release thread
+    leases in reverse order before releasing membership.
+    """
 
     def __init__(self) -> None:
         self._condition = asyncio.Condition()

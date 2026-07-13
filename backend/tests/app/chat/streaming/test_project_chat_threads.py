@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ThreadNotFoundError
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
@@ -359,7 +360,7 @@ async def test_chat_thread_workspace_state_clears_documents_and_current_pdf(
     }
 
 
-async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_metadata(
+async def test_chat_thread_list_normalizes_stale_workspace_without_writing_metadata(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -370,7 +371,7 @@ async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_m
     async with session_factory() as session:
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
-        thread.metadata_json = {
+        original_metadata = {
             "context_baseline": {"stable": True},
             "current_pdf_state": {
                 "name": "Stale.pdf",
@@ -387,6 +388,7 @@ async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_m
                 },
             },
         }
+        thread.metadata_json = original_metadata
         await session.commit()
 
     threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
@@ -402,17 +404,10 @@ async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_m
 
     assert persisted is not None
     assert persisted.metadata_json is not None
-    assert persisted.metadata_json["context_baseline"] == {"stable": True}
-    assert "current_pdf_state" not in persisted.metadata_json
-    assert persisted.metadata_json["thread_workspace_state"] == {
-        "schema_version": 1,
-        "open_document_ids": [str(document_id)],
-        "active_document_id": None,
-        "page_by_document_id": {str(document_id): 2},
-    }
+    assert persisted.metadata_json == original_metadata
 
 
-async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_metadata(
+async def test_get_chat_thread_normalizes_stale_workspace_without_writing_metadata(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -423,7 +418,7 @@ async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_me
     async with session_factory() as session:
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
-        thread.metadata_json = {
+        original_metadata = {
             "context_baseline": {"stable": True},
             "current_pdf_state": {
                 "name": "Stale.pdf",
@@ -440,6 +435,7 @@ async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_me
                 },
             },
         }
+        thread.metadata_json = original_metadata
         await session.commit()
 
     response = await client.get(f"/api/v1/chat/threads/{thread_id}")
@@ -456,14 +452,7 @@ async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_me
 
     assert persisted is not None
     assert persisted.metadata_json is not None
-    assert persisted.metadata_json["context_baseline"] == {"stable": True}
-    assert "current_pdf_state" not in persisted.metadata_json
-    assert persisted.metadata_json["thread_workspace_state"] == {
-        "schema_version": 1,
-        "open_document_ids": [str(document_id)],
-        "active_document_id": None,
-        "page_by_document_id": {str(document_id): 4},
-    }
+    assert persisted.metadata_json == original_metadata
 
 
 async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
@@ -571,6 +560,114 @@ async def test_project_chat_thread_delete_requires_matching_project(client) -> N
         await client.get(f"/api/v1/projects/{first_project['id']}/chat/threads")
     ).json()
     assert [item["id"] for item in threads] == [thread["id"]]
+
+
+async def test_individual_and_project_delete_share_membership_then_thread_authority(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Serialized deletes"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Delete once")
+    thread_id = UUID(thread["id"])
+    coordinator = app.state.thread_run_coordinator
+    individual_at_delete = asyncio.Event()
+    allow_individual_delete = asyncio.Event()
+    project_waiting_for_membership = asyncio.Event()
+    original_delete_thread = ChatRepository.delete_thread
+    original_membership_acquire = coordinator.acquire_project_membership_lease
+    original_evict_all = coordinator.evict_all
+    membership_attempts = 0
+    evicted_thread_ids: list[UUID] = []
+
+    async def delayed_delete_thread(self, persisted_thread) -> None:
+        individual_at_delete.set()
+        await allow_individual_delete.wait()
+        await original_delete_thread(self, persisted_thread)
+
+    async def observed_membership_acquire(project_id: UUID):
+        nonlocal membership_attempts
+        membership_attempts += 1
+        if membership_attempts == 2:
+            project_waiting_for_membership.set()
+        return await original_membership_acquire(project_id)
+
+    async def observed_evict_all(leases) -> None:
+        evicted_thread_ids.extend(lease.thread_id for lease in leases)
+        await original_evict_all(leases)
+
+    monkeypatch.setattr(ChatRepository, "delete_thread", delayed_delete_thread)
+    monkeypatch.setattr(
+        coordinator,
+        "acquire_project_membership_lease",
+        observed_membership_acquire,
+    )
+    monkeypatch.setattr(coordinator, "evict_all", observed_evict_all)
+
+    individual = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(individual_at_delete.wait(), timeout=2)
+    project_delete = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}")
+    )
+    await asyncio.wait_for(project_waiting_for_membership.wait(), timeout=2)
+    assert not project_delete.done()
+
+    allow_individual_delete.set()
+    individual_response, project_response = await asyncio.gather(
+        individual,
+        project_delete,
+    )
+
+    assert individual_response.status_code == 204
+    assert project_response.status_code == 204
+    assert evicted_thread_ids == [thread_id]
+    assert (await client.get(f"/api/v1/projects/{project['id']}")).status_code == 404
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 404
+
+
+async def test_cancelled_individual_delete_releases_project_membership(
+    client,
+    app,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Cancel waiting delete"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Remain")
+    project_id = UUID(project["id"])
+    thread_id = UUID(thread["id"])
+    coordinator = app.state.thread_run_coordinator
+    held_thread = await coordinator.acquire_mutation_lease(thread_id)
+    original_thread_acquire = coordinator.acquire_mutation_lease
+    waiting_for_thread = asyncio.Event()
+
+    async def observed_thread_acquire(requested_thread_id: UUID):
+        waiting_for_thread.set()
+        return await original_thread_acquire(requested_thread_id)
+
+    coordinator.acquire_mutation_lease = observed_thread_acquire
+    deletion = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    try:
+        await asyncio.wait_for(waiting_for_thread.wait(), timeout=2)
+        deletion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
+
+        membership = await asyncio.wait_for(
+            coordinator.acquire_project_membership_lease(project_id),
+            timeout=1,
+        )
+        await membership.release()
+    finally:
+        coordinator.acquire_mutation_lease = original_thread_acquire
+        await held_thread.release()
+
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
 
 
 async def test_thread_delete_cancellation_after_commit_still_fences_and_closes_events(

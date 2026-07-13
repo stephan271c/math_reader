@@ -1,4 +1,22 @@
-"""Process-local ownership and current-state projection for backend chat runs."""
+"""Process-local ownership and current-state projection for backend chat runs.
+
+Chat concurrency has deliberately separate, non-overlapping authorities:
+
+* this coordinator's sole thread slot orders submit/edit/regenerate, Stop, and
+  destructive same-thread mutations;
+* project membership is acquired before thread mutation leases (sorted by
+  thread UUID when there are several) for create/fork/delete membership changes;
+* the repository's short database row lock serializes durable thread-metadata
+  merges across sessions and processes;
+* the coordinator mutex, monotonic revision, and broadcaster barrier order live
+  snapshot publication; and
+* caller-provided IDs plus database uniqueness resolve ambiguous create replies.
+
+The coordinator and project membership authority are process-local.  They are
+correct for the supported single chat-serving worker deployment and do not
+claim to fence a second API worker; only the database metadata boundary is
+cross-process.
+"""
 
 from __future__ import annotations
 

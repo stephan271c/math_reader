@@ -181,10 +181,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     )
     async with session_factory() as session:
         repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
         await repository.update_thread_workspace_state(
-            thread,
+            thread_id,
             open_document_ids=[later_document_id],
             active_document_id=later_document_id,
             page_by_document_id={later_document_id: 7},

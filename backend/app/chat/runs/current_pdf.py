@@ -23,7 +23,7 @@ from app.chat.context.generated_records import (
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.models import ChatThread
-from app.chat.repository import ChatRepository
+from app.chat.repository import ChatRepository, SerializedThreadMetadata
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.schemas import ChatEditRequest, ChatRunRequest
 
@@ -49,14 +49,16 @@ def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | Non
 async def resolve_and_persist_current_pdf_for_payload(
     *,
     session: AsyncSession,
+    repository: ChatRepository,
     project_id: UUID,
-    thread: ChatThread,
+    metadata: SerializedThreadMetadata,
     payload: ChatRunRequest | ChatEditRequest,
     document_loader: ProjectDocumentLoader,
     fallback: CurrentPdfContext | None = None,
 ) -> CurrentPdfContext:
     """Apply explicit payload fields and normalize document/page consistency."""
 
+    thread = metadata.thread
     previous = current_pdf_state_from_thread(thread) or fallback or CurrentPdfContext()
     current_page = previous.page
     fields = payload.model_fields_set
@@ -104,8 +106,8 @@ async def resolve_and_persist_current_pdf_for_payload(
 
     effective = CurrentPdfContext(name=name, document_id=document_id, page=current_page)
     persist_current_pdf_state_if_changed(
-        repository=ChatRepository(session),
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=effective,
     )
     return effective
@@ -114,11 +116,11 @@ async def resolve_and_persist_current_pdf_for_payload(
 def persist_current_pdf_state_if_changed(
     *,
     repository: ChatRepository,
-    thread: ChatThread,
+    metadata: SerializedThreadMetadata,
     current_pdf: CurrentPdfContext,
 ) -> None:
     repository.set_thread_current_pdf_state_if_changed(
-        thread,
+        metadata,
         current_pdf=current_pdf,
     )
 

@@ -20,8 +20,10 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
+from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
@@ -558,7 +560,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
         assert await session.scalar(text("select 1")) == 1
 
 
-async def test_prepare_new_run_failure_rolls_back_human_with_context(
+async def test_failed_admission_commit_rolls_back_human_context_and_thread_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -566,41 +568,78 @@ async def test_prepare_new_run_failure_rolls_back_human_with_context(
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     message_id = uuid4()
-
-    async def fail_context_replacement(*args: object, **kwargs: object) -> None:
-        del args, kwargs
-        raise RuntimeError("forced failure after human message")
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "replace_context_messages_for_human",
-        fail_context_replacement,
-    )
-
     async with session_factory() as session:
-        with pytest.raises(RuntimeError, match="forced failure"):
-            await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_new_run_for_streaming(
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {"retained": {"unchanged": True}}
+        await session.commit()
+
+    coordinator = ThreadRunCoordinator(session_factory)
+
+    async def fail_before_commit(active, prepared, session) -> None:
+        del active, prepared
+        staged_thread = await ChatRepository(session).get_thread_basic(thread_id)
+        staged_messages = await ChatRepository(session).list_messages(thread_id)
+        assert staged_thread is not None
+        assert staged_thread.metadata_json is not None
+        assert staged_thread.metadata_json["retained"] == {"unchanged": True}
+        assert "current_pdf_state" in staged_thread.metadata_json
+        assert "context_baseline" in staged_thread.metadata_json
+        assert any(message.role == ChatMessageRole.human for message in staged_messages)
+        assert any(
+            message.role == ChatMessageRole.context for message in staged_messages
+        )
+        raise RuntimeError("forced failure immediately before admission commit")
+
+    monkeypatch.setattr(coordinator, "_commit_admission", fail_before_commit)
+
+    async def prepare(session: AsyncSession):
+        return await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Retry me after the failure",
+                message_id=message_id,
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                selection={
+                    "document_id": str(document_id),
+                    "text": "selected text",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                        }
+                    ],
+                },
+            ),
+        )
+
+    async def execute(*args: object) -> None:
+        del args
+        raise AssertionError("A rejected admission must not execute the model.")
+
+    async def ineligible() -> IneligibleRegeneration:
+        return IneligibleRegeneration()
+
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match="forced failure immediately before admission commit",
+        ):
+            await coordinator.admit(
                 thread_id=thread_id,
-                payload=ChatRunRequest(
-                    message="Retry me after the failure",
-                    message_id=message_id,
-                    currentPdfName="paper.pdf",
-                    currentPdfDocumentId=str(document_id),
-                    selection={
-                        "document_id": str(document_id),
-                        "text": "selected text",
-                        "pages": [
-                            {
-                                "page_index": 0,
-                                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                            }
-                        ],
-                    },
-                ),
+                command=SubmitRunCommand(human_message_id=message_id),
+                prepare=prepare,
+                execute=execute,  # type: ignore[arg-type]
+                eligibility_loader=ineligible,
             )
-        await session.rollback()
+
+        lease = await coordinator.acquire_mutation_lease(thread_id)
+        await lease.release()
+    finally:
+        await coordinator.shutdown()
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
@@ -614,7 +653,7 @@ async def test_prepare_new_run_failure_rolls_back_human_with_context(
     assert messages == []
     assert anchor is None
     assert thread is not None
-    assert thread.metadata_json is None
+    assert thread.metadata_json == {"retained": {"unchanged": True}}
 
 
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(

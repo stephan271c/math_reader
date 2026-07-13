@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
@@ -159,10 +160,8 @@ async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
         state = await repository.update_thread_workspace_state(
-            thread,
+            thread_id,
             open_document_ids=[document_id],
             active_document_id=document_id,
             page_by_document_id={document_id: 7},
@@ -209,6 +208,8 @@ async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_c
             },
             "retained": {"nested": ["original"]},
         }
+        await session.commit()
+        serialized = await repository.lock_thread_metadata(thread_id)
         incoming_page = {
             "document_id": "doc-new",
             "page_index": 2,
@@ -217,7 +218,7 @@ async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_c
 
         assert not hasattr(repository, "merge_thread_metadata")
         repository.set_thread_current_pdf_state_if_changed(
-            thread,
+            serialized,
             current_pdf=CurrentPdfContext(
                 name="New.pdf",
                 document_id="doc-new",
@@ -244,6 +245,90 @@ async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_c
         },
         "retained": {"nested": ["original"]},
     }
+
+
+def _empty_baseline() -> PdfChatContextBaseline:
+    return PdfChatContextBaseline(
+        schema_version=1,
+        project_documents={
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
+        project_document_snapshots=(),
+        initial_current_pdf_name=None,
+        initial_current_pdf_document_id=None,
+        initial_current_pdf_page=None,
+    )
+
+
+async def test_metadata_lock_reloads_a_thread_loaded_before_another_commit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+
+    async with session_factory() as stale_session:
+        repository = ChatRepository(stale_session)
+        stale = await repository.get_thread_basic(thread_id)
+        assert stale is not None
+        assert stale.metadata_json is None
+
+        async with session_factory() as writer_session:
+            writer = await writer_session.get(ChatThread, thread_id)
+            assert writer is not None
+            writer.metadata_json = {"other_writer": {"preserved": True}}
+            await writer_session.commit()
+
+        serialized = await repository.lock_thread_metadata(thread_id)
+        assert serialized.thread is stale
+        repository.set_thread_current_pdf_state_if_changed(
+            serialized,
+            current_pdf=CurrentPdfContext(name="Latest.pdf", document_id="doc-latest"),
+        )
+        await stale_session.commit()
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+    assert persisted is not None
+    assert persisted.metadata_json == {
+        "other_writer": {"preserved": True},
+        "current_pdf_state": {
+            "name": "Latest.pdf",
+            "document_id": "doc-latest",
+            "page": None,
+        },
+    }
+
+
+async def test_serialized_related_metadata_changes_roll_back_together(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {"retained": "before"}
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        serialized = await repository.lock_thread_metadata(thread_id)
+        repository.set_thread_current_pdf_state_if_changed(
+            serialized,
+            current_pdf=CurrentPdfContext(name="Rolled back.pdf", document_id="doc"),
+        )
+        repository.set_thread_context_baseline(
+            serialized,
+            baseline=_empty_baseline(),
+        )
+        await session.flush()
+        await session.rollback()
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+    assert persisted is not None
+    assert persisted.metadata_json == {"retained": "before"}
 
 
 async def test_create_message_rejects_generated_context_identity_metadata(

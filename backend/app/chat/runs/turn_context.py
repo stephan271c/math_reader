@@ -13,9 +13,6 @@ from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
 )
-from app.chat.context.generated_records import (
-    GeneratedContextRecord,
-)
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.project_documents import (
     project_document_context_diff,
@@ -28,6 +25,7 @@ from app.chat.context.types import (
     PdfChatContextBaseline,
 )
 from app.chat.models import ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.baseline import (
     ensure_context_baseline,
@@ -43,29 +41,6 @@ from app.chat.runs.current_pdf import (
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
 from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
-
-
-class NewContextRepository(Protocol):
-    async def get_latest_reading_position_context(
-        self,
-        thread_id: UUID,
-    ) -> CurrentPdfContext | None: ...
-
-    async def list_project_document_generated_context_records(
-        self,
-        *,
-        thread_id: UUID,
-    ) -> list[GeneratedContextRecord]: ...
-
-
-class ReplayContextRepository(Protocol):
-    async def list_generated_context_records_for_human_turn(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> list[GeneratedContextRecord]: ...
 
 
 class RegenerationContextRepository(Protocol):
@@ -118,7 +93,7 @@ def chat_context(
 async def resolve_new_turn_context(
     *,
     session: AsyncSession,
-    repository: NewContextRepository,
+    repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
     payload: ChatRunRequest,
@@ -129,16 +104,23 @@ async def resolve_new_turn_context(
     """Build context for a new human turn from current thread/project state."""
 
     thread_id = UUID(str(thread.id))
+    metadata = await repository.lock_thread_metadata(
+        thread_id,
+        project_id=project_id,
+    )
+    thread = metadata.thread
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
+        repository=repository,
         project_id=project_id,
-        thread=thread,
+        metadata=metadata,
         payload=payload,
         document_loader=document_loader,
     )
     current_page = current_pdf.page
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=current_pdf,
         current_page=current_page,
         document_loader=document_loader,
@@ -193,7 +175,7 @@ async def resolve_new_turn_context(
 async def resolve_replay_turn_context(
     *,
     session: AsyncSession,
-    repository: ReplayContextRepository,
+    repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
     payload: ChatEditRequest,
@@ -212,10 +194,16 @@ async def resolve_replay_turn_context(
             turn_id=source_turn_id,
         )
     )
+    metadata = await repository.lock_thread_metadata(
+        UUID(str(thread.id)),
+        project_id=project_id,
+    )
+    thread = metadata.thread
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
+        repository=repository,
         project_id=project_id,
-        thread=thread,
+        metadata=metadata,
         payload=payload,
         document_loader=document_loader,
         fallback=current_pdf_from_existing_context(
@@ -225,7 +213,8 @@ async def resolve_replay_turn_context(
     )
     current_page = current_pdf.page
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=current_pdf,
         current_page=current_page,
         document_loader=document_loader,

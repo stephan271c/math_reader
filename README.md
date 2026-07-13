@@ -283,6 +283,12 @@ cd backend
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
+Chat run and project-thread membership coordination is process-local, so the
+supported backend topology uses one chat-serving Uvicorn worker. Do not add
+`--workers` or run multiple API replicas against the same chat database without
+first replacing those authorities with an approved cross-process fencing design.
+Short database row locks still protect thread-metadata merges across sessions.
+
 Observability retention:
 
 - `OBSERVABILITY_LOG_RETENTION_DAYS` defaults to `30`.

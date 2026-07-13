@@ -1,7 +1,10 @@
 """Database boundary for chat threads, messages, and generated context rows.
 
 The repository owns persisted chat JSON validation and the distinction between
-visible conversation messages and hidden generated context sidecars.
+visible conversation messages and hidden generated context sidecars.  Existing
+thread metadata is changed only after the exact row is freshly reloaded under
+``SELECT ... FOR UPDATE``; that short database boundary, unlike the process-local
+run and membership authorities, is valid across sessions and API processes.
 """
 
 from __future__ import annotations
@@ -47,7 +50,6 @@ from app.chat.thread_workspace_state import (
     CURRENT_PDF_STATE_METADATA_KEY,
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
-    ThreadWorkspaceStateResult,
     empty_thread_workspace_state,
     preserved_current_pdf_state_for_workspace,
     thread_metadata_dict,
@@ -98,6 +100,20 @@ class ChatThreadForkClone:
     thread: ChatThread
     message_id_map: Mapping[UUID, UUID]
     canonical_assistants: tuple[ChatMessage, ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SerializedThreadMetadata:
+    """One thread row reloaded while its metadata write lock is held.
+
+    The owning session keeps the database lock through its transaction.  Code
+    that mutates an existing ``ChatThread.metadata_json`` must receive this
+    capability from :meth:`ChatRepository.lock_thread_metadata` instead of
+    merging an arbitrary, potentially stale ORM instance.
+    """
+
+    _repository: ChatRepository
+    thread: ChatThread
 
 
 _CHAT_METADATA_KEYS = frozenset(
@@ -438,26 +454,28 @@ class ChatRepository:
         *,
         project_document_ids: Collection[UUID] | None = None,
     ) -> ChatThreadWorkspaceRead:
-        workspace_state_result = await self.read_thread_workspace_state(
+        workspace_state = await self.read_thread_workspace_state(
             thread,
             project_document_ids=project_document_ids,
         )
         return ChatThreadWorkspaceRead(
             thread=thread,
-            workspace_state=workspace_state_result.workspace_state,
+            workspace_state=workspace_state,
         )
 
     async def update_thread(
         self,
-        thread: ChatThread,
+        thread_id: UUID,
         *,
         title: str,
     ) -> ChatThread:
+        metadata = await self.lock_thread_metadata(thread_id)
+        thread = metadata.thread
         normalized_title = _normalize_thread_title(title)
         if normalized_title != thread.title:
             thread.title = normalized_title
             self._merge_thread_metadata(
-                thread,
+                metadata,
                 values={FORK_NAMING_BASE_TITLE_METADATA_KEY: normalized_title},
             )
         await self.session.flush()
@@ -469,8 +487,8 @@ class ChatRepository:
         thread: ChatThread,
         *,
         project_document_ids: Collection[UUID] | None = None,
-    ) -> ThreadWorkspaceStateResult:
-        """Return canonical workspace state, repairing stale stored metadata."""
+    ) -> ThreadWorkspaceState:
+        """Return a canonical workspace view without mutating stored metadata."""
 
         project_id = UUID(str(thread.project_id))
         valid_document_ids = (
@@ -484,41 +502,16 @@ class ChatRepository:
         )
         raw_metadata = thread.metadata_json
         metadata = thread_metadata_dict(raw_metadata)
-        missing_workspace_state = (
-            not isinstance(raw_metadata, dict)
-            or THREAD_WORKSPACE_STATE_METADATA_KEY not in raw_metadata
-        )
         raw_workspace_state = metadata.get(THREAD_WORKSPACE_STATE_METADATA_KEY)
         workspace_state = workspace_state_from_metadata(
             raw_workspace_state,
             valid_document_ids=valid_document_ids,
         )
-        if missing_workspace_state:
-            return ThreadWorkspaceStateResult(
-                workspace_state=workspace_state,
-                repaired=False,
-            )
-
-        canonical_workspace_metadata = workspace_state_to_metadata(workspace_state)
-        if raw_workspace_state == canonical_workspace_metadata:
-            return ThreadWorkspaceStateResult(
-                workspace_state=workspace_state,
-                repaired=False,
-            )
-
-        await self._merge_thread_workspace_state_metadata(
-            thread,
-            project_id=project_id,
-            workspace_state=workspace_state,
-        )
-        return ThreadWorkspaceStateResult(
-            workspace_state=workspace_state,
-            repaired=True,
-        )
+        return workspace_state
 
     async def update_thread_workspace_state(
         self,
-        thread: ChatThread,
+        thread_id: UUID,
         *,
         open_document_ids: Sequence[UUID],
         active_document_id: UUID | None,
@@ -526,6 +519,8 @@ class ChatRepository:
     ) -> ThreadWorkspaceState:
         """Validate and persist the authoritative PDF workspace for one thread."""
 
+        metadata = await self.lock_thread_metadata(thread_id)
+        thread = metadata.thread
         project_id = UUID(str(thread.project_id))
         valid_document_ids = set(
             await ProjectsRepository(self.session).list_project_document_ids(project_id)
@@ -537,7 +532,7 @@ class ChatRepository:
             valid_document_ids=valid_document_ids,
         )
         await self._merge_thread_workspace_state_metadata(
-            thread,
+            metadata,
             project_id=project_id,
             workspace_state=workspace_state,
         )
@@ -545,15 +540,42 @@ class ChatRepository:
         await self.session.refresh(thread)
         return workspace_state
 
+    async def lock_thread_metadata(
+        self,
+        thread_id: UUID,
+        *,
+        project_id: UUID | None = None,
+    ) -> SerializedThreadMetadata:
+        """Lock and freshly reload one row before an existing metadata merge."""
+
+        statement = (
+            select(ChatThread)
+            .where(ChatThread.id == thread_id)
+            .with_for_update()
+            .execution_options(populate_existing=True, autoflush=False)
+        )
+        with self.session.no_autoflush:
+            thread = await self.session.scalar(statement)
+        if thread is None or (
+            project_id is not None and UUID(str(thread.project_id)) != project_id
+        ):
+            raise ThreadNotFoundError()
+        return SerializedThreadMetadata(_repository=self, thread=thread)
+
     def _merge_thread_metadata(
         self,
-        thread: ChatThread,
+        serialized: SerializedThreadMetadata,
         *,
         values: Mapping[str, Any] | None = None,
         remove_keys: Collection[str] = (),
     ) -> dict[str, Any]:
         """Merge thread metadata keys while preserving unrelated persisted state."""
 
+        if serialized._repository is not self:
+            raise RuntimeError(
+                "Thread metadata capability belongs to another repository."
+            )
+        thread = serialized.thread
         metadata = thread_metadata_dict(thread.metadata_json)
         for key in remove_keys:
             metadata.pop(key, None)
@@ -564,28 +586,29 @@ class ChatRepository:
 
     def set_thread_current_pdf_state_if_changed(
         self,
-        thread: ChatThread,
+        serialized: SerializedThreadMetadata,
         *,
         current_pdf: CurrentPdfContext,
     ) -> bool:
+        thread = serialized.thread
         state = current_pdf.to_metadata()
         metadata = thread_metadata_dict(thread.metadata_json)
         if metadata.get(CURRENT_PDF_STATE_METADATA_KEY) == state:
             return False
         self._merge_thread_metadata(
-            thread,
+            serialized,
             values={CURRENT_PDF_STATE_METADATA_KEY: state},
         )
         return True
 
     def set_thread_context_baseline(
         self,
-        thread: ChatThread,
+        serialized: SerializedThreadMetadata,
         *,
         baseline: PdfChatContextBaseline,
     ) -> None:
         self._merge_thread_metadata(
-            thread,
+            serialized,
             values={"context_baseline": baseline.to_metadata()},
         )
 
@@ -971,11 +994,12 @@ class ChatRepository:
 
     async def _merge_thread_workspace_state_metadata(
         self,
-        thread: ChatThread,
+        serialized: SerializedThreadMetadata,
         *,
         project_id: UUID,
         workspace_state: ThreadWorkspaceState,
     ) -> None:
+        thread = serialized.thread
         metadata = thread_metadata_dict(thread.metadata_json)
         current_pdf_state = await self._current_pdf_state_for_workspace_state(
             project_id=project_id,
@@ -993,7 +1017,7 @@ class ChatRepository:
         else:
             values[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
         self._merge_thread_metadata(
-            thread,
+            serialized,
             values=values,
             remove_keys=remove_keys,
         )

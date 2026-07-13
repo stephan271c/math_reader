@@ -26,12 +26,6 @@ class ThreadWorkspaceState:
     page_by_document_id: dict[UUID, int]
 
 
-@dataclass(frozen=True, slots=True)
-class ThreadWorkspaceStateResult:
-    workspace_state: ThreadWorkspaceState
-    repaired: bool
-
-
 def empty_thread_workspace_state() -> ThreadWorkspaceState:
     return ThreadWorkspaceState(
         schema_version=THREAD_WORKSPACE_STATE_SCHEMA_VERSION,

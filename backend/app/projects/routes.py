@@ -139,15 +139,27 @@ async def delete_project(
     membership = await coordinator.acquire_project_membership_lease(project_id)
 
     try:
-        project = await _require_project(projects, project_id)
-        document_ids = await projects.list_project_document_ids(project_id)
+        await _require_project(projects, project_id)
         # Stable lock acquisition order keeps multi-thread project deletion predictable.
         thread_ids = sorted(
             await projects.list_project_thread_ids(project_id),
             key=lambda thread_id: str(thread_id),
         )
+        # The thread-id read only discovers which process-local leases to request.
+        # Do not retain its database transaction as authority while waiting.
+        await session.rollback()
         for thread_id in thread_ids:
             acquired_locks.append(await coordinator.acquire_mutation_lease(thread_id))
+        project = await _require_project(projects, project_id)
+        revalidated_thread_ids = sorted(
+            await projects.list_project_thread_ids(project_id),
+            key=str,
+        )
+        if revalidated_thread_ids != thread_ids:
+            raise RuntimeError(
+                "Project thread membership changed outside its process-local authority."
+            )
+        document_ids = await projects.list_project_document_ids(project_id)
         await projects.delete(project)
         # Documents are shared across projects, so only rows orphaned by the
         # project deletion are removed with their derived metadata.
@@ -156,8 +168,8 @@ async def delete_project(
             commit=session.commit,
             leases=tuple(acquired_locks),
         )
-    except Exception:
-        await session.rollback()
+    except BaseException:
+        await asyncio.shield(session.rollback())
         raise
     finally:
         for turn_lock in reversed(acquired_locks):

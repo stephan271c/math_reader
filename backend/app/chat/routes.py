@@ -132,7 +132,6 @@ async def list_project_chat_threads(
         )
         for thread_read in thread_reads
     ]
-    await session.commit()
     return serialized_threads
 
 
@@ -197,22 +196,28 @@ async def delete_project_chat_thread(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> None:
-    turn_lock = await get_thread_run_coordinator(request).acquire_mutation_lease(
-        thread_id
-    )
+    coordinator = get_thread_run_coordinator(request)
+    membership = await coordinator.acquire_project_membership_lease(project_id)
+    turn_lock = None
     try:
+        turn_lock = await coordinator.acquire_mutation_lease(thread_id)
         await _require_project(session, project_id)
         repository = ChatRepository(session)
         thread = await repository.get_thread_basic(thread_id)
         if thread is None or UUID(str(thread.project_id)) != project_id:
             raise ThreadNotFoundError()
         await repository.delete_thread(thread)
-        await get_thread_run_coordinator(request).commit_then_evict(
+        await coordinator.commit_then_evict(
             commit=session.commit,
             leases=(turn_lock,),
         )
+    except BaseException:
+        await asyncio.shield(session.rollback())
+        raise
     finally:
-        await asyncio.shield(turn_lock.release())
+        if turn_lock is not None:
+            await asyncio.shield(turn_lock.release())
+        await asyncio.shield(membership.release())
 
 
 @router.get(
@@ -233,7 +238,6 @@ async def get_chat_thread(
         preview=thread_read.thread.title,
         workspace_state=thread_read.workspace_state,
     )
-    await session.commit()
     return serialized_thread
 
 
@@ -269,9 +273,8 @@ async def update_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
-    thread = await require_thread(repository, thread_id)
     thread = await repository.update_thread(
-        thread,
+        thread_id,
         title=payload.title,
     )
     thread_read = await repository.thread_workspace_read(thread)
@@ -295,9 +298,8 @@ async def update_chat_thread_workspace_state(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadWorkspaceStateRead:
     repository = ChatRepository(session)
-    thread = await require_thread(repository, thread_id)
     workspace_state = await repository.update_thread_workspace_state(
-        thread,
+        thread_id,
         open_document_ids=payload.open_document_ids,
         active_document_id=payload.active_document_id,
         page_by_document_id=payload.page_by_document_id,
@@ -388,6 +390,7 @@ async def fork_chat_thread_at_message(
             forked = await fork_service.fork_at_assistant_message(
                 source_thread_id=thread_id,
                 assistant_message_id=assistant_message_id,
+                project_id=project_id,
             )
             return _serialize_thread(
                 forked.thread,

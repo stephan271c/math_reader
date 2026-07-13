@@ -9,7 +9,7 @@ import pytest
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
-from app.chat.repository import ChatRepository
+from app.chat.repository import ChatRepository, SerializedThreadMetadata
 from app.chat.runs.baseline import (
     ChatContextBaselineInvalidError,
     ensure_context_baseline,
@@ -40,6 +40,17 @@ class _FakeBaselineDocumentLoader:
     async def list(self) -> list[ProjectDocumentSnapshot]:
         self.list_calls += 1
         return list(self._documents)
+
+
+def _serialized_metadata(
+    thread: ChatThread,
+    loader: _FakeBaselineDocumentLoader,
+) -> tuple[ChatRepository, SerializedThreadMetadata]:
+    repository = ChatRepository(cast(Any, loader.session))
+    return repository, SerializedThreadMetadata(
+        _repository=repository,
+        thread=thread,
+    )
 
 
 def _baseline_snapshot(
@@ -667,9 +678,11 @@ async def test_missing_context_baseline_builds_and_persists() -> None:
             "retained": "thread metadata",
         },
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
         current_page={
             "document_id": "doc-fresh",
@@ -719,14 +732,14 @@ async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
 
     def track_set_baseline(
         self: ChatRepository,
-        thread,
+        metadata: SerializedThreadMetadata,
         *,
         baseline: PdfChatContextBaseline,
     ) -> None:
         baseline_updates.append(baseline)
         original_set_baseline(
             self,
-            thread,
+            metadata,
             baseline=baseline,
         )
 
@@ -735,9 +748,11 @@ async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
         "set_thread_context_baseline",
         track_set_baseline,
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
         current_page=None,
         document_loader=cast(Any, loader),
@@ -769,13 +784,15 @@ async def test_malformed_existing_context_baseline_raises_without_rebuild() -> N
         title="Thread",
         metadata_json=original_metadata.copy(),
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
         match="Persisted chat context baseline metadata is invalid",
     ):
         await ensure_context_baseline(
-            thread=thread,
+            repository=repository,
+            metadata=metadata,
             current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
             current_page={
                 "document_id": "doc-fresh",
@@ -804,13 +821,15 @@ async def test_invalid_existing_context_baseline_raises_without_rebuild() -> Non
         title="Thread",
         metadata_json=original_metadata.copy(),
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
         match="Persisted chat context baseline metadata is invalid",
     ):
         await ensure_context_baseline(
-            thread=thread,
+            repository=repository,
+            metadata=metadata,
             current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
             current_page={
                 "document_id": "doc-fresh",
@@ -833,9 +852,11 @@ async def test_non_dict_thread_metadata_builds_and_persists_baseline() -> None:
         title="Thread",
         metadata_json=cast(Any, ["not", "metadata"]),
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
         current_page=None,
         document_loader=cast(Any, loader),
@@ -863,9 +884,11 @@ async def test_valid_existing_context_baseline_reuses_without_rebuild() -> None:
             "context_baseline": existing_baseline,
         },
     )
+    repository, metadata = _serialized_metadata(thread, loader)
 
     baseline = await ensure_context_baseline(
-        thread=thread,
+        repository=repository,
+        metadata=metadata,
         current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
         current_page={
             "document_id": "doc-fresh",
