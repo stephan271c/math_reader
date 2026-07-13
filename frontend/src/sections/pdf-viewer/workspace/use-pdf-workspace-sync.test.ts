@@ -2,11 +2,11 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, Fragment, useRef, useState } from "react";
+import { createElement, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { toast, Toaster, type ToastT } from "sonner";
+import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
@@ -22,6 +22,8 @@ import {
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
 import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
+import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration-failure-context";
+import { PdfWorkspaceHydrationFailureSurface } from "./pdf-workspace-hydration-failure-surface";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 const API_URL = "http://api.test";
@@ -63,6 +65,13 @@ function viewerStateWithCapturedThreadWorkspace(): ViewerState {
   };
 }
 
+function requireHydrationFailureView(
+  failure: PdfWorkspaceHydrationFailureView | null,
+): PdfWorkspaceHydrationFailureView {
+  assert.ok(failure);
+  return failure;
+}
+
 function SyncHarness({
   apiUrl = API_URL,
   currentPageByDocument = DEFAULT_CURRENT_PAGE_BY_DOCUMENT,
@@ -71,6 +80,7 @@ function SyncHarness({
   hasDocumentIdsQuery = false,
   isReady = true,
   onCloseDocument,
+  onHydrationFailureView,
   onOpenDocument,
   projectDocuments = [documentFixture("backend-doc")],
   projectDocumentsReadyForWorkspaceSync = true,
@@ -94,6 +104,9 @@ function SyncHarness({
   initialViewerState?: ViewerState;
   isReady?: boolean;
   onCloseDocument: (documentId: string) => Promise<void> | void;
+  onHydrationFailureView?: (
+    failure: PdfWorkspaceHydrationFailureView | null,
+  ) => void;
   onOpenDocument: (
     documentId: string,
     options?: { autoActivate?: boolean; initialPageNumber?: number },
@@ -126,7 +139,7 @@ function SyncHarness({
     getViewerState: () => viewerStateOverride ?? viewerStateRef.current,
   });
 
-  usePdfWorkspaceSync({
+  const hydrationFailure = usePdfWorkspaceSync({
     activateDocument: (documentId) => {
       const nextState = {
         ...viewerStateRef.current,
@@ -208,7 +221,15 @@ function SyncHarness({
     viewerIdentity,
     viewerState: viewerStateForSync,
   });
-  return null;
+  useEffect(() => {
+    onHydrationFailureView?.(hydrationFailure);
+  }, [hydrationFailure, onHydrationFailureView]);
+
+  return hydrationFailure
+    ? createElement(PdfWorkspaceHydrationFailureSurface, {
+        failure: hydrationFailure,
+      })
+    : null;
 }
 
 function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
@@ -363,22 +384,22 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
   assert.deepEqual(requests, []);
 });
 
-test("hydration recovery remains visible beyond the default toast timeout", async (t) => {
-  const failureMessage = "persistent hydration failure";
-  t.mock.method(console, "error", () => undefined);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test(
+  "hydration recovery remains one inline surface until its target changes",
+  { timeout: 10_000 },
+  async (t) => {
+    const failureMessage = "persistent hydration failure";
+    const queryClient = createQueryClient();
+    let openAttempts = 0;
+    t.mock.method(console, "error", () => undefined);
 
-  const view = render(
-    createElement(
-      Fragment,
-      null,
-      createElement(Toaster),
+    const renderHarness = (isReady: boolean) =>
       createElement(
         SearchParamsContext.Provider,
         { value: new URLSearchParams() },
         createElement(
           QueryClientProvider,
-          { client: createQueryClient() },
+          { client: queryClient },
           createElement(SyncHarness, {
             currentPageByDocument: {},
             initialViewerState: {
@@ -386,35 +407,69 @@ test("hydration recovery remains visible beyond the default toast timeout", asyn
               documents: {},
               openDocumentIds: [],
             },
+            isReady,
             onCloseDocument: () => undefined,
             onOpenDocument: async () => {
+              openAttempts += 1;
               throw new Error(failureMessage);
             },
           }),
         ),
-      ),
-    ),
+      );
+
+    const view = render(renderHarness(true));
+    await waitFor(() => {
+      assert.equal(openAttempts, 1);
+      assert.equal(view.getAllByRole("alert").length, 1);
+      assert.equal(
+        view.getByRole("heading", {
+          name: "Failed to load PDF workspace",
+        }).tagName,
+        "H2",
+      );
+      assert.ok(view.getByText(failureMessage));
+      assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+    });
+    const initialSurface = view.getByRole("alert").parentElement;
+    assert.ok(initialSurface);
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 4_050));
+    assert.equal(view.getByRole("alert").parentElement, initialSurface);
+    assert.ok(view.getByText(failureMessage));
+
+    view.rerender(renderHarness(true));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(openAttempts, 1);
+    assert.equal(view.getByRole("alert").parentElement, initialSurface);
+    assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+
+    view.rerender(renderHarness(false));
+    await waitFor(() => {
+      assert.equal(view.queryByRole("alert"), null);
+    });
+  },
+);
+
+test("inline hydration recovery normalizes blank and non-Error failures", () => {
+  const failure = {
+    error: new Error("   "),
+    retry: () => false,
+    targetKey: "target-a",
+  };
+  const view = render(
+    createElement(PdfWorkspaceHydrationFailureSurface, { failure }),
   );
 
-  for (let index = 0; index < 50; index += 1) {
-    if (document.body.textContent?.includes(failureMessage)) break;
-    await act(async () => {
-      t.mock.timers.tick(0);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    });
-  }
-  assert.match(document.body.textContent ?? "", /persistent hydration failure/);
-
-  await act(async () => {
-    t.mock.timers.tick(4_001);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
-  assert.match(document.body.textContent ?? "", /persistent hydration failure/);
-
-  view.unmount();
+  assert.ok(view.getByText("The PDF viewer could not restore this workspace."));
+  view.rerender(
+    createElement(PdfWorkspaceHydrationFailureSurface, {
+      failure: { ...failure, error: "not-an-error" },
+    }),
+  );
+  assert.ok(view.getByText("The PDF viewer could not restore this workspace."));
 });
 
-test("hydration failure toast retries the current target once while persistence stays gated", async (t) => {
+test("inline hydration Retry admits the current target once while persistence stays gated", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createQueryClient();
   const requests: unknown[] = [];
@@ -434,12 +489,6 @@ test("hydration failure toast retries the current target once while persistence 
     requests.push(await request.clone().json());
     return Response.json(workspaceState(2));
   };
-  const hydrationToastCount = toast
-    .getToasts()
-    .filter(
-      (entry) =>
-        "title" in entry && entry.title === "Failed to load PDF workspace",
-    ).length;
 
   const renderHarness = () =>
     createElement(
@@ -479,43 +528,25 @@ test("hydration failure toast retries the current target once while persistence 
     );
 
   const view = render(renderHarness());
-  const hydrationFailureToast = () =>
-    toast
-      .getToasts()
-      .filter((entry): entry is ToastT => "title" in entry)
-      .findLast((entry) => entry.title === "Failed to load PDF workspace");
   await waitFor(() => {
-    assert.ok(hydrationFailureToast());
     assert.equal(closeAttempts, 1);
+    assert.ok(view.getByText("transient close failure"));
+    assert.equal(view.getAllByRole("alert").length, 1);
   });
+  const initialSurface = view.getByRole("alert").parentElement;
+  assert.ok(initialSurface);
 
   view.rerender(renderHarness());
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(
-    toast
-      .getToasts()
-      .filter(
-        (entry) =>
-          "title" in entry && entry.title === "Failed to load PDF workspace",
-      ).length,
-    hydrationToastCount + 1,
-  );
+  assert.equal(view.getByRole("alert").parentElement, initialSurface);
+  assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
 
-  const failureToast = hydrationFailureToast();
-  assert.ok(failureToast);
-  assert.equal(failureToast.dismissible, false);
-  assert.equal(failureToast.duration, Infinity);
-  assert.notEqual(failureToast.id, undefined);
-  const action = failureToast.action;
-  assert.ok(action && typeof action === "object" && "onClick" in action);
   failClose = false;
-  action.onClick(undefined as never);
-  action.onClick(undefined as never);
-  assert.equal(
-    toast.getToasts().some((entry) => entry.id === failureToast.id),
-    false,
-  );
+  const retry = view.getByRole("button", { name: "Retry" });
+  retry.click();
+  retry.click();
   await waitFor(() => assert.equal(closeAttempts, 2));
+  assert.equal(view.queryByRole("alert"), null);
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.deepEqual(requests, []);
   assert.deepEqual(openedDocumentIds, []);
@@ -523,32 +554,21 @@ test("hydration failure toast retries the current target once while persistence 
   releaseRetryClose();
   await waitFor(() => {
     assert.deepEqual(openedDocumentIds, ["backend-doc"]);
+    assert.equal(view.queryByRole("alert"), null);
   });
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.deepEqual(requests, []);
 });
 
-test("failed retry with the same error publishes one new toast without retrying again", async (t) => {
+test("an immediate retry failure updates one inline target surface", async (t) => {
   const queryClient = createQueryClient();
-  const repeatedFailure = new Error("repeated open failure");
-  const retryActions: Array<(event: never) => void> = [];
-  const toastOptions: Array<Parameters<typeof toast.error>[1]> = [];
+  const initialFailure = "initial hydration failure";
+  const replacementFailure = "replacement hydration failure";
   let openAttempts = 0;
-  const toastError = t.mock.method(
-    toast,
-    "error",
-    (
-      _message: Parameters<typeof toast.error>[0],
-      options: Parameters<typeof toast.error>[1],
-    ) => {
-      toastOptions.push(options);
-      const action = options?.action;
-      if (action && typeof action === "object" && "onClick" in action) {
-        retryActions.push(action.onClick);
-      }
-      return "toast-id";
-    },
-  );
+  let currentFailure: PdfWorkspaceHydrationFailureView | null = null;
+  const captureFailure = (failure: PdfWorkspaceHydrationFailureView | null) => {
+    currentFailure = failure;
+  };
   t.mock.method(console, "error", () => undefined);
 
   const renderHarness = () =>
@@ -566,9 +586,12 @@ test("failed retry with the same error publishes one new toast without retrying 
             openDocumentIds: [],
           },
           onCloseDocument: () => undefined,
+          onHydrationFailureView: captureFailure,
           onOpenDocument: async () => {
             openAttempts += 1;
-            throw repeatedFailure;
+            throw new Error(
+              openAttempts === 1 ? initialFailure : replacementFailure,
+            );
           },
         }),
       ),
@@ -577,138 +600,38 @@ test("failed retry with the same error publishes one new toast without retrying 
   const view = render(renderHarness());
   await waitFor(() => {
     assert.equal(openAttempts, 1);
-    assert.equal(toastError.mock.callCount(), 1);
-    assert.equal(retryActions.length, 1);
+    assert.ok(view.getByText(initialFailure));
+    assert.ok(currentFailure);
   });
+  const initialTargetKey =
+    requireHydrationFailureView(currentFailure).targetKey;
 
-  retryActions[0]?.(undefined as never);
+  view.getByRole("button", { name: "Retry" }).click();
   await waitFor(() => {
     assert.equal(openAttempts, 2);
-    assert.equal(toastError.mock.callCount(), 2);
-    assert.equal(retryActions.length, 2);
+    assert.ok(view.getByText(replacementFailure));
+    assert.ok(currentFailure);
+    assert.equal(currentFailure.targetKey, initialTargetKey);
   });
-  assert.equal(toastOptions[0]?.dismissible, false);
-  assert.equal(toastOptions[0]?.duration, Infinity);
+  assert.equal(view.queryByText(initialFailure), null);
+  assert.equal(view.getAllByRole("alert").length, 1);
+  assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+  const replacementSurface = view.getByRole("alert").parentElement;
+  assert.ok(replacementSurface);
 
   view.rerender(renderHarness());
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(openAttempts, 2);
-  assert.equal(toastError.mock.callCount(), 2);
+  assert.equal(view.getByRole("alert").parentElement, replacementSurface);
 });
 
-test("an immediate retry failure survives Sonner's deferred toast removals", async (t) => {
-  const initialFailure = "initial hydration failure";
-  const replacementFailure = "replacement hydration failure";
-  let openAttempts = 0;
-  t.mock.method(console, "error", () => undefined);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-
-  const view = render(
-    createElement(
-      Fragment,
-      null,
-      createElement(Toaster),
-      createElement(
-        SearchParamsContext.Provider,
-        { value: new URLSearchParams() },
-        createElement(
-          QueryClientProvider,
-          { client: createQueryClient() },
-          createElement(SyncHarness, {
-            currentPageByDocument: {},
-            initialViewerState: {
-              activeDocumentId: null,
-              documents: {},
-              openDocumentIds: [],
-            },
-            onCloseDocument: () => undefined,
-            onOpenDocument: async () => {
-              openAttempts += 1;
-              throw new Error(
-                openAttempts === 1 ? initialFailure : replacementFailure,
-              );
-            },
-          }),
-        ),
-      ),
-    ),
-  );
-
-  for (let index = 0; index < 50; index += 1) {
-    if (document.body.textContent?.includes(initialFailure)) break;
-    await act(async () => {
-      t.mock.timers.tick(1);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    });
-  }
-  assert.equal(openAttempts, 1);
-  assert.match(document.body.textContent ?? "", /initial hydration failure/);
-  const initialToast = toast
-    .getToasts()
-    .find(
-      (entry) => "description" in entry && entry.description === initialFailure,
-    );
-  assert.ok(initialToast);
-
-  const initialRetry = [...document.querySelectorAll("button")].find(
-    (button) => button.textContent === "Retry",
-  );
-  assert.ok(initialRetry);
-  await act(async () => {
-    initialRetry.click();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
-
-  for (let index = 0; index < 50; index += 1) {
-    if (
-      toast
-        .getToasts()
-        .some(
-          (entry) =>
-            "description" in entry && entry.description === replacementFailure,
-        )
-    ) {
-      break;
-    }
-    await act(async () => {
-      t.mock.timers.tick(1);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    });
-  }
-  assert.equal(openAttempts, 2);
-  const replacementToast = toast
-    .getToasts()
-    .find(
-      (entry) =>
-        "description" in entry && entry.description === replacementFailure,
-    );
-  assert.ok(replacementToast);
-  assert.notEqual(replacementToast.id, initialToast.id);
-
-  await act(async () => {
-    t.mock.timers.tick(1_000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    t.mock.timers.tick(1_000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
-
-  assert.match(
-    document.body.textContent ?? "",
-    /replacement hydration failure/,
-  );
-  assert.equal(
-    [...document.querySelectorAll("button")].filter(
-      (button) => button.textContent === "Retry",
-    ).length,
-    1,
-  );
-
-  view.unmount();
-});
-
-test("hydration recovery toast follows the current target and captured retry is inert after unmount", async (t) => {
+test("inline hydration recovery follows the current target and captured retry is inert after unmount", async (t) => {
   const queryClient = createQueryClient();
   const openAttempts: string[] = [];
+  let currentFailure: PdfWorkspaceHydrationFailureView | null = null;
+  const captureFailure = (failure: PdfWorkspaceHydrationFailureView | null) => {
+    currentFailure = failure;
+  };
   t.mock.method(console, "error", () => undefined);
 
   const renderHarness = (selectedDocumentIds: string[]) =>
@@ -728,6 +651,7 @@ test("hydration recovery toast follows the current target and captured retry is 
             openDocumentIds: [],
           },
           onCloseDocument: () => undefined,
+          onHydrationFailureView: captureFailure,
           onOpenDocument: async (documentId) => {
             openAttempts.push(documentId);
             throw new Error(`${documentId} failed`);
@@ -742,53 +666,38 @@ test("hydration recovery toast follows the current target and captured retry is 
         }),
       ),
     );
-  const failedToast = (description: string) =>
-    toast
-      .getToasts()
-      .filter((entry): entry is ToastT => "description" in entry)
-      .findLast((entry) => entry.description === description);
 
   const view = render(renderHarness(["doc-a"]));
   await waitFor(() => {
     assert.deepEqual(openAttempts, ["doc-a"]);
-    assert.ok(failedToast("doc-a failed"));
+    assert.ok(view.getByText("doc-a failed"));
+    assert.ok(currentFailure);
   });
-  const failedTargetAToast = failedToast("doc-a failed");
-  assert.ok(failedTargetAToast);
+  const targetAKey = requireHydrationFailureView(currentFailure).targetKey;
+  const capturedTargetARetry =
+    requireHydrationFailureView(currentFailure).retry;
 
   view.rerender(renderHarness(["doc-b"]));
   await waitFor(() => {
     assert.deepEqual(openAttempts, ["doc-a", "doc-b"]);
-    assert.ok(failedToast("doc-b failed"));
+    assert.ok(view.getByText("doc-b failed"));
+    assert.ok(currentFailure);
+    assert.notEqual(currentFailure.targetKey, targetAKey);
   });
-  const failedTargetBToast = failedToast("doc-b failed");
-  assert.ok(failedTargetBToast);
-  assert.notEqual(failedTargetBToast.id, failedTargetAToast.id);
-  assert.equal(
-    toast.getToasts().some((entry) => entry.id === failedTargetAToast.id),
-    false,
-  );
+  assert.equal(view.queryByText("doc-a failed"), null);
+  assert.equal(view.getAllByRole("alert").length, 1);
+  assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+  assert.equal(capturedTargetARetry(), false);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(openAttempts, ["doc-a", "doc-b"]);
 
-  const capturedRetry = failedTargetBToast.action;
-  assert.ok(
-    capturedRetry &&
-      typeof capturedRetry === "object" &&
-      "onClick" in capturedRetry,
-  );
+  const capturedRetry = requireHydrationFailureView(currentFailure).retry;
   const attemptCount = openAttempts.length;
   view.unmount();
-  assert.equal(
-    toast.getToasts().some((entry) => entry.id === failedTargetBToast.id),
-    false,
-  );
 
-  capturedRetry.onClick(undefined as never);
+  assert.equal(capturedRetry(), false);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(openAttempts.length, attemptCount);
-  assert.equal(
-    toast.getToasts().some((entry) => entry.id === failedTargetBToast.id),
-    false,
-  );
 });
 
 test("selected document route sync stays gated until retry reaches hydrated", async (t) => {
@@ -805,7 +714,7 @@ test("selected document route sync stays gated until retry reaches hydrated", as
   });
   t.mock.method(console, "error", () => undefined);
 
-  render(
+  const view = render(
     createElement(
       SearchParamsContext.Provider,
       { value: new URLSearchParams() },
@@ -839,29 +748,22 @@ test("selected document route sync stays gated until retry reaches hydrated", as
     ),
   );
 
-  const routeFailureToast = () =>
-    toast
-      .getToasts()
-      .filter((entry): entry is ToastT => "description" in entry)
-      .findLast(
-        (entry) => entry.description === "transient route open failure",
-      );
   await waitFor(() => {
     assert.equal(openAttempts, 1);
-    assert.ok(routeFailureToast());
+    assert.ok(view.getByText("transient route open failure"));
   });
   assert.deepEqual(selectedDocumentUpdates, []);
 
-  const action = routeFailureToast()?.action;
-  assert.ok(action && typeof action === "object" && "onClick" in action);
   failOpen = false;
-  action.onClick(undefined as never);
+  view.getByRole("button", { name: "Retry" }).click();
   await waitFor(() => assert.equal(openAttempts, 2));
+  assert.equal(view.queryByRole("alert"), null);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(selectedDocumentUpdates, []);
 
   releaseRetryOpen();
   await waitFor(() => {
+    assert.equal(view.queryByRole("alert"), null);
     assert.ok(selectedDocumentUpdates.length > 0);
     assert.deepEqual(selectedDocumentUpdates.at(-1), {
       documentIds: ["backend-doc"],

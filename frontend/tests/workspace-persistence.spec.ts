@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { API_ORIGIN, corsHeaders, errorResponse } from "./fixtures/api-core";
+
 import {
   DOC_ALPHA_FIRST_ID,
   DOC_ALPHA_SECOND_ID,
@@ -139,6 +141,85 @@ test("explicit URL project and document query parameters override persistence", 
       openDocumentIds: [DOC_BETA_ONLY_ID],
       activeDocumentId: DOC_BETA_ONLY_ID,
     });
+});
+
+test("PDF hydration failure stays above and isolates the embedded viewer", async ({
+  page,
+}) => {
+  await setupWorkspacePersistenceMocks(page);
+  let pdfAttempts = 0;
+  await page.route(
+    `${API_ORIGIN}/api/v1/documents/${DOC_ALPHA_FIRST_ID}/pdf`,
+    async (route) => {
+      pdfAttempts += 1;
+      await route.fulfill({
+        body: JSON.stringify(
+          errorResponse("pdf_unavailable", "PDF temporarily unavailable."),
+        ),
+        headers: {
+          ...corsHeaders,
+          "content-type": "application/json",
+        },
+        status: 503,
+      });
+    },
+  );
+
+  await page.goto(projectRoute(PROJECT_ALPHA_ID, [DOC_ALPHA_FIRST_ID]));
+
+  const alert = page.getByRole("alert", {
+    name: "Failed to load PDF workspace",
+  });
+  const retry = page.getByRole("button", { name: "Retry" });
+  const viewerLayer = page.getByTestId("pdf-viewer-interaction-layer");
+  const recoverySurface = alert.locator("xpath=../..");
+
+  await expect(alert).toBeVisible();
+  await expect(retry).toBeFocused();
+  await expect(viewerLayer).toHaveAttribute("inert", "");
+  await expect(viewerLayer).toHaveAttribute("aria-hidden", "true");
+  await expect(page.getByText("Open a paper to start reading")).toHaveCount(0);
+  expect(
+    await viewerLayer.evaluate((element) => (element as HTMLElement).inert),
+  ).toBe(true);
+  expect(
+    await viewerLayer.evaluate(
+      (element) => getComputedStyle(element).pointerEvents,
+    ),
+  ).toBe("none");
+  expect(
+    await recoverySurface.evaluate((surface) => {
+      const rect = surface.getBoundingClientRect();
+      const paintedElement = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      return paintedElement !== null && surface.contains(paintedElement);
+    }),
+  ).toBe(true);
+
+  const viewerFocusable = viewerLayer.locator("button, [tabindex]").first();
+  await expect(viewerFocusable).toBeAttached();
+  expect(
+    await viewerFocusable.evaluate((element) => {
+      (element as HTMLElement).focus();
+      const root = element.getRootNode();
+      return (
+        document.activeElement === element ||
+        (root instanceof ShadowRoot && root.activeElement === element)
+      );
+    }),
+  ).toBe(false);
+
+  await retry.evaluate((button) => {
+    (button as HTMLElement).click();
+    (button as HTMLElement).click();
+  });
+  await expect.poll(() => pdfAttempts).toBe(2);
+  await expect(alert).toBeVisible();
+  await expect(
+    page.getByRole("alert", { name: "Failed to load PDF workspace" }),
+  ).toHaveCount(1);
 });
 
 test("stale persisted project and document IDs are ignored without error toasts", async ({

@@ -1,12 +1,19 @@
 "use client";
 
+import { type ReactNode } from "react";
+
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
+import { PdfWorkspaceHydrationFailureContext } from "./pdf-workspace-hydration-failure-context";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
-export function PdfViewerWorkspaceRuntime() {
+export function PdfViewerWorkspaceRuntime({
+  children,
+}: {
+  children: ReactNode;
+}) {
   const {
     apiUrl,
     activeProjectId: projectId,
@@ -21,7 +28,7 @@ export function PdfViewerWorkspaceRuntime() {
     useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
-  usePdfWorkspaceSync({
+  const hydrationFailure = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
     closeDocument: documentFacade.closeDocument,
@@ -43,5 +50,9 @@ export function PdfViewerWorkspaceRuntime() {
     viewerState: documentFacade.viewerState,
   });
 
-  return null;
+  return (
+    <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
+      {children}
+    </PdfWorkspaceHydrationFailureContext.Provider>
+  );
 }

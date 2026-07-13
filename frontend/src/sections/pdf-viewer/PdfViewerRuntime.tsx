@@ -24,10 +24,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             <PdfViewerHighlightRuntime>
               <PdfViewerAnnotationRuntime />
               <PdfViewerSelectionRuntime />
-              <PdfViewerWorkspaceRuntime />
-              <PdfViewerGeometryRuntime>
-                <PdfCurrentRuntime>{children}</PdfCurrentRuntime>
-              </PdfViewerGeometryRuntime>
+              <PdfViewerWorkspaceRuntime>
+                <PdfViewerGeometryRuntime>
+                  <PdfCurrentRuntime>{children}</PdfCurrentRuntime>
+                </PdfViewerGeometryRuntime>
+              </PdfViewerWorkspaceRuntime>
             </PdfViewerHighlightRuntime>
           </PdfViewerIdentityRuntime>
         </PdfViewerUploadRuntime>

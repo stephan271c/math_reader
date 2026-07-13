@@ -4,16 +4,20 @@ import { useCallback } from "react";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
+import { cn } from "@/lib/utils";
 import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay";
 import { EmbedPdfViewerHost } from "@/sections/pdf-viewer/adapter/EmbedPdfViewerHost";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { usePdfWorkspaceHydrationFailure } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-context";
+import { PdfWorkspaceHydrationFailureSurface } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-surface";
 
 export function PdfViewerCenter() {
   const { activeProjectId: projectId } = useWorkspaceScope();
   const { currentPageByDocument, viewerState } = usePdfViewerDocument();
   const { openLocalDocument } = usePdfViewerUpload();
+  const hydrationFailure = usePdfWorkspaceHydrationFailure();
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -40,9 +44,19 @@ export function PdfViewerCenter() {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
-      <div className="relative min-h-0 flex-1">
-        <EmbedPdfViewerHost className="h-full w-full" />
-        <ChatAnchorOverlay />
+      <div className="isolate relative min-h-0 flex-1">
+        <div
+          aria-hidden={hydrationFailure ? "true" : undefined}
+          className={cn(
+            "relative z-0 h-full w-full",
+            hydrationFailure && "pointer-events-none",
+          )}
+          data-testid="pdf-viewer-interaction-layer"
+          inert={hydrationFailure ? true : undefined}
+        >
+          <EmbedPdfViewerHost className="h-full w-full" />
+          <ChatAnchorOverlay />
+        </div>
 
         {process.env.NEXT_PUBLIC_E2E === "1" && (
           <output
@@ -56,9 +70,11 @@ export function PdfViewerCenter() {
           />
         )}
 
-        {viewerState.openDocumentIds.length === 0 && (
+        {hydrationFailure ? (
+          <PdfWorkspaceHydrationFailureSurface failure={hydrationFailure} />
+        ) : viewerState.openDocumentIds.length === 0 ? (
           <div
-            className="pointer-events-auto absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]"
+            className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]"
             onDrop={handleDrop}
             onDragOver={handleDragOver}
           >
@@ -79,7 +95,7 @@ export function PdfViewerCenter() {
               </div>
             </div>
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );
