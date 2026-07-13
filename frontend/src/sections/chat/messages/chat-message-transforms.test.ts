@@ -1,149 +1,42 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
 
 import type { Message } from "@/lib/chat-types";
-import {
-  appendSubmittedHumanMessage,
-  applyStreamingAssistantSnapshot,
-  contentToString,
-  hasAssistantTextOutput,
-  prepareSubmittedHumanMessage,
-  upsertStreamingAssistantMessage,
-} from "./chat-message-transforms";
+import { chatMessageTail, contentToString } from "./chat-message-transforms";
 
 const human: Message = {
   id: "h1",
   role: "user",
   parts: [{ type: "text", text: "Hi" }],
 };
+const assistant: Message = {
+  id: "a1",
+  role: "assistant",
+  parts: [{ type: "text", text: "Hello" }],
+};
 
-test("chat stream state upserts streaming assistant snapshots", () => {
-  let messages: Message[] = [human];
-
-  messages = upsertStreamingAssistantMessage(messages, {
-    id: "a1",
-    role: "assistant",
-    parts: [{ type: "text", text: "Hel", state: "streaming" }],
-  });
-  messages = upsertStreamingAssistantMessage(messages, {
-    id: "a1",
-    role: "assistant",
-    parts: [{ type: "text", text: "Hello", state: "done" }],
-  });
-
-  assert.equal(messages.length, 2);
-  assert.equal(contentToString(messages[1]), "Hello");
-});
-
-test("chat stream state leaves empty assistant stream snapshots unchanged", () => {
-  const messages: Message[] = [human];
-
-  const next = applyStreamingAssistantSnapshot(messages, {
-    id: "a-empty",
-    role: "assistant",
-    parts: [],
-  });
-
-  assert.equal(next, messages);
-});
-
-test("chat stream state prepares submitted human messages", () => {
-  assert.deepEqual(
-    prepareSubmittedHumanMessage({
-      id: "h2",
-      role: "user",
-      parts: [{ type: "text", text: "  Hi there  " }],
-    }),
-    {
-      humanMessage: {
-        id: "h2",
-        role: "user",
-        parts: [{ type: "text", text: "  Hi there  " }],
-      },
-      trimmedMessage: "Hi there",
-    },
-  );
-});
-
-test("chat stream state ignores blank submitted human messages", () => {
+test("contentToString joins only text parts", () => {
   assert.equal(
-    prepareSubmittedHumanMessage({
-      id: "h2",
-      role: "user",
-      parts: [{ type: "text", text: "   " }],
+    contentToString({
+      id: "a2",
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "Hidden", state: "done" },
+        { type: "text", text: "Hello" },
+        { type: "text", text: " world" },
+      ],
     }),
-    null,
+    "Hello world",
   );
 });
 
-test("chat stream state rejects non-human submit messages", () => {
-  assert.throws(
-    () =>
-      prepareSubmittedHumanMessage({
-        id: "a1",
-        role: "assistant",
-        parts: [{ type: "text", text: "Answer" }],
-      }),
-    /Cannot submit chat run: user message is required\./,
-  );
-});
-
-test("chat stream state appends submitted human messages", () => {
-  assert.deepEqual(appendSubmittedHumanMessage([], human), [human]);
-});
-
-test("chat stream state only treats assistant text as answer output", () => {
-  assert.equal(hasAssistantTextOutput([human]), false);
-
-  const withTool: Message = {
-    id: "a1",
-    role: "assistant",
-    parts: [
-      { type: "step-start" },
-      {
-        type: "tool-list_project_documents",
-        toolCallId: "call-1",
-        state: "input-available",
-        input: {},
-      },
-    ],
-  };
-  assert.equal(hasAssistantTextOutput([withTool]), false);
-
-  const withMarkdownReadTool: Message = {
-    id: "a-read",
-    role: "assistant",
-    parts: [
-      { type: "step-start" },
-      {
-        type: "tool-read_file",
-        toolCallId: "call-read",
-        state: "output-available",
-        input: { document_id: "doc-1", offset: 1, limit: 2 },
-        output: {
-          document_id: "doc-1",
-          title: "Paper",
-          content_type: "ocr_markdown",
-          line_numbering: "1-indexed",
-          offset: 1,
-          limit: 2,
-          total_lines: 3,
-          start_line: 1,
-          end_line: 2,
-          has_more: true,
-          next_offset: 3,
-          truncated_by: "line_limit",
-          text: "00001 | Alpha\n00002 | Beta",
-        },
-      },
-    ],
-  };
-  assert.equal(hasAssistantTextOutput([withMarkdownReadTool]), false);
-
-  const withText: Message = {
-    id: "a2",
-    role: "assistant",
-    parts: [{ type: "text", text: "A" }],
-  };
-  assert.equal(hasAssistantTextOutput([withText]), true);
+test("chatMessageTail returns the latest canonical human and assistant pair", () => {
+  assert.deepEqual(chatMessageTail([human, assistant]), {
+    assistant,
+    human,
+  });
+  assert.deepEqual(chatMessageTail([human]), {
+    assistant: null,
+    human,
+  });
 });
