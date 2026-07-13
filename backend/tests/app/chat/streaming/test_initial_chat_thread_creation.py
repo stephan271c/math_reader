@@ -14,7 +14,6 @@ from app.chat.schemas import ChatRunRequest
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
-from tests.app.chat_request_helpers import service_request
 from tests.app.factories import AppTestFactory
 
 
@@ -117,7 +116,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(app),
+            app.state.pdf_chat_checkpoint_history,
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -128,6 +127,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
                 currentPdfDocumentId=str(document_id),
             ),
         )
+        await session.commit()
 
     assert prepared.canonical_base.kind.value == "empty_thread"
     assert prepared.canonical_base.checkpoint_ref is None

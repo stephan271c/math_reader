@@ -242,3 +242,120 @@ class ChatRerunRequest(_ChatRuntimeContextRequest):
 
 class ChatEditRequest(_SelectionChatRuntimeContextRequest):
     message: str
+
+
+class ChatRunAdmissionRead(BaseModel):
+    """Stable identity returned after a backend chat run is retained."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    thread_id: UUID = Field(alias="threadId")
+    human_message_id: UUID = Field(alias="humanMessageId")
+    status: Literal["accepted"] = "accepted"
+
+
+class ChatLiveTextPartRead(BaseModel):
+    type: Literal["text"]
+    id: str
+    text: str
+    state: Literal["streaming", "done"]
+
+
+class ChatLiveReasoningPartRead(BaseModel):
+    type: Literal["reasoning"]
+    id: str
+    text: str
+    state: Literal["streaming", "done"]
+
+
+class ChatLiveStepStartPartRead(BaseModel):
+    type: Literal["step-start"]
+
+
+class ChatLiveToolPartRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    type: str
+    tool_call_id: str = Field(alias="toolCallId")
+    state: Literal["input-available", "output-available", "output-error"]
+    input: dict[str, Any]
+    title: str | None = None
+    output: Any | None = None
+    error_text: str | None = Field(default=None, alias="errorText")
+
+
+class ChatLiveDataPartRead(BaseModel):
+    type: str
+    id: str | None = None
+    data: Any
+    transient: bool | None = None
+
+
+ChatLiveAssistantPartRead = Annotated[
+    ChatLiveTextPartRead
+    | ChatLiveReasoningPartRead
+    | ChatLiveStepStartPartRead
+    | ChatLiveToolPartRead
+    | ChatLiveDataPartRead,
+    Field(union_mode="left_to_right"),
+]
+
+
+class ChatLiveAssistantRead(BaseModel):
+    """Complete replace-in-place projection of the process-local assistant."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: UUID
+    metadata: dict[str, Any] | None = None
+    parts: list[ChatLiveAssistantPartRead] = Field(default_factory=list)
+
+
+class ChatThreadRunSnapshotRead(BaseModel):
+    """Current backend-owned lifecycle state for one chat thread."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    thread_id: UUID = Field(alias="threadId")
+    status: Literal["idle", "running", "completed", "failed", "cancelled"]
+    assistant: ChatLiveAssistantRead | None = None
+    error: str | None = None
+    retry_allowed: bool = Field(alias="retryAllowed")
+    retry_human_message_id: UUID | None = Field(alias="retryHumanMessageId")
+
+
+class _ChatThreadRunEventBase(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    sequence: int = Field(ge=0)
+    snapshot: ChatThreadRunSnapshotRead
+
+
+class ChatThreadRunSnapshotEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.snapshot"] = "thread.run.snapshot"
+
+
+class ChatThreadMessagesChangedEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.messages.changed"] = "thread.messages.changed"
+
+
+class ChatThreadRunCompletedEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.completed"] = "thread.run.completed"
+
+
+class ChatThreadRunFailedEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.failed"] = "thread.run.failed"
+
+
+class ChatThreadRunCancelledEventRead(_ChatThreadRunEventBase):
+    type: Literal["thread.run.cancelled"] = "thread.run.cancelled"
+
+
+ChatThreadRunEventRead = Annotated[
+    ChatThreadRunSnapshotEventRead
+    | ChatThreadMessagesChangedEventRead
+    | ChatThreadRunCompletedEventRead
+    | ChatThreadRunFailedEventRead
+    | ChatThreadRunCancelledEventRead,
+    Field(discriminator="type"),
+]

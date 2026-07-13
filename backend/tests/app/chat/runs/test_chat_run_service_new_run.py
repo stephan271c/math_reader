@@ -26,16 +26,18 @@ from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
     ChatRunService,
+    PreparedChatRun,
 )
 from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import service_request
+from tests.app.chat_request_helpers import checkpoint_history_dependency
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _fail_list_messages,
 )
+from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
 def _valid_chat_selection() -> dict[str, object]:
@@ -49,6 +51,61 @@ def _valid_chat_selection() -> dict[str, object]:
             }
         ],
     }
+
+
+def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
+    message = HumanMessage(content="Original", id="human-1")
+    context = _pdf_chat_context(project_id=str(uuid4()))
+    context["selection"] = {
+        "document_id": "document-1",
+        "text": "Selected",
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": [message]},
+        context=context,
+        canonical_base=CanonicalRunBase.initial(),
+    )
+
+    message.content = "Mutated"
+    context["selection"]["text"] = "Mutated"  # type: ignore[index]
+    first_input = prepared.agent_input
+    first_context = prepared.context
+    first_input["messages"][0].content = "Consumer mutation"
+    first_context["selection"]["text"] = "Consumer mutation"  # type: ignore[index]
+
+    assert prepared.agent_input["messages"][0].content == "Original"
+    assert prepared.context["selection"]["text"] == "Selected"  # type: ignore[index]
+
+
+async def test_runtime_api_key_is_process_local_not_conversation_data(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    secret = "sentinel-runtime-api-key"
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="Question", agentApiKey=secret),
+        )
+        await session.commit()
+
+    assert prepared.context["agentApiKey"] == secret
+    assert secret not in repr(prepared)
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert thread is not None
+    assert secret not in repr(thread.metadata_json)
+    assert all(secret not in message.content for message in messages)
+    assert all(secret not in repr(message.metadata_json) for message in messages)
 
 
 @pytest.mark.parametrize("checkpoint_ref", ["checkpoint", UUID(int=1), object()])
@@ -379,7 +436,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=checkpoint_history),
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="follow-up"),
@@ -411,7 +468,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, service_request()
+            session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -422,6 +479,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                 currentPdfDocumentId=str(document_id),
             ),
         )
+        await session.commit()
 
     assert prepared.thread_id == thread_id
     assert prepared.canonical_base == CanonicalRunBase.initial()
@@ -491,19 +549,23 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
     _, thread_id = await app_factory.create_thread()
 
     async with session_factory() as session:
-        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Keep session usable"),
         )
         assert await session.scalar(text("select 1")) == 1
 
 
-async def test_prepare_new_run_for_streaming_failure_keeps_committed_human_message(
+async def test_prepare_new_run_failure_rolls_back_human_with_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await app_factory.create_thread()
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    message_id = uuid4()
 
     async def fail_context_replacement(*args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -518,20 +580,41 @@ async def test_prepare_new_run_for_streaming_failure_keeps_committed_human_messa
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="forced failure"):
             await ChatRunService(
-                session, service_request()
+                session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=ChatRunRequest(message="Retry me after the failure"),
+                payload=ChatRunRequest(
+                    message="Retry me after the failure",
+                    message_id=message_id,
+                    currentPdfName="paper.pdf",
+                    currentPdfDocumentId=str(document_id),
+                    selection={
+                        "document_id": str(document_id),
+                        "text": "selected text",
+                        "pages": [
+                            {
+                                "page_index": 0,
+                                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                            }
+                        ],
+                    },
+                ),
             )
         await session.rollback()
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
+        thread = await ChatRepository(session).get_thread(thread_id)
+        anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.message_id == message_id
+            )
+        )
 
-    assert [(message.role, message.content) for message in messages] == [
-        (ChatMessageRole.human, "Retry me after the failure")
-    ]
-    assert messages[0].turn_id is not None
+    assert messages == []
+    assert anchor is None
+    assert thread is not None
+    assert thread.metadata_json is None
 
 
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
@@ -574,7 +657,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
             async with session_factory() as session:
                 prepared = await ChatRunService(
-                    session, service_request()
+                    session, checkpoint_history_dependency()
                 ).prepare_new_run_for_streaming(
                     thread_id=thread_id,
                     payload=ChatRunRequest(
@@ -583,6 +666,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
                         selection=selection,
                     ),
                 )
+                await session.commit()
     finally:
         app_logger.removeHandler(caplog.handler)
 
@@ -627,7 +711,7 @@ async def test_prepare_new_run_does_not_load_full_message_list(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, service_request()
+            session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(

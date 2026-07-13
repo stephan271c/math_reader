@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from http import HTTPStatus
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -20,19 +22,29 @@ from app.chat.runs.service import (
     ChatRunService,
     require_thread,
 )
+from app.chat.runs.hub import RunAdmission, get_thread_run_hub
+from app.chat.runs.retry import resolve_retry_eligibility
+from app.chat.agent.runtime import (
+    get_pdf_chat_agent,
+    get_pdf_chat_checkpoint_history,
+)
 from app.chat.schemas import (
     ChatEditRequest,
     ChatMessageRead,
     ChatRerunRequest,
     ChatRunRequest,
+    ChatRunAdmissionRead,
+    ChatThreadRunEventRead,
     ChatThreadCreate,
     ChatThreadRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
     ChatThreadWorkspaceStateUpdate,
 )
-from app.chat.streaming.controller import prepare_locked_stream_response
-from app.chat.runs.turn_locks import get_thread_turn_lock_manager
+from app.chat.streaming.response import execute_chat_run, stream_headers
+from app.core.request_id import require_request_id
+from app.db.session import get_session_factory
+from app.observability.app_state import require_observability_service
 from app.chat.thread_workspace_state import (
     ThreadWorkspaceState,
     empty_thread_workspace_state,
@@ -43,16 +55,45 @@ from app.projects.repository import ProjectsRepository
 router = APIRouter()
 
 
+class _ChatEventStreamingResponse(StreamingResponse):
+    media_type = "text/event-stream"
+
+
+class _ChatRunAdmissionResponse(JSONResponse):
+    """Open the retained generation gate only after the 202 body is sent."""
+
+    def __init__(self, admission: RunAdmission) -> None:
+        self._admission = admission
+        payload = _admission(admission.prepared)
+        super().__init__(
+            status_code=status.HTTP_202_ACCEPTED,
+            content=payload.model_dump(mode="json", by_alias=True),
+        )
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._admission.acknowledge_response()
+
+
 # Streaming endpoints use SSE and acquire per-thread turn locks before the
 # response body starts, so concurrent edits/reruns do not interleave turns.
 STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "Server-sent chat events.",
-        "content": {
-            "text/event-stream": {
-                "schema": {"type": "string"},
+        "model": ChatThreadRunEventRead,
+    },
+    **{
+        code: {
+            "description": HTTPStatus(code).phrase,
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                }
             },
-        },
+        }
+        for code in (400, 404, 409, 415, 422, 500, 503)
     },
 }
 
@@ -133,9 +174,7 @@ async def delete_project_chat_thread(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> None:
-    turn_lock = await get_thread_turn_lock_manager(request).acquire_when_available(
-        thread_id
-    )
+    turn_lock = await get_thread_run_hub(request).acquire_mutation_lease(thread_id)
     try:
         await _require_project(session, project_id)
         repository = ChatRepository(session)
@@ -144,6 +183,7 @@ async def delete_project_chat_thread(
             raise ThreadNotFoundError()
         await repository.delete_thread(thread)
         await session.commit()
+        await get_thread_run_hub(request).evict(thread_id)
     finally:
         await asyncio.shield(turn_lock.release())
 
@@ -240,51 +280,52 @@ async def update_chat_thread_workspace_state(
 
 
 @router.post(
-    "/chat/threads/{thread_id}/runs/stream",
-    operation_id="streamChatRun",
-    response_class=StreamingResponse,
-    responses=STREAM_RESPONSE,
+    "/chat/threads/{thread_id}/runs",
+    operation_id="startChatRun",
+    response_model=ChatRunAdmissionRead,
+    status_code=status.HTTP_202_ACCEPTED,
 )
-async def stream_chat_run(
+async def start_chat_run(
     thread_id: UUID,
     payload: ChatRunRequest,
     request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> StreamingResponse:
-    service = ChatRunService(session, request)
-    return await prepare_locked_stream_response(
+) -> Response:
+    human_message_id = payload.message_id or uuid4()
+    payload = payload.model_copy(update={"message_id": human_message_id})
+    admission = await _admit_run(
         request=request,
         thread_id=thread_id,
-        prepare=lambda: service.prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=payload,
-        ),
+        prepare=lambda preparation_session, checkpoint_history: ChatRunService(
+            preparation_session, checkpoint_history
+        ).prepare_new_run_for_streaming(thread_id=thread_id, payload=payload),
     )
+    return _ChatRunAdmissionResponse(admission)
 
 
 @router.post(
-    "/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
-    operation_id="rerunChatMessageStream",
-    response_class=StreamingResponse,
-    responses=STREAM_RESPONSE,
+    "/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun",
+    operation_id="rerunChatMessage",
+    response_model=ChatRunAdmissionRead,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def rerun_chat_message(
     thread_id: UUID,
     assistant_message_id: UUID,
     payload: ChatRerunRequest,
     request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> StreamingResponse:
-    service = ChatRunService(session, request)
-    return await prepare_locked_stream_response(
+) -> Response:
+    admission = await _admit_run(
         request=request,
         thread_id=thread_id,
-        prepare=lambda: service.prepare_rerun_for_streaming(
+        prepare=lambda preparation_session, checkpoint_history: ChatRunService(
+            preparation_session, checkpoint_history
+        ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_message_id,
             payload=payload,
         ),
     )
+    return _ChatRunAdmissionResponse(admission)
 
 
 @router.post(
@@ -299,9 +340,7 @@ async def fork_chat_thread_at_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
-    turn_lock = await get_thread_turn_lock_manager(request).acquire_when_available(
-        thread_id
-    )
+    turn_lock = await get_thread_run_hub(request).acquire_mutation_lease(thread_id)
     try:
         forked = await ChatForkService(session, request).fork_at_assistant_message(
             source_thread_id=thread_id,
@@ -317,27 +356,123 @@ async def fork_chat_thread_at_message(
 
 
 @router.post(
-    "/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
-    operation_id="editChatMessageStream",
-    response_class=StreamingResponse,
-    responses=STREAM_RESPONSE,
+    "/chat/threads/{thread_id}/messages/{human_message_id}/edit",
+    operation_id="editChatMessage",
+    response_model=ChatRunAdmissionRead,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def edit_chat_message(
     thread_id: UUID,
     human_message_id: UUID,
     payload: ChatEditRequest,
     request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> StreamingResponse:
-    service = ChatRunService(session, request)
-    return await prepare_locked_stream_response(
+) -> Response:
+    admission = await _admit_run(
         request=request,
         thread_id=thread_id,
-        prepare=lambda: service.prepare_edit_for_streaming(
+        prepare=lambda preparation_session, checkpoint_history: ChatRunService(
+            preparation_session, checkpoint_history
+        ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_message_id,
             payload=payload,
         ),
+    )
+    return _ChatRunAdmissionResponse(admission)
+
+
+@router.delete(
+    "/chat/threads/{thread_id}/runs/current",
+    operation_id="stopCurrentChatRun",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def stop_current_chat_run(thread_id: UUID, request: Request) -> None:
+    await get_thread_run_hub(request).stop(thread_id)
+
+
+@router.get(
+    "/chat/threads/{thread_id}/events",
+    operation_id="observeChatThreadEvents",
+    response_class=_ChatEventStreamingResponse,
+    responses=STREAM_RESPONSE,
+)
+async def observe_chat_thread_events(
+    thread_id: UUID,
+    request: Request,
+) -> StreamingResponse:
+    async with get_session_factory()() as session:
+        await require_thread(ChatRepository(session), thread_id)
+    eligibility_loader = _eligibility_loader(thread_id)
+    subscription = await get_thread_run_hub(request).subscribe(
+        thread_id,
+        eligibility_loader,
+    )
+
+    async def event_body() -> AsyncIterator[str]:
+        async for event in subscription.events():
+            payload = event.model_dump_json(by_alias=True, exclude_none=True)
+            yield f"event: {event.type}\ndata: {payload}\n\n"
+
+    return StreamingResponse(
+        event_body(),
+        media_type="text/event-stream",
+        headers=stream_headers(),
+    )
+
+
+async def _admit_run(
+    *,
+    request: Request,
+    thread_id: UUID,
+    prepare,
+):
+    agent = await get_pdf_chat_agent(request)
+    observability_service = require_observability_service(request)
+    request_id = require_request_id(request)
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
+    hub = get_thread_run_hub(request)
+
+    async def prepare_with_dependencies(preparation_session):
+        return await prepare(preparation_session, checkpoint_history)
+
+    async def execute(prepared, publish, reserve_commit, committed) -> None:
+        await execute_chat_run(
+            agent=agent,
+            observability_service=observability_service,
+            request_id=request_id,
+            prepared=prepared,
+            publish=publish,
+            reserve_commit=reserve_commit,
+            committed=committed,
+            checkpoint_history=checkpoint_history,
+        )
+
+    return await hub.admit(
+        thread_id=thread_id,
+        prepare=prepare_with_dependencies,
+        execute=execute,
+        eligibility_loader=_eligibility_loader(thread_id),
+        wait_for_response_ack=True,
+    )
+
+
+def _eligibility_loader(thread_id: UUID):
+    async def load() -> UUID | None:
+        async with get_session_factory()() as eligibility_session:
+            eligibility = await resolve_retry_eligibility(
+                repository=ChatRepository(eligibility_session),
+                thread_id=thread_id,
+            )
+            return eligibility.human_message_id
+
+    return load
+
+
+def _admission(prepared) -> ChatRunAdmissionRead:
+    return ChatRunAdmissionRead(
+        threadId=prepared.thread_id,
+        humanMessageId=prepared.human_message_id,
+        status="accepted",
     )
 
 

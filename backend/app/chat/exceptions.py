@@ -24,6 +24,13 @@ class InvalidChatEditError(ConflictError):
     message = "Invalid chat edit target."
 
 
+class InvalidChatRetryError(ConflictError):
+    """Raised when a durable human message is not eligible for Retry."""
+
+    code = "chat_invalid_retry_target"
+    message = "Invalid chat retry target."
+
+
 class InvalidChatForkError(ConflictError):
     """Raised when a message cannot be used as a conversation fork point."""
 

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
 
-from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
@@ -22,11 +23,12 @@ from app.chat.exceptions import (
     InvalidChatRerunError,
     ThreadNotFoundError,
 )
-from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.runs.message_metadata import (
+    EditSelectionKind,
     EditSelectionState,
     edit_selection_or_message_selection as _edit_selection_or_message_selection,
     edited_message_metadata as _edited_message_metadata,
@@ -66,6 +68,25 @@ class CanonicalRunBaseKind(StrEnum):
     EMPTY_THREAD = "empty_thread"
     CLEAN_ROOT = "clean_root"
     CHECKPOINT = "checkpoint"
+
+
+class ChatCheckpointHistory(Protocol):
+    """Process-local checkpoint reads needed while preparing a chat run."""
+
+    async def checkpoint_before_turn(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+        canonical_assistant: ChatMessage,
+    ) -> CanonicalCheckpointRef | None: ...
+
+    async def resolve_canonical_head(
+        self,
+        *,
+        thread_id: UUID,
+        assistant_message: ChatMessage,
+    ) -> CanonicalCheckpointRef: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,16 +136,168 @@ class CanonicalRunBase:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class PreparedChatRun:
-    """Prepared run state handed to the streaming layer."""
+    """Detached immutable run state handed to the retained execution task.
+
+    Mutable LangGraph/context values are serialized at construction and freshly
+    materialized for each consumer.  The admitted snapshot therefore cannot be
+    changed through a request payload, ORM JSON value, or agent mutation.
+    """
 
     thread_id: UUID
+    human_message_id: UUID
     turn_id: UUID
-    agent_input: PdfTurnAgentInput
-    context: PdfChatContext
     canonical_base: CanonicalRunBase
-    replacement_plan: ChatReplacementPlan | None = None
+    _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
+    _context_json: str = field(repr=False)
+    _replacement_plan_json: str | None = field(repr=False)
+
+    def __init__(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        agent_input: PdfTurnAgentInput,
+        context: PdfChatContext,
+        canonical_base: CanonicalRunBase,
+        replacement_plan: ChatReplacementPlan | None = None,
+    ) -> None:
+        if replacement_plan is not None and (
+            replacement_plan.human_message_id != human_message_id
+            or replacement_plan.turn_id != turn_id
+        ):
+            raise ValueError(
+                "Prepared replacement identity does not match the run snapshot."
+            )
+        object.__setattr__(self, "thread_id", thread_id)
+        object.__setattr__(self, "human_message_id", human_message_id)
+        object.__setattr__(self, "turn_id", turn_id)
+        object.__setattr__(self, "canonical_base", canonical_base)
+        object.__setattr__(
+            self,
+            "_agent_messages",
+            tuple(
+                (type(message), message.model_dump_json())
+                for message in agent_input["messages"]
+            ),
+        )
+        object.__setattr__(
+            self,
+            "_context_json",
+            json.dumps(context, separators=(",", ":"), sort_keys=True),
+        )
+        object.__setattr__(
+            self,
+            "_replacement_plan_json",
+            _serialize_replacement_plan(replacement_plan),
+        )
+
+    @property
+    def agent_input(self) -> PdfTurnAgentInput:
+        return {
+            "messages": [
+                message_class.model_validate_json(payload_json)
+                for message_class, payload_json in self._agent_messages
+            ]
+        }
+
+    @property
+    def context(self) -> PdfChatContext:
+        return cast(PdfChatContext, json.loads(self._context_json))
+
+    @property
+    def replacement_plan(self) -> ChatReplacementPlan | None:
+        return _deserialize_replacement_plan(self._replacement_plan_json)
+
+
+def _serialized_context_drafts(
+    drafts: tuple[GeneratedContextMessageDraft, ...],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "event": draft.event,
+            "content": draft.content,
+            "metadata_json": draft.metadata_json,
+        }
+        for draft in drafts
+    ]
+
+
+def _serialize_replacement_plan(plan: ChatReplacementPlan | None) -> str | None:
+    if plan is None:
+        return None
+    payload: dict[str, Any] = {
+        "human_message_id": str(plan.human_message_id),
+        "turn_id": str(plan.turn_id),
+        "generated_context_drafts": _serialized_context_drafts(
+            plan.generated_context_drafts
+        ),
+    }
+    if isinstance(plan, RerunReplacementPlan):
+        payload.update(
+            kind="rerun",
+            assistant_message_id=str(plan.assistant_message_id),
+        )
+    elif isinstance(plan, EditReplacementPlan):
+        payload.update(
+            kind="edit",
+            delete_message_ids=[str(value) for value in plan.delete_message_ids],
+            selection_kind=plan.selection_kind.value,
+            human_message_update={
+                "content": plan.human_message_update.content,
+                "metadata_json": plan.human_message_update.metadata_json,
+            },
+        )
+    else:
+        raise RuntimeError("Prepared chat replacement plan type is invalid.")
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def _deserialize_context_drafts(
+    values: list[dict[str, Any]],
+) -> tuple[GeneratedContextMessageDraft, ...]:
+    return tuple(
+        GeneratedContextMessageDraft(
+            event=value["event"],
+            content=value["content"],
+            metadata_json=value["metadata_json"],
+        )
+        for value in values
+    )
+
+
+def _deserialize_replacement_plan(raw: str | None) -> ChatReplacementPlan | None:
+    if raw is None:
+        return None
+    payload = json.loads(raw)
+    human_message_id = UUID(payload["human_message_id"])
+    turn_id = UUID(payload["turn_id"])
+    drafts = _deserialize_context_drafts(payload["generated_context_drafts"])
+    if payload["kind"] == "rerun":
+        return RerunReplacementPlan(
+            assistant_message_id=UUID(payload["assistant_message_id"]),
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            generated_context_drafts=drafts,
+        )
+    if payload["kind"] == "edit":
+        update = payload["human_message_update"]
+        return EditReplacementPlan(
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            delete_message_ids=tuple(
+                UUID(value) for value in payload["delete_message_ids"]
+            ),
+            selection_kind=EditSelectionKind(payload["selection_kind"]),
+            human_message_update=ChatMessageUpdatePlan(
+                content=update["content"],
+                metadata_json=update["metadata_json"],
+            ),
+            generated_context_drafts=drafts,
+        )
+    raise RuntimeError("Prepared chat replacement plan kind is invalid.")
 
 
 @dataclass(slots=True)
@@ -148,13 +321,18 @@ class ChatRunService:
     """Prepare chat runs before streaming starts.
 
     The ``*_for_streaming`` methods are explicit pre-stream transaction
-    boundaries: they commit the prepared human/context state before returning.
-    Streaming persists assistant output through a fresh session.
+    participants: the run hub commits their prepared human/context state as the
+    durable admission boundary. Streaming persists assistant output through a
+    fresh session.
     """
 
-    def __init__(self, session: AsyncSession, request: Request) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        checkpoint_history: ChatCheckpointHistory,
+    ) -> None:
         self.session = session
-        self.request = request
+        self.checkpoint_history = checkpoint_history
         self.repository = ChatRepository(session)
 
     async def prepare_new_run_for_streaming(
@@ -163,7 +341,7 @@ class ChatRunService:
         thread_id: UUID,
         payload: ChatRunRequest,
     ) -> PreparedChatRun:
-        """Persist a new human turn and its generated context before streaming."""
+        """Prepare a new human turn in the caller-owned transaction."""
 
         loaded = await _load_thread(self.repository, thread_id)
         latest_visible = await self.repository.get_latest_visible_message(thread_id)
@@ -188,9 +366,6 @@ class ChatRunService:
             human_message_id=human_message_id,
         )
         is_initial_turn = latest_visible is None
-        # The human message is the durable admission boundary for this local
-        # app.  If context preparation or the process fails afterwards, the
-        # prompt remains visible and can be retried explicitly by the user.
         await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
@@ -210,8 +385,6 @@ class ChatRunService:
                 human_message_id=human_message_id,
                 selection=selection,
             )
-        await self.session.commit()
-
         resolved_context = await _resolve_new_turn_context(
             session=self.session,
             repository=self.repository,
@@ -231,10 +404,9 @@ class ChatRunService:
             turn_id=turn_id,
             generated_context_drafts=resolved_context.generated_context_drafts,
         )
-        await self.session.commit()
-
         return PreparedChatRun(
             thread_id=thread_id,
+            human_message_id=human_message_id,
             turn_id=turn_id,
             agent_input=build_pdf_turn_agent_input(
                 human_message_id=human_message_id,
@@ -284,6 +456,7 @@ class ChatRunService:
         )
         prepared = PreparedChatRun(
             thread_id=thread_id,
+            human_message_id=replay.human_message_id,
             turn_id=replay.turn_id,
             agent_input=build_pdf_turn_agent_input(
                 human_message_id=replay.human_message_id,
@@ -301,7 +474,6 @@ class ChatRunService:
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
-        await self.session.commit()
         return prepared
 
     async def prepare_edit_for_streaming(
@@ -367,6 +539,7 @@ class ChatRunService:
         )
         prepared = PreparedChatRun(
             thread_id=thread_id,
+            human_message_id=replay.human_message_id,
             turn_id=replay.turn_id,
             agent_input=agent_input,
             context=replay.resolved_context.chat_context,
@@ -383,7 +556,6 @@ class ChatRunService:
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
-        await self.session.commit()
         return prepared
 
     async def _prepare_replay(
@@ -411,8 +583,7 @@ class ChatRunService:
         is_initial_turn = preceding_message is None
         try:
             if canonical_assistant is not None:
-                checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
-                checkpoint_ref = await checkpoint_history.checkpoint_before_turn(
+                checkpoint_ref = await self.checkpoint_history.checkpoint_before_turn(
                     thread_id=thread_id,
                     turn_id=turn_id,
                     canonical_assistant=canonical_assistant,
@@ -473,9 +644,8 @@ class ChatRunService:
             return CanonicalRunBase.initial()
         if message.role != ChatMessageRole.ai:
             raise ChatCheckpointUnavailableError(missing_checkpoint_detail)
-        checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
         try:
-            ref = await checkpoint_history.resolve_canonical_head(
+            ref = await self.checkpoint_history.resolve_canonical_head(
                 thread_id=thread_id,
                 assistant_message=message,
             )

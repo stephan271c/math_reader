@@ -4,22 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
-from fastapi import Request
-
-from app.chat.agent.runtime import (
-    get_pdf_chat_agent,
-    get_pdf_chat_checkpoint_history,
-)
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,
 )
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import record_chat_stream_timing
@@ -34,33 +29,31 @@ from app.chat.streaming.protocol import (
     FinishChunk,
     MessageMetadataChunk,
     StartChunk,
-    encode_ui_done,
-    encode_ui_sse_chunk,
 )
-from app.core.request_id import require_request_id
-from app.observability.app_state import require_observability_service
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
 
 __all__ = [
-    "stream_chat_response",
+    "drain_agent_stream_close_tasks",
+    "execute_chat_run",
     "stream_headers",
 ]
 
 AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
+OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 _AGENT_STREAM_CLOSE_TASKS: set[asyncio.Future[Any]] = set()
+_OBSERVABILITY_SETTLEMENT_TASKS: set[asyncio.Future[Any]] = set()
 
 
 def stream_headers() -> dict[str, str]:
-    """Return headers required by browsers, proxies, and AI SDK stream clients."""
+    """Return headers required by browsers and proxies for thread events."""
 
     return {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
-        # AI SDK clients use this to select the UI Message Stream Protocol v1.
-        "x-vercel-ai-ui-message-stream": "v1",
     }
 
 
@@ -88,6 +81,28 @@ def _retain_agent_stream_close_task(task: asyncio.Future[Any]) -> None:
     task.add_done_callback(_observe_agent_stream_close_task)
 
 
+def _observe_observability_task(task: asyncio.Future[Any]) -> None:
+    _OBSERVABILITY_SETTLEMENT_TASKS.discard(task)
+    with suppress(asyncio.CancelledError):
+        exc = task.exception()
+        if exc is not None:
+            logger.warning(
+                "Chat run observability settlement failed.",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+
+async def _record_timing_bounded(awaitable: Awaitable[None]) -> None:
+    task = asyncio.ensure_future(awaitable)
+    _OBSERVABILITY_SETTLEMENT_TASKS.add(task)
+    task.add_done_callback(_observe_observability_task)
+    done, _pending = await asyncio.wait(
+        {task}, timeout=OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS
+    )
+    if task not in done:
+        task.cancel()
+
+
 async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     if not _supports_async_close(agent_stream):
         return
@@ -110,16 +125,32 @@ def _schedule_agent_stream_close(agent_stream: object | None) -> None:
     _retain_agent_stream_close_task(close_task)
 
 
-async def stream_chat_response(
-    *,
-    request: Request,
-    prepared: PreparedChatRun,
-    release_turn_lock: Callable[[], Awaitable[None]],
-) -> AsyncGenerator[str, None]:
-    """Run the agent and emit the successful UI Message Stream lifecycle.
+async def drain_agent_stream_close_tasks() -> None:
+    """Bound and own provider-close work before the agent is torn down."""
 
-    Failures and cancellations propagate after cleanup and observability.
-    """
+    tasks = tuple(_AGENT_STREAM_CLOSE_TASKS | _OBSERVABILITY_SETTLEMENT_TASKS)
+    if not tasks:
+        return
+    _done, pending = await asyncio.wait(
+        tasks,
+        timeout=AGENT_STREAM_CLOSE_TIMEOUT_SECONDS,
+    )
+    for task in pending:
+        task.cancel()
+
+
+async def execute_chat_run(
+    *,
+    agent: Any,
+    observability_service: ObservabilityService,
+    request_id: str,
+    prepared: PreparedChatRun,
+    publish: Callable[[Any], Awaitable[None]],
+    reserve_commit: Callable[[], Awaitable[None]],
+    committed: Callable[[], Awaitable[None]],
+    checkpoint_history: PdfChatCheckpointHistory,
+) -> None:
+    """Execute one detached run independently from its command request."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
@@ -128,16 +159,14 @@ async def stream_chat_response(
     error_type: str | None = None
     error_message: str | None = None
     agent_stream: AsyncIterator[object] | None = None
+    durable_committed = False
     try:
-        request_id = require_request_id(request)
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
             request_id=request_id,
             prepared=prepared,
             assistant_message_id=state.assistant_message_id,
         )
-        agent = await get_pdf_chat_agent(request)
-        checkpoint_history = await get_pdf_chat_checkpoint_history(request)
         mapper = StreamEventMapper(state)
         citation_context = citation_context_from_chat_context(prepared.context)
         message_metadata = stream_message_metadata(
@@ -145,7 +174,7 @@ async def stream_chat_response(
             citation_context=citation_context,
         )
 
-        yield encode_ui_sse_chunk(
+        await publish(
             StartChunk(
                 messageId=str(state.assistant_message_id),
                 messageMetadata=message_metadata,
@@ -166,7 +195,7 @@ async def stream_chat_response(
                 )
             checkpoint_id = checkpoint_ref.checkpoint_id
 
-        agent_stream = agent.astream(
+        stream = agent.astream(
             prepared.agent_input,
             config=pdf_chat_agent_config(
                 str(thread_id),
@@ -181,17 +210,23 @@ async def stream_chat_response(
             stream_mode=["updates", "messages"],
             version="v2",
         )
-        async for chunk in agent_stream:
+        agent_stream = stream
+        async for chunk in stream:
             for event_chunk in mapper.events_from_agent_chunk(chunk):
-                yield encode_ui_sse_chunk(event_chunk)
+                await publish(event_chunk)
 
         for event_chunk in mapper.finish_uncompleted_tool_steps():
-            yield encode_ui_sse_chunk(event_chunk)
+            await publish(event_chunk)
 
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
         for event_chunk in state.finish_active_content_parts():
-            yield encode_ui_sse_chunk(event_chunk)
+            await publish(event_chunk)
+
+        # The hub owns the Stop-vs-persistence ordering. Once this reservation
+        # succeeds Stop observes completion-in-progress and cannot cancel it;
+        # if Stop won first, cancellation is raised before any DB write.
+        await reserve_commit()
 
         canonical_checkpoint = (
             await checkpoint_history.canonical_ref_for_completed_assistant(
@@ -200,27 +235,35 @@ async def stream_chat_response(
                 assistant_run_id=state.assistant_message_id,
             )
         )
-        await persist_assistant_message(
-            thread_id=thread_id,
-            assistant_message_id=state.assistant_message_id,
-            turn_id=prepared.turn_id,
-            emitted_text=state.emitted_text,
-            persisted_ui_parts=state.tool_steps.persisted_parts(),
-            citation_context=citation_context,
-            replacement_plan=prepared.replacement_plan,
-            canonical_checkpoint=canonical_checkpoint,
-        )
 
-        yield encode_ui_sse_chunk(
-            MessageMetadataChunk(messageMetadata=message_metadata)
-        )
-        yield encode_ui_sse_chunk(FinishChunk(finishReason="stop"))
+        async def persist_and_notify() -> None:
+            nonlocal durable_committed
+            await persist_assistant_message(
+                thread_id=thread_id,
+                assistant_message_id=state.assistant_message_id,
+                turn_id=prepared.turn_id,
+                emitted_text=state.emitted_text,
+                persisted_ui_parts=state.tool_steps.persisted_parts(),
+                citation_context=citation_context,
+                replacement_plan=prepared.replacement_plan,
+                canonical_checkpoint=canonical_checkpoint,
+            )
+            durable_committed = True
+            await committed()
+
+        # Commit and lifecycle notification are one cancellation-shielded
+        # linearization boundary.  Cancellation is propagated only after both
+        # have settled, so the hub cannot report cancellation for durable data.
+        await _finish_before_propagating_cancellation(persist_and_notify())
+
+        await publish(MessageMetadataChunk(messageMetadata=message_metadata))
+        await publish(FinishChunk(finishReason="stop"))
         status = "completed"
-        yield encode_ui_done()
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        status = "cancelled"
-        error_type = type(exc).__name__
-        error_message = str(exc) or None
+        status = "completed" if durable_committed else "cancelled"
+        if not durable_committed:
+            error_type = type(exc).__name__
+            error_message = str(exc) or None
         raise
     except Exception as exc:
         status = "failed"
@@ -232,16 +275,38 @@ async def stream_chat_response(
         # out of band so disconnect/error paths can release the thread lock and
         # propagate the original stream outcome promptly.
         _schedule_agent_stream_close(agent_stream)
-        await release_turn_lock()
         if correlation is not None:
-            await record_chat_stream_timing(
-                service=require_observability_service(request),
-                correlation=correlation,
-                status=status or "failed",
-                duration_ms=duration_ms_since(started_at),
-                error_type=error_type,
-                error_message=error_message,
-            )
+            try:
+                await _record_timing_bounded(
+                    record_chat_stream_timing(
+                        service=observability_service,
+                        correlation=correlation,
+                        status=status or "failed",
+                        duration_ms=duration_ms_since(started_at),
+                        error_type=error_type,
+                        error_message=error_message,
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "Chat run observability settlement failed.",
+                    exc_info=True,
+                )
+
+
+async def _finish_before_propagating_cancellation(
+    awaitable: Awaitable[None],
+) -> None:
+    task = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def _stream_correlation(

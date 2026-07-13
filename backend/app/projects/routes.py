@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_upload_extraction_config
-from app.chat.runs.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
+from app.chat.runs.hub import ThreadMutationLease, get_thread_run_hub
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
@@ -138,17 +138,19 @@ async def delete_project(
         await projects.list_project_thread_ids(project_id),
         key=lambda thread_id: str(thread_id),
     )
-    acquired_locks: list[ThreadTurnLock] = []
-    lock_manager = get_thread_turn_lock_manager(request)
+    acquired_locks: list[ThreadMutationLease] = []
+    hub = get_thread_run_hub(request)
 
     try:
         for thread_id in thread_ids:
-            acquired_locks.append(await lock_manager.acquire_when_available(thread_id))
+            acquired_locks.append(await hub.acquire_mutation_lease(thread_id))
         await projects.delete(project)
         # Documents are shared across projects, so only rows orphaned by the
         # project deletion are removed with their derived metadata.
         await DocumentsRepository(session).delete_orphaned_documents(document_ids)
         await session.commit()
+        for thread_id in thread_ids:
+            await hub.evict(thread_id)
     except Exception:
         await session.rollback()
         raise

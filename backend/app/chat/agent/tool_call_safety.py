@@ -307,7 +307,7 @@ class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Best-effort repeated tool-call guard with process-local run state.
 
     The sliding windows are intentionally not checkpointed. Normal HTTP chat
-    turns are serialized per thread by the route-level ThreadTurnLock.
+    turns are serialized per thread by the process-local run hub.
     """
 
     def __init__(self, *, threshold: int = REPEATED_TOOL_CALL_THRESHOLD) -> None:

@@ -20,7 +20,7 @@ from app.statement_index.sanitization import AppResolvedStatements
 
 
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import service_request
+from tests.app.chat_request_helpers import checkpoint_history_dependency
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
 )
@@ -35,7 +35,7 @@ async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
 
     async with session_factory() as session:
         prepared_first = await ChatRunService(
-            session, service_request()
+            session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -44,6 +44,7 @@ async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
                 currentPdfDocumentId=str(document_id),
             ),
         )
+        await session.commit()
     async with session_factory() as session:
         assistant = await ChatRepository(session).create_message(
             thread_id=thread_id,
@@ -57,7 +58,7 @@ async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -108,7 +109,7 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
 
     async with session_factory() as session:
         prepared_first = await ChatRunService(
-            session, service_request()
+            session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -117,6 +118,7 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
                 currentPdfDocumentId=str(first_document_id),
             ),
         )
+        await session.commit()
     async with session_factory() as session:
         repository = ChatRepository(session)
         assistant = await repository.create_message(
@@ -144,7 +146,7 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -210,7 +212,7 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
 
     async with session_factory() as session:
         prepared_first = await ChatRunService(
-            session, service_request()
+            session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -219,6 +221,7 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
                 currentPdfDocumentId=str(first_document_id),
             ),
         )
+        await session.commit()
     async with session_factory() as session:
         repository = ChatRepository(session)
         assistant = await repository.create_message(
@@ -246,7 +249,7 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -283,7 +286,7 @@ async def test_prepare_rerun_rejects_non_latest_assistant_response(
     async with session_factory() as session:
         with pytest.raises(InvalidChatRerunError) as exc_info:
             await ChatRunService(
-                session, service_request()
+                session, checkpoint_history_dependency()
             ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=message_ids[1],
@@ -313,7 +316,7 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=checkpoint_history),
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -368,7 +371,7 @@ async def test_prepare_rerun_uses_saved_selection_without_human_update(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -423,7 +426,7 @@ async def test_prepare_rerun_does_not_commit_when_prepared_run_construction_fail
         with pytest.raises(RuntimeError, match="rerun replacement plan failed"):
             await ChatRunService(
                 session,
-                service_request(checkpoint_history=checkpoint_history),
+                checkpoint_history_dependency(checkpoint_history=checkpoint_history),
             ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=assistant_id,
@@ -489,7 +492,7 @@ async def test_prepare_rerun_replays_projected_project_document_context(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -583,7 +586,7 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
@@ -625,7 +628,7 @@ async def test_prepare_rerun_omitted_selection_replays_legacy_empty_rects(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,

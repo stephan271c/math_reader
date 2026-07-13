@@ -9,7 +9,6 @@ from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.chat.runs.turn_locks import ThreadTurnLock, ThreadTurnLockManager
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -22,18 +21,6 @@ from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-
-
-class _ObservedThreadTurnLockManager(ThreadTurnLockManager):
-    def __init__(self) -> None:
-        super().__init__()
-        self.waiting_acquire_started = asyncio.Event()
-        self.acquired_thread_ids: list[UUID] = []
-
-    async def acquire_when_available(self, thread_id: UUID) -> ThreadTurnLock:
-        self.waiting_acquire_started.set()
-        self.acquired_thread_ids.append(thread_id)
-        return await super().acquire_when_available(thread_id)
 
 
 async def test_create_list_and_update_projects(client) -> None:
@@ -338,6 +325,7 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
 async def test_delete_project_waits_for_busy_thread_then_deletes(
     client,
     app,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Busy"})).json()
     thread = (
@@ -346,14 +334,21 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
             json={"title": "Busy thread"},
         )
     ).json()
-    manager = _ObservedThreadTurnLockManager()
-    app.state.thread_turn_lock_manager = manager
-    turn_lock = await manager.acquire(UUID(thread["id"]))
+    hub = app.state.thread_run_hub
+    acquire = hub.acquire_mutation_lease
+    turn_lock = await acquire(UUID(thread["id"]))
+    waiting_acquire_started = asyncio.Event()
+
+    async def observed_acquire(thread_id: UUID):
+        waiting_acquire_started.set()
+        return await acquire(thread_id)
+
+    monkeypatch.setattr(hub, "acquire_mutation_lease", observed_acquire)
 
     delete_task = asyncio.create_task(
         client.delete(f"/api/v1/projects/{project['id']}")
     )
-    await asyncio.wait_for(manager.waiting_acquire_started.wait(), timeout=2)
+    await asyncio.wait_for(waiting_acquire_started.wait(), timeout=2)
     assert not delete_task.done()
 
     await turn_lock.release()
@@ -369,6 +364,7 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
 async def test_delete_project_acquires_thread_locks_in_deterministic_order(
     client,
     app,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Ordered delete"})
@@ -382,13 +378,20 @@ async def test_delete_project_acquires_thread_locks_in_deterministic_order(
             )
         ).json()
         thread_ids.append(UUID(thread["id"]))
-    manager = _ObservedThreadTurnLockManager()
-    app.state.thread_turn_lock_manager = manager
+    hub = app.state.thread_run_hub
+    acquire = hub.acquire_mutation_lease
+    acquired_thread_ids: list[UUID] = []
+
+    async def observed_acquire(thread_id: UUID):
+        acquired_thread_ids.append(thread_id)
+        return await acquire(thread_id)
+
+    monkeypatch.setattr(hub, "acquire_mutation_lease", observed_acquire)
 
     response = await client.delete(f"/api/v1/projects/{project['id']}")
 
     assert response.status_code == 204
-    assert manager.acquired_thread_ids == sorted(thread_ids, key=str)
+    assert acquired_thread_ids == sorted(thread_ids, key=str)
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:

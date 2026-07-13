@@ -22,7 +22,7 @@ from app.chat.runs.replacement import EditReplacementPlan, RerunReplacementPlan
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import service_request
+from tests.app.chat_request_helpers import checkpoint_history_dependency
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _expected_selection,
@@ -223,7 +223,9 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
         async with session_factory() as session:
             await ChatRunService(
                 session,
-                service_request(checkpoint_history=_FakeCheckpointHistory()),
+                checkpoint_history_dependency(
+                    checkpoint_history=_FakeCheckpointHistory()
+                ),
             ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=assistant_id,
@@ -232,11 +234,14 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
                     currentPdfDocumentId=str(document_id),
                 ),
             )
+            await session.commit()
     else:
         async with session_factory() as session:
             await ChatRunService(
                 session,
-                service_request(checkpoint_history=_FakeCheckpointHistory()),
+                checkpoint_history_dependency(
+                    checkpoint_history=_FakeCheckpointHistory()
+                ),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
@@ -246,6 +251,7 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
                     currentPdfDocumentId=str(document_id),
                 ),
             )
+            await session.commit()
 
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
@@ -272,7 +278,7 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=second_human_id,
@@ -300,7 +306,7 @@ async def test_prepare_rerun_later_turn_replays_target_human_payload(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            service_request(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=second_assistant_id,
@@ -599,7 +605,7 @@ async def _prepare_replay(
 ) -> PreparedChatRun:
     service = ChatRunService(
         session,
-        service_request(
+        checkpoint_history_dependency(
             checkpoint_history=checkpoint_history or _FakeCheckpointHistory()
         ),
     )
