@@ -400,14 +400,14 @@ test("selected project detail keeps chat active when project plus starts a new t
       title: "Beta detail question",
     },
   });
-  await expect.poll(() => log.streamBodies.length).toBe(1);
-  expect(log.streamBodies[0]).toMatchObject({
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  expect(log.startBodies[0]).toMatchObject({
     message: "Beta detail question",
     message_id: expect.any(String),
   });
 });
 
-test("chat composition workflows preserve send, cancel, edit, rerun, toggles, and citation clicks", async ({
+test("chat composition workflows preserve commands, edit, regeneration, toggles, and citation clicks", async ({
   page,
 }) => {
   const log = await setupSidebarWorkflowMocks(page);
@@ -482,9 +482,9 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   await expect.poll(() => log.editBodies.length).toBe(1);
 
   await page.getByText("Edited answer").hover();
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await page.getByRole("button", { name: "Regenerate response" }).click();
   await expect(page.getByText("Regenerated answer")).toBeVisible();
-  await expect.poll(() => log.rerunBodies.length).toBe(1);
+  await expect.poll(() => log.regenerateBodies.length).toBe(1);
 
   await page
     .getByPlaceholder("Ask about the open PDFs...")
@@ -496,14 +496,14 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   await expect(
     page.getByText("Streamed answer for Browser question"),
   ).toBeVisible();
-  await expect.poll(() => log.streamBodies.length).toBe(1);
+  await expect.poll(() => log.startBodies.length).toBe(1);
 
   await page
     .getByPlaceholder("Ask about the open PDFs...")
     .fill("Slow question");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
 });
 

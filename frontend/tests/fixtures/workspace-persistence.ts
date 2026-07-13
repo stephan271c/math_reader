@@ -41,7 +41,7 @@ export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
 
 export type WorkspacePersistenceRequestLog = {
   documentPdfRequests: string[];
-  streamBodies: unknown[];
+  startBodies: unknown[];
   threadCreateBodies: Array<{
     body: unknown;
     projectId: string;
@@ -200,7 +200,7 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     documents,
     log: {
       documentPdfRequests: [],
-      streamBodies: [],
+      startBodies: [],
       threadCreateBodies: [],
       threadListRequests: [],
       workspacePatchBodies: [],
@@ -216,20 +216,19 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   };
 }
 
-async function fulfillUiStream(route: Route, text: string) {
+async function fulfillThreadEvents(route: Route, threadId: string) {
+  const snapshot = {
+    assistant: null,
+    error: null,
+    regeneration: { availability: "ineligible" },
+    status: "idle",
+    threadId,
+  };
   await route.fulfill({
-    body: [
-      'data: {"type":"start","messageId":"workspace-assistant-message"}\n\n',
-      'data: {"type":"text-start","id":"text-1"}\n\n',
-      `data: ${JSON.stringify({ type: "text-delta", id: "text-1", delta: text })}\n\n`,
-      'data: {"type":"text-end","id":"text-1"}\n\n',
-      'data: {"type":"finish","finishReason":"stop"}\n\n',
-      "data: [DONE]\n\n",
-    ].join(""),
+    body: `event: thread.run.snapshot\ndata: ${JSON.stringify({ type: "thread.run.snapshot", snapshot })}\n\n`,
     headers: {
       ...corsHeaders,
       "content-type": "text/event-stream",
-      "x-vercel-ai-ui-message-stream": "v1",
     },
     status: 200,
   });
@@ -489,13 +488,13 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
     },
     async (context) => {
       const { request, route } = context;
-      const streamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
-      if (!streamMatch) {
+      const startMatch = matchApiRoute(context, apiRoutes.startChatRun);
+      if (!startMatch) {
         return false;
       }
       const thread = Object.values(state.threads)
         .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === streamMatch.threadId);
+        .find((item) => item.id === startMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -508,17 +507,17 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         message?: string;
         message_id?: string;
       };
-      state.log.streamBodies.push(body);
+      state.log.startBodies.push(body);
       const submittedMessage = body.message ?? "";
       const responseText = `Persisted answer for ${submittedMessage}`;
-      state.messagesByThread[streamMatch.threadId] = [
+      state.messagesByThread[startMatch.threadId] = [
         {
           content: submittedMessage,
           created_at: now,
           id: body.message_id ?? "workspace-human-message",
           metadata_json: null,
           role: "human",
-          thread_id: streamMatch.threadId,
+          thread_id: startMatch.threadId,
           updated_at: now,
         },
         {
@@ -527,22 +526,32 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           id: "workspace-assistant-message",
           metadata_json: null,
           role: "ai",
-          thread_id: streamMatch.threadId,
+          thread_id: startMatch.threadId,
           updated_at: now,
         },
       ];
-      await fulfillUiStream(route, responseText);
+      await fulfillJson(
+        route,
+        {
+          humanMessageId: body.message_id ?? "workspace-human-message",
+          threadId: startMatch.threadId,
+        },
+        202,
+      );
       return true;
     },
     async (context) => {
-      const { request, route } = context;
-      const streamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
-      if (!streamMatch) {
+      const { route } = context;
+      const eventsMatch = matchApiRoute(
+        context,
+        apiRoutes.observeChatThreadEvents,
+      );
+      if (!eventsMatch) {
         return false;
       }
       const thread = Object.values(state.threads)
         .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === streamMatch.threadId);
+        .find((item) => item.id === eventsMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -551,11 +560,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      const body = request.postDataJSON() as { message?: string };
-      await fulfillUiStream(
-        route,
-        `Persisted answer for ${body.message ?? "prompt"}`,
-      );
+      await fulfillThreadEvents(route, eventsMatch.threadId);
       return true;
     },
   ];

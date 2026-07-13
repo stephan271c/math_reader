@@ -19,54 +19,6 @@ import {
   type SidebarWorkflowState,
 } from "./state";
 
-async function fulfillUiStream(route: Route, text: string) {
-  await route.fulfill({
-    body: [
-      `data: ${JSON.stringify({
-        messageId: MESSAGE_STREAMED_ID,
-        messageMetadata: {
-          citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
-        },
-        type: "start",
-      })}\n\n`,
-      `data: ${JSON.stringify({
-        data: {
-          sources: [
-            {
-              chunkId: "chunk_001",
-              citationId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
-              documentId: DOC_INDEXED_ID,
-              documentTitle: "Indexed Paper",
-              line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-              markdownEndLine: 3,
-              markdownStartLine: 1,
-              pageIndices: [0],
-              pdf_regions: [],
-              snippet: "A cited passage.",
-              sourceId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
-              title: "Indexed Paper chunk 1",
-            },
-          ],
-          toolCallId: "call-rag",
-        },
-        id: "call-rag",
-        type: "data-rag-sources",
-      })}\n\n`,
-      'data: {"type":"text-start","id":"text-1"}\n\n',
-      `data: ${JSON.stringify({ type: "text-delta", id: "text-1", delta: text })}\n\n`,
-      'data: {"type":"text-end","id":"text-1"}\n\n',
-      'data: {"type":"finish","finishReason":"stop"}\n\n',
-      "data: [DONE]\n\n",
-    ].join(""),
-    headers: {
-      ...corsHeaders,
-      "content-type": "text/event-stream",
-      "x-vercel-ai-ui-message-stream": "v1",
-    },
-    status: 200,
-  });
-}
-
 function threadMessages(threadId: string): ChatMessageRead[] {
   return [
     {
@@ -117,6 +69,86 @@ function threadMessages(threadId: string): ChatMessageRead[] {
   ];
 }
 
+function canonicalMessages(
+  state: SidebarWorkflowState,
+  threadId: string,
+): ChatMessageRead[] {
+  const messages = state.messagesByThread[threadId];
+  if (messages) return messages;
+  const initial = threadMessages(threadId);
+  state.messagesByThread[threadId] = initial;
+  return initial;
+}
+
+function snapshot(state: SidebarWorkflowState, threadId: string) {
+  const messages = canonicalMessages(state, threadId);
+  const human = [...messages]
+    .reverse()
+    .find((message) => message.role === "human");
+  const assistant = [...messages]
+    .reverse()
+    .find((message) => message.role === "ai");
+  const running = state.runningThreadIds.has(threadId);
+  return {
+    assistant: null,
+    error: null,
+    regeneration: running
+      ? { availability: "unavailable" }
+      : human
+        ? {
+            availability: "eligible",
+            target: {
+              humanMessageId: human.id,
+              expectedAssistantMessageId: assistant?.id ?? null,
+            },
+          }
+        : { availability: "ineligible" },
+    status: running ? "running" : "idle",
+    threadId,
+  };
+}
+
+async function fulfillThreadEvents(
+  route: Route,
+  state: SidebarWorkflowState,
+  threadId: string,
+) {
+  const current = snapshot(state, threadId);
+  await route.fulfill({
+    body: [
+      `event: thread.run.snapshot\ndata: ${JSON.stringify({ type: "thread.run.snapshot", snapshot: current })}\n\n`,
+      `event: thread.messages.changed\ndata: ${JSON.stringify({ type: "thread.messages.changed", snapshot: current })}\n\n`,
+    ].join(""),
+    headers: { ...corsHeaders, "content-type": "text/event-stream" },
+    status: 200,
+  });
+}
+
+function appendAssistantAfterDelay(
+  state: SidebarWorkflowState,
+  threadId: string,
+  text: string,
+  delay: number,
+) {
+  setTimeout(() => {
+    if (state.stoppedThreadIds.has(threadId)) return;
+    const messages = canonicalMessages(state, threadId);
+    state.messagesByThread[threadId] = [
+      ...messages.filter((message) => message.id !== MESSAGE_STREAMED_ID),
+      {
+        content: text,
+        created_at: now,
+        id: MESSAGE_STREAMED_ID,
+        metadata_json: null,
+        role: "ai",
+        thread_id: threadId,
+        updated_at: now,
+      },
+    ];
+    state.runningThreadIds.delete(threadId);
+  }, delay);
+}
+
 export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
     async (context) => {
@@ -136,15 +168,23 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         }
         await fulfillJson(
           route,
-          state.messagesByThread[messagesMatch.threadId] ??
-            threadMessages(messagesMatch.threadId),
+          canonicalMessages(state, messagesMatch.threadId),
         );
         return true;
       }
 
-      const runStreamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
-      if (runStreamMatch) {
-        if (!findThread(state, runStreamMatch.threadId)) {
+      const eventsMatch = matchApiRoute(
+        context,
+        apiRoutes.observeChatThreadEvents,
+      );
+      if (eventsMatch) {
+        await fulfillThreadEvents(route, state, eventsMatch.threadId);
+        return true;
+      }
+
+      const startMatch = matchApiRoute(context, apiRoutes.startChatRun);
+      if (startMatch) {
+        if (!findThread(state, startMatch.threadId)) {
           await fulfillJson(
             route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -152,39 +192,55 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        const body = request.postDataJSON();
-        state.log.streamBodies.push(body);
-        const message = (body as { message?: string }).message ?? "";
-        if (message.includes("Slow")) {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-        }
-        await fulfillUiStream(
-          route,
+        const body = request.postDataJSON() as {
+          message?: string;
+          message_id?: string;
+        };
+        state.log.startBodies.push(body);
+        const message = body.message ?? "";
+        const humanMessageId = body.message_id ?? MESSAGE_HUMAN_ID;
+        state.stoppedThreadIds.delete(startMatch.threadId);
+        state.runningThreadIds.add(startMatch.threadId);
+        state.messagesByThread[startMatch.threadId] = [
+          ...canonicalMessages(state, startMatch.threadId),
+          {
+            content: message,
+            created_at: now,
+            id: humanMessageId,
+            metadata_json: null,
+            role: "human",
+            thread_id: startMatch.threadId,
+            updated_at: now,
+          },
+        ];
+        appendAssistantAfterDelay(
+          state,
+          startMatch.threadId,
           message.includes("Markdown verification")
             ? markdownVerificationResponse()
             : `Streamed answer for ${message}`,
+          message.includes("Slow") ? 1500 : 10,
+        );
+        await fulfillJson(
+          route,
+          { humanMessageId, threadId: startMatch.threadId },
+          202,
         );
         return true;
       }
 
-      const rerunMatch = matchApiRoute(
+      const regenerateMatch = matchApiRoute(
         context,
-        apiRoutes.rerunChatMessageStream,
+        apiRoutes.regenerateChatResponse,
       );
-      if (rerunMatch) {
-        if (!findThread(state, rerunMatch.threadId)) {
-          await fulfillJson(
-            route,
-            errorResponse("thread_not_found", "Thread not found."),
-            404,
-          );
-          return true;
-        }
-        if (
-          ![MESSAGE_ASSISTANT_ID, MESSAGE_STREAMED_ID].includes(
-            rerunMatch.assistantMessageId,
-          )
-        ) {
+      if (regenerateMatch) {
+        const messages = canonicalMessages(state, regenerateMatch.threadId);
+        const human = messages.find(
+          (message) =>
+            message.role === "human" &&
+            message.id === regenerateMatch.humanMessageId,
+        );
+        if (!human) {
           await fulfillJson(
             route,
             errorResponse("message_not_found", "Message not found."),
@@ -192,30 +248,36 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        state.log.rerunBodies.push(request.postDataJSON());
-        await fulfillUiStream(route, "Regenerated answer");
+        state.log.regenerateBodies.push(request.postDataJSON());
+        state.runningThreadIds.add(regenerateMatch.threadId);
+        state.messagesByThread[regenerateMatch.threadId] = messages.filter(
+          (message) => message.role !== "ai",
+        );
+        appendAssistantAfterDelay(
+          state,
+          regenerateMatch.threadId,
+          "Regenerated answer",
+          10,
+        );
+        await fulfillJson(
+          route,
+          {
+            humanMessageId: regenerateMatch.humanMessageId,
+            threadId: regenerateMatch.threadId,
+          },
+          202,
+        );
         return true;
       }
 
-      const editMatch = matchApiRoute(context, apiRoutes.editChatMessageStream);
+      const editMatch = matchApiRoute(context, apiRoutes.editChatMessage);
       if (editMatch) {
-        if (!findThread(state, editMatch.threadId)) {
-          await fulfillJson(
-            route,
-            errorResponse("thread_not_found", "Thread not found."),
-            404,
-          );
-          return true;
-        }
-        const existingMessages =
-          state.messagesByThread[editMatch.threadId] ??
-          threadMessages(editMatch.threadId);
-        const humanMessageIndex = existingMessages.findIndex(
+        const messages = canonicalMessages(state, editMatch.threadId);
+        const humanIndex = messages.findIndex(
           (message) =>
             message.role === "human" && message.id === editMatch.humanMessageId,
         );
-        const existingHumanMessage = existingMessages[humanMessageIndex];
-        if (!existingHumanMessage) {
+        if (humanIndex < 0) {
           await fulfillJson(
             route,
             errorResponse("message_not_found", "Message not found."),
@@ -225,32 +287,36 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         }
         const body = request.postDataJSON() as { message?: string };
         state.log.editBodies.push(body);
-        const isInitialRun = !existingMessages.some(
-          (message) => message.role === "ai",
-        );
-        const humanMessage = {
-          ...existingHumanMessage,
-          content: body.message ?? existingHumanMessage.content,
+        const human = {
+          ...messages[humanIndex],
+          content: body.message ?? messages[humanIndex].content,
           updated_at: now,
         };
-        const responseText = isInitialRun
-          ? body.message?.includes("Markdown verification")
-            ? markdownVerificationResponse()
-            : `Streamed answer for ${body.message ?? ""}`
-          : "Edited answer";
-        state.messagesByThread[editMatch.threadId] = [
-          humanMessage,
+        state.runningThreadIds.add(editMatch.threadId);
+        state.messagesByThread[editMatch.threadId] = [human];
+        appendAssistantAfterDelay(
+          state,
+          editMatch.threadId,
+          "Edited answer",
+          10,
+        );
+        await fulfillJson(
+          route,
           {
-            content: responseText,
-            created_at: now,
-            id: MESSAGE_STREAMED_ID,
-            metadata_json: null,
-            role: "ai",
-            thread_id: editMatch.threadId,
-            updated_at: now,
+            humanMessageId: editMatch.humanMessageId,
+            threadId: editMatch.threadId,
           },
-        ];
-        await fulfillUiStream(route, responseText);
+          202,
+        );
+        return true;
+      }
+
+      const stopMatch = matchApiRoute(context, apiRoutes.stopCurrentChatRun);
+      if (stopMatch) {
+        state.log.stopRequests.push(stopMatch.threadId);
+        state.stoppedThreadIds.add(stopMatch.threadId);
+        state.runningThreadIds.delete(stopMatch.threadId);
+        await route.fulfill({ body: "", status: 204 });
         return true;
       }
 

@@ -436,8 +436,8 @@ test("new-thread submit creates an empty thread with the open PDF workspace", as
       },
     },
   });
-  await expect.poll(() => log.streamBodies.length).toBe(1);
-  expect(log.streamBodies[0]).toMatchObject({
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  expect(log.startBodies[0]).toMatchObject({
     message: "Persist this workspace",
     message_id: expect.any(String),
   });

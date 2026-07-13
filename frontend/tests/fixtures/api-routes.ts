@@ -6,7 +6,8 @@ import type {
   DeleteDocumentChatAnchorData,
   DeleteProjectChatThreadData,
   DeleteProjectData,
-  EditChatMessageStreamData,
+  EditChatMessageData,
+  ForkChatThreadAtMessageData,
   GetChatThreadData,
   GetDocumentPdfData,
   GetDocumentStatementDetailData,
@@ -16,13 +17,15 @@ import type {
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
-  RerunChatMessageStreamData,
+  ObserveChatThreadEventsData,
+  RegenerateChatResponseData,
   ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
   SaveAnnotatedDocumentPdfData,
-  StreamChatRunData,
+  StartChatRunData,
+  StopCurrentChatRunData,
   UpdateChatThreadWorkspaceStateData,
   UpdateProjectData,
   UploadProjectDocumentData,
@@ -149,9 +152,9 @@ export const apiRoutes = {
     "DELETE",
     "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
   )({ project_id: "projectId", thread_id: "threadId" }),
-  editChatMessageStream: route<EditChatMessageStreamData>(
+  editChatMessage: route<EditChatMessageData>(
     "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
+    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
   )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   getDocumentPdf: route<GetDocumentPdfData>(
     "GET",
@@ -186,10 +189,14 @@ export const apiRoutes = {
     "/api/v1/projects/{project_id}/documents",
   )({ project_id: "projectId" }),
   listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
-  rerunChatMessageStream: route<RerunChatMessageStreamData>(
+  observeChatThreadEvents: route<ObserveChatThreadEventsData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}/events",
+  )({ thread_id: "threadId" }),
+  regenerateChatResponse: route<RegenerateChatResponseData>(
     "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
-  )({ thread_id: "threadId", assistant_message_id: "assistantMessageId" }),
+    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
+  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
     "DELETE",
     documentPdfAnnotatedUrl,
@@ -210,10 +217,18 @@ export const apiRoutes = {
     "PUT",
     documentPdfAnnotatedUrl,
   )({ document_id: "documentId" }),
-  streamChatRun: route<StreamChatRunData>(
+  startChatRun: route<StartChatRunData>(
     "POST",
-    "/api/v1/chat/threads/{thread_id}/runs/stream",
+    "/api/v1/chat/threads/{thread_id}/runs",
   )({ thread_id: "threadId" }),
+  stopCurrentChatRun: route<StopCurrentChatRunData>(
+    "DELETE",
+    "/api/v1/chat/threads/{thread_id}/runs/current",
+  )({ thread_id: "threadId" }),
+  forkChatThreadAtMessage: route<ForkChatThreadAtMessageData>(
+    "POST",
+    "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
+  )({ thread_id: "threadId", assistant_message_id: "assistantMessageId" }),
   updateChatThreadWorkspaceState: route<UpdateChatThreadWorkspaceStateData>(
     "PATCH",
     "/api/v1/chat/threads/{thread_id}/workspace-state",

@@ -40,8 +40,9 @@ export { samplePdfBase64 };
 
 export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
-  rerunBodies: unknown[];
-  streamBodies: unknown[];
+  regenerateBodies: unknown[];
+  startBodies: unknown[];
+  stopRequests: string[];
   threadCreateBodies: Array<{
     body: unknown;
     projectId: string;
@@ -64,6 +65,8 @@ export type SidebarWorkflowState = {
   log: SidebarWorkflowRequestLog;
   messagesByThread: Partial<Record<string, ChatMessageRead[]>>;
   projects: ProjectRead[];
+  runningThreadIds: Set<string>;
+  stoppedThreadIds: Set<string>;
   threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
 };
 
@@ -141,8 +144,9 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     ),
     log: {
       editBodies: [],
-      rerunBodies: [],
-      streamBodies: [],
+      regenerateBodies: [],
+      startBodies: [],
+      stopRequests: [],
       threadCreateBodies: [],
       threadListRequests: [],
       uploadedFiles: [],
@@ -153,6 +157,8 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       projectFixture(PROJECT_ALPHA_ID, "Alpha Project"),
       projectFixture(PROJECT_BETA_ID, "Beta Project"),
     ],
+    runningThreadIds: new Set(),
+    stoppedThreadIds: new Set(),
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
         threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
