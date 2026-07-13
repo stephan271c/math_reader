@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatResult
 
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
-from app.chat.runs.service import PreparedChatRun
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.response import _agent_context_with_observability
 from app.core.config import Settings
 from app.observability.contracts import (
@@ -52,6 +52,7 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
         turn_id=turn_id,
         agent_input={"messages": []},
         context=_pdf_chat_context(project_id=str(uuid4())),
+        canonical_base=CanonicalRunBase.initial(),
     )
 
     context = _agent_context_with_observability(
@@ -117,6 +118,7 @@ def test_agent_context_with_observability_rejects_incomplete_correlation(
         turn_id=uuid4(),
         agent_input={"messages": []},
         context=_pdf_chat_context(project_id=str(uuid4())),
+        canonical_base=CanonicalRunBase.initial(),
     )
 
     with pytest.raises(RuntimeError, match=field_label):

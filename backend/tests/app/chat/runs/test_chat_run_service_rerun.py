@@ -327,7 +327,10 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
     assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
     assert prepared.agent_input["messages"][1].id == str(human_id)
     assert prepared.agent_input["messages"][1].content == "question"
-    assert prepared.checkpoint_id == "cp-rerun-before-human"
+    assert (
+        prepared.canonical_base.checkpoint_ref
+        == checkpoint_history.before_human_checkpoint_ref
+    )
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_id == human_id
     assert prepared.replacement_plan.turn_id == prepared.turn_id

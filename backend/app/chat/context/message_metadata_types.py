@@ -44,6 +44,14 @@ class StreamMessageMetadata(TypedDict):
     citation_context: NotRequired[CitationContextMetadata]
 
 
+class CanonicalCheckpointRefMetadata(TypedDict):
+    """Stable identity of the LangGraph checkpoint promoted by an assistant."""
+
+    checkpoint_id: str
+    turn_id: str
+    producer_assistant_run_id: str
+
+
 class ChatMessageMetadata(TypedDict, total=False):
     selection: SelectionInput | None
     ui_parts: list[PersistedUiPart]
@@ -53,3 +61,4 @@ class ChatMessageMetadata(TypedDict, total=False):
     current_pdf_page: CurrentPdfPageContext | None
     project_document_events: list[ProjectDocumentContextEventMetadata]
     mentioned_statements: list[MentionedStatementContext]
+    canonical_checkpoint: CanonicalCheckpointRefMetadata

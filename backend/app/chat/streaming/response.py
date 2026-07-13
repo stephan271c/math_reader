@@ -12,12 +12,18 @@ from uuid import UUID
 
 from fastapi import Request
 
-from app.chat.agent.runtime import get_pdf_chat_agent
-from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.agent.runtime import (
+    get_pdf_chat_agent,
+    get_pdf_chat_checkpoint_history,
+)
+from app.chat.agent.runtime_config import (
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+    pdf_chat_agent_config,
+)
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import record_chat_stream_timing
-from app.chat.runs.service import PreparedChatRun
+from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.persistence import (
     citation_context_from_chat_context,
@@ -131,6 +137,7 @@ async def stream_chat_response(
             assistant_message_id=state.assistant_message_id,
         )
         agent = await get_pdf_chat_agent(request)
+        checkpoint_history = await get_pdf_chat_checkpoint_history(request)
         mapper = StreamEventMapper(state)
         citation_context = citation_context_from_chat_context(prepared.context)
         message_metadata = stream_message_metadata(
@@ -147,12 +154,25 @@ async def stream_chat_response(
 
         # Updates carry tool lifecycle messages; messages carry token-level
         # content deltas. The mapper owns the merge into one UI event stream.
+        if prepared.canonical_base.kind == CanonicalRunBaseKind.EMPTY_THREAD:
+            checkpoint_id = None
+        elif prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT:
+            checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+        else:
+            checkpoint_ref = prepared.canonical_base.checkpoint_ref
+            if checkpoint_ref is None:
+                raise RuntimeError(
+                    "Prepared canonical checkpoint reference is missing."
+                )
+            checkpoint_id = checkpoint_ref.checkpoint_id
+
         agent_stream = agent.astream(
             prepared.agent_input,
             config=pdf_chat_agent_config(
                 str(thread_id),
-                checkpoint_id=prepared.checkpoint_id,
+                checkpoint_id=checkpoint_id,
                 turn_id=str(prepared.turn_id),
+                assistant_run_id=str(state.assistant_message_id),
             ),
             context=_agent_context_with_observability(
                 prepared=prepared,
@@ -173,6 +193,13 @@ async def stream_chat_response(
         for event_chunk in state.finish_active_content_parts():
             yield encode_ui_sse_chunk(event_chunk)
 
+        canonical_checkpoint = (
+            await checkpoint_history.canonical_ref_for_completed_assistant(
+                thread_id=thread_id,
+                turn_id=prepared.turn_id,
+                assistant_run_id=state.assistant_message_id,
+            )
+        )
         await persist_assistant_message(
             thread_id=thread_id,
             assistant_message_id=state.assistant_message_id,
@@ -181,6 +208,7 @@ async def stream_chat_response(
             persisted_ui_parts=state.tool_steps.persisted_parts(),
             citation_context=citation_context,
             replacement_plan=prepared.replacement_plan,
+            canonical_checkpoint=canonical_checkpoint,
         )
 
         yield encode_ui_sse_chunk(

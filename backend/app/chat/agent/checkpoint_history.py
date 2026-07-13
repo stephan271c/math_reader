@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
@@ -17,11 +18,60 @@ from langgraph.checkpoint.base import (
 )
 
 from app.chat.agent.runtime_config import (
+    CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     PDF_CHAT_CHECKPOINT_NS,
+    PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
+from app.chat.context.message_metadata_types import CanonicalCheckpointRefMetadata
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+
+
+class CanonicalCheckpointError(RuntimeError):
+    """Raised when SQL-selected checkpoint ancestry is absent or invalid."""
+
+
+def require_nonblank_string(value: object, *, error: Exception) -> str:
+    """Return a strict nonblank string or raise the caller's boundary error."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise error
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalCheckpointRef:
+    """Exact checkpoint identity promoted by one canonical assistant row."""
+
+    checkpoint_id: str
+    turn_id: UUID
+    producer_assistant_run_id: UUID
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Enforce the typed checkpoint identity contract at runtime."""
+
+        require_nonblank_string(
+            self.checkpoint_id,
+            error=ValueError("Canonical checkpoint id must be a nonblank string."),
+        )
+        if not isinstance(self.turn_id, UUID):
+            raise TypeError("Canonical checkpoint turn id must be a UUID.")
+        if not isinstance(self.producer_assistant_run_id, UUID):
+            raise TypeError("Canonical checkpoint producer id must be a UUID.")
+
+    def to_metadata(self) -> CanonicalCheckpointRefMetadata:
+        return {
+            "checkpoint_id": self.checkpoint_id,
+            "turn_id": str(self.turn_id),
+            "producer_assistant_run_id": str(self.producer_assistant_run_id),
+        }
 
 
 class PdfChatCheckpointHistory:
@@ -34,49 +84,143 @@ class PdfChatCheckpointHistory:
     def __init__(self, *, checkpointer: BaseCheckpointSaver) -> None:
         self.checkpointer = checkpointer
 
-    async def checkpoint_after_human_turn(
+    async def canonical_ref_for_completed_assistant(
         self,
         *,
         thread_id: UUID,
         turn_id: UUID,
-    ) -> str | None:
-        """Return the checkpoint id persisted immediately after the human turn."""
-        for checkpoint in await self._checkpoints_oldest_first(thread_id):
-            if _checkpoint_turn_id(checkpoint) != str(turn_id):
-                continue
+        assistant_run_id: UUID,
+    ) -> CanonicalCheckpointRef:
+        """Build a reference only for an exact, valid AI-ending checkpoint."""
 
-            messages = _messages_from_checkpoint_tuple(checkpoint)
-            if messages and isinstance(messages[-1], HumanMessage):
-                return _checkpoint_id(checkpoint)
+        checkpoint = await self._checkpoint_after_assistant_turn(
+            thread_id=thread_id,
+            turn_id=turn_id,
+            assistant_run_id=assistant_run_id,
+        )
+        if checkpoint is None:
+            raise CanonicalCheckpointError(
+                "The completed assistant checkpoint is unavailable."
+            )
+        checkpoint_id = _required_checkpoint_id(checkpoint)
+        ref = CanonicalCheckpointRef(
+            checkpoint_id=checkpoint_id,
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_run_id,
+        )
+        self._validate_checkpoint_tuple(
+            thread_id=thread_id,
+            ref=ref,
+            checkpoint=checkpoint,
+        )
+        return ref
 
-        return None
+    async def resolve_canonical_head(
+        self,
+        *,
+        thread_id: UUID,
+        assistant_message: ChatMessage,
+    ) -> CanonicalCheckpointRef:
+        """Read and validate the checkpoint selected by a canonical SQL assistant."""
+
+        ref = _canonical_ref_from_assistant(assistant_message, thread_id=thread_id)
+        checkpoint = await self.checkpointer.aget_tuple(
+            pdf_chat_agent_config(str(thread_id), checkpoint_id=ref.checkpoint_id)
+        )
+        if checkpoint is None:
+            raise CanonicalCheckpointError(
+                f"Canonical checkpoint {ref.checkpoint_id} is unavailable."
+            )
+        self._validate_checkpoint_tuple(
+            thread_id=thread_id,
+            ref=ref,
+            checkpoint=checkpoint,
+        )
+        return ref
 
     async def checkpoint_before_turn(
         self,
         *,
         thread_id: UUID,
         turn_id: UUID,
-    ) -> str | None:
-        """Return the checkpoint id that replays from before the given turn."""
-        for checkpoint in await self._checkpoints_oldest_first(thread_id):
-            checkpoint_id = _checkpoint_id(checkpoint)
-            checkpoint_turn_id = _checkpoint_turn_id(checkpoint)
-            if checkpoint_turn_id == str(turn_id):
-                parent_checkpoint_id = _parent_checkpoint_id(checkpoint)
-                if parent_checkpoint_id is not None:
-                    return parent_checkpoint_id
-                if not _messages_from_checkpoint_tuple(checkpoint):
-                    return checkpoint_id
-                return None
+        canonical_assistant: ChatMessage,
+    ) -> CanonicalCheckpointRef | None:
+        """Walk one SQL-selected branch to the checkpoint before ``turn_id``."""
 
-        return None
+        ref = await self.resolve_canonical_head(
+            thread_id=thread_id,
+            assistant_message=canonical_assistant,
+        )
+        target = await self.checkpointer.aget_tuple(
+            pdf_chat_agent_config(str(thread_id), checkpoint_id=ref.checkpoint_id)
+        )
+        if target is None:  # Kept explicit for checkpointers with nonrepeatable reads.
+            raise CanonicalCheckpointError(
+                f"Canonical checkpoint {ref.checkpoint_id} disappeared."
+            )
+        ancestry = await self._checkpoint_ancestry(thread_id=thread_id, target=target)
+        first_turn_index = next(
+            (
+                index
+                for index, checkpoint in enumerate(ancestry)
+                if _checkpoint_turn_id(checkpoint) == str(turn_id)
+            ),
+            None,
+        )
+        if first_turn_index is None:
+            raise CanonicalCheckpointError(
+                f"Turn {turn_id} is not in canonical checkpoint ancestry."
+            )
+        if first_turn_index == 0:
+            return None
+        predecessor = ancestry[first_turn_index - 1]
+        predecessor_ref = _canonical_ref_from_checkpoint(predecessor)
+        self._validate_checkpoint_tuple(
+            thread_id=thread_id,
+            ref=predecessor_ref,
+            checkpoint=predecessor,
+        )
+        return predecessor_ref
+
+    def _validate_checkpoint_tuple(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+        checkpoint: CheckpointTuple,
+    ) -> None:
+        configurable = _checkpoint_configurable(checkpoint)
+        expected_thread_key = f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}"
+        if configurable.get("thread_id") != expected_thread_key:
+            raise CanonicalCheckpointError("Canonical checkpoint thread is invalid.")
+        if configurable.get("checkpoint_ns") != "":
+            raise CanonicalCheckpointError("Canonical checkpoint namespace is invalid.")
+        if _required_checkpoint_id(checkpoint) != ref.checkpoint_id:
+            raise CanonicalCheckpointError("Canonical checkpoint id is invalid.")
+        metadata = _checkpoint_metadata(checkpoint)
+        if metadata.get(CHAT_THREAD_ID_METADATA_KEY) != str(thread_id):
+            raise CanonicalCheckpointError(
+                "Canonical checkpoint application thread is invalid."
+            )
+        if metadata.get(PDF_CHAT_CHECKPOINT_NS_METADATA_KEY) != PDF_CHAT_CHECKPOINT_NS:
+            raise CanonicalCheckpointError("Canonical checkpoint namespace is invalid.")
+        if _checkpoint_turn_id(checkpoint) != str(ref.turn_id):
+            raise CanonicalCheckpointError("Canonical checkpoint turn is invalid.")
+        if _checkpoint_assistant_run_id(checkpoint) != str(
+            ref.producer_assistant_run_id
+        ):
+            raise CanonicalCheckpointError("Canonical checkpoint producer is invalid.")
+        if not _checkpoint_ends_with_ai_message(checkpoint):
+            raise CanonicalCheckpointError(
+                "Canonical checkpoint does not end with an assistant message."
+            )
 
     async def fork_thread_at_assistant_turn(
         self,
         *,
         source_thread_id: UUID,
         target_thread_id: UUID,
-        turn_id: UUID,
+        canonical_assistant: ChatMessage,
     ) -> str | None:
         """Copy the target assistant checkpoint and its ancestry to a new thread.
 
@@ -85,9 +229,15 @@ class PdfChatCheckpointHistory:
         the selected assistant state the new thread's current pointer.
         """
 
-        target = await self._checkpoint_after_assistant_turn(
+        ref = await self.resolve_canonical_head(
             thread_id=source_thread_id,
-            turn_id=turn_id,
+            assistant_message=canonical_assistant,
+        )
+        target = await self.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                str(source_thread_id),
+                checkpoint_id=ref.checkpoint_id,
+            )
         )
         if target is None:
             return None
@@ -133,6 +283,7 @@ class PdfChatCheckpointHistory:
         *,
         thread_id: UUID,
         turn_id: UUID,
+        assistant_run_id: UUID,
     ) -> CheckpointTuple | None:
         # Checkpointers list newest first. This matters when a rerun produced
         # multiple branches with the same persisted app turn id.
@@ -140,8 +291,9 @@ class PdfChatCheckpointHistory:
         async for checkpoint in self.checkpointer.alist(config):
             if _checkpoint_turn_id(checkpoint) != str(turn_id):
                 continue
-            messages = _messages_from_checkpoint_tuple(checkpoint)
-            if messages and isinstance(messages[-1], AIMessage):
+            if _checkpoint_assistant_run_id(checkpoint) != str(assistant_run_id):
+                continue
+            if _checkpoint_ends_with_ai_message(checkpoint):
                 return checkpoint
         return None
 
@@ -153,7 +305,19 @@ class PdfChatCheckpointHistory:
     ) -> list[CheckpointTuple]:
         ancestry = [target]
         current = target
-        while (parent_checkpoint_id := _parent_checkpoint_id(current)) is not None:
+        seen_checkpoint_ids = {_required_checkpoint_id(target)}
+        while (
+            parent_checkpoint_id := _parent_checkpoint_id(
+                current,
+                thread_id=thread_id,
+            )
+        ) is not None:
+            if parent_checkpoint_id == PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID:
+                break
+            if parent_checkpoint_id in seen_checkpoint_ids:
+                raise CanonicalCheckpointError(
+                    "Canonical checkpoint ancestry contains a cycle."
+                )
             parent = await self.checkpointer.aget_tuple(
                 pdf_chat_agent_config(
                     str(thread_id),
@@ -161,60 +325,156 @@ class PdfChatCheckpointHistory:
                 )
             )
             if parent is None:
-                raise RuntimeError(
+                raise CanonicalCheckpointError(
                     f"Missing parent checkpoint {parent_checkpoint_id} for thread {thread_id}."
                 )
+            _validate_checkpoint_scope(
+                parent,
+                thread_id=thread_id,
+                expected_checkpoint_id=parent_checkpoint_id,
+            )
+            _canonical_ref_from_checkpoint(parent)
             ancestry.append(parent)
+            seen_checkpoint_ids.add(parent_checkpoint_id)
             current = parent
         ancestry.reverse()
         return ancestry
 
-    async def _checkpoints_oldest_first(self, thread_id: UUID) -> list[CheckpointTuple]:
-        config = pdf_chat_agent_config(str(thread_id))
-        checkpoints = [item async for item in self.checkpointer.alist(config)]
-        checkpoints.reverse()
-        return checkpoints
 
-
-def _messages_from_checkpoint_tuple(
-    checkpoint_tuple: CheckpointTuple,
-) -> list[BaseMessage]:
-    channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
-    messages = channel_values.get("messages", [])
-    if isinstance(messages, BaseMessage):
-        return [messages]
-    if isinstance(messages, list):
-        return [message for message in messages if isinstance(message, BaseMessage)]
-    return []
+def _checkpoint_ends_with_ai_message(checkpoint_tuple: CheckpointTuple) -> bool:
+    checkpoint = checkpoint_tuple.checkpoint
+    if not isinstance(checkpoint, Mapping):
+        raise CanonicalCheckpointError("Checkpoint state is invalid.")
+    channel_values = checkpoint.get("channel_values")
+    if not isinstance(channel_values, Mapping):
+        raise CanonicalCheckpointError("Checkpoint channel values are invalid.")
+    messages = channel_values.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise CanonicalCheckpointError("Checkpoint messages are invalid.")
+    return isinstance(messages[-1], AIMessage)
 
 
 def _checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
     checkpoint_id = _checkpoint_configurable(checkpoint).get("checkpoint_id")
-    return str(checkpoint_id) if checkpoint_id else None
+    if checkpoint_id is None:
+        return None
+    return require_nonblank_string(
+        checkpoint_id,
+        error=CanonicalCheckpointError("Checkpoint id is invalid."),
+    )
 
 
-def _parent_checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
+def _required_checkpoint_id(checkpoint: CheckpointTuple) -> str:
+    checkpoint_id = _checkpoint_id(checkpoint)
+    if checkpoint_id is None:
+        raise CanonicalCheckpointError("Checkpoint id is missing.")
+    return checkpoint_id
+
+
+def _parent_checkpoint_id(
+    checkpoint: CheckpointTuple,
+    *,
+    thread_id: UUID,
+) -> str | None:
     parent_config = checkpoint.parent_config
     if parent_config is None:
         return None
     configurable = parent_config.get("configurable")
     if not isinstance(configurable, Mapping):
-        raise KeyError("configurable")
-    checkpoint_id = configurable.get("checkpoint_id")
-    return str(checkpoint_id) if checkpoint_id else None
+        raise CanonicalCheckpointError("Checkpoint parent config is invalid.")
+    expected_thread_key = f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}"
+    if configurable.get("thread_id") != expected_thread_key:
+        raise CanonicalCheckpointError("Checkpoint parent thread is invalid.")
+    if configurable.get("checkpoint_ns") != "":
+        raise CanonicalCheckpointError("Checkpoint parent namespace is invalid.")
+    return require_nonblank_string(
+        configurable.get("checkpoint_id"),
+        error=CanonicalCheckpointError("Checkpoint parent id is invalid."),
+    )
+
+
+def _validate_checkpoint_scope(
+    checkpoint: CheckpointTuple,
+    *,
+    thread_id: UUID,
+    expected_checkpoint_id: str,
+) -> None:
+    configurable = _checkpoint_configurable(checkpoint)
+    expected_thread_key = f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}"
+    if configurable.get("thread_id") != expected_thread_key:
+        raise CanonicalCheckpointError("Checkpoint ancestry thread is invalid.")
+    if configurable.get("checkpoint_ns") != "":
+        raise CanonicalCheckpointError("Checkpoint ancestry namespace is invalid.")
+    if configurable.get("checkpoint_id") != expected_checkpoint_id:
+        raise CanonicalCheckpointError("Checkpoint ancestry id is invalid.")
+    metadata = _checkpoint_metadata(checkpoint)
+    if metadata.get(CHAT_THREAD_ID_METADATA_KEY) != str(thread_id):
+        raise CanonicalCheckpointError(
+            "Checkpoint ancestry application thread is invalid."
+        )
+    if metadata.get(PDF_CHAT_CHECKPOINT_NS_METADATA_KEY) != PDF_CHAT_CHECKPOINT_NS:
+        raise CanonicalCheckpointError(
+            "Checkpoint ancestry application namespace is invalid."
+        )
 
 
 def _checkpoint_configurable(checkpoint: CheckpointTuple) -> Mapping[str, object]:
     configurable = checkpoint.config.get("configurable")
     if not isinstance(configurable, Mapping):
-        raise KeyError("configurable")
+        raise CanonicalCheckpointError("Checkpoint config is invalid.")
     return configurable
 
 
+def _checkpoint_metadata(checkpoint: CheckpointTuple) -> Mapping[str, object]:
+    metadata = checkpoint.metadata
+    if not isinstance(metadata, Mapping):
+        raise CanonicalCheckpointError("Checkpoint metadata is invalid.")
+    return metadata
+
+
 def _checkpoint_turn_id(checkpoint: CheckpointTuple) -> str | None:
-    metadata = checkpoint.metadata or {}
+    metadata = _checkpoint_metadata(checkpoint)
     value = metadata.get(CHAT_TURN_ID_METADATA_KEY)
-    return str(value) if value else None
+    if value is None:
+        return None
+    return require_nonblank_string(
+        value,
+        error=CanonicalCheckpointError("Checkpoint turn id is invalid."),
+    )
+
+
+def _checkpoint_assistant_run_id(checkpoint: CheckpointTuple) -> str | None:
+    metadata = _checkpoint_metadata(checkpoint)
+    value = metadata.get(CHAT_ASSISTANT_RUN_ID_METADATA_KEY)
+    if value is None:
+        return None
+    return require_nonblank_string(
+        value,
+        error=CanonicalCheckpointError("Checkpoint producer id is invalid."),
+    )
+
+
+def _canonical_ref_from_checkpoint(
+    checkpoint: CheckpointTuple,
+) -> CanonicalCheckpointRef:
+    """Parse the complete identity carried by a branch predecessor."""
+
+    turn_value = _checkpoint_turn_id(checkpoint)
+    producer_value = _checkpoint_assistant_run_id(checkpoint)
+    if turn_value is None or producer_value is None:
+        raise CanonicalCheckpointError("Checkpoint canonical identity is invalid.")
+    try:
+        turn_id = UUID(turn_value)
+        producer_id = UUID(producer_value)
+    except ValueError as exc:
+        raise CanonicalCheckpointError(
+            "Checkpoint canonical identity is invalid."
+        ) from exc
+    return CanonicalCheckpointRef(
+        checkpoint_id=_required_checkpoint_id(checkpoint),
+        turn_id=turn_id,
+        producer_assistant_run_id=producer_id,
+    )
 
 
 def _checkpoint_put_config(
@@ -244,4 +504,61 @@ async def _copy_pending_writes(
         await checkpointer.aput_writes(stored_config, writes, task_id)
 
 
-__all__ = ["PdfChatCheckpointHistory"]
+def _canonical_ref_from_assistant(
+    assistant_message: ChatMessage,
+    *,
+    thread_id: UUID,
+) -> CanonicalCheckpointRef:
+    if assistant_message.role != ChatMessageRole.ai:
+        raise CanonicalCheckpointError(
+            "Canonical checkpoint owner is not an assistant."
+        )
+    if UUID(str(assistant_message.thread_id)) != thread_id:
+        raise CanonicalCheckpointError("Canonical assistant belongs to another thread.")
+    metadata = assistant_message.metadata_json
+    raw_ref = (
+        metadata.get("canonical_checkpoint") if isinstance(metadata, dict) else None
+    )
+    if not isinstance(raw_ref, Mapping):
+        raise CanonicalCheckpointError(
+            "Canonical assistant checkpoint reference is missing."
+        )
+    checkpoint_id = require_nonblank_string(
+        raw_ref.get("checkpoint_id"),
+        error=CanonicalCheckpointError("Canonical checkpoint id is invalid."),
+    )
+    turn_value = raw_ref.get("turn_id")
+    producer_value = raw_ref.get("producer_assistant_run_id")
+    turn_value = require_nonblank_string(
+        turn_value,
+        error=CanonicalCheckpointError("Canonical checkpoint identity is invalid."),
+    )
+    producer_value = require_nonblank_string(
+        producer_value,
+        error=CanonicalCheckpointError("Canonical checkpoint identity is invalid."),
+    )
+    try:
+        turn_id = UUID(turn_value)
+        producer_id = UUID(producer_value)
+    except ValueError as exc:
+        raise CanonicalCheckpointError(
+            "Canonical checkpoint identity is invalid."
+        ) from exc
+    row_turn_id = assistant_message.turn_id
+    if row_turn_id is None or UUID(str(row_turn_id)) != turn_id:
+        raise CanonicalCheckpointError(
+            "Canonical checkpoint reference does not match its assistant turn."
+        )
+    return CanonicalCheckpointRef(
+        checkpoint_id=checkpoint_id,
+        turn_id=turn_id,
+        producer_assistant_run_id=producer_id,
+    )
+
+
+__all__ = [
+    "CanonicalCheckpointError",
+    "CanonicalCheckpointRef",
+    "PdfChatCheckpointHistory",
+    "require_nonblank_string",
+]

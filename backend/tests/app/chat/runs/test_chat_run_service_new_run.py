@@ -11,6 +11,8 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
@@ -20,13 +22,18 @@ from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.service import ChatRunService
+from app.chat.runs.service import (
+    CanonicalRunBase,
+    CanonicalRunBaseKind,
+    ChatRunService,
+)
 from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
+    _FakeCheckpointHistory,
     _fail_list_messages,
 )
 
@@ -42,6 +49,28 @@ def _valid_chat_selection() -> dict[str, object]:
             }
         ],
     }
+
+
+@pytest.mark.parametrize("checkpoint_ref", ["checkpoint", UUID(int=1), object()])
+def test_canonical_run_base_rejects_noncanonical_checkpoint_reference(
+    checkpoint_ref: object,
+) -> None:
+    with pytest.raises(ValueError, match="checkpoint reference"):
+        CanonicalRunBase(  # type: ignore[arg-type]
+            kind=CanonicalRunBaseKind.CHECKPOINT,
+            checkpoint_ref=checkpoint_ref,
+        )
+
+
+def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
+    with pytest.raises(ValueError, match="checkpoint reference"):
+        CanonicalRunBase.checkpoint(
+            CanonicalCheckpointRef(
+                checkpoint_id=PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+                turn_id=uuid4(),
+                producer_assistant_run_id=uuid4(),
+            )
+        )
 
 
 @pytest.mark.parametrize(
@@ -331,6 +360,37 @@ async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_con
     ]
 
 
+async def test_later_new_run_uses_latest_canonical_assistant_base(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "first question"),
+            (ChatMessageRole.ai, "first answer"),
+        ],
+    )
+    checkpoint_history = _FakeCheckpointHistory(
+        before_human_checkpoint_id="canonical-assistant-checkpoint"
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            service_request(checkpoint_history=checkpoint_history),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="follow-up"),
+        )
+
+    assert prepared.canonical_base.kind == CanonicalRunBaseKind.CHECKPOINT
+    assert (
+        prepared.canonical_base.checkpoint_ref == checkpoint_history.resolved_head_ref
+    )
+
+
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -364,6 +424,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         )
 
     assert prepared.thread_id == thread_id
+    assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context["project_id"] == str(project_id)
     assert prepared.context["selection"] == enriched_selection

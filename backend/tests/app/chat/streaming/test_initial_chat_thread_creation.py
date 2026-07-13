@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
@@ -128,7 +129,8 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
             ),
         )
 
-    assert prepared.checkpoint_id is None
+    assert prepared.canonical_base.kind.value == "empty_thread"
+    assert prepared.canonical_base.checkpoint_ref is None
     assert prepared.replacement_plan is None
     assert prepared.agent_input["messages"][-1].content == "Explain this selection"
 
@@ -140,6 +142,11 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
         emitted_text="Saved response",
         persisted_ui_parts=[],
         replacement_plan=None,
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="test-checkpoint",
+            turn_id=prepared.turn_id,
+            producer_assistant_run_id=assistant_message_id,
+        ),
     )
 
     messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")

@@ -23,6 +23,7 @@ from app.chat.agent.pdf_chat import (
     create_pdf_chat_agent,
 )
 from app.chat.agent.runtime_config import (
+    CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
     PDF_CHAT_CHECKPOINT_NS,
@@ -45,17 +46,31 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
         "thread-id",
         checkpoint_id="checkpoint-id",
         turn_id="turn-id",
+        assistant_run_id="assistant-run-id",
     )
 
     assert config["configurable"] == {
         "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:thread-id",
+        "checkpoint_ns": "",
         "checkpoint_id": "checkpoint-id",
     }
     assert config["metadata"] == {
         CHAT_THREAD_ID_METADATA_KEY: "thread-id",
         PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
         CHAT_TURN_ID_METADATA_KEY: "turn-id",
+        CHAT_ASSISTANT_RUN_ID_METADATA_KEY: "assistant-run-id",
     }
+
+
+@pytest.mark.parametrize("checkpoint_id", ("", "   ", 1, object()))
+def test_pdf_chat_agent_config_rejects_invalid_checkpoint_id(
+    checkpoint_id: object,
+) -> None:
+    with pytest.raises(ValueError, match="Checkpoint id must be a nonblank string"):
+        pdf_chat_agent_config(
+            "thread-id",
+            checkpoint_id=checkpoint_id,  # type: ignore[arg-type]
+        )
 
 
 async def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -> None:

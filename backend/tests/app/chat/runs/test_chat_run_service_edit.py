@@ -18,7 +18,7 @@ from app.chat.runs.message_metadata import (
     EditSelectionState,
     edited_message_metadata,
 )
-from app.chat.runs.service import ChatRunService
+from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.schemas import ChatEditRequest
 
 from tests.app.factories import AppTestFactory
@@ -172,7 +172,10 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         )
 
     assert prepared.turn_id is not None
-    assert prepared.checkpoint_id == "cp-before-edit"
+    assert (
+        prepared.canonical_base.checkpoint_ref
+        == checkpoint_history.before_human_checkpoint_ref
+    )
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_id == human_id
     assert prepared.replacement_plan.turn_id == prepared.turn_id
@@ -218,13 +221,13 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
             payload=ChatEditRequest(message="question saved before a crash"),
         )
 
-    assert prepared.checkpoint_id is None
+    assert prepared.canonical_base == CanonicalRunBase.clean_root()
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.delete_message_ids == ()
     assert prepared.replacement_plan.human_message_update.content == (
         "question saved before a crash"
     )
-    assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
+    assert checkpoint_history.before_turn_calls == []
 
 
 async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails(

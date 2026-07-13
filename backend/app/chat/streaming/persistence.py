@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.context.message_metadata_types import (
     ChatMessageMetadata,
     CitationContextMetadata,
@@ -32,9 +33,17 @@ async def persist_assistant_message(
     persisted_ui_parts: list[PersistedUiPart],
     citation_context: CitationContextMetadata | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
+    canonical_checkpoint: CanonicalCheckpointRef,
 ) -> None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
+    canonical_checkpoint.validate()
+    if canonical_checkpoint.turn_id != turn_id:
+        raise ValueError("Canonical checkpoint turn does not match the assistant turn.")
+    if canonical_checkpoint.producer_assistant_run_id != assistant_message_id:
+        raise ValueError(
+            "Canonical checkpoint producer does not match the assistant run."
+        )
     session_factory = get_session_factory()
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -52,6 +61,7 @@ async def persist_assistant_message(
                 emitted_text=emitted_text,
                 persisted_ui_parts=persisted_ui_parts,
                 citation_context=citation_context,
+                canonical_checkpoint=canonical_checkpoint,
             ),
             turn_id=turn_id,
         )
@@ -63,6 +73,7 @@ def _assistant_metadata(
     emitted_text: str,
     persisted_ui_parts: list[PersistedUiPart],
     citation_context: CitationContextMetadata | None = None,
+    canonical_checkpoint: CanonicalCheckpointRef,
 ) -> ChatMessageMetadata | None:
     """Build stored metadata for stream-only details that survive rehydration."""
 
@@ -71,6 +82,7 @@ def _assistant_metadata(
         metadata["ui_parts"] = persisted_ui_parts
     if citation_context is not None:
         metadata["citation_context"] = citation_context
+    metadata["canonical_checkpoint"] = canonical_checkpoint.to_metadata()
     if not emitted_text:
         metadata["empty_response"] = True
     return metadata or None

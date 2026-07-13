@@ -323,9 +323,16 @@ async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutatio
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
+    (
+        first_human_id,
+        first_assistant_id,
+        human_id,
+        assistant_id,
+    ) = await app_factory.seed_messages(
         thread_id,
         [
+            (ChatMessageRole.human, "first question"),
+            (ChatMessageRole.ai, "first answer"),
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
@@ -348,6 +355,8 @@ async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutatio
         session_factory,
         thread_id=thread_id,
         expected_messages=[
+            (first_human_id, ChatMessageRole.human, "first question"),
+            (first_assistant_id, ChatMessageRole.ai, "first answer"),
             (human_id, ChatMessageRole.human, "old question"),
             (assistant_id, ChatMessageRole.ai, "old answer"),
         ],

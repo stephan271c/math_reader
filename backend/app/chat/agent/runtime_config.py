@@ -8,9 +8,14 @@ from langchain_core.runnables import RunnableConfig
 
 
 PDF_CHAT_CHECKPOINT_NS = "pdf_chat_agent_v2"
+# LangGraph interprets an omitted checkpoint id as the raw latest checkpoint.
+# Supplying this reserved, impossible-to-generate id explicitly starts a new
+# root branch while retaining the app thread's checkpoint scope.
+PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID = "00000000-0000-0000-0000-000000000000"
 CHAT_THREAD_ID_METADATA_KEY = "chat_thread_id"
 PDF_CHAT_CHECKPOINT_NS_METADATA_KEY = "pdf_chat_checkpoint_ns"
 CHAT_TURN_ID_METADATA_KEY = "chat_turn_id"
+CHAT_ASSISTANT_RUN_ID_METADATA_KEY = "chat_assistant_run_id"
 
 
 def pdf_chat_agent_config(
@@ -18,14 +23,21 @@ def pdf_chat_agent_config(
     *,
     checkpoint_id: str | None = None,
     turn_id: str | None = None,
+    assistant_run_id: str | None = None,
 ) -> RunnableConfig:
     """Build LangGraph config with app chat ids in checkpoint metadata.
 
     LangGraph's thread id is namespaced separately from the app thread id so
     new agent runtime versions can coexist with older checkpoint spaces.
     """
+    if checkpoint_id is not None and (
+        not isinstance(checkpoint_id, str) or not checkpoint_id.strip()
+    ):
+        raise ValueError("Checkpoint id must be a nonblank string.")
+
     configurable: dict[str, Any] = {
         "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
+        "checkpoint_ns": "",
     }
     if checkpoint_id is not None:
         configurable["checkpoint_id"] = checkpoint_id
@@ -36,6 +48,8 @@ def pdf_chat_agent_config(
     }
     if turn_id is not None:
         metadata[CHAT_TURN_ID_METADATA_KEY] = turn_id
+    if assistant_run_id is not None:
+        metadata[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] = assistant_run_id
 
     return {
         "configurable": configurable,

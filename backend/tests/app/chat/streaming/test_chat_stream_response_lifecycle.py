@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.chat.runs.service import PreparedChatRun
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.chat.streaming.controller import prepare_locked_stream_response
 from app.chat.streaming import response as streaming_response
@@ -22,12 +23,30 @@ from tests.app.chat_streaming_helpers import _ui_chunks
 _DEFAULT_OBSERVABILITY_SERVICE = object()
 
 
+class _CanonicalCheckpointHistory:
+    async def canonical_ref_for_completed_assistant(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+        assistant_run_id: UUID,
+    ) -> CanonicalCheckpointRef:
+        del thread_id
+        return CanonicalCheckpointRef(
+            checkpoint_id="completed-checkpoint",
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_run_id,
+        )
+
+
 def _stream_test_request(
     request_id: str,
     *,
     observability_service: object = _DEFAULT_OBSERVABILITY_SERVICE,
 ):
-    app_state = SimpleNamespace()
+    app_state = SimpleNamespace(
+        pdf_chat_checkpoint_history=_CanonicalCheckpointHistory()
+    )
     if observability_service is _DEFAULT_OBSERVABILITY_SERVICE:
         app_state.observability_service = object.__new__(ObservabilityService)
     elif observability_service is not None:
@@ -47,6 +66,7 @@ def _prepared_stream_test_run(
         turn_id=uuid4(),
         agent_input={"messages": []},
         context=_pdf_chat_context(project_id=str(uuid4())),
+        canonical_base=CanonicalRunBase.initial(),
     )
 
 

@@ -96,6 +96,7 @@ _CHAT_METADATA_KEYS = frozenset(
         "current_pdf_page",
         "project_document_events",
         "mentioned_statements",
+        "canonical_checkpoint",
     )
 )
 

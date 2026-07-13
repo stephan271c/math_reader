@@ -10,6 +10,7 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
+from app.chat.agent.checkpoint_history import CanonicalCheckpointError
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
@@ -58,11 +59,16 @@ class ChatForkService:
                 assistant_message=assistant_message,
             )
             forked_thread_id = UUID(str(forked_thread.id))
-            checkpoint_id = await checkpoint_history.fork_thread_at_assistant_turn(
-                source_thread_id=source_thread_id,
-                target_thread_id=forked_thread_id,
-                turn_id=UUID(str(assistant_message.turn_id)),
-            )
+            try:
+                checkpoint_id = await checkpoint_history.fork_thread_at_assistant_turn(
+                    source_thread_id=source_thread_id,
+                    target_thread_id=forked_thread_id,
+                    canonical_assistant=assistant_message,
+                )
+            except CanonicalCheckpointError as exc:
+                raise ChatCheckpointUnavailableError(
+                    "Cannot fork this response because its checkpoint history is unavailable."
+                ) from exc
             if checkpoint_id is None:
                 raise ChatCheckpointUnavailableError(
                     "Cannot fork this response because its checkpoint history is unavailable."

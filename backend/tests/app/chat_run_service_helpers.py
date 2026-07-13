@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from doc_processing.selection.alignment import (
@@ -16,31 +17,47 @@ class _FakeCheckpointHistory:
     def __init__(
         self,
         *,
-        after_human_checkpoint_id: str | None = "cp-after-human",
         before_human_checkpoint_id: str | None = "cp-before-human",
     ) -> None:
-        self.after_human_checkpoint_id = after_human_checkpoint_id
         self.before_human_checkpoint_id = before_human_checkpoint_id
-        self.after_turn_calls: list[tuple[UUID, UUID]] = []
+        self.before_human_checkpoint_ref = (
+            None
+            if before_human_checkpoint_id is None
+            else CanonicalCheckpointRef(
+                checkpoint_id=before_human_checkpoint_id,
+                turn_id=uuid4(),
+                producer_assistant_run_id=uuid4(),
+            )
+        )
         self.before_turn_calls: list[tuple[UUID, UUID]] = []
-
-    async def checkpoint_after_human_turn(
-        self,
-        *,
-        thread_id: UUID,
-        turn_id: UUID,
-    ) -> str | None:
-        self.after_turn_calls.append((thread_id, turn_id))
-        return self.after_human_checkpoint_id
+        self.resolved_head_ref: CanonicalCheckpointRef | None = None
 
     async def checkpoint_before_turn(
         self,
         *,
         thread_id: UUID,
         turn_id: UUID,
-    ) -> str | None:
+        canonical_assistant: ChatMessage,
+    ) -> CanonicalCheckpointRef | None:
+        del canonical_assistant
         self.before_turn_calls.append((thread_id, turn_id))
-        return self.before_human_checkpoint_id
+        return self.before_human_checkpoint_ref
+
+    async def resolve_canonical_head(
+        self,
+        *,
+        thread_id: UUID,
+        assistant_message: ChatMessage,
+    ) -> CanonicalCheckpointRef:
+        del thread_id
+        turn_id = assistant_message.turn_id
+        assert turn_id is not None
+        self.resolved_head_ref = CanonicalCheckpointRef(
+            checkpoint_id=self.before_human_checkpoint_id or "cp-after-assistant",
+            turn_id=UUID(str(turn_id)),
+            producer_assistant_run_id=UUID(str(assistant_message.id)),
+        )
+        return self.resolved_head_ref
 
 
 def _page_alignment_json(
