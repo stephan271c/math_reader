@@ -205,19 +205,24 @@ class ChatThreadCreate(BaseModel):
         return value
 
 
-class _ChatRuntimeContextRequest(BaseModel):
-    """Current-PDF and runtime overrides shared by direct chat operations."""
+class _AgentRuntimeOverrideRequest(BaseModel):
+    """Process-local model settings accepted by chat run commands."""
 
     model_config = ConfigDict(extra="forbid")
 
-    currentPdfName: str | None = None
-    currentPdfDocumentId: str | None = None
-    currentPdfPage: CurrentPdfPageInput | None = None
     agentModel: str | None = None
     agentApiKey: str | None = None
     agentProvider: str | None = None
     agentBaseUrl: str | None = None
     agentReasoningEffort: str | None = None
+
+
+class _ChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
+    """Current-PDF and runtime overrides shared by mutable chat operations."""
+
+    currentPdfName: str | None = None
+    currentPdfDocumentId: str | None = None
+    currentPdfPage: CurrentPdfPageInput | None = None
 
 
 class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
@@ -236,8 +241,10 @@ class ChatRunRequest(_SelectionChatRuntimeContextRequest):
     message_id: UUID | None = None
 
 
-class ChatRerunRequest(_ChatRuntimeContextRequest):
-    pass
+class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):
+    """Regenerate the latest human turn with an optimistic answer guard."""
+
+    expected_assistant_message_id: UUID | None = None
 
 
 class ChatEditRequest(_SelectionChatRuntimeContextRequest):
@@ -311,6 +318,18 @@ class ChatLiveAssistantRead(BaseModel):
     parts: list[ChatLiveAssistantPartRead] = Field(default_factory=list)
 
 
+class ChatRegenerateResponseTargetRead(BaseModel):
+    """Latest canonical human turn that may regenerate once quiescent."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    human_message_id: UUID = Field(alias="humanMessageId")
+    expected_assistant_message_id: UUID | None = Field(
+        default=None,
+        alias="expectedAssistantMessageId",
+    )
+
+
 class ChatThreadRunSnapshotRead(BaseModel):
     """Current backend-owned lifecycle state for one chat thread."""
 
@@ -320,8 +339,9 @@ class ChatThreadRunSnapshotRead(BaseModel):
     status: Literal["idle", "running", "completed", "failed", "cancelled"]
     assistant: ChatLiveAssistantRead | None = None
     error: str | None = None
-    retry_allowed: bool = Field(alias="retryAllowed")
-    retry_human_message_id: UUID | None = Field(alias="retryHumanMessageId")
+    regenerate_response_target: ChatRegenerateResponseTargetRead | None = Field(
+        alias="regenerateResponseTarget"
+    )
 
 
 class _ChatThreadRunEventBase(BaseModel):

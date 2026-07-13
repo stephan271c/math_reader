@@ -18,9 +18,9 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import ChatSelectionMetadataInvalidError
-from app.chat.runs.replacement import EditReplacementPlan, RerunReplacementPlan
+from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.service import ChatRunService, PreparedChatRun
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest
+from app.chat.schemas import ChatEditRequest
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import checkpoint_history_dependency
 from tests.app.chat_run_service_helpers import (
@@ -59,7 +59,6 @@ class _SelectionReplayScenario:
     id: str
     original_metadata: dict
     edit_payload: ChatEditRequest
-    rerun_payload: ChatRerunRequest
     expected_context_selection: dict | None
     expected_generated_context_events: tuple[str, ...]
     expected_active_selection_prompt: bool
@@ -72,7 +71,6 @@ _SELECTION_REPLAY_SCENARIOS = (
         id="preserve-omitted",
         original_metadata=_VALID_SELECTION_METADATA,
         edit_payload=ChatEditRequest(message="new question"),
-        rerun_payload=ChatRerunRequest(),
         expected_context_selection=_EXPECTED_REPLAY_SELECTION,
         expected_generated_context_events=("active_selection",),
         expected_active_selection_prompt=True,
@@ -82,9 +80,7 @@ _SELECTION_REPLAY_SCENARIOS = (
 )
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_uses_targeted_queries_and_rebuilds_context(
-    mode: str,
+async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -106,7 +102,6 @@ async def test_prepare_replay_uses_targeted_queries_and_rebuilds_context(
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
-            mode,
             session=session,
             thread_id=thread_id,
             human_id=human_id,
@@ -120,9 +115,7 @@ async def test_prepare_replay_uses_targeted_queries_and_rebuilds_context(
     )
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_rejects_malformed_persisted_reading_position(
-    mode: str,
+async def test_prepare_edit_rejects_malformed_persisted_reading_position(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -146,7 +139,6 @@ async def test_prepare_replay_rejects_malformed_persisted_reading_position(
             match="metadata is malformed",
         ):
             await _prepare_replay(
-                mode,
                 session=session,
                 thread_id=thread_id,
                 human_id=human_id,
@@ -154,9 +146,7 @@ async def test_prepare_replay_rejects_malformed_persisted_reading_position(
             )
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_later_turn_does_not_rebuild_initial_prompt(
-    mode: str,
+async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -167,7 +157,6 @@ async def test_prepare_replay_later_turn_does_not_rebuild_initial_prompt(
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
-            mode,
             session=session,
             thread_id=thread_id,
             human_id=second_human_id,
@@ -181,9 +170,7 @@ async def test_prepare_replay_later_turn_does_not_rebuild_initial_prompt(
     )
 
 
-@pytest.mark.parametrize("path", ["rerun", "edit"])
-async def test_prepare_replay_commits_current_pdf_state_before_streaming(
-    path: str,
+async def test_prepare_edit_commits_current_pdf_state_before_streaming(
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -219,39 +206,20 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
         track_set_current_pdf,
     )
 
-    if path == "rerun":
-        async with session_factory() as session:
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_rerun_for_streaming(
-                thread_id=thread_id,
-                assistant_message_id=assistant_id,
-                payload=ChatRerunRequest(
-                    currentPdfName="paper.pdf",
-                    currentPdfDocumentId=str(document_id),
-                ),
-            )
-            await session.commit()
-    else:
-        async with session_factory() as session:
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_edit_for_streaming(
-                thread_id=thread_id,
-                human_message_id=human_id,
-                payload=ChatEditRequest(
-                    message="new question",
-                    currentPdfName="paper.pdf",
-                    currentPdfDocumentId=str(document_id),
-                ),
-            )
-            await session.commit()
+    async with session_factory() as session:
+        await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=ChatEditRequest(
+                message="new question",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+        await session.commit()
 
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
@@ -294,37 +262,7 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
     assert replay_message.content == "new follow-up"
 
 
-async def test_prepare_rerun_later_turn_replays_target_human_payload(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    thread_id, second_human_id, second_assistant_id = await _seed_later_turn_messages(
-        app_factory,
-        second_human_content="follow-up question",
-    )
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_rerun_for_streaming(
-            thread_id=thread_id,
-            assistant_message_id=second_assistant_id,
-            payload=ChatRerunRequest(),
-        )
-
-    assert prepared.replacement_plan is not None
-    _assert_replacement_deletes(prepared, second_assistant_id)
-    assert len(prepared.agent_input["messages"]) == 1
-    replay_message = prepared.agent_input["messages"][0]
-    assert isinstance(replay_message, HumanMessage)
-    assert replay_message.id == str(second_human_id)
-    assert replay_message.content == "follow-up question"
-
-
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutation(
-    mode: str,
+async def test_prepare_edit_rejects_missing_checkpoint_history_without_mutation(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -348,7 +286,6 @@ async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutatio
     async with session_factory() as session:
         with pytest.raises(ChatCheckpointUnavailableError) as exc_info:
             await _prepare_replay(
-                mode,
                 session=session,
                 thread_id=thread_id,
                 human_id=human_id,
@@ -369,9 +306,7 @@ async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutatio
     )
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_rejects_legacy_message_without_turn_id(
-    mode: str,
+async def test_prepare_edit_rejects_legacy_message_without_turn_id(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -389,7 +324,6 @@ async def test_prepare_replay_rejects_legacy_message_without_turn_id(
     async with session_factory() as session:
         with pytest.raises(ChatTurnReplayUnavailableError) as exc_info:
             await _prepare_replay(
-                mode,
                 session=session,
                 thread_id=thread_id,
                 human_id=human_id,
@@ -406,9 +340,7 @@ async def test_prepare_replay_rejects_legacy_message_without_turn_id(
     _SELECTION_REPLAY_SCENARIOS,
     ids=[scenario.id for scenario in _SELECTION_REPLAY_SCENARIOS],
 )
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_selection_contract(
-    mode: str,
+async def test_prepare_edit_selection_contract(
     scenario: _SelectionReplayScenario,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -426,13 +358,11 @@ async def test_prepare_replay_selection_contract(
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
-            mode,
             session=session,
             thread_id=thread_id,
             human_id=human_id,
             assistant_id=assistant_id,
             edit_payload=scenario.edit_payload,
-            rerun_payload=scenario.rerun_payload,
         )
 
     _assert_selection_contract(prepared, scenario)
@@ -444,9 +374,7 @@ async def test_prepare_replay_selection_contract(
     )
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_omitted_selection_rejects_malformed_metadata(
-    mode: str,
+async def test_prepare_edit_omitted_selection_rejects_malformed_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -464,7 +392,6 @@ async def test_prepare_replay_omitted_selection_rejects_malformed_metadata(
     async with session_factory() as session:
         with pytest.raises(ChatSelectionMetadataInvalidError):
             await _prepare_replay(
-                mode,
                 session=session,
                 thread_id=thread_id,
                 human_id=human_id,
@@ -499,7 +426,6 @@ async def test_prepare_edit_explicit_null_clears_malformed_selection_metadata(
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
-            "edit",
             session=session,
             thread_id=thread_id,
             human_id=human_id,
@@ -593,14 +519,12 @@ async def _seed_thread_with_replay_reading_position(
 
 
 async def _prepare_replay(
-    mode: str,
     *,
     session: AsyncSession,
     thread_id: UUID,
     human_id: UUID,
     assistant_id: UUID,
     edit_payload: ChatEditRequest | None = None,
-    rerun_payload: ChatRerunRequest | None = None,
     checkpoint_history: _FakeCheckpointHistory | None = None,
 ) -> PreparedChatRun:
     service = ChatRunService(
@@ -609,19 +533,12 @@ async def _prepare_replay(
             checkpoint_history=checkpoint_history or _FakeCheckpointHistory()
         ),
     )
-    if mode == "edit":
-        return await service.prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_id,
-            payload=edit_payload or ChatEditRequest(message="new question"),
-        )
-    if mode == "rerun":
-        return await service.prepare_rerun_for_streaming(
-            thread_id=thread_id,
-            assistant_message_id=assistant_id,
-            payload=rerun_payload or ChatRerunRequest(),
-        )
-    raise ValueError(f"Unknown replay mode: {mode}")
+    del assistant_id
+    return await service.prepare_edit_for_streaming(
+        thread_id=thread_id,
+        human_message_id=human_id,
+        payload=edit_payload or ChatEditRequest(message="new question"),
+    )
 
 
 async def _seed_later_turn_messages(
@@ -684,11 +601,8 @@ def _assert_replacement_deletes(
 ) -> None:
     plan = prepared.replacement_plan
     assert plan is not None
-    if isinstance(plan, RerunReplacementPlan):
-        assert plan.assistant_message_id == assistant_message_id
-    else:
-        assert isinstance(plan, EditReplacementPlan)
-        assert plan.delete_message_ids == (assistant_message_id,)
+    assert isinstance(plan, EditReplacementPlan)
+    assert plan.delete_message_ids == (assistant_message_id,)
 
 
 def _assert_missing_checkpoint_error(

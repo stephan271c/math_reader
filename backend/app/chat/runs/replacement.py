@@ -11,6 +11,7 @@ from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import EditSelectionKind, stored_message_selection
+from app.chat.runs.regeneration import require_regeneration_eligibility
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -26,13 +27,20 @@ class ChatMessageUpdatePlan:
 
 
 @dataclass(frozen=True, slots=True)
-class RerunReplacementPlan:
-    """Settlement facts for regenerating the latest assistant response."""
+class AnsweredRegenerationReplacementPlan:
+    """Settlement guard for atomically replacing one canonical assistant."""
 
     human_message_id: UUID
     turn_id: UUID
-    assistant_message_id: UUID
-    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
+    expected_assistant_message_id: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class UnansweredRegenerationReplacementPlan:
+    """Settlement guard for appending the first canonical assistant."""
+
+    human_message_id: UUID
+    turn_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +55,10 @@ class EditReplacementPlan:
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
 
 
-ChatReplacementPlan: TypeAlias = RerunReplacementPlan | EditReplacementPlan
+RegenerationReplacementPlan: TypeAlias = (
+    AnsweredRegenerationReplacementPlan | UnansweredRegenerationReplacementPlan
+)
+ChatReplacementPlan: TypeAlias = RegenerationReplacementPlan | EditReplacementPlan
 
 
 async def apply_replacement_plan(
@@ -61,14 +72,13 @@ async def apply_replacement_plan(
     if replacement_plan is None:
         return
 
-    await repository.replace_context_messages_for_human(
-        thread_id=thread_id,
-        human_message_id=replacement_plan.human_message_id,
-        turn_id=replacement_plan.turn_id,
-        generated_context_drafts=replacement_plan.generated_context_drafts,
-    )
-
     if isinstance(replacement_plan, EditReplacementPlan):
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=replacement_plan.human_message_id,
+            turn_id=replacement_plan.turn_id,
+            generated_context_drafts=replacement_plan.generated_context_drafts,
+        )
         message = await repository.get_message(
             thread_id=thread_id,
             message_id=replacement_plan.human_message_id,
@@ -91,8 +101,30 @@ async def apply_replacement_plan(
             selection_kind=replacement_plan.selection_kind,
         )
         delete_message_ids = replacement_plan.delete_message_ids
+    elif isinstance(
+        replacement_plan,
+        (AnsweredRegenerationReplacementPlan, UnansweredRegenerationReplacementPlan),
+    ):
+        expected_assistant_message_id = (
+            replacement_plan.expected_assistant_message_id
+            if isinstance(replacement_plan, AnsweredRegenerationReplacementPlan)
+            else None
+        )
+        eligibility = await require_regeneration_eligibility(
+            repository=repository,
+            thread_id=thread_id,
+            human_message_id=replacement_plan.human_message_id,
+            expected_assistant_message_id=expected_assistant_message_id,
+        )
+        if eligibility.turn_id != replacement_plan.turn_id:
+            raise RuntimeError("Regeneration settlement turn is stale.")
+        delete_message_ids = (
+            ()
+            if expected_assistant_message_id is None
+            else (expected_assistant_message_id,)
+        )
     else:
-        delete_message_ids = (replacement_plan.assistant_message_id,)
+        raise TypeError("Unsupported chat replacement plan.")
 
     delete_messages = await repository.list_messages_by_ids(
         thread_id=thread_id,

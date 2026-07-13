@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.chat.schemas import (
     ChatEditRequest,
-    ChatRerunRequest,
+    ChatRegenerateRequest,
     ChatRunRequest,
     ChatThreadCreate,
 )
@@ -52,7 +52,10 @@ def _shared_context_payload() -> dict[str, object]:
             ChatRunRequest,
             {"message": "new question", "message_id": str(uuid4())},
         ),
-        (ChatRerunRequest, {}),
+        (
+            ChatRegenerateRequest,
+            {"expected_assistant_message_id": str(uuid4())},
+        ),
         (ChatEditRequest, {"message": "edited question"}),
     ],
 )
@@ -61,11 +64,17 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
     operation_payload: dict[str, object],
 ) -> None:
     payload = _shared_context_payload() | operation_payload
-    if model_cls is ChatRerunRequest:
-        payload.pop("selection")
+    if model_cls is ChatRegenerateRequest:
+        for field_name in (
+            "selection",
+            "currentPdfName",
+            "currentPdfDocumentId",
+            "currentPdfPage",
+        ):
+            payload.pop(field_name)
     request = model_cls.model_validate(payload)
 
-    if model_cls is not ChatRerunRequest:
+    if model_cls is not ChatRegenerateRequest:
         selection = request.model_dump()["selection"]
         assert selection is not None
         assert selection["debug_metrics"] == {"selected_line_count": 2}
@@ -75,7 +84,7 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
     ("model_cls", "valid_payload"),
     [
         (ChatRunRequest, {"message": "new question"}),
-        (ChatRerunRequest, {}),
+        (ChatRegenerateRequest, {}),
         (ChatEditRequest, {"message": "edited question"}),
     ],
 )
@@ -104,12 +113,22 @@ def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
     )
 
 
-@pytest.mark.parametrize("extra_field", ["message", "message_id", "selection"])
-def test_chat_rerun_request_rejects_new_or_edited_message_fields(
+@pytest.mark.parametrize(
+    "extra_field",
+    [
+        "message",
+        "message_id",
+        "selection",
+        "currentPdfName",
+        "currentPdfDocumentId",
+        "currentPdfPage",
+    ],
+)
+def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
     extra_field: str,
 ) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ChatRerunRequest.model_validate({extra_field: "unexpected"})
+        ChatRegenerateRequest.model_validate({extra_field: "unexpected"})
 
 
 def test_chat_edit_request_rejects_body_message_id() -> None:

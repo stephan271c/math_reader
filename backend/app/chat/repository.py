@@ -678,6 +678,68 @@ class ChatRepository:
             )
         ]
 
+    async def list_generated_context_drafts_for_human_turn(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> tuple[GeneratedContextMessageDraft, ...]:
+        """Load the exact rendered context admitted with one human turn."""
+
+        result = await self.session.scalars(
+            _generated_context_messages_select(thread_id)
+            .where(ChatMessage.context_human_message_id == human_message_id)
+            .where(ChatMessage.turn_id == turn_id)
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        )
+        entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []
+        for message in result.all():
+            entries.append(
+                (message, required_generated_context_record_from_message(message))
+            )
+        ordered = sorted(
+            entries,
+            key=lambda entry: generated_context_record_order_key(
+                entry[1],
+                message_id=entry[0].id,
+            ),
+        )
+        return tuple(
+            GeneratedContextMessageDraft(
+                event=record.event,
+                content=message.content,
+                metadata_json=deepcopy(record.metadata_json),
+            )
+            for message, record in ordered
+        )
+
+    async def get_latest_reading_position_context_through_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+    ) -> CurrentPdfContext | None:
+        """Resolve persisted reading position no later than the target human."""
+
+        human_ids = select(ChatMessage.id).where(
+            ChatMessage.thread_id == thread_id,
+            ChatMessage.role == ChatMessageRole.human,
+            ChatMessage.created_at <= human_message.created_at,
+        )
+        result = await self.session.scalars(
+            _generated_context_messages_select(thread_id)
+            .where(ChatMessage.context_event == "reading_position")
+            .where(ChatMessage.context_human_message_id.in_(human_ids))
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
+        )
+        message = result.first()
+        if message is None:
+            return None
+        record = required_generated_context_record_from_message(message)
+        return current_pdf_from_generated_context_record(record)
+
     async def get_latest_reading_position_context(
         self,
         thread_id: UUID,

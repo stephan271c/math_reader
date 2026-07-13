@@ -31,6 +31,7 @@ from app.chat.models import ChatThread
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.baseline import (
     ensure_context_baseline,
+    pdf_chat_context_baseline_from_metadata,
     selection_with_trusted_document_title,
 )
 from app.chat.runs.current_pdf import (
@@ -40,11 +41,8 @@ from app.chat.runs.current_pdf import (
     should_preserve_or_add_replay_reading_position,
 )
 from app.chat.runs.document_loader import ProjectDocumentLoader
-from app.chat.runs.mentioned_statements import (
-    mentioned_statements_for_current_pdf,
-    mentioned_statements_from_turn,
-)
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
+from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
 
 
 class NewContextRepository(Protocol):
@@ -70,6 +68,23 @@ class ReplayContextRepository(Protocol):
     ) -> list[GeneratedContextRecord]: ...
 
 
+class RegenerationContextRepository(Protocol):
+    async def list_generated_context_drafts_for_human_turn(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> tuple[GeneratedContextMessageDraft, ...]: ...
+
+    async def get_latest_reading_position_context_through_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message,
+    ) -> CurrentPdfContext | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
@@ -85,7 +100,7 @@ def chat_context(
     current_pdf: CurrentPdfContext,
     current_page: CurrentPdfPageContext | None,
     baseline: PdfChatContextBaseline,
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
 ) -> PdfChatContext:
     """Build the model-visible context object stored with the prepared run."""
 
@@ -181,14 +196,14 @@ async def resolve_replay_turn_context(
     repository: ReplayContextRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatRerunRequest | ChatEditRequest,
+    payload: ChatEditRequest,
     human_message_id: UUID,
     source_turn_id: UUID,
     human_content: str,
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
-    """Rebuild context for a rerun/edit using persisted turn records as input."""
+    """Rebuild context for an edit using persisted turn records as input."""
 
     persisted_context_records = (
         await repository.list_generated_context_records_for_human_turn(
@@ -216,20 +231,13 @@ async def resolve_replay_turn_context(
         document_loader=document_loader,
     )
     selection = selection_with_trusted_document_title(selection, baseline)
-    if isinstance(payload, ChatEditRequest):
-        # Edits change user text, so statement mentions must be recomputed.
-        mentioned_statements = await mentioned_statements_for_current_pdf(
-            session=session,
-            current_pdf=current_pdf,
-            document_loader=document_loader,
-            human_content=payload.message,
-        )
-    else:
-        # Reruns keep the original generated mention context for the turn.
-        mentioned_statements = mentioned_statements_from_turn(
-            persisted_context_records,
-            human_message_id,
-        )
+    # Edits change user text, so statement mentions must be recomputed.
+    mentioned_statements = await mentioned_statements_for_current_pdf(
+        session=session,
+        current_pdf=current_pdf,
+        document_loader=document_loader,
+        human_content=payload.message,
+    )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
             selection=selection,
@@ -258,6 +266,51 @@ async def resolve_replay_turn_context(
             selection=selection,
             current_pdf=current_pdf,
             current_page=current_page,
+            baseline=baseline,
+            payload=payload,
+        ),
+    )
+
+
+async def resolve_regeneration_turn_context(
+    *,
+    repository: RegenerationContextRepository,
+    thread: ChatThread,
+    project_id: UUID,
+    payload: ChatRegenerateRequest,
+    human_message,
+    human_message_id: UUID,
+    source_turn_id: UUID,
+    selection: SelectionInput | None,
+) -> ResolvedTurnContext:
+    """Reuse only persisted safe prompt facts for one admitted human turn."""
+
+    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+    baseline = pdf_chat_context_baseline_from_metadata(metadata.get("context_baseline"))
+    if baseline is None:
+        raise RuntimeError("Persisted chat context baseline metadata is invalid.")
+
+    current_pdf = await repository.get_latest_reading_position_context_through_human(
+        thread_id=UUID(str(thread.id)),
+        human_message=human_message,
+    ) or CurrentPdfContext(
+        name=baseline.initial_current_pdf_name,
+        document_id=baseline.initial_current_pdf_document_id,
+        page=baseline.initial_current_pdf_page,
+    )
+    selection = selection_with_trusted_document_title(selection, baseline)
+    drafts = await repository.list_generated_context_drafts_for_human_turn(
+        thread_id=UUID(str(thread.id)),
+        human_message_id=human_message_id,
+        turn_id=source_turn_id,
+    )
+    return ResolvedTurnContext(
+        generated_context_drafts=drafts,
+        chat_context=chat_context(
+            project_id=project_id,
+            selection=selection,
+            current_pdf=current_pdf,
+            current_page=current_pdf.page,
             baseline=baseline,
             payload=payload,
         ),

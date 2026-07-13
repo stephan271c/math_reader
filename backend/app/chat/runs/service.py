@@ -1,4 +1,4 @@
-"""Prepare new, rerun, and edit chat runs before assistant streaming starts."""
+"""Prepare new, regenerate, and edit chat runs before assistant execution."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
     InvalidChatEditError,
-    InvalidChatRerunError,
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
@@ -40,15 +39,22 @@ from app.chat.runs.message_metadata import (
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
+    AnsweredRegenerationReplacementPlan,
     ChatMessageUpdatePlan,
     ChatReplacementPlan,
     EditReplacementPlan,
-    RerunReplacementPlan,
+    UnansweredRegenerationReplacementPlan,
+)
+from app.chat.runs.regeneration import (
+    RegenerationEligibility,
+    RegenerationTarget,
+    require_regeneration_eligibility,
+    resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
 from app.chat.schemas import (
     ChatEditRequest,
-    ChatRerunRequest,
+    ChatRegenerateRequest,
     ChatRunRequest,
 )
 from app.chat.context.selection_types import SelectionInput
@@ -56,6 +62,7 @@ from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.turn_context import (
     ResolvedTurnContext,
     resolve_new_turn_context as _resolve_new_turn_context,
+    resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
 from app.documents.chat_anchors.service import DocumentChatAnchorService
@@ -231,18 +238,22 @@ def _serialize_replacement_plan(plan: ChatReplacementPlan | None) -> str | None:
     payload: dict[str, Any] = {
         "human_message_id": str(plan.human_message_id),
         "turn_id": str(plan.turn_id),
-        "generated_context_drafts": _serialized_context_drafts(
-            plan.generated_context_drafts
-        ),
     }
-    if isinstance(plan, RerunReplacementPlan):
+    if isinstance(plan, AnsweredRegenerationReplacementPlan):
         payload.update(
-            kind="rerun",
-            assistant_message_id=str(plan.assistant_message_id),
+            kind="regenerate_answered",
+            expected_assistant_message_id=str(plan.expected_assistant_message_id),
+        )
+    elif isinstance(plan, UnansweredRegenerationReplacementPlan):
+        payload.update(
+            kind="regenerate_unanswered",
         )
     elif isinstance(plan, EditReplacementPlan):
         payload.update(
             kind="edit",
+            generated_context_drafts=_serialized_context_drafts(
+                plan.generated_context_drafts
+            ),
             delete_message_ids=[str(value) for value in plan.delete_message_ids],
             selection_kind=plan.selection_kind.value,
             human_message_update={
@@ -274,15 +285,21 @@ def _deserialize_replacement_plan(raw: str | None) -> ChatReplacementPlan | None
     payload = json.loads(raw)
     human_message_id = UUID(payload["human_message_id"])
     turn_id = UUID(payload["turn_id"])
-    drafts = _deserialize_context_drafts(payload["generated_context_drafts"])
-    if payload["kind"] == "rerun":
-        return RerunReplacementPlan(
-            assistant_message_id=UUID(payload["assistant_message_id"]),
+    if payload["kind"] == "regenerate_answered":
+        return AnsweredRegenerationReplacementPlan(
             human_message_id=human_message_id,
             turn_id=turn_id,
-            generated_context_drafts=drafts,
+            expected_assistant_message_id=UUID(
+                payload["expected_assistant_message_id"]
+            ),
+        )
+    if payload["kind"] == "regenerate_unanswered":
+        return UnansweredRegenerationReplacementPlan(
+            human_message_id=human_message_id,
+            turn_id=turn_id,
         )
     if payload["kind"] == "edit":
+        drafts = _deserialize_context_drafts(payload["generated_context_drafts"])
         update = payload["human_message_update"]
         return EditReplacementPlan(
             human_message_id=human_message_id,
@@ -308,7 +325,7 @@ class _LoadedThread:
 
 @dataclass(slots=True)
 class _ReplayPreparation:
-    """Shared replay state before the caller chooses rerun or edit replacement."""
+    """Resolved replay state for an atomic human edit."""
 
     human_message_id: UUID
     turn_id: UUID
@@ -419,62 +436,70 @@ class ChatRunService:
             canonical_base=canonical_base,
         )
 
-    async def prepare_rerun_for_streaming(
+    async def prepare_regeneration(
         self,
         *,
         thread_id: UUID,
-        assistant_message_id: UUID,
-        payload: ChatRerunRequest,
+        human_message_id: UUID,
+        payload: ChatRegenerateRequest,
     ) -> PreparedChatRun:
-        """Prepare a latest-assistant rerun without mutating the tail yet."""
+        """Prepare the latest admitted human turn without canonical mutation."""
 
         loaded = await _load_thread(self.repository, thread_id)
-        latest_message = await self.repository.get_latest_visible_message(thread_id)
-        assistant_message = _require_latest_assistant_message(
-            latest_message, assistant_message_id
-        )
-        human_message = await self.repository.get_human_message_before(
+        eligibility = await require_regeneration_eligibility(
+            repository=self.repository,
             thread_id=thread_id,
-            message=assistant_message,
+            human_message_id=human_message_id,
+            expected_assistant_message_id=payload.expected_assistant_message_id,
         )
-        if human_message is None:
-            raise InvalidChatRerunError(
-                "Cannot rerun a response without a preceding user message."
-            )
-        assistant_id = UUID(str(assistant_message.id))
+        human_message = eligibility.human_message
         selection = _selection_without_debug_metrics(
             _stored_message_selection(human_message)
         )
-        replay = await self._prepare_replay(
-            loaded=loaded,
+        canonical_base = await self._regeneration_base(
             thread_id=thread_id,
-            human_message=human_message,
+            eligibility=eligibility,
+        )
+        resolved_context = await _resolve_regeneration_turn_context(
+            repository=self.repository,
+            thread=loaded.thread,
+            project_id=loaded.project_id,
             payload=payload,
+            human_message=human_message,
+            human_message_id=eligibility.target.human_message_id,
+            source_turn_id=eligibility.turn_id,
             selection=selection,
-            missing_checkpoint_detail="Cannot rerun this response because its checkpoint history is unavailable.",
-            canonical_assistant=assistant_message,
         )
-        prepared = PreparedChatRun(
+        return PreparedChatRun(
             thread_id=thread_id,
-            human_message_id=replay.human_message_id,
-            turn_id=replay.turn_id,
+            human_message_id=eligibility.target.human_message_id,
+            turn_id=eligibility.turn_id,
             agent_input=build_pdf_turn_agent_input(
-                human_message_id=replay.human_message_id,
+                human_message_id=eligibility.target.human_message_id,
                 human_content=human_message.content,
-                generated_context_drafts=replay.resolved_context.generated_context_drafts,
-                chat_context=replay.resolved_context.chat_context,
-                is_initial_turn=replay.is_initial_turn,
+                generated_context_drafts=resolved_context.generated_context_drafts,
+                chat_context=resolved_context.chat_context,
+                is_initial_turn=eligibility.is_initial_turn,
             ),
-            context=replay.resolved_context.chat_context,
-            canonical_base=replay.canonical_base,
-            replacement_plan=RerunReplacementPlan(
-                assistant_message_id=assistant_id,
-                human_message_id=replay.human_message_id,
-                turn_id=replay.turn_id,
-                generated_context_drafts=replay.resolved_context.generated_context_drafts,
+            context=resolved_context.chat_context,
+            canonical_base=canonical_base,
+            replacement_plan=_regeneration_replacement_plan(
+                eligibility=eligibility,
             ),
         )
-        return prepared
+
+    async def regeneration_target(self, *, thread_id: UUID) -> RegenerationTarget:
+        """Return a target only when its canonical execution base is available."""
+
+        eligibility = await resolve_regeneration_eligibility(
+            repository=self.repository,
+            thread_id=thread_id,
+        )
+        await self._regeneration_base(
+            thread_id=thread_id,
+            eligibility=eligibility,
+        )
+        return eligibility.target
 
     async def prepare_edit_for_streaming(
         self,
@@ -564,12 +589,12 @@ class ChatRunService:
         loaded: _LoadedThread,
         thread_id: UUID,
         human_message: ChatMessage,
-        payload: ChatRerunRequest | ChatEditRequest,
+        payload: ChatEditRequest,
         selection: SelectionInput | None,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:
-        """Resolve checkpoint and context shared by rerun and edit flows."""
+        """Resolve checkpoint and context for an atomic human edit."""
 
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
@@ -616,9 +641,7 @@ class ChatRunService:
             payload=payload,
             human_message_id=human_message_id,
             source_turn_id=turn_id,
-            human_content=payload.message
-            if isinstance(payload, ChatEditRequest)
-            else human_message.content,
+            human_content=payload.message,
             selection=selection,
             document_loader=CachedProjectDocumentLoader(
                 session=self.session,
@@ -632,6 +655,40 @@ class ChatRunService:
             is_initial_turn=is_initial_turn,
             resolved_context=resolved_context,
         )
+
+    async def _regeneration_base(
+        self,
+        *,
+        thread_id: UUID,
+        eligibility: RegenerationEligibility,
+    ) -> CanonicalRunBase:
+        detail = (
+            "Cannot regenerate this response because its canonical checkpoint "
+            "ancestry is unavailable."
+        )
+        try:
+            if eligibility.assistant_message is not None:
+                checkpoint_ref = await self.checkpoint_history.checkpoint_before_turn(
+                    thread_id=thread_id,
+                    turn_id=eligibility.turn_id,
+                    canonical_assistant=eligibility.assistant_message,
+                )
+                if checkpoint_ref is None:
+                    if not eligibility.is_initial_turn:
+                        raise CanonicalCheckpointError(
+                            "A noninitial regeneration has no checkpoint predecessor."
+                        )
+                    return CanonicalRunBase.clean_root()
+                return CanonicalRunBase.checkpoint(checkpoint_ref)
+            if eligibility.preceding_message is None:
+                return CanonicalRunBase.clean_root()
+            return await self._base_after_visible_message(
+                thread_id=thread_id,
+                message=eligibility.preceding_message,
+                missing_checkpoint_detail=detail,
+            )
+        except CanonicalCheckpointError as exc:
+            raise ChatCheckpointUnavailableError(detail) from exc
 
     async def _base_after_visible_message(
         self,
@@ -668,15 +725,20 @@ async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedTh
     return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
 
 
-def _require_latest_assistant_message(
-    message: ChatMessage | None,
-    message_id: UUID,
-) -> ChatMessage:
-    if message is None or UUID(str(message.id)) != message_id:
-        raise InvalidChatRerunError("Only the latest assistant response can be rerun.")
-    if message.role != ChatMessageRole.ai:
-        raise InvalidChatRerunError("The target message is not an assistant response.")
-    return message
+def _regeneration_replacement_plan(
+    *, eligibility: RegenerationEligibility
+) -> ChatReplacementPlan:
+    target = eligibility.target
+    if target.expected_assistant_message_id is None:
+        return UnansweredRegenerationReplacementPlan(
+            human_message_id=target.human_message_id,
+            turn_id=eligibility.turn_id,
+        )
+    return AnsweredRegenerationReplacementPlan(
+        human_message_id=target.human_message_id,
+        turn_id=eligibility.turn_id,
+        expected_assistant_message_id=target.expected_assistant_message_id,
+    )
 
 
 def _require_latest_human_message(
