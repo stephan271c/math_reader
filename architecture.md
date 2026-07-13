@@ -288,7 +288,7 @@ successful settlement.
 
 - `routes.py`: thread CRUD, canonical message reads, retained run commands, Stop, and thread-event subscriptions.
 - `runs/active.py`: the small `ActiveThreadRun` task/admission/command identity owned for one thread.
-- `runs/coordinator.py`: one process-local active-task map, current status/events, Stop, and one global lifecycle mutation guard.
+- `runs/coordinator.py`: one process-local active-task map, current status/events, Stop, and the single global local-chat mutation authority.
 - `runs/service.py`: validates thread/project scope, persists new human messages and hidden context, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
 - `runs/replacement.py`: typed edit/rerun replacement plans applied only inside successful assistant persistence.
 - `streaming/response.py`: owns the direct agent stream, SSE lifecycle, best-effort provider cleanup, and observability.
@@ -304,15 +304,22 @@ Human/context admission and successful assistant persistence are separate short
 atomic transactions. Replaying an admitted human ID returns its canonical
 identity without another model call.
 
-Thread create/delete, Fork, and project delete share one process-local lifecycle
-mutation guard. Destructive operations return 409 while a relevant run is
-active; clients Stop, observe backend idle status, and retry. Deleted UUIDs are
-not retained as in-memory tombstones and may be created again.
+Thread create/delete, Fork, project delete, title/workspace updates, and
+human/context admission share one process-local mutation authority. Existing
+thread metadata is freshly reloaded after acquiring it, merged without dropping
+unrelated keys, and committed before release. Provider/model execution happens
+after release. Destructive operations return 409 while a relevant run is active;
+clients Stop, observe backend idle status, and retry. Deleted UUIDs are not
+retained as in-memory tombstones and may be created again.
 
 These guarantees require one trusted local user and exactly one chat-serving
-backend worker. There is no durable active-run row, distributed lock, automatic
-restart recovery, or cross-process fencing. A process restart may lose active
-task/status state while the canonical transcript remains truthful.
+backend process. Celery workers do not mutate `ChatThread.metadata_json`, and
+trusted application code generates random thread/message UUIDs. There is no
+durable active-run row, distributed lock, automatic restart recovery, or
+cross-process metadata/execution fence. A process restart may lose active
+task/status state while the canonical transcript remains truthful. Supporting
+mutually untrusted users or multiple chat-writing processes requires a new
+approved authorization and fencing design.
 
 ### 2.8 RAG, Statement, Selection, and Annotation Services
 
@@ -603,7 +610,7 @@ explicit `null`; the frontend keeps no last-sent map or delta ledger.
 
 1. New thread:
 - The frontend allocates the thread UUID and creates it with an idempotent PUT.
-- Creation runs through the coordinator's single lifecycle mutation guard, so
+- Creation runs through the coordinator's single local chat mutation authority, so
   it cannot overlap project deletion or admission for the same caller-provided
   thread identity.
 
@@ -637,9 +644,9 @@ explicit `null`; the frontend keeps no last-sent map or delta ledger.
 - After successful generation, `streaming/persistence.py` applies the prepared
   replacement and creates the new assistant in one short transaction. Failure
   before that commit leaves the previous conversation intact.
-- Fork clones relational history and checkpoint ancestry under the lifecycle
-  guard because the checkpoint API needs the newly cloned message mapping. An
-  active source thread returns 409 instead of waiting.
+- Fork clones relational history and checkpoint ancestry under the local chat
+  mutation authority because the checkpoint API needs the newly cloned message
+  mapping. An active source thread returns 409 instead of waiting.
 
 5. Stop and failure:
 - Stop looks up the exact retained task, calls `cancel()` once, and waits under
@@ -650,16 +657,17 @@ explicit `null`; the frontend keeps no last-sent map or delta ledger.
 - Provider and request errors are reflected in backend-owned status; canonical
   message reads remain the durable source of transcript truth.
 
-6. Deletion and deployment boundary:
-- Thread and project deletion share the lifecycle mutation guard with create,
-  Fork, and run admission. They return 409 while a relevant retained task is
-  active; the client must Stop, observe idle status, and retry.
+6. Mutation and deployment boundary:
+- Thread and project deletion share the local chat mutation authority with
+  create, Fork, title/workspace metadata writes, and run admission. They return
+  409 while a relevant retained task is active; the client must Stop, observe
+  idle status, and retry.
 - Successful deletion clears quiescent runtime/event state without remembering
   a permanent tombstone, so a later caller-addressed PUT can reuse the UUID.
-- Chat task ownership is correct only for one trusted local user and one
-  chat-serving backend worker. There is no distributed fence or automatic
-  active-run recovery after process restart; canonical database state remains
-  authoritative.
+- Chat task and metadata ownership is correct only for one trusted local user
+  and one chat-serving backend process. Celery does not write chat-thread
+  metadata. There is no distributed fence or automatic active-run recovery
+  after process restart; canonical database state remains authoritative.
 
 ### 4.4 Retrieval and Selection Flow
 

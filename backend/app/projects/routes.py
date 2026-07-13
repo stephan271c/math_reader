@@ -131,7 +131,7 @@ async def delete_project(
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
     coordinator = get_thread_run_coordinator(request)
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         try:
             project = await _require_project(projects, project_id)
             thread_ids = tuple(await projects.list_project_thread_ids(project_id))

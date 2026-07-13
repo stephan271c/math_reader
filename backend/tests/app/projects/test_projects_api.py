@@ -425,7 +425,7 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     all_mutations_attempted = asyncio.Event()
     mutation_attempts = 0
     original_delete = ProjectsRepository.delete
-    original_lifecycle_mutation = coordinator.lifecycle_mutation
+    original_local_chat_mutation = coordinator.local_chat_mutation
 
     async def delayed_delete(self, persisted_project) -> None:
         delete_started.set()
@@ -433,19 +433,19 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
         await original_delete(self, persisted_project)
 
     @asynccontextmanager
-    async def observed_lifecycle_mutation():
+    async def observed_local_chat_mutation():
         nonlocal mutation_attempts
         mutation_attempts += 1
         if mutation_attempts == 3:
             all_mutations_attempted.set()
-        async with original_lifecycle_mutation():
+        async with original_local_chat_mutation():
             yield
 
     monkeypatch.setattr(ProjectsRepository, "delete", delayed_delete)
     monkeypatch.setattr(
         coordinator,
-        "lifecycle_mutation",
-        observed_lifecycle_mutation,
+        "local_chat_mutation",
+        observed_local_chat_mutation,
     )
 
     deletion = asyncio.create_task(client.delete(f"/api/v1/projects/{project['id']}"))

@@ -1,10 +1,10 @@
 """Database boundary for chat threads, messages, and generated context rows.
 
 The repository owns persisted chat JSON validation and the distinction between
-visible conversation messages and hidden generated context sidecars.  Existing
-thread metadata is changed only after the exact row is freshly reloaded under
-``SELECT ... FOR UPDATE``; that short database boundary, unlike the process-local
-run and membership authorities, is valid across sessions and API processes.
+visible conversation messages and hidden generated context sidecars. Existing
+thread metadata is freshly reloaded before each merge. The supported API process
+serializes those reload/merge/commit transactions through its one local chat
+mutation authority; this repository does not claim a cross-process fence.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from app.chat.models import (
     ChatThread,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ThreadNotFoundError
+from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
@@ -100,20 +100,6 @@ class ChatThreadForkClone:
     thread: ChatThread
     message_id_map: Mapping[UUID, UUID]
     canonical_assistants: tuple[ChatMessage, ...]
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class SerializedThreadMetadata:
-    """One thread row reloaded while its metadata write lock is held.
-
-    The owning session keeps the database lock through its transaction.  Code
-    that mutates an existing ``ChatThread.metadata_json`` must receive this
-    capability from :meth:`ChatRepository.lock_thread_metadata` instead of
-    merging an arbitrary, potentially stale ORM instance.
-    """
-
-    _repository: ChatRepository
-    thread: ChatThread
 
 
 _CHAT_METADATA_KEYS = frozenset(
@@ -469,13 +455,12 @@ class ChatRepository:
         *,
         title: str,
     ) -> ChatThread:
-        metadata = await self.lock_thread_metadata(thread_id)
-        thread = metadata.thread
+        thread = await self.reload_thread_for_metadata_mutation(thread_id)
         normalized_title = _normalize_thread_title(title)
         if normalized_title != thread.title:
             thread.title = normalized_title
             self._merge_thread_metadata(
-                metadata,
+                thread,
                 values={FORK_NAMING_BASE_TITLE_METADATA_KEY: normalized_title},
             )
         await self.session.flush()
@@ -519,8 +504,7 @@ class ChatRepository:
     ) -> ThreadWorkspaceState:
         """Validate and persist the authoritative PDF workspace for one thread."""
 
-        metadata = await self.lock_thread_metadata(thread_id)
-        thread = metadata.thread
+        thread = await self.reload_thread_for_metadata_mutation(thread_id)
         project_id = UUID(str(thread.project_id))
         valid_document_ids = set(
             await ProjectsRepository(self.session).list_project_document_ids(project_id)
@@ -532,7 +516,7 @@ class ChatRepository:
             valid_document_ids=valid_document_ids,
         )
         await self._merge_thread_workspace_state_metadata(
-            metadata,
+            thread,
             project_id=project_id,
             workspace_state=workspace_state,
         )
@@ -540,18 +524,17 @@ class ChatRepository:
         await self.session.refresh(thread)
         return workspace_state
 
-    async def lock_thread_metadata(
+    async def reload_thread_for_metadata_mutation(
         self,
         thread_id: UUID,
         *,
         project_id: UUID | None = None,
-    ) -> SerializedThreadMetadata:
-        """Lock and freshly reload one row before an existing metadata merge."""
+    ) -> ChatThread:
+        """Freshly reload one row inside the API's local mutation authority."""
 
         statement = (
             select(ChatThread)
             .where(ChatThread.id == thread_id)
-            .with_for_update()
             .execution_options(populate_existing=True, autoflush=False)
         )
         with self.session.no_autoflush:
@@ -560,22 +543,17 @@ class ChatRepository:
             project_id is not None and UUID(str(thread.project_id)) != project_id
         ):
             raise ThreadNotFoundError()
-        return SerializedThreadMetadata(_repository=self, thread=thread)
+        return thread
 
     def _merge_thread_metadata(
         self,
-        serialized: SerializedThreadMetadata,
+        thread: ChatThread,
         *,
         values: Mapping[str, Any] | None = None,
         remove_keys: Collection[str] = (),
     ) -> dict[str, Any]:
         """Merge thread metadata keys while preserving unrelated persisted state."""
 
-        if serialized._repository is not self:
-            raise RuntimeError(
-                "Thread metadata capability belongs to another repository."
-            )
-        thread = serialized.thread
         metadata = thread_metadata_dict(thread.metadata_json)
         for key in remove_keys:
             metadata.pop(key, None)
@@ -586,29 +564,28 @@ class ChatRepository:
 
     def set_thread_current_pdf_state_if_changed(
         self,
-        serialized: SerializedThreadMetadata,
+        thread: ChatThread,
         *,
         current_pdf: CurrentPdfContext,
     ) -> bool:
-        thread = serialized.thread
         state = current_pdf.to_metadata()
         metadata = thread_metadata_dict(thread.metadata_json)
         if metadata.get(CURRENT_PDF_STATE_METADATA_KEY) == state:
             return False
         self._merge_thread_metadata(
-            serialized,
+            thread,
             values={CURRENT_PDF_STATE_METADATA_KEY: state},
         )
         return True
 
     def set_thread_context_baseline(
         self,
-        serialized: SerializedThreadMetadata,
+        thread: ChatThread,
         *,
         baseline: PdfChatContextBaseline,
     ) -> None:
         self._merge_thread_metadata(
-            serialized,
+            thread,
             values={"context_baseline": baseline.to_metadata()},
         )
 
@@ -635,10 +612,24 @@ class ChatRepository:
             .where(ChatMessage.id == message_id)
         )
 
-    async def get_message_by_id(self, message_id: UUID) -> ChatMessage | None:
-        """Load a globally unique message identity for scoped replay validation."""
+    async def get_canonical_human_admission(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> ChatMessage | None:
+        """Classify one caller human UUID without comparing mutable payload fields."""
 
-        return await self.session.get(ChatMessage, message_id)
+        message = await self.session.get(ChatMessage, human_message_id)
+        if message is None:
+            return None
+        if UUID(str(message.thread_id)) != thread_id:
+            raise ThreadNotFoundError()
+        if message.role != ChatMessageRole.human:
+            raise ChatTurnConflictError(
+                "The submitted message ID already belongs to a non-human message."
+            )
+        return message
 
     async def get_message_by_role(
         self,
@@ -999,12 +990,11 @@ class ChatRepository:
 
     async def _merge_thread_workspace_state_metadata(
         self,
-        serialized: SerializedThreadMetadata,
+        thread: ChatThread,
         *,
         project_id: UUID,
         workspace_state: ThreadWorkspaceState,
     ) -> None:
-        thread = serialized.thread
         metadata = thread_metadata_dict(thread.metadata_json)
         current_pdf_state = await self._current_pdf_state_for_workspace_state(
             project_id=project_id,
@@ -1022,7 +1012,7 @@ class ChatRepository:
         else:
             values[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
         self._merge_thread_metadata(
-            serialized,
+            thread,
             values=values,
             remove_keys=remove_keys,
         )

@@ -209,7 +209,7 @@ async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_c
             "retained": {"nested": ["original"]},
         }
         await session.commit()
-        serialized = await repository.lock_thread_metadata(thread_id)
+        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
         incoming_page = {
             "document_id": "doc-new",
             "page_index": 2,
@@ -218,7 +218,7 @@ async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_c
 
         assert not hasattr(repository, "merge_thread_metadata")
         repository.set_thread_current_pdf_state_if_changed(
-            serialized,
+            thread,
             current_pdf=CurrentPdfContext(
                 name="New.pdf",
                 document_id="doc-new",
@@ -263,7 +263,7 @@ def _empty_baseline() -> PdfChatContextBaseline:
     )
 
 
-async def test_metadata_lock_reloads_a_thread_loaded_before_another_commit(
+async def test_metadata_mutation_reload_refreshes_a_stale_session_row(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, thread_id = await _seed_thread(session_factory)
@@ -280,10 +280,10 @@ async def test_metadata_lock_reloads_a_thread_loaded_before_another_commit(
             writer.metadata_json = {"other_writer": {"preserved": True}}
             await writer_session.commit()
 
-        serialized = await repository.lock_thread_metadata(thread_id)
-        assert serialized.thread is stale
+        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
+        assert thread is stale
         repository.set_thread_current_pdf_state_if_changed(
-            serialized,
+            thread,
             current_pdf=CurrentPdfContext(name="Latest.pdf", document_id="doc-latest"),
         )
         await stale_session.commit()
@@ -313,13 +313,13 @@ async def test_serialized_related_metadata_changes_roll_back_together(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        serialized = await repository.lock_thread_metadata(thread_id)
+        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
         repository.set_thread_current_pdf_state_if_changed(
-            serialized,
+            thread,
             current_pdf=CurrentPdfContext(name="Rolled back.pdf", document_id="doc"),
         )
         repository.set_thread_context_baseline(
-            serialized,
+            thread,
             baseline=_empty_baseline(),
         )
         await session.flush()

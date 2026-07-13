@@ -292,6 +292,36 @@ async def test_committed_human_id_replay_returns_canonical_without_model_call(
     assert len(await _messages(client, thread["id"])) == 4
 
 
+async def test_submit_identity_reuse_returns_scoped_errors_instead_of_500(
+    client,
+    app_factory,
+) -> None:
+    project_id = await app_factory.create_project(name="Identity conflicts")
+    _, first_thread_id = await app_factory.create_thread(project_id=project_id)
+    _, second_thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, assistant_id = await app_factory.seed_messages(
+        first_thread_id,
+        [
+            (ChatMessageRole.human, "Canonical human"),
+            (ChatMessageRole.ai, "Canonical assistant"),
+        ],
+    )
+
+    cross_thread = await client.post(
+        f"/api/v1/chat/threads/{second_thread_id}/runs",
+        json={"message": "Must not alias", "message_id": str(human_id)},
+    )
+    wrong_role = await client.post(
+        f"/api/v1/chat/threads/{first_thread_id}/runs",
+        json={"message": "Must not become human", "message_id": str(assistant_id)},
+    )
+
+    assert cross_thread.status_code == 404, cross_thread.text
+    assert cross_thread.json()["error"]["code"] == "chat_thread_not_found"
+    assert wrong_role.status_code == 409, wrong_role.text
+    assert wrong_role.json()["error"]["code"] == "chat_turn_conflict"
+
+
 async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
     client, app, app_factory
 ) -> None:
@@ -1030,29 +1060,29 @@ async def test_event_subscription_orders_delete_after_final_scope_validation(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
     coordinator = app.state.thread_run_coordinator
-    original_lifecycle_mutation = coordinator.lifecycle_mutation
+    original_local_chat_mutation = coordinator.local_chat_mutation
     original_subscribe = coordinator.subscribe
     registration_reached = asyncio.Event()
     allow_registration = asyncio.Event()
     deletion_attempted = asyncio.Event()
 
     @asynccontextmanager
-    async def observed_lifecycle_mutation():
+    async def observed_local_chat_mutation():
         if registration_reached.is_set():
             deletion_attempted.set()
-        async with original_lifecycle_mutation():
+        async with original_local_chat_mutation():
             yield
 
     async def blocked_subscribe(thread_id, eligibility_loader):
         registration_reached.set()
-        assert coordinator._lifecycle_mutation_guard.locked()
+        assert coordinator._local_chat_mutation_mutex.locked()
         await allow_registration.wait()
         return await original_subscribe(thread_id, eligibility_loader)
 
     monkeypatch.setattr(
         coordinator,
-        "lifecycle_mutation",
-        observed_lifecycle_mutation,
+        "local_chat_mutation",
+        observed_local_chat_mutation,
     )
     monkeypatch.setattr(coordinator, "subscribe", blocked_subscribe)
 

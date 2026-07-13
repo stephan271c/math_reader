@@ -117,6 +117,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = settings
+    # Chat mutation correctness deliberately assumes one trusted local user and
+    # exactly one chat-serving API process. Celery workers do not mutate
+    # ChatThread.metadata_json. Supporting shared users or multiple chat writers
+    # requires a new approved authorization/fencing design.
     app.state.thread_run_coordinator = ThreadRunCoordinator(get_session_factory())
     app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
     app.state.observability_service = ObservabilityService(

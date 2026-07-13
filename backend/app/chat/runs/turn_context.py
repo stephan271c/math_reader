@@ -104,23 +104,22 @@ async def resolve_new_turn_context(
     """Build context for a new human turn from current thread/project state."""
 
     thread_id = UUID(str(thread.id))
-    metadata = await repository.lock_thread_metadata(
+    thread = await repository.reload_thread_for_metadata_mutation(
         thread_id,
         project_id=project_id,
     )
-    thread = metadata.thread
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
         repository=repository,
         project_id=project_id,
-        metadata=metadata,
+        thread=thread,
         payload=payload,
         document_loader=document_loader,
     )
     current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         repository=repository,
-        metadata=metadata,
+        thread=thread,
         current_pdf=current_pdf,
         current_page=current_page,
         document_loader=document_loader,
@@ -194,16 +193,15 @@ async def resolve_replay_turn_context(
             turn_id=source_turn_id,
         )
     )
-    metadata = await repository.lock_thread_metadata(
+    thread = await repository.reload_thread_for_metadata_mutation(
         UUID(str(thread.id)),
         project_id=project_id,
     )
-    thread = metadata.thread
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
         repository=repository,
         project_id=project_id,
-        metadata=metadata,
+        thread=thread,
         payload=payload,
         document_loader=document_loader,
         fallback=current_pdf_from_existing_context(
@@ -214,7 +212,7 @@ async def resolve_replay_turn_context(
     current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         repository=repository,
-        metadata=metadata,
+        thread=thread,
         current_pdf=current_pdf,
         current_page=current_page,
         document_loader=document_loader,

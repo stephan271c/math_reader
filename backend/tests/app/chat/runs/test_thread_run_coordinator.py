@@ -454,6 +454,53 @@ async def test_committed_submit_replay_ignores_later_thread_state(
     await coordinator.shutdown()
 
 
+async def test_committed_submit_replay_returns_while_later_run_is_active(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    original_prepared = _prepared(thread_id)
+
+    async def complete(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
+        await notify()
+
+    original = await _admit(coordinator, original_prepared, complete)
+    await _wait_until_quiescent(coordinator, thread_id)
+
+    later_prepared = _prepared(thread_id)
+    later_started = asyncio.Event()
+    release_later = asyncio.Event()
+
+    async def block_later(_prepared, publish, notify) -> None:
+        later_started.set()
+        await release_later.wait()
+        await _publish_empty_assistant(publish)
+        await notify()
+
+    await _admit(coordinator, later_prepared, block_later)
+    await asyncio.wait_for(later_started.wait(), timeout=1)
+
+    try:
+        prepare = AsyncMock(side_effect=AssertionError("canonical replay prepared"))
+        execute = AsyncMock()
+        replay = await coordinator.admit(
+            thread_id=thread_id,
+            command=SubmitRunCommand(original_prepared.human_message_id),
+            prepare=prepare,
+            execute=execute,
+            eligibility_loader=_ineligible,
+        )
+
+        assert replay == original
+        prepare.assert_not_awaited()
+        execute.assert_not_awaited()
+    finally:
+        release_later.set()
+        await _wait_until_quiescent(coordinator, thread_id)
+        await coordinator.shutdown()
+
+
 async def test_submit_identity_reuse_in_another_thread_or_role_is_controlled(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
@@ -551,7 +598,7 @@ async def test_same_thread_conflicts_but_different_threads_run_concurrently(
     await coordinator.shutdown()
 
 
-async def test_lifecycle_mutation_rejects_active_thread_without_waiting(
+async def test_local_chat_mutation_rejects_active_thread_without_waiting(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
@@ -568,7 +615,7 @@ async def test_lifecycle_mutation_rejects_active_thread_without_waiting(
     await _admit(coordinator, prepared, execute)
     await started.wait()
 
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         with pytest.raises(ChatTurnConflictError):
             await coordinator.ensure_threads_inactive((thread_id,))
 
@@ -577,16 +624,16 @@ async def test_lifecycle_mutation_rejects_active_thread_without_waiting(
     await coordinator.shutdown()
 
 
-async def test_cancelled_lifecycle_waiter_releases_the_single_guard(
+async def test_cancelled_local_mutation_waiter_releases_the_single_guard(
     coordinator: ThreadRunCoordinator,
 ) -> None:
-    held = coordinator.lifecycle_mutation()
+    held = coordinator.local_chat_mutation()
     await held.__aenter__()
     attempted = asyncio.Event()
 
     async def wait_for_guard() -> None:
         attempted.set()
-        async with coordinator.lifecycle_mutation():
+        async with coordinator.local_chat_mutation():
             pass
 
     waiter = asyncio.create_task(wait_for_guard())
@@ -597,7 +644,7 @@ async def test_cancelled_lifecycle_waiter_releases_the_single_guard(
     await held.__aexit__(None, None, None)
 
     async with asyncio.timeout(1):
-        async with coordinator.lifecycle_mutation():
+        async with coordinator.local_chat_mutation():
             pass
     await coordinator.shutdown()
 
@@ -611,7 +658,7 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
     old_events = old_subscription.events()
     await anext(old_events)
 
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         await coordinator.ensure_threads_inactive((thread_id,))
         await coordinator.remove_threads_runtime((thread_id,))
 
@@ -1126,7 +1173,7 @@ async def test_shutdown_cancels_and_drains_supported_cooperative_executor(
 
     assert cancelled.is_set()
     with pytest.raises(RuntimeError, match="coordination is closed"):
-        async with coordinator.lifecycle_mutation():
+        async with coordinator.local_chat_mutation():
             pass
 
 

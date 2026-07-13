@@ -1,8 +1,9 @@
-"""Process-local ownership and current status for backend chat runs.
+"""Process-local ownership, mutation serialization, and chat-run status.
 
 The supported deployment has one chat-serving backend process.  This manager
-owns retained tasks only inside that process; canonical messages remain the
-truth after a restart, and no distributed execution fence is claimed.
+owns retained tasks and the one local chat mutation mutex inside that process.
+Canonical messages remain the truth after a restart, and no distributed
+execution or metadata fence is claimed.
 """
 
 from __future__ import annotations
@@ -79,30 +80,32 @@ class _ThreadState:
 
 
 class ThreadRunCoordinator:
-    """Own one retained task per thread and one short membership guard."""
+    """Own retained tasks and the trusted-local process's sole chat write guard."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
         self._active: dict[UUID, ActiveThreadRun] = {}
         self._states: dict[UUID, _ThreadState] = {}
         self._mutex = asyncio.Lock()
-        self._lifecycle_mutation_guard = asyncio.Lock()
+        self._local_chat_mutation_mutex = asyncio.Lock()
         self._events = ThreadEventBroadcaster(self._mutex)
         self._accepting = True
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     @asynccontextmanager
-    async def lifecycle_mutation(self) -> AsyncIterator[None]:
-        """Serialize one short project/thread membership transaction.
+    async def local_chat_mutation(self) -> AsyncIterator[None]:
+        """Serialize one local chat mutation through its transaction boundary.
 
-        Run reservation uses this same guard briefly, so an admission cannot
-        slip between a destructive active check and its database commit.
+        The trusted-local deployment has one chat-serving process, and Celery
+        does not mutate ``ChatThread.metadata_json``. Membership changes, run
+        reservation/preparation, and existing-thread metadata commits all use
+        this one mutex. Model/provider execution must happen after it releases.
         """
 
-        async with self._lifecycle_mutation_guard:
+        async with self._local_chat_mutation_mutex:
             async with self._mutex:
                 if not self._accepting:
-                    raise RuntimeError("Chat lifecycle coordination is closed.")
+                    raise RuntimeError("Chat coordination is closed.")
             yield
 
     async def ensure_threads_inactive(self, thread_ids: tuple[UUID, ...]) -> None:
@@ -135,16 +138,15 @@ class ThreadRunCoordinator:
         joined_admission: asyncio.Future[RunAdmission] | None = None
         active: ActiveThreadRun | None = None
 
-        async with self.lifecycle_mutation():
+        async with self.local_chat_mutation():
             async with self._mutex:
                 existing = self._active.get(thread_id)
-                if existing is not None:
-                    if isinstance(command, SubmitRunCommand) and (
-                        existing.command == command
-                    ):
-                        joined_admission = existing.admission
-                    else:
-                        raise ChatTurnConflictError()
+                if (
+                    existing is not None
+                    and isinstance(command, SubmitRunCommand)
+                    and existing.command == command
+                ):
+                    joined_admission = existing.admission
                 elif self._human_id_is_active_in_another_thread_locked(
                     thread_id=thread_id,
                     human_message_id=command.human_message_id,
@@ -160,34 +162,41 @@ class ThreadRunCoordinator:
                     return canonical
 
             if joined_admission is None:
-                loop = asyncio.get_running_loop()
-                active = ActiveThreadRun(
-                    thread_id=thread_id,
-                    command=command,
-                    admission=loop.create_future(),
-                )
-                active.admission.add_done_callback(_consume_future_exception)
                 async with self._mutex:
                     if not self._accepting:
                         raise RuntimeError("Chat run admission is closed.")
-                    if thread_id in self._active:
-                        raise RuntimeError(
-                            "Chat lifecycle guard lost exclusive run reservation."
+                    existing = self._active.get(thread_id)
+                    if existing is not None:
+                        if (
+                            isinstance(command, SubmitRunCommand)
+                            and existing.command == command
+                        ):
+                            joined_admission = existing.admission
+                            active = None
+                        else:
+                            raise ChatTurnConflictError()
+                    else:
+                        loop = asyncio.get_running_loop()
+                        active = ActiveThreadRun(
+                            thread_id=thread_id,
+                            command=command,
+                            admission=loop.create_future(),
                         )
-                    state = self._states.setdefault(thread_id, _ThreadState())
-                    state.error = None
-                    state.regeneration = UnavailableRegeneration()
-                    state.version += 1
-                    self._active[thread_id] = active
-                    active.task = asyncio.create_task(
-                        self._coordinate(
-                            active=active,
-                            prepare=prepare,
-                            execute=execute,
-                            eligibility_loader=eligibility_loader,
-                        ),
-                        name=f"chat-run:{thread_id}",
-                    )
+                        active.admission.add_done_callback(_consume_future_exception)
+                        state = self._states.setdefault(thread_id, _ThreadState())
+                        state.error = None
+                        state.regeneration = UnavailableRegeneration()
+                        state.version += 1
+                        self._active[thread_id] = active
+                        active.task = asyncio.create_task(
+                            self._coordinate(
+                                active=active,
+                                prepare=prepare,
+                                execute=execute,
+                                eligibility_loader=eligibility_loader,
+                            ),
+                            name=f"chat-run:{thread_id}",
+                        )
 
         admission = joined_admission or (
             active.admission if active is not None else None
@@ -203,15 +212,12 @@ class ThreadRunCoordinator:
         human_message_id: UUID,
     ) -> RunAdmission | None:
         async with self._session_factory() as session:
-            message = await ChatRepository(session).get_message_by_id(human_message_id)
+            message = await ChatRepository(session).get_canonical_human_admission(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
         if message is None:
             return None
-        if UUID(str(message.thread_id)) != thread_id:
-            raise ThreadNotFoundError()
-        if message.role != ChatMessageRole.human:
-            raise ChatTurnConflictError(
-                "The submitted message ID already belongs to a non-human message."
-            )
         return RunAdmission(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -247,14 +253,15 @@ class ThreadRunCoordinator:
             assistant_committed = True
 
         try:
-            async with self._session_factory() as session:
-                prepared = await prepare(session)
-                if active.command != prepared_command_intent(prepared):
-                    raise RuntimeError(
-                        "Prepared chat run does not match the complete command intent."
-                    )
-                await _validate_prepared_human_identity(session, prepared)
-                await self._commit_admission(active, prepared, session)
+            async with self.local_chat_mutation():
+                async with self._session_factory() as session:
+                    prepared = await prepare(session)
+                    if active.command != prepared_command_intent(prepared):
+                        raise RuntimeError(
+                            "Prepared chat run does not match the complete command intent."
+                        )
+                    await _validate_prepared_human_identity(session, prepared)
+                    await self._commit_admission(active, prepared, session)
 
             await execute(
                 prepared,

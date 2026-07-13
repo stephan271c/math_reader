@@ -22,7 +22,8 @@ from app.chat.context.project_document_context_types import (
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
-from app.chat.repository import ChatRepository, SerializedThreadMetadata
+from app.chat.models import ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
@@ -50,14 +51,13 @@ class ChatContextBaselineInvalidError(RuntimeError):
 async def ensure_context_baseline(
     *,
     repository: ChatRepository,
-    metadata: SerializedThreadMetadata,
+    thread: ChatThread,
     current_pdf: CurrentPdfContext,
     current_page: CurrentPdfPageContext | None,
     document_loader: ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
     """Return the thread baseline, creating the versioned metadata if absent."""
 
-    thread = metadata.thread
     stored_metadata = (
         thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     )
@@ -84,7 +84,7 @@ async def ensure_context_baseline(
         initial_current_pdf_page=current_page,
     )
     repository.set_thread_context_baseline(
-        metadata,
+        thread,
         baseline=baseline,
     )
     await document_loader.session.flush()

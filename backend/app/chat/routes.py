@@ -147,7 +147,7 @@ async def ensure_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     coordinator = get_thread_run_coordinator(request)
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         repository = ChatRepository(session)
         workspace_state = payload.workspace_state
         thread_read = await repository.create_or_get_thread(
@@ -192,7 +192,7 @@ async def delete_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     coordinator = get_thread_run_coordinator(request)
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         await coordinator.ensure_threads_inactive((thread_id,))
         try:
             await _require_project(session, project_id)
@@ -258,21 +258,27 @@ async def list_chat_thread_messages(
 async def update_chat_thread(
     thread_id: UUID,
     payload: ChatThreadUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
-    repository = ChatRepository(session)
-    thread = await repository.update_thread(
-        thread_id,
-        title=payload.title,
-    )
-    thread_read = await repository.thread_workspace_read(thread)
-    serialized_thread = _serialize_thread(
-        thread_read.thread,
-        preview=thread_read.thread.title,
-        workspace_state=thread_read.workspace_state,
-    )
-    await session.commit()
-    return serialized_thread
+    async with get_thread_run_coordinator(request).local_chat_mutation():
+        try:
+            repository = ChatRepository(session)
+            thread = await repository.update_thread(
+                thread_id,
+                title=payload.title,
+            )
+            thread_read = await repository.thread_workspace_read(thread)
+            serialized_thread = _serialize_thread(
+                thread_read.thread,
+                preview=thread_read.thread.title,
+                workspace_state=thread_read.workspace_state,
+            )
+            await session.commit()
+            return serialized_thread
+        except BaseException:
+            await session.rollback()
+            raise
 
 
 @router.patch(
@@ -283,17 +289,23 @@ async def update_chat_thread(
 async def update_chat_thread_workspace_state(
     thread_id: UUID,
     payload: ChatThreadWorkspaceStateUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadWorkspaceStateRead:
-    repository = ChatRepository(session)
-    workspace_state = await repository.update_thread_workspace_state(
-        thread_id,
-        open_document_ids=payload.open_document_ids,
-        active_document_id=payload.active_document_id,
-        page_by_document_id=payload.page_by_document_id,
-    )
-    await session.commit()
-    return _serialize_workspace_state(workspace_state)
+    async with get_thread_run_coordinator(request).local_chat_mutation():
+        try:
+            repository = ChatRepository(session)
+            workspace_state = await repository.update_thread_workspace_state(
+                thread_id,
+                open_document_ids=payload.open_document_ids,
+                active_document_id=payload.active_document_id,
+                page_by_document_id=payload.page_by_document_id,
+            )
+            await session.commit()
+            return _serialize_workspace_state(workspace_state)
+        except BaseException:
+            await session.rollback()
+            raise
 
 
 @router.post(
@@ -364,7 +376,7 @@ async def fork_chat_thread_at_message(
 ) -> ChatThreadRead:
     fork_service = ChatForkService(session, request)
     coordinator = get_thread_run_coordinator(request)
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         await coordinator.ensure_threads_inactive((thread_id,))
         project_id = await fork_service.require_persisted_assistant_target(
             source_thread_id=thread_id,
@@ -432,7 +444,7 @@ async def observe_chat_thread_events(
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     eligibility_loader = _eligibility_loader(thread_id, checkpoint_history)
     coordinator = get_thread_run_coordinator(request)
-    async with coordinator.lifecycle_mutation():
+    async with coordinator.local_chat_mutation():
         async with get_session_factory()() as session:
             await require_thread(ChatRepository(session), thread_id)
         subscription = await coordinator.subscribe(thread_id, eligibility_loader)

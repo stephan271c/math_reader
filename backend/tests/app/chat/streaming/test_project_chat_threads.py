@@ -562,7 +562,7 @@ async def test_project_chat_thread_delete_requires_matching_project(client) -> N
     assert [item["id"] for item in threads] == [thread["id"]]
 
 
-async def test_individual_and_project_delete_share_one_lifecycle_guard(
+async def test_individual_and_project_delete_share_local_mutation_authority(
     client,
     app,
     monkeypatch: pytest.MonkeyPatch,
@@ -576,7 +576,7 @@ async def test_individual_and_project_delete_share_one_lifecycle_guard(
     allow_individual_delete = asyncio.Event()
     project_attempted_guard = asyncio.Event()
     original_delete_thread = ChatRepository.delete_thread
-    original_lifecycle_mutation = coordinator.lifecycle_mutation
+    original_local_chat_mutation = coordinator.local_chat_mutation
     mutation_attempts = 0
 
     async def delayed_delete_thread(self, persisted_thread) -> None:
@@ -585,19 +585,19 @@ async def test_individual_and_project_delete_share_one_lifecycle_guard(
         await original_delete_thread(self, persisted_thread)
 
     @asynccontextmanager
-    async def observed_lifecycle_mutation():
+    async def observed_local_chat_mutation():
         nonlocal mutation_attempts
         mutation_attempts += 1
         if mutation_attempts == 2:
             project_attempted_guard.set()
-        async with original_lifecycle_mutation():
+        async with original_local_chat_mutation():
             yield
 
     monkeypatch.setattr(ChatRepository, "delete_thread", delayed_delete_thread)
     monkeypatch.setattr(
         coordinator,
-        "lifecycle_mutation",
-        observed_lifecycle_mutation,
+        "local_chat_mutation",
+        observed_local_chat_mutation,
     )
 
     individual = asyncio.create_task(
@@ -619,7 +619,7 @@ async def test_individual_and_project_delete_share_one_lifecycle_guard(
     assert project_response.status_code == 204
 
 
-async def test_cancelled_short_delete_releases_lifecycle_guard_and_rolls_back(
+async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
     client,
     app,
     monkeypatch: pytest.MonkeyPatch,
@@ -644,7 +644,7 @@ async def test_cancelled_short_delete_releases_lifecycle_guard_and_rolls_back(
         await deletion
 
     async with asyncio.timeout(1):
-        async with app.state.thread_run_coordinator.lifecycle_mutation():
+        async with app.state.thread_run_coordinator.local_chat_mutation():
             pass
     assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
 
