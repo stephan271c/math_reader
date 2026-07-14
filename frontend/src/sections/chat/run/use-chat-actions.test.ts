@@ -352,75 +352,97 @@ test("204 Stop ends request pending while backend running status remains authori
   }
 });
 
-test("regenerate dispatches the exact backend target without a canonical-tail preflight", async () => {
-  const target = {
-    expectedAssistantMessageId: "assistant-target",
-    humanMessageId: "human-target",
-  };
-  const live = liveEventStream(
-    runEvent("idle", {
-      regeneration: { availability: "eligible", target },
-    }),
-  );
-  const originalFetch = globalThis.fetch;
-  let regenerateCalls = 0;
-  let regenerateBody: Record<string, unknown> = {};
-  let regenerateUrl = "";
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (url.pathname.endsWith("/events")) return live.response;
-    if (request.method === "POST" && url.pathname.endsWith("/regenerate")) {
-      regenerateCalls += 1;
-      regenerateUrl = request.url;
-      regenerateBody = (await request.clone().json()) as Record<
-        string,
-        unknown
-      >;
-      return jsonResponse(
-        { humanMessageId: target.humanMessageId, threadId },
-        { status: 202 },
-      );
-    }
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const initialMessages = [
-    human(target.humanMessageId, "Target question"),
-    assistant(target.expectedAssistantMessageId, "Target answer"),
-    human("human-later", "Later question"),
-    assistant("assistant-later", "Later answer"),
-  ];
-  const harness = createHarness(initialMessages);
+const regenerationDispatchScenarios = [
+  {
+    name: "answered target",
+    target: {
+      expectedAssistantMessageId: "assistant-target",
+      humanMessageId: "human-target",
+    },
+    initialMessages: [
+      human("human-target", "Target question"),
+      assistant("assistant-target", "Target answer"),
+      human("human-later", "Later question"),
+      assistant("assistant-later", "Later answer"),
+    ],
+  },
+  {
+    name: "nullable target",
+    target: {
+      expectedAssistantMessageId: null,
+      humanMessageId: "human-target",
+    },
+    initialMessages: [
+      human("human-target", "Unanswered target question"),
+      human("human-later", "Later question"),
+      assistant("assistant-later", "Later answer"),
+    ],
+  },
+] as const;
 
-  try {
-    await waitFor(() =>
-      assert.equal(harness.actions.regeneration.availability, "eligible"),
+for (const scenario of regenerationDispatchScenarios) {
+  test(`regenerate dispatches the exact backend ${scenario.name} without a canonical-tail preflight`, async () => {
+    const { initialMessages, target } = scenario;
+    const live = liveEventStream(
+      runEvent("idle", {
+        regeneration: { availability: "eligible", target },
+      }),
     );
-    await act(async () => {
+    const originalFetch = globalThis.fetch;
+    let regenerateCalls = 0;
+    let regenerateBody: Record<string, unknown> = {};
+    let regenerateUrl = "";
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/events")) return live.response;
+      if (request.method === "POST" && url.pathname.endsWith("/regenerate")) {
+        regenerateCalls += 1;
+        regenerateUrl = request.url;
+        regenerateBody = (await request.clone().json()) as Record<
+          string,
+          unknown
+        >;
+        return jsonResponse(
+          { humanMessageId: target.humanMessageId, threadId },
+          { status: 202 },
+        );
+      }
+      return new Response("Unexpected request", { status: 500 });
+    };
+    const harness = createHarness([...initialMessages]);
+
+    try {
+      await waitFor(() =>
+        assert.equal(harness.actions.regeneration.availability, "eligible"),
+      );
+      await act(async () => {
+        assert.equal(
+          await harness.actions.regenerate(target, {
+            agentReasoningEffort: "default",
+          }),
+          true,
+        );
+      });
+
+      assert.equal(regenerateCalls, 1);
       assert.equal(
-        await harness.actions.regenerate(target, {
-          agentReasoningEffort: "default",
-        }),
-        true,
+        regenerateUrl,
+        `${apiUrl}/api/v1/chat/threads/${threadId}/messages/${target.humanMessageId}/regenerate`,
       );
-    });
-
-    assert.equal(regenerateCalls, 1);
-    assert.equal(
-      regenerateUrl,
-      `${apiUrl}/api/v1/chat/threads/${threadId}/messages/${target.humanMessageId}/regenerate`,
-    );
-    assert.equal(
-      regenerateBody?.expected_assistant_message_id,
-      target.expectedAssistantMessageId,
-    );
-    assert.deepEqual(harness.actions.canonicalMessages, initialMessages);
-  } finally {
-    harness.unmount();
-    globalThis.fetch = originalFetch;
-    harness.queryClient.clear();
-  }
-});
+      assert.equal(
+        regenerateBody.expected_assistant_message_id,
+        target.expectedAssistantMessageId,
+      );
+      assert.deepEqual(harness.actions.canonicalMessages, initialMessages);
+    } finally {
+      harness.unmount();
+      globalThis.fetch = originalFetch;
+      harness.queryClient.clear();
+    }
+  });
+}
 
 test("regenerate rejects targets that differ from the current backend target", async () => {
   const target = {

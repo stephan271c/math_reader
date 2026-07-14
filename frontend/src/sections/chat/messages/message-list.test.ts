@@ -121,104 +121,75 @@ test("renders an explicit background indicator without a live suffix", () => {
   assert.equal(view.queryByText("Streaming"), null);
 });
 
-test("offers regenerate only on the exact backend-approved assistant", () => {
-  const target = {
-    humanMessageId: "human-1",
-    expectedAssistantMessageId: "ai-1",
-  };
-  let receivedTarget: unknown = null;
-  const view = renderList({
-    canonicalMessages: [
-      human("human-1", "Target question"),
-      assistant("ai-1", "Target answer"),
-      human("human-2", "Later question"),
-      assistant("ai-2", "Later answer"),
-    ],
-    regeneration: { availability: "eligible", target },
-    onRegenerate: (received) => {
-      receivedTarget = received;
+const regenerationPlacementScenarios = [
+  {
+    name: "assistant",
+    target: {
+      humanMessageId: "human-target",
+      expectedAssistantMessageId: "assistant-target",
     },
-  });
-
-  const buttons = view.getAllByRole("button", { name: "Regenerate response" });
-  assert.equal(buttons.length, 1);
-  const targetMessage = view.getByText("Target answer").closest(".group");
-  const targetHuman = view.getByText("Target question").closest(".group");
-  const laterHuman = view.getByText("Later question").closest(".group");
-  const laterAssistant = view.getByText("Later answer").closest(".group");
-  assert.ok(targetMessage instanceof HTMLElement);
-  assert.ok(targetHuman instanceof HTMLElement);
-  assert.ok(laterHuman instanceof HTMLElement);
-  assert.ok(laterAssistant instanceof HTMLElement);
-  assert.equal(
-    within(targetMessage).getByRole("button", {
-      name: "Regenerate response",
-    }),
-    buttons[0],
-  );
-  assert.equal(
-    within(targetHuman).queryByRole("button", {
-      name: "Regenerate response",
-    }),
-    null,
-  );
-  assert.equal(
-    within(laterHuman).queryByRole("button", {
-      name: "Regenerate response",
-    }),
-    null,
-  );
-  assert.equal(
-    within(laterAssistant).queryByRole("button", {
-      name: "Regenerate response",
-    }),
-    null,
-  );
-  fireEvent.click(buttons[0]);
-  assert.equal(receivedTarget, target);
-});
-
-test("offers regenerate only on the exact backend-approved unanswered human", () => {
-  const target = {
-    humanMessageId: "human-2",
-    expectedAssistantMessageId: null,
-  };
-  const view = renderList({
     canonicalMessages: [
-      human("human-1", "Earlier question"),
-      assistant("ai-1", "Earlier answer"),
-      human("human-2", "Unanswered question"),
+      human("human-target", "Target question"),
+      assistant("assistant-target", "Target answer"),
+      human("human-later", "Later question"),
+      assistant("assistant-later", "Later answer"),
     ],
-    regeneration: { availability: "eligible", target },
-  });
+    targetText: "Target answer",
+    nonTargetTexts: ["Target question", "Later question", "Later answer"],
+  },
+  {
+    name: "unanswered human despite later canonical messages",
+    target: {
+      humanMessageId: "human-target",
+      expectedAssistantMessageId: null,
+    },
+    canonicalMessages: [
+      human("human-target", "Unanswered target question"),
+      human("human-later", "Later question"),
+      assistant("assistant-later", "Later answer"),
+    ],
+    targetText: "Unanswered target question",
+    nonTargetTexts: ["Later question", "Later answer"],
+  },
+] as const;
 
-  const buttons = view.getAllByRole("button", { name: "Regenerate response" });
-  assert.equal(buttons.length, 1);
-  const targetHuman = view.getByText("Unanswered question").closest(".group");
-  const otherHuman = view.getByText("Earlier question").closest(".group");
-  const otherAssistant = view.getByText("Earlier answer").closest(".group");
-  assert.ok(targetHuman instanceof HTMLElement);
-  assert.ok(otherHuman instanceof HTMLElement);
-  assert.ok(otherAssistant instanceof HTMLElement);
-  assert.equal(
-    within(targetHuman).getByRole("button", {
+for (const scenario of regenerationPlacementScenarios) {
+  test(`offers regenerate only on the exact backend-approved ${scenario.name}`, () => {
+    let receivedTarget: unknown = null;
+    const view = renderList({
+      canonicalMessages: [...scenario.canonicalMessages],
+      regeneration: { availability: "eligible", target: scenario.target },
+      onRegenerate: (received) => {
+        receivedTarget = received;
+      },
+    });
+
+    const buttons = view.getAllByRole("button", {
       name: "Regenerate response",
-    }),
-    buttons[0],
-  );
-  assert.equal(
-    within(otherHuman).queryByRole("button", {
-      name: "Regenerate response",
-    }),
-    null,
-  );
-  assert.equal(
-    within(otherAssistant).queryByRole("button", {
-      name: "Regenerate response",
-    }),
-    null,
-  );
-});
+    });
+    assert.equal(buttons.length, 1);
+    const targetMessage = view.getByText(scenario.targetText).closest(".group");
+    assert.ok(targetMessage instanceof HTMLElement);
+    assert.equal(
+      within(targetMessage).getByRole("button", {
+        name: "Regenerate response",
+      }),
+      buttons[0],
+    );
+    for (const nonTargetText of scenario.nonTargetTexts) {
+      const nonTargetMessage = view.getByText(nonTargetText).closest(".group");
+      assert.ok(nonTargetMessage instanceof HTMLElement);
+      assert.equal(
+        within(nonTargetMessage).queryByRole("button", {
+          name: "Regenerate response",
+        }),
+        null,
+      );
+    }
+    fireEvent.click(buttons[0]);
+    assert.equal(receivedTarget, scenario.target);
+  });
+}
 
 test("renders no regenerate action when the exact canonical anchor is absent", () => {
   const answeredView = renderList({
