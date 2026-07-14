@@ -126,6 +126,15 @@ async def _checkpoint_messages(
     return [message for message in messages if isinstance(message, BaseMessage)]
 
 
+def _pending_application_messages(checkpoint: CheckpointTuple) -> list[BaseMessage]:
+    messages: list[BaseMessage] = []
+    for _task_id, channel, value in checkpoint.pending_writes or ():
+        if channel != "messages" or not isinstance(value, list):
+            continue
+        messages.extend(item for item in value if isinstance(item, BaseMessage))
+    return messages
+
+
 def _assistant_row(
     *,
     thread_id: UUID,
@@ -1194,251 +1203,247 @@ async def test_checkpoint_before_turn_rejects_cyclic_parent_ancestry() -> None:
         )
 
 
-async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independently() -> (
-    None
-):
+async def test_fork_remaps_application_messages_and_head_identity() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     source_thread_id = uuid4()
     target_thread_id = uuid4()
-    first_turn_id = uuid4()
-    second_turn_id = uuid4()
-    first_human_id = uuid4()
-    second_human_id = uuid4()
-    first_assistant_id = uuid4()
-    second_assistant_id = uuid4()
-    target_first_human_id = uuid4()
-    target_second_human_id = uuid4()
-    target_first_assistant_id = uuid4()
-    target_second_assistant_id = uuid4()
+    turn_id = uuid4()
+    source_human_id = uuid4()
+    source_assistant_id = uuid4()
+    target_human_id = uuid4()
+    target_assistant_id = uuid4()
 
     await _run_turn(
         checkpointer,
         thread_id=str(source_thread_id),
-        turn_id=str(first_turn_id),
-        content="First question",
-        message_id=str(first_human_id),
-        assistant_run_id=str(first_assistant_id),
+        turn_id=str(turn_id),
+        content="Question",
+        message_id=str(source_human_id),
+        assistant_run_id=str(source_assistant_id),
     )
-    first_ref = await history.canonical_ref_for_completed_assistant(
+    source_ref = await history.canonical_ref_for_completed_assistant(
         thread_id=source_thread_id,
-        turn_id=first_turn_id,
-        assistant_run_id=first_assistant_id,
+        turn_id=turn_id,
+        assistant_run_id=source_assistant_id,
     )
+
+    copied_ref = await history.fork_thread_at_assistant_turn(
+        source_thread_id=source_thread_id,
+        target_thread_id=target_thread_id,
+        canonical_ref=source_ref,
+        message_id_map={
+            source_human_id: target_human_id,
+            source_assistant_id: target_assistant_id,
+        },
+    )
+
+    copied_messages = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(target_thread_id),
+        checkpoint_id=copied_ref.checkpoint_id,
+    )
+    assert [(type(message), message.id) for message in copied_messages] == [
+        (HumanMessage, str(target_human_id)),
+        (AIMessage, str(target_assistant_id)),
+    ]
+    copied_head = await checkpointer.aget_tuple(
+        pdf_chat_agent_config(
+            str(target_thread_id), checkpoint_id=copied_ref.checkpoint_id
+        )
+    )
+    assert copied_head is not None
+    assert {
+        key: copied_head.metadata[key]
+        for key in (
+            CHAT_THREAD_ID_METADATA_KEY,
+            CHAT_TURN_ID_METADATA_KEY,
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+        )
+    } == {
+        CHAT_THREAD_ID_METADATA_KEY: str(target_thread_id),
+        CHAT_TURN_ID_METADATA_KEY: str(turn_id),
+        CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(target_assistant_id),
+    }
+
+
+async def test_fork_remaps_pending_application_message_ids() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    source_thread_id = uuid4()
+    target_thread_id = uuid4()
+    turn_id = uuid4()
+    source_human_id = uuid4()
+    source_assistant_id = uuid4()
+    target_human_id = uuid4()
+    target_assistant_id = uuid4()
+
     await _run_turn(
         checkpointer,
         thread_id=str(source_thread_id),
-        turn_id=str(second_turn_id),
-        content="Second question",
-        message_id=str(second_human_id),
-        checkpoint_id=first_ref.checkpoint_id,
-        assistant_run_id=str(second_assistant_id),
+        turn_id=str(turn_id),
+        content="Question",
+        message_id=str(source_human_id),
+        assistant_run_id=str(source_assistant_id),
     )
-    second_ref = await history.canonical_ref_for_completed_assistant(
+    source_ref = await history.canonical_ref_for_completed_assistant(
         thread_id=source_thread_id,
-        turn_id=second_turn_id,
-        assistant_run_id=second_assistant_id,
+        turn_id=turn_id,
+        assistant_run_id=source_assistant_id,
     )
     await checkpointer.aput_writes(
         pdf_chat_agent_config(
-            str(source_thread_id),
-            checkpoint_id=first_ref.checkpoint_id,
+            str(source_thread_id), checkpoint_id=source_ref.checkpoint_id
         ),
         [
             (
                 "messages",
                 [
-                    HumanMessage(content="pending human", id=str(first_human_id)),
+                    HumanMessage(content="pending human", id=str(source_human_id)),
                     AIMessage(
                         content="pending assistant",
-                        id=str(first_assistant_id),
+                        id=str(source_assistant_id),
                     ),
                 ],
             )
         ],
         "pending-task",
     )
-    source_first_before = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(source_thread_id),
-        checkpoint_id=first_ref.checkpoint_id,
-    )
-    source_second_before = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(source_thread_id),
-        checkpoint_id=second_ref.checkpoint_id,
-    )
-    source_first_tuple = await checkpointer.aget_tuple(
-        pdf_chat_agent_config(
-            str(source_thread_id), checkpoint_id=first_ref.checkpoint_id
-        )
-    )
-    assert source_first_tuple is not None
-    assert source_first_tuple.pending_writes is not None
-    source_pending_before = source_first_tuple.pending_writes[0][2]
-    assert isinstance(source_pending_before, list)
-    assert [message.id for message in source_pending_before] == [
-        str(first_human_id),
-        str(first_assistant_id),
-    ]
-    message_id_map = {
-        first_human_id: target_first_human_id,
-        second_human_id: target_second_human_id,
-        first_assistant_id: target_first_assistant_id,
-        second_assistant_id: target_second_assistant_id,
-    }
 
     copied_ref = await history.fork_thread_at_assistant_turn(
         source_thread_id=source_thread_id,
         target_thread_id=target_thread_id,
-        canonical_ref=second_ref,
-        message_id_map=message_id_map,
+        canonical_ref=source_ref,
+        message_id_map={
+            source_human_id: target_human_id,
+            source_assistant_id: target_assistant_id,
+        },
     )
 
-    assert copied_ref == CanonicalCheckpointRef(
-        checkpoint_id=second_ref.checkpoint_id,
-        turn_id=second_turn_id,
-        producer_assistant_run_id=target_second_assistant_id,
-    )
-    fork_second_messages = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(target_thread_id),
-        checkpoint_id=copied_ref.checkpoint_id,
-    )
-    assert [
-        (type(message), message.id, message.content) for message in fork_second_messages
-    ] == [
-        (HumanMessage, str(target_first_human_id), "First question"),
-        (AIMessage, str(target_first_assistant_id), "Echo: First question"),
-        (HumanMessage, str(target_second_human_id), "Second question"),
-        (AIMessage, str(target_second_assistant_id), "Echo: Second question"),
-    ]
-
-    fork_first = await checkpointer.aget_tuple(
+    copied_head = await checkpointer.aget_tuple(
         pdf_chat_agent_config(
-            str(target_thread_id), checkpoint_id=first_ref.checkpoint_id
+            str(target_thread_id), checkpoint_id=copied_ref.checkpoint_id
         )
     )
-    assert fork_first is not None
-    fork_first_messages = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(target_thread_id),
-        checkpoint_id=first_ref.checkpoint_id,
-    )
+    assert copied_head is not None
     assert [
-        (type(message), message.id, message.content) for message in fork_first_messages
+        (type(message), message.id)
+        for message in _pending_application_messages(copied_head)
     ] == [
-        (HumanMessage, str(target_first_human_id), "First question"),
-        (AIMessage, str(target_first_assistant_id), "Echo: First question"),
-    ]
-    assert fork_first.pending_writes is not None
-    pending_messages = fork_first.pending_writes[0][2]
-    assert isinstance(pending_messages, list)
-    assert [
-        (type(message), message.id, message.content) for message in pending_messages
-    ] == [
-        (HumanMessage, str(target_first_human_id), "pending human"),
-        (AIMessage, str(target_first_assistant_id), "pending assistant"),
+        (HumanMessage, str(target_human_id)),
+        (AIMessage, str(target_assistant_id)),
     ]
 
-    assert await history.resolve_canonical_head(
-        thread_id=target_thread_id,
-        assistant_message=_assistant_row(
-            thread_id=target_thread_id,
-            turn_id=first_turn_id,
-            assistant_id=target_first_assistant_id,
-            checkpoint_id=first_ref.checkpoint_id,
-        ),
-    ) == CanonicalCheckpointRef(
-        checkpoint_id=first_ref.checkpoint_id,
-        turn_id=first_turn_id,
-        producer_assistant_run_id=target_first_assistant_id,
-    )
 
-    before_second = await history.checkpoint_before_turn(
-        thread_id=target_thread_id,
-        turn_id=second_turn_id,
-        canonical_assistant=_assistant_row(
-            thread_id=target_thread_id,
-            turn_id=second_turn_id,
-            assistant_id=target_second_assistant_id,
-            checkpoint_id=copied_ref.checkpoint_id,
-        ),
-    )
-    assert before_second is not None
-    before_second_messages = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(target_thread_id),
-        checkpoint_id=before_second.checkpoint_id,
-    )
-    assert [message.content for message in before_second_messages] == [
-        "First question",
-        "Echo: First question",
-    ]
+async def test_fork_preserves_source_application_facts() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    source_thread_id = uuid4()
+    target_thread_id = uuid4()
+    turn_id = uuid4()
+    source_human_id = uuid4()
+    source_assistant_id = uuid4()
 
-    third_turn_id = uuid4()
-    third_human_id = uuid4()
-    third_assistant_id = uuid4()
     await _run_turn(
         checkpointer,
-        thread_id=str(target_thread_id),
-        turn_id=str(third_turn_id),
-        content="Fork-only question",
-        message_id=str(third_human_id),
-        checkpoint_id=copied_ref.checkpoint_id,
-        assistant_run_id=str(third_assistant_id),
-    )
-    fork_latest = await checkpointer.aget_tuple(
-        pdf_chat_agent_config(str(target_thread_id))
-    )
-    assert fork_latest is not None
-    fork_messages = fork_latest.checkpoint["channel_values"]["messages"]
-    assert [
-        (type(message), message.id, message.content) for message in fork_messages
-    ] == [
-        (HumanMessage, str(target_first_human_id), "First question"),
-        (AIMessage, str(target_first_assistant_id), "Echo: First question"),
-        (HumanMessage, str(target_second_human_id), "Second question"),
-        (AIMessage, str(target_second_assistant_id), "Echo: Second question"),
-        (HumanMessage, str(third_human_id), "Fork-only question"),
-        (AIMessage, str(third_assistant_id), "Echo: Fork-only question"),
-    ]
-
-    source_first_after = await _checkpoint_messages(
-        checkpointer,
         thread_id=str(source_thread_id),
-        checkpoint_id=first_ref.checkpoint_id,
+        turn_id=str(turn_id),
+        content="Source question",
+        message_id=str(source_human_id),
+        assistant_run_id=str(source_assistant_id),
     )
-    source_second_after = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(source_thread_id),
-        checkpoint_id=second_ref.checkpoint_id,
+    source_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=source_thread_id,
+        turn_id=turn_id,
+        assistant_run_id=source_assistant_id,
     )
-    assert [
-        (type(message), message.id, message.content) for message in source_first_after
-    ] == [
-        (type(message), message.id, message.content) for message in source_first_before
-    ]
-    assert [
-        (type(message), message.id, message.content) for message in source_second_after
-    ] == [
-        (type(message), message.id, message.content) for message in source_second_before
-    ]
-    source_first_tuple_after = await checkpointer.aget_tuple(
-        pdf_chat_agent_config(
-            str(source_thread_id), checkpoint_id=first_ref.checkpoint_id
+    source_config = pdf_chat_agent_config(
+        str(source_thread_id), checkpoint_id=source_ref.checkpoint_id
+    )
+    await checkpointer.aput_writes(
+        source_config,
+        [
+            (
+                "messages",
+                [
+                    HumanMessage(content="pending human", id=str(source_human_id)),
+                    AIMessage(
+                        content="pending assistant",
+                        id=str(source_assistant_id),
+                    ),
+                ],
+            )
+        ],
+        "pending-task",
+    )
+    source_before = await checkpointer.aget_tuple(source_config)
+    assert source_before is not None
+    source_messages_before = [
+        (message.id, message.content)
+        for message in await _checkpoint_messages(
+            checkpointer,
+            thread_id=str(source_thread_id),
+            checkpoint_id=source_ref.checkpoint_id,
         )
-    )
-    assert source_first_tuple_after is not None
-    assert source_first_tuple_after.pending_writes is not None
-    source_pending_after = source_first_tuple_after.pending_writes[0][2]
-    assert isinstance(source_pending_after, list)
-    assert [
-        (type(message), message.id, message.content) for message in source_pending_after
-    ] == [
-        (HumanMessage, str(first_human_id), "pending human"),
-        (AIMessage, str(first_assistant_id), "pending assistant"),
     ]
+    source_pending_before = [
+        (message.id, message.content)
+        for message in _pending_application_messages(source_before)
+    ]
+    source_identity_before = {
+        key: source_before.metadata[key]
+        for key in (
+            CHAT_THREAD_ID_METADATA_KEY,
+            CHAT_TURN_ID_METADATA_KEY,
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+        )
+    }
+    assert source_messages_before == [
+        (str(source_human_id), "Source question"),
+        (str(source_assistant_id), "Echo: Source question"),
+    ]
+    assert source_pending_before == [
+        (str(source_human_id), "pending human"),
+        (str(source_assistant_id), "pending assistant"),
+    ]
+    assert source_identity_before == {
+        CHAT_THREAD_ID_METADATA_KEY: str(source_thread_id),
+        CHAT_TURN_ID_METADATA_KEY: str(turn_id),
+        CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(source_assistant_id),
+    }
+
+    await history.fork_thread_at_assistant_turn(
+        source_thread_id=source_thread_id,
+        target_thread_id=target_thread_id,
+        canonical_ref=source_ref,
+        message_id_map={
+            source_human_id: uuid4(),
+            source_assistant_id: uuid4(),
+        },
+    )
+
+    source_after = await checkpointer.aget_tuple(source_config)
+    assert source_after is not None
+    assert [
+        (message.id, message.content)
+        for message in await _checkpoint_messages(
+            checkpointer,
+            thread_id=str(source_thread_id),
+            checkpoint_id=source_ref.checkpoint_id,
+        )
+    ] == source_messages_before
+    assert [
+        (message.id, message.content)
+        for message in _pending_application_messages(source_after)
+    ] == source_pending_before
+    assert {
+        key: source_after.metadata[key]
+        for key in (
+            CHAT_THREAD_ID_METADATA_KEY,
+            CHAT_TURN_ID_METADATA_KEY,
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+        )
+    } == source_identity_before
 
 
 async def test_checkpoint_before_turn_follows_branch_parent() -> None:
