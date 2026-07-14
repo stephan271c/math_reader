@@ -1,0 +1,453 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+from app.chat.repository import ChatRepository
+from app.documents.enums import DocumentChatAnchorSource
+from app.documents.models import DocumentChatAnchor
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from tests.app.factories import AppTestFactory
+
+
+_SOURCE_THREAD_TITLE = "Fork source"
+_SOURCE_THREAD_METADATA = {"durable_marker": {"value": "source"}}
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceGraph:
+    project_id: UUID
+    document_id: UUID
+    thread_id: UUID
+    first_turn_id: UUID
+    first_human_id: UUID
+    prefix_context_id: UUID
+    fork_target_id: UUID
+    prefix_checkpoint_id: UUID
+    second_turn_id: UUID
+    second_human_id: UUID
+    later_context_id: UUID
+    second_assistant_id: UUID
+    prefix_anchor_id: UUID
+    later_anchor_id: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class _ThreadFact:
+    id: UUID
+    project_id: UUID
+    title: str
+    metadata_json: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _MessageFact:
+    id: UUID
+    thread_id: UUID
+    role: ChatMessageRole
+    content: str
+    metadata_json: dict[str, Any] | None
+    turn_id: UUID | None
+    is_generated_context: bool
+    context_event: str | None
+    context_human_message_id: UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class _AnchorFact:
+    id: UUID
+    document_id: UUID
+    thread_id: UUID
+    message_id: UUID | None
+    source: DocumentChatAnchorSource
+    selected_text: str | None
+    pages_json: list[dict[str, Any]]
+    source_offsets_json: dict[str, Any] | None
+    sentence_indices_json: list[int] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _DurableSourceFacts:
+    thread: _ThreadFact
+    messages: tuple[_MessageFact, ...]
+    anchors: tuple[_AnchorFact, ...]
+
+
+def _selection(text_value: str) -> dict[str, object]:
+    return {
+        "document_id": "doc-1",
+        "pages": [{"page_index": 0, "rects": []}],
+        "text": text_value,
+    }
+
+
+def _message_fact(message: ChatMessage) -> _MessageFact:
+    return _MessageFact(
+        id=UUID(str(message.id)),
+        thread_id=UUID(str(message.thread_id)),
+        role=message.role,
+        content=message.content,
+        metadata_json=deepcopy(message.metadata_json),
+        turn_id=(UUID(str(message.turn_id)) if message.turn_id is not None else None),
+        is_generated_context=message.is_generated_context,
+        context_event=message.context_event,
+        context_human_message_id=(
+            UUID(str(message.context_human_message_id))
+            if message.context_human_message_id is not None
+            else None
+        ),
+    )
+
+
+def _anchor_fact(anchor: DocumentChatAnchor) -> _AnchorFact:
+    return _AnchorFact(
+        id=UUID(str(anchor.id)),
+        document_id=UUID(str(anchor.document_id)),
+        thread_id=UUID(str(anchor.thread_id)),
+        message_id=(
+            UUID(str(anchor.message_id)) if anchor.message_id is not None else None
+        ),
+        source=anchor.source,
+        selected_text=anchor.selected_text,
+        pages_json=deepcopy(anchor.pages_json),
+        source_offsets_json=deepcopy(anchor.source_offsets_json),
+        sentence_indices_json=deepcopy(anchor.sentence_indices_json),
+    )
+
+
+async def _anchors_for_thread(
+    session: AsyncSession,
+    thread_id: UUID,
+) -> list[DocumentChatAnchor]:
+    return list(
+        (
+            await session.scalars(
+                select(DocumentChatAnchor).where(
+                    DocumentChatAnchor.thread_id == thread_id
+                )
+            )
+        ).all()
+    )
+
+
+async def _durable_source_facts(
+    session: AsyncSession,
+    graph: _SourceGraph,
+) -> _DurableSourceFacts:
+    thread = await ChatRepository(session).get_thread_basic(graph.thread_id)
+    assert thread is not None
+    messages = list(
+        (
+            await session.scalars(
+                select(ChatMessage).where(ChatMessage.thread_id == graph.thread_id)
+            )
+        ).all()
+    )
+    anchors = await _anchors_for_thread(session, graph.thread_id)
+    return _DurableSourceFacts(
+        thread=_ThreadFact(
+            id=UUID(str(thread.id)),
+            project_id=UUID(str(thread.project_id)),
+            title=thread.title,
+            metadata_json=deepcopy(thread.metadata_json),
+        ),
+        messages=tuple(
+            _message_fact(message)
+            for message in sorted(messages, key=lambda item: str(item.id))
+        ),
+        anchors=tuple(
+            _anchor_fact(anchor)
+            for anchor in sorted(anchors, key=lambda item: str(item.id))
+        ),
+    )
+
+
+async def _create_source_graph(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> _SourceGraph:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(
+        project_id=project_id,
+        title=_SOURCE_THREAD_TITLE,
+    )
+    first_turn_id = uuid4()
+    first_human_id = uuid4()
+    fork_target_id = uuid4()
+    prefix_checkpoint_id = uuid4()
+    second_turn_id = uuid4()
+    second_human_id = uuid4()
+    second_assistant_id = uuid4()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(thread_id)
+        assert source_thread is not None
+        source_thread.metadata_json = deepcopy(_SOURCE_THREAD_METADATA)
+
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="First question",
+            message_id=first_human_id,
+            turn_id=first_turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=first_human_id,
+            turn_id=first_turn_id,
+            generated_context_drafts=[
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="<active_selection>prefix context</active_selection>",
+                    metadata_json={"selection": _selection("prefix context")},
+                )
+            ],
+        )
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="First answer",
+            message_id=fork_target_id,
+            turn_id=first_turn_id,
+            metadata_json={
+                "canonical_checkpoint": {
+                    "checkpoint_id": str(prefix_checkpoint_id),
+                    "turn_id": str(first_turn_id),
+                    "producer_assistant_run_id": str(fork_target_id),
+                }
+            },
+        )
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Second question",
+            message_id=second_human_id,
+            turn_id=second_turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=second_human_id,
+            turn_id=second_turn_id,
+            generated_context_drafts=[
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="<active_selection>later context</active_selection>",
+                    metadata_json={"selection": _selection("later context")},
+                )
+            ],
+        )
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Second answer",
+            message_id=second_assistant_id,
+            turn_id=second_turn_id,
+            metadata_json={
+                "canonical_checkpoint": {
+                    "checkpoint_id": str(uuid4()),
+                    "turn_id": str(second_turn_id),
+                    "producer_assistant_run_id": str(second_assistant_id),
+                }
+            },
+        )
+
+        context_ids_by_owner = {
+            UUID(str(message.context_human_message_id)): UUID(str(message.id))
+            for message in await repository.list_messages(thread_id)
+            if message.is_generated_context
+            and message.context_human_message_id is not None
+        }
+        assert set(context_ids_by_owner) == {first_human_id, second_human_id}
+
+        anchor_repository = DocumentChatAnchorRepository(session)
+        prefix_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=first_human_id,
+            selected_text="prefix anchor",
+            pages_json=[{"page_index": 0, "rects": []}],
+            source_offsets_json={"start": 0, "end": 6},
+            sentence_indices_json=[0],
+        )
+        later_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=second_human_id,
+            selected_text="later anchor",
+            pages_json=[{"page_index": 1, "rects": []}],
+            source_offsets_json={"start": 7, "end": 12},
+            sentence_indices_json=[1],
+        )
+        await session.commit()
+
+        return _SourceGraph(
+            project_id=project_id,
+            document_id=document_id,
+            thread_id=thread_id,
+            first_turn_id=first_turn_id,
+            first_human_id=first_human_id,
+            prefix_context_id=context_ids_by_owner[first_human_id],
+            fork_target_id=fork_target_id,
+            prefix_checkpoint_id=prefix_checkpoint_id,
+            second_turn_id=second_turn_id,
+            second_human_id=second_human_id,
+            later_context_id=context_ids_by_owner[second_human_id],
+            second_assistant_id=second_assistant_id,
+            prefix_anchor_id=UUID(str(prefix_anchor.id)),
+            later_anchor_id=UUID(str(later_anchor.id)),
+        )
+
+
+async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    graph = await _create_source_graph(session_factory, app_factory)
+
+    async with session_factory() as session:
+        assert await session.scalar(text("PRAGMA foreign_keys")) == 1
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(graph.thread_id)
+        fork_target = await repository.get_message(
+            graph.thread_id,
+            graph.fork_target_id,
+        )
+        assert source_thread is not None
+        assert fork_target is not None
+
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=fork_target,
+        )
+        fork_thread_id = UUID(str(clone.thread.id))
+        assert set(clone.message_id_map) == {
+            graph.prefix_context_id,
+            graph.first_human_id,
+            graph.fork_target_id,
+        }
+        assert {
+            graph.later_context_id,
+            graph.second_human_id,
+            graph.second_assistant_id,
+        }.isdisjoint(clone.message_id_map)
+
+        fork_rows = await repository.list_messages(fork_thread_id)
+        assert tuple(_message_fact(message) for message in fork_rows) == (
+            _MessageFact(
+                id=clone.message_id_map[graph.prefix_context_id],
+                thread_id=fork_thread_id,
+                role=ChatMessageRole.context,
+                content="<active_selection>prefix context</active_selection>",
+                metadata_json={"selection": _selection("prefix context")},
+                turn_id=graph.first_turn_id,
+                is_generated_context=True,
+                context_event="active_selection",
+                context_human_message_id=clone.message_id_map[graph.first_human_id],
+            ),
+            _MessageFact(
+                id=clone.message_id_map[graph.first_human_id],
+                thread_id=fork_thread_id,
+                role=ChatMessageRole.human,
+                content="First question",
+                metadata_json=None,
+                turn_id=graph.first_turn_id,
+                is_generated_context=False,
+                context_event=None,
+                context_human_message_id=None,
+            ),
+            _MessageFact(
+                id=clone.message_id_map[graph.fork_target_id],
+                thread_id=fork_thread_id,
+                role=ChatMessageRole.ai,
+                content="First answer",
+                metadata_json={
+                    "canonical_checkpoint": {
+                        "checkpoint_id": str(graph.prefix_checkpoint_id),
+                        "turn_id": str(graph.first_turn_id),
+                        "producer_assistant_run_id": str(
+                            clone.message_id_map[graph.fork_target_id]
+                        ),
+                    }
+                },
+                turn_id=graph.first_turn_id,
+                is_generated_context=False,
+                context_event=None,
+                context_human_message_id=None,
+            ),
+        )
+        assert tuple(
+            UUID(str(message.id)) for message in clone.canonical_assistants
+        ) == (clone.message_id_map[graph.fork_target_id],)
+
+        fork_anchors = await _anchors_for_thread(session, fork_thread_id)
+        assert len(fork_anchors) == 1
+        copied_anchor = _anchor_fact(fork_anchors[0])
+        assert copied_anchor.id not in {
+            graph.prefix_anchor_id,
+            graph.later_anchor_id,
+        }
+        assert copied_anchor.document_id == graph.document_id
+        assert copied_anchor.thread_id == fork_thread_id
+        assert copied_anchor.message_id == clone.message_id_map[graph.first_human_id]
+        assert copied_anchor.source == DocumentChatAnchorSource.manual
+        assert copied_anchor.selected_text == "prefix anchor"
+        assert copied_anchor.pages_json == [{"page_index": 0, "rects": []}]
+        assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
+        assert copied_anchor.sentence_indices_json == [0]
+
+        await session.rollback()
+
+    async with session_factory() as fresh_session:
+        assert (
+            await ChatRepository(fresh_session).get_thread_basic(fork_thread_id) is None
+        )
+
+
+async def test_fork_commit_leaves_durable_source_graph_unchanged(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    graph = await _create_source_graph(session_factory, app_factory)
+
+    async with session_factory() as baseline_session:
+        before = await _durable_source_facts(baseline_session, graph)
+    assert before.thread == _ThreadFact(
+        id=graph.thread_id,
+        project_id=graph.project_id,
+        title=_SOURCE_THREAD_TITLE,
+        metadata_json=_SOURCE_THREAD_METADATA,
+    )
+
+    async with session_factory() as fork_session:
+        repository = ChatRepository(fork_session)
+        source_thread = await repository.get_thread_basic(graph.thread_id)
+        fork_target = await repository.get_message(
+            graph.thread_id,
+            graph.fork_target_id,
+        )
+        assert source_thread is not None
+        assert fork_target is not None
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=fork_target,
+        )
+        fork_thread_id = UUID(str(clone.thread.id))
+        await fork_session.commit()
+
+    async with session_factory() as fresh_session:
+        assert (
+            await ChatRepository(fresh_session).get_thread_basic(fork_thread_id)
+            is not None
+        )
+        after = await _durable_source_facts(fresh_session, graph)
+
+    assert after == before
