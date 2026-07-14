@@ -969,6 +969,7 @@ async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
     publish_later = asyncio.Event()
     later_published = asyncio.Event()
     release = asyncio.Event()
+    idle_eligibility_loader = AsyncMock(return_value=IneligibleRegeneration())
 
     async def execute(_prepared, publish, notify) -> None:
         await publish(StartChunk(messageId=str(assistant_id)))
@@ -981,30 +982,43 @@ async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
         await release.wait()
         await notify()
 
-    await _admit(coordinator, prepared, execute)
-    await initial_chunks_published.wait()
-    subscription = await coordinator.subscribe(thread_id, _ineligible)
-    events = subscription.events()
-    initial = await anext(events)
-    assert initial.activity == "running"
-    assert initial.active_run_id is not None
+    subscription = None
+    events = None
+    try:
+        await _admit(coordinator, prepared, execute)
+        await initial_chunks_published.wait()
+        subscription = await coordinator.subscribe(
+            thread_id,
+            idle_eligibility_loader,
+        )
+        idle_eligibility_loader.assert_not_awaited()
+        events = subscription.events()
+        initial = await anext(events)
+        assert initial.activity == "running"
+        assert initial.active_run_id is not None
 
-    publish_later.set()
-    await later_published.wait()
-    later = await asyncio.wait_for(anext(events), timeout=1)
-    assert later.type == "thread.run.chunk"
-    assert later.run_id == initial.active_run_id
-    assert later.chunk.type == "text-delta"
-    assert later.chunk.delta == " later"
+        publish_later.set()
+        await later_published.wait()
+        later = await asyncio.wait_for(anext(events), timeout=1)
+        assert later.type == "thread.run.chunk"
+        assert later.run_id == initial.active_run_id
+        assert later.chunk.type == "text-delta"
+        assert later.chunk.delta == " later"
 
-    release.set()
-    terminal = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(2)]
-    assert [event.type for event in terminal] == [
-        "thread.messages.changed",
-        "thread.run.idle",
-    ]
-    await events.aclose()
-    await coordinator.shutdown()
+        release.set()
+        terminal = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(2)]
+        assert [event.type for event in terminal] == [
+            "thread.messages.changed",
+            "thread.run.idle",
+        ]
+    finally:
+        publish_later.set()
+        release.set()
+        if events is not None:
+            await events.aclose()
+        if subscription is not None:
+            await subscription.close()
+        await coordinator.shutdown()
 
 
 async def test_idle_subscription_hydration_does_not_republish_previous_run_idle(
@@ -1094,25 +1108,70 @@ async def test_initial_status_capture_cannot_miss_settlement_during_eligibility_
         await release_loader.wait()
         return IneligibleRegeneration()
 
-    subscribing = asyncio.create_task(coordinator.subscribe(thread_id, slow_ineligible))
-    await loader_started.wait()
-    prepared = _prepared(thread_id)
+    observer = None
+    observer_events = None
+    subscribing = None
+    subscription = None
+    events = None
+    try:
+        observer = await coordinator.subscribe(thread_id, _ineligible)
+        observer_events = observer.events()
+        assert (await anext(observer_events)).activity == "idle"
 
-    async def execute(_prepared, publish, notify) -> None:
-        await _publish_empty_assistant(publish)
-        await notify()
+        subscribing = asyncio.create_task(
+            coordinator.subscribe(thread_id, slow_ineligible)
+        )
+        await loader_started.wait()
+        prepared = _prepared(thread_id)
+        settled_target = RegenerationTarget(prepared.human_message_id, None)
 
-    await _admit(coordinator, prepared, execute)
-    await _wait_until_quiescent(coordinator, thread_id)
-    release_loader.set()
-    subscription = await subscribing
-    events = subscription.events()
-    initial = await anext(events)
-    assert initial.type == "thread.run.status"
-    assert initial.activity == "idle"
-    assert initial.active_run_id is None
-    await events.aclose()
-    await coordinator.shutdown()
+        async def execute(_prepared, publish, notify) -> None:
+            await _publish_empty_assistant(publish)
+            await notify()
+
+        async def load_settled_eligibility():
+            return EligibleRegeneration(settled_target)
+
+        await _admit(
+            coordinator,
+            prepared,
+            execute,
+            eligibility_loader=load_settled_eligibility,
+        )
+        while True:
+            settled = await asyncio.wait_for(anext(observer_events), timeout=1)
+            if settled.type == "thread.run.idle":
+                break
+
+        assert settled.regeneration.availability == "eligible"
+        assert settled.regeneration.target.human_message_id == prepared.human_message_id
+
+        release_loader.set()
+        subscription = await subscribing
+        events = subscription.events()
+        initial = await anext(events)
+        assert initial.type == "thread.run.status"
+        assert initial.activity == "idle"
+        assert initial.active_run_id is None
+        assert initial.regeneration.availability == "eligible"
+        assert initial.regeneration.target.human_message_id == prepared.human_message_id
+    finally:
+        release_loader.set()
+        if subscribing is not None and not subscribing.done():
+            subscribing.cancel()
+        if subscribing is not None:
+            result = (await asyncio.gather(subscribing, return_exceptions=True))[0]
+            if not isinstance(result, BaseException) and subscription is None:
+                subscription = result
+        if events is not None:
+            await events.aclose()
+        if subscription is not None:
+            await subscription.close()
+        if observer_events is not None:
+            await observer_events.aclose()
+        if observer is not None:
+            await observer.close()
+        await coordinator.shutdown()
 
 
 async def test_cancelled_initial_eligibility_load_allows_clean_subscription_retry(
