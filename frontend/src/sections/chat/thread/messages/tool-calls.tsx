@@ -11,8 +11,8 @@ import {
 import { getToolName, type UIMessagePart } from "ai";
 
 import { Button } from "@/components/ui/button";
-import type { CitationHighlightTarget } from "@/lib/chat-citation-targets";
-import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
+import type { CitationHighlightTarget } from "@/sections/chat/citations/targets";
+import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 

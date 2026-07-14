@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { DocumentStatus } from "./backend-api";
+import type { DocumentStatus } from "@/lib/api/backend";
 import {
   documentStatusLabel,
   documentStatusLabelForDocument,

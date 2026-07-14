@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { formatSelectionPages, type PendingSelection } from "@/lib/chat-scope";
+import { formatSelectionPages, type PendingSelection } from "@/lib/chat/scope";
 import { MarkdownText } from "@/sections/chat/thread/markdown-text";
 
 interface PendingSelectionCardProps {

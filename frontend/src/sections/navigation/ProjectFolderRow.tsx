@@ -4,7 +4,7 @@ import type { MouseEvent } from "react";
 import { Folder, FolderOpen, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { cn } from "@/lib/utils";
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
 import { ProjectFolderThreadList } from "@/sections/navigation/ProjectFolderThreadList";

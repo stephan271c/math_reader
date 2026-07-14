@@ -16,7 +16,7 @@ import { render } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
-import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { PdfViewerCenter } from "@/sections/pdf-viewer/pdf-viewer-center";
 import { EmbedPdfViewerMountContext } from "@/sections/pdf-viewer/adapter/embedpdf-viewer-mount-context";
 import {

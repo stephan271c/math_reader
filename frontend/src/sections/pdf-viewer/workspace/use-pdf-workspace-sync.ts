@@ -1,21 +1,21 @@
 import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import { ApiError, isApiErrorCode, isApiErrorStatus } from "@/lib/api-errors";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import { ApiError, isApiErrorCode, isApiErrorStatus } from "@/lib/api/errors";
 import type {
   ChatThreadWorkspaceStateForApi,
   ChatThreadWorkspaceStateUpdateForApi,
-} from "@/lib/chat-api";
+} from "@/lib/api/chat";
 import { logApiError } from "@/lib/frontend-logger";
 import {
   createThreadWorkspacePayloadFromViewerState,
   sameThreadWorkspaceState,
   threadWorkspaceReadToProjectWorkspace,
   threadWorkspaceUpdateFromRead,
-} from "@/lib/thread-workspace-state";
+} from "@/lib/workspace/thread-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";

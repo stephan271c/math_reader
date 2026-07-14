@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
-import type { PendingSelection } from "@/lib/chat-scope";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { PendingSelection } from "@/lib/chat/scope";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 export function usePendingSelectionDocumentCleanup({

@@ -21,7 +21,7 @@ import {
   createNewThreadWorkspaceHandoff,
   createThreadWorkspacePayloadFromViewerState,
   type NewThreadWorkspaceHandoff,
-} from "@/lib/thread-workspace-state";
+} from "@/lib/workspace/thread-state";
 import { useWorkspaceHandoffCaptureRef } from "@/sections/chat/run/chat-surface-context";
 
 const PdfViewerCenter = dynamic(

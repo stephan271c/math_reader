@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement, memo } from "react";
 import { render } from "@testing-library/react";
 
-import type { ChatRunContext, CurrentPdfPageContext } from "@/lib/chat-scope";
+import type { ChatRunContext, CurrentPdfPageContext } from "@/lib/chat/scope";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import type { PdfViewerCurrentContextSnapshot } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useChatRunContext } from "./chat-run-context";

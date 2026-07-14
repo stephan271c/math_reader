@@ -5,7 +5,7 @@ import test from "node:test";
 import { createElement, useEffect } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { useUploadTargetProject } from "./use-upload-target-project";
 
 type GetUploadProjectId = (file: File) => Promise<string | null>;

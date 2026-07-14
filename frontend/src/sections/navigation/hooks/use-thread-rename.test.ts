@@ -7,13 +7,13 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ChatThread } from "@/lib/chat-types";
+import type { ChatThread } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
   withMockFetch,
   type RecordedFetchRequest,
-} from "@/lib/test-fetch";
+} from "@/test/fetch";
 import { useThreadRename } from "./use-thread-rename";
 
 type ThreadRenameControls = ReturnType<typeof useThreadRename>;

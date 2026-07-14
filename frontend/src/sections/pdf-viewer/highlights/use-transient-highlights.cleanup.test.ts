@@ -8,7 +8,7 @@ import { render, waitFor } from "@testing-library/react";
 import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";

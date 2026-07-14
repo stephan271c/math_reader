@@ -7,16 +7,16 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { isApiErrorCode } from "@/lib/api-errors";
+import { isApiErrorCode } from "@/lib/api/errors";
 import {
   createProject as createProjectRequest,
   deleteProject as deleteProjectRequest,
   updateProjectName,
   type ProjectRead,
-} from "@/lib/backend-api";
-import { removeDeletedProjectFromCache } from "@/lib/destructive-query-cache";
+} from "@/lib/api/backend";
+import { removeDeletedProjectFromCache } from "@/lib/chat/threads/destructive-cache";
 import { queryKeys } from "@/lib/query-keys";
-import { projectsQueryOptions } from "@/lib/workspace-query-options";
+import { projectsQueryOptions } from "@/lib/workspace/query-options";
 import type {
   ProjectDeleteCapture,
   ProjectSelectionCapture,

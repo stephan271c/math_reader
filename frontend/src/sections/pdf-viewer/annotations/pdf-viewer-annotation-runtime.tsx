@@ -10,7 +10,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
+import { saveAnnotatedDocumentPdf } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfAdapterAnnotation } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";

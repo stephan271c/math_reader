@@ -8,7 +8,7 @@ import { act, render, waitFor } from "@testing-library/react";
 
 import { useThreadMessages } from "@/hooks/use-server-state";
 import { queryKeys } from "@/lib/query-keys";
-import type { Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat/types";
 import {
   useThreadLiveState,
   type ThreadLiveProjection,

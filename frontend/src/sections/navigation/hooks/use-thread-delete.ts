@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
+import { toDestructiveChatCommandError } from "@/lib/chat/command-errors";
 import {
   deleteThreadWithCache,
   type DeleteThreadRequest,

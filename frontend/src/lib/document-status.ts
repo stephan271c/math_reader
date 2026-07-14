@@ -1,4 +1,4 @@
-import { type DocumentRead, type DocumentStatus } from "./backend-api";
+import { type DocumentRead, type DocumentStatus } from "@/lib/api/backend";
 
 type DocumentProcessingProgress = NonNullable<
   DocumentRead["processing_progress"]

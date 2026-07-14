@@ -5,7 +5,7 @@ import test, { beforeEach } from "node:test";
 import { createElement } from "react";
 import { act, render } from "@testing-library/react";
 
-import type { ExtractionPipelineSettings } from "@/lib/backend-api";
+import type { ExtractionPipelineSettings } from "@/lib/api/backend";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useExtractionSettings } from "./use-extraction-settings";
 

@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import {
   createPendingSelection,
   type PendingSelectionInput,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import { useSelection } from "@/providers/selection";
 
 export function WorkspaceE2EBridges() {

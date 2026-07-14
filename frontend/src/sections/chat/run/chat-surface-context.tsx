@@ -12,7 +12,7 @@ import {
   type RefObject,
 } from "react";
 
-import type { NewThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
+import type { NewThreadWorkspaceHandoff } from "@/lib/workspace/thread-state";
 
 type CaptureWorkspaceHandoff = () => NewThreadWorkspaceHandoff | null;
 type ResetChatSurface = () => void;

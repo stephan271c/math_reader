@@ -6,7 +6,7 @@ import {
   buildRunContext,
   type AgentSettingsInput,
   type PendingSelection,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useCurrentPdfContext } from "@/sections/pdf-viewer/pdf-current-context";
 

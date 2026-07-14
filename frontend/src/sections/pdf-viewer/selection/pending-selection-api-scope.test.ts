@@ -18,12 +18,12 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import {
   createPendingSelection,
   type PendingSelection,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import {
   createProjectViewerDocumentSnapshot,
   createViewerState,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import {
   PdfViewerDocumentContext,
   type PdfViewerDocumentContextValue,

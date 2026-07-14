@@ -9,8 +9,8 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
-import type { DocumentRead } from "@/lib/backend-api";
+} from "@/lib/pdf/viewer-state";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   createViewerIdentityTestResolver,
   documentFixture,

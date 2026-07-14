@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {

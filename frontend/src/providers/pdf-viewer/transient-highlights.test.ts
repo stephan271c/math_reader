@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PdfAnnotationSubtype } from "@embedpdf/models";
 
-import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
   buildTransientHighlightsFromRegions,
   TRANSIENT_HIGHLIGHT_CONTENTS,

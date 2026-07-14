@@ -1,8 +1,8 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
-import type { ProjectRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ProjectRead } from "@/lib/api/backend";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import {
   useLocalUploadActions,
   type LocalUploadAdapterPort,

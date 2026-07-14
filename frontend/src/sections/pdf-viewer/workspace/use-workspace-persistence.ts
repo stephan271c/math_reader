@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/api/chat";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useUpdateChatThreadWorkspaceState } from "@/hooks/use-server-state";
 import { logApiError } from "@/lib/frontend-logger";
-import { createThreadWorkspacePayloadFromViewerState } from "@/lib/thread-workspace-state";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
   ThreadWorkspacePersistenceWriter,

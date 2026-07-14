@@ -15,7 +15,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import { ChatHeader } from "@/sections/chat/chat-header";

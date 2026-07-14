@@ -13,7 +13,7 @@ import {
   retryDocumentOcr,
   type DocumentRead,
   type ExtractionPipelineSettings,
-} from "@/lib/backend-api";
+} from "@/lib/api/backend";
 import { documentStatusRetryCategory } from "@/lib/document-status";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";

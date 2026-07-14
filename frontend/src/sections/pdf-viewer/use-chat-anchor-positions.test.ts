@@ -5,8 +5,8 @@ import test from "node:test";
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement, useEffect } from "react";
 
-import type { DocumentChatAnchorRead } from "@/lib/backend-api";
-import type { PositionedChatAnchor } from "@/lib/pdf-chat-anchor-positioning";
+import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { PositionedChatAnchor } from "@/lib/pdf/chat-anchor-positioning";
 import type {
   PdfViewerLayoutElementOptions,
   PdfViewerLayoutElements,

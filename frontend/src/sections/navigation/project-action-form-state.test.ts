@@ -6,8 +6,8 @@ import type { FormEvent } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 
-import { ApiError } from "@/lib/api-errors";
-import type { ProjectRead } from "@/lib/backend-api";
+import { ApiError } from "@/lib/api/errors";
+import type { ProjectRead } from "@/lib/api/backend";
 import { useCreateProjectDraft } from "./use-create-project-draft";
 import { useProjectDeleteDialog } from "./use-project-delete-dialog";
 import { useProjectRenameAction } from "./use-project-rename-action";

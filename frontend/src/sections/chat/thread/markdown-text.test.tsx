@@ -7,7 +7,7 @@ import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ComponentType } from "react";
-import type { CitationTarget } from "@/lib/chat-citation-targets";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {

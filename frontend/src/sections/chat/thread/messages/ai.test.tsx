@@ -10,8 +10,8 @@ import userEvent from "@testing-library/user-event";
 import {
   chunkCitationTarget,
   messageWithRagSources,
-} from "@/lib/chat-citation-test-fixtures";
-import type { CitationTarget } from "@/lib/chat-citation-targets";
+} from "@/sections/chat/citations/test-fixtures";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { AssistantMessage } from "./ai";
 

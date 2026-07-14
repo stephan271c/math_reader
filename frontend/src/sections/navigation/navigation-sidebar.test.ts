@@ -20,7 +20,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { toast, type ToastT } from "sonner";
 
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import {
@@ -32,8 +32,8 @@ import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
-import type { ChatThread } from "@/lib/chat-types";
-import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
+import type { ChatThread } from "@/lib/chat/types";
+import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 
 const now = "2026-06-22T12:00:00.000Z";
 type NuqsAdapterProps = Omit<

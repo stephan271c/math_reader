@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createElement, useEffect } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { PendingSelection, PendingSelectionInput } from "@/lib/chat-scope";
+import type { PendingSelection, PendingSelectionInput } from "@/lib/chat/scope";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 

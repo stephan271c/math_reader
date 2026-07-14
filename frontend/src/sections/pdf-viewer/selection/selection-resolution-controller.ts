@@ -1,16 +1,16 @@
-import type { ResolvedSelection } from "@/lib/backend-api";
+import type { ResolvedSelection } from "@/lib/api/backend";
 import {
   isPendingSelectionValidationError,
   type PendingSelection,
-} from "@/lib/chat-scope";
-import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
-import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+} from "@/lib/chat/scope";
+import { buildPendingSelectionFromEmbedPdf } from "@/lib/pdf/selection";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import {
   selectionDocumentIdentitiesMatch,
   selectionDocumentIdentityForViewerId,
   type SelectionDocumentIdentity,
-} from "@/lib/selection-document-identity";
+} from "@/lib/pdf/selection-document-identity";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   PdfFormattedSelection,

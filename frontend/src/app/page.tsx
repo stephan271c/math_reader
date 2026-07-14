@@ -3,7 +3,7 @@ import { WorkspacePage } from "@/views/WorkspacePage";
 import {
   loadInitialWorkspaceQueryState,
   type WorkspaceSearchParams,
-} from "@/lib/initial-workspace-data";
+} from "@/lib/workspace/initial-data";
 
 export const dynamic = "force-dynamic";
 

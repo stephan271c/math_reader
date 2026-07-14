@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteKey,
-} from "@/lib/project-thread-history-cache";
+} from "@/lib/chat/threads/history-cache";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY } from "@/sections/navigation/thread-pagination-profile";
 import { mutationKeys, queryKeys } from "./query-keys";
 

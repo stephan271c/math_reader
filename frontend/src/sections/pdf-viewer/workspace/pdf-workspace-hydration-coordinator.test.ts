@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {

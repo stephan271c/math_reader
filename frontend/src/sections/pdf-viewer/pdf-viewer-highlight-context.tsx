@@ -2,7 +2,7 @@
 
 import { createContext, use, type ReactNode } from "react";
 
-import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import type { DocumentHighlightFocusReservation } from "./highlights/transient-highlight-controller";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer-facade-types";
 

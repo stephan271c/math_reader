@@ -6,16 +6,16 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { ChatThread } from "@/lib/chat-types";
+import type { ChatThread } from "@/lib/chat/types";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import {
   selectedProjectThreadHistoryInfiniteData,
   selectedProjectThreadHistoryInfiniteKey,
-} from "@/lib/project-thread-history-cache";
+} from "@/lib/chat/threads/history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import {
   createViewerIdentityTestResolver,

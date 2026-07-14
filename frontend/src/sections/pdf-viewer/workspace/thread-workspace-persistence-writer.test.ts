@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type {
   ChatThreadWorkspaceStateUpdateForApi,
   UpdateChatThreadWorkspaceStateResponseForApi,
-} from "@/lib/chat-api";
+} from "@/lib/api/chat";
 import {
   THREAD_WORKSPACE_PATCH_DEBOUNCE_MS,
   ThreadWorkspacePersistenceWriter,

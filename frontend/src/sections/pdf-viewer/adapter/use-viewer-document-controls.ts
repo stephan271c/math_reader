@@ -1,6 +1,6 @@
 import { useCallback, type RefObject } from "react";
 
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { DocumentManagerCapability } from "./embedpdf-capabilities";
 import { syncFromManagerSafely } from "./pdf-open-helpers";
 

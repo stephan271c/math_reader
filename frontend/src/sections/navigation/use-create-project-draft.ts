@@ -10,7 +10,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 

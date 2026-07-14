@@ -1,4 +1,4 @@
-import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
+import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatThreadRead,
   DocumentChatAnchorRead,

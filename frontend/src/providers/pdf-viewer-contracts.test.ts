@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement, memo } from "react";
 import { render } from "@testing-library/react";
 
-import { createViewerState } from "@/lib/pdf-viewer-state";
+import { createViewerState } from "@/lib/pdf/viewer-state";
 import {
   PdfViewerDocumentContext,
   type PdfViewerDocumentContextValue,

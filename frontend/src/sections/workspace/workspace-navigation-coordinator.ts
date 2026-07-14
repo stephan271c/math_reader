@@ -1,4 +1,4 @@
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import type {
   ProjectScopedRouteState,
   WorkspaceRouteValues,

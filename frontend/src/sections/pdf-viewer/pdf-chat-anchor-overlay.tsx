@@ -3,7 +3,7 @@
 import { MessageCircle } from "lucide-react";
 
 import { useDocumentChatAnchors } from "@/hooks/use-server-state";
-import type { DocumentChatAnchorRead } from "@/lib/backend-api";
+import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import {
   Tooltip,
   TooltipContent,

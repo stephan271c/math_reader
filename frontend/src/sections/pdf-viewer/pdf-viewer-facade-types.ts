@@ -1,5 +1,5 @@
-import type { CurrentPdfPageContext } from "@/lib/chat-scope";
-import type { HighlightRect } from "@/lib/pdf-highlights";
+import type { CurrentPdfPageContext } from "@/lib/chat/scope";
+import type { HighlightRect } from "@/lib/pdf/highlights";
 import type {
   PdfViewerLayoutElementOptions,
   PdfViewerLayoutElements,

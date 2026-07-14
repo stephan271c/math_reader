@@ -9,7 +9,7 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
 

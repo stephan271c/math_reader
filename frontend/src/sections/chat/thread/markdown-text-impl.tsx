@@ -11,8 +11,8 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
-import { citationUrlTransform } from "@/lib/chat-citation-markdown";
-import type { CitationTarget } from "@/lib/chat-citation-targets";
+import { citationUrlTransform } from "@/sections/chat/citations/markdown";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { cn } from "@/lib/utils";
 
 import "katex/dist/katex.min.css";

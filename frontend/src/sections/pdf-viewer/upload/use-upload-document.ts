@@ -5,7 +5,7 @@ import {
   uploadProjectDocument,
   type DocumentRead,
   type ExtractionPipelineSettings,
-} from "@/lib/backend-api";
+} from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import {

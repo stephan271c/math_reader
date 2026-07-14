@@ -10,8 +10,8 @@ import {
   type ViewerDocumentSnapshot,
   type ViewerDocumentSession,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
-import { isValidWorkspacePageNumber } from "@/lib/workspace-state-transitions";
+} from "@/lib/pdf/viewer-state";
+import { isValidWorkspacePageNumber } from "@/lib/workspace/state-transitions";
 
 export type PdfViewerRuntimeSnapshot = Readonly<{
   viewerState: ViewerState;

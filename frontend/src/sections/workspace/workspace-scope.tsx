@@ -12,9 +12,9 @@ import {
   WorkspaceRouteStateProvider,
   useWorkspaceRouteState,
 } from "@/hooks/use-workspace-route-state";
-import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
-import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
-import type { ChatThread } from "@/lib/chat-types";
+import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
+import type { ChatThread } from "@/lib/chat/types";
 type ActiveProjectState = ReturnType<typeof useActiveProject>;
 
 export type WorkspaceScopeThreadWorkspace =

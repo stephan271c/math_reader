@@ -1,0 +1,144 @@
+import type { QueryClient } from "@tanstack/react-query";
+
+import type { DocumentRead } from "@/lib/api/backend";
+import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat/threads/anchor-cache";
+import type { ChatThread } from "@/lib/chat/types";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  projectThreadsFromCachedQueryData,
+  removeProjectThread,
+  type ProjectThreadScope,
+} from "@/lib/chat/threads/list-cache";
+
+export type DeletedThreadCacheScope = ProjectThreadScope & {
+  threadId: string;
+};
+
+export type DeletedProjectCacheScope = {
+  apiUrl: string;
+  projectId: string;
+};
+
+function removeThreadMessages(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: string,
+): void {
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.threadMessages(apiUrl, threadId),
+  });
+}
+
+function removeSingleChatThread(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: string,
+): void {
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.chatThread(apiUrl, threadId),
+  });
+}
+
+function removeDocumentCaches(
+  queryClient: QueryClient,
+  apiUrl: string,
+  documentId: string,
+): void {
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+  });
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.documentStatementCatalog(apiUrl, documentId),
+  });
+  queryClient.removeQueries({
+    queryKey: queryKeys.documentStatementDetailsRoot(apiUrl, documentId),
+  });
+}
+
+function cachedSingleProjectThreads(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): ChatThread[] {
+  const threads: ChatThread[] = [];
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: ["backend", scope.apiUrl, "threads"],
+  })) {
+    if (
+      queryKey.length !== 4 ||
+      !cachedData ||
+      typeof cachedData !== "object" ||
+      !("id" in cachedData) ||
+      !("project_id" in cachedData)
+    ) {
+      continue;
+    }
+    const thread = cachedData as ChatThread;
+    if (thread.project_id === scope.projectId) {
+      threads.push(thread);
+    }
+  }
+  return threads;
+}
+
+function cachedProjectThreads(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): ChatThread[] {
+  const threadsById = new Map<string, ChatThread>();
+  for (const [, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+  })) {
+    for (const thread of projectThreadsFromCachedQueryData(cachedData)) {
+      threadsById.set(thread.id, thread);
+    }
+  }
+  for (const thread of cachedSingleProjectThreads(queryClient, scope)) {
+    threadsById.set(thread.id, thread);
+  }
+  return [...threadsById.values()];
+}
+
+export function removeDeletedThreadFromCache(
+  queryClient: QueryClient,
+  scope: DeletedThreadCacheScope,
+): void {
+  removeProjectThread(queryClient, scope, scope.threadId);
+  removeSingleChatThread(queryClient, scope.apiUrl, scope.threadId);
+  removeThreadMessages(queryClient, scope.apiUrl, scope.threadId);
+  removeChatAnchorsForThreadFromCachedDocuments(
+    queryClient,
+    scope.apiUrl,
+    scope.threadId,
+  );
+}
+
+export function removeDeletedProjectFromCache(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): void {
+  const documents =
+    queryClient.getQueryData<DocumentRead[]>(
+      queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
+    ) ?? [];
+  const threads = cachedProjectThreads(queryClient, scope);
+
+  for (const thread of threads) {
+    removeSingleChatThread(queryClient, scope.apiUrl, thread.id);
+    removeThreadMessages(queryClient, scope.apiUrl, thread.id);
+  }
+  for (const document of documents) {
+    removeDocumentCaches(queryClient, scope.apiUrl, document.id);
+  }
+
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
+  });
+  queryClient.removeQueries({
+    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+  });
+}

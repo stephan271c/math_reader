@@ -17,14 +17,14 @@ import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import NextImage from "next/image";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   createPendingSelection,
   type PendingSelection,
-} from "@/lib/chat-scope";
-import type { ChatThread } from "@/lib/chat-types";
+} from "@/lib/chat/scope";
+import type { ChatThread } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
-import { jsonResponse } from "@/lib/test-fetch";
+import { jsonResponse } from "@/test/fetch";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";

@@ -1,12 +1,12 @@
 import { Check, ChevronDown, Pencil, RotateCcw, X } from "lucide-react";
 import { memo, useState } from "react";
 
-import type { HumanChatMessage } from "@/lib/chat-types";
+import type { HumanChatMessage } from "@/lib/chat/types";
 import {
   formatSelectionPages,
   selectionDocumentTitle,
   type SelectionDocumentTitleSource,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";

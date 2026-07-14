@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import {
   type ViewerDocumentLoadSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import {
   readViewerCapabilities,
   taskToPromise,

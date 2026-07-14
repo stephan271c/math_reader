@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ApiError } from "./api-errors";
+import { ApiError } from "@/lib/api/errors";
 import { logApiError } from "./frontend-logger";
 
 type ConsoleErrorCall = Parameters<typeof console.error>;

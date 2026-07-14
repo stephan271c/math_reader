@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "@/lib/query-keys";
-import type { DocumentChatAnchorRead } from "@/lib/backend-api";
-import type { ChatThread } from "@/lib/chat-types";
+import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { ChatThread } from "@/lib/chat/types";
 import { deleteThreadWithCache } from "./delete-thread";
 
 const now = "2026-06-22T12:00:00.000Z";

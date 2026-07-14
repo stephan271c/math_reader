@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
 
-import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import { toastablePdfAdapterError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type { CitationHighlightAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import {

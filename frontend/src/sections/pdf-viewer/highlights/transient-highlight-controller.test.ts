@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";
 import { TransientHighlightController } from "./transient-highlight-controller";

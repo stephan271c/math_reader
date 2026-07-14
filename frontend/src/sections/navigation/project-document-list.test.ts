@@ -3,12 +3,12 @@ import { test } from "node:test";
 import { createElement, type ComponentProps } from "react";
 import { renderToString } from "react-dom/server";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 import type {
   LocalDocumentUploadListState,

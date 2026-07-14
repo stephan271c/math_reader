@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useMutationState } from "@tanstack/react-query";
 
 import { mutationKeys } from "@/lib/query-keys";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type {
   LocalUploadDraft,
   LocalUploadListStateByTempId,

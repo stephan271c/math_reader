@@ -1,4 +1,4 @@
-import type { ChatThread } from "@/lib/chat-types";
+import type { ChatThread } from "@/lib/chat/types";
 
 export function threadPreview(thread: ChatThread): string {
   if (thread.preview) return thread.preview;

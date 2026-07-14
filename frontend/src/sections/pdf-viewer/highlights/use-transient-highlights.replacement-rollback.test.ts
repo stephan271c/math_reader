@@ -8,7 +8,7 @@ import { render } from "@testing-library/react";
 import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";

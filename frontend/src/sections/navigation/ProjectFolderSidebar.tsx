@@ -5,7 +5,7 @@ import { FolderPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";

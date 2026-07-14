@@ -13,7 +13,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { render } from "@testing-library/react";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,

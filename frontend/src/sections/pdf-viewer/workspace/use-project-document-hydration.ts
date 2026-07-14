@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   filterProjectWorkspaceDocuments,
   type PersistedProjectWorkspaceState,
-} from "@/lib/workspace-state-store";
+} from "@/lib/workspace/state-store";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   getPdfWorkspaceHydrationServerSnapshot,

@@ -1,7 +1,7 @@
 "use client";
 
-import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat-scope";
-import type { AgentProvider, AgentReasoningEffort } from "@/lib/chat-scope";
+import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat/scope";
+import type { AgentProvider, AgentReasoningEffort } from "@/lib/chat/scope";
 import {
   DEFAULT_EXTRACTION_CHUNK_LIMIT,
   useSettingsStore,

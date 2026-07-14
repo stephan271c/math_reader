@@ -1,6 +1,6 @@
 import { expect, type Page, type Route } from "@playwright/test";
 
-import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
+import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatMessageRead,
   ChatRunRequest,

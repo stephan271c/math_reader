@@ -8,19 +8,19 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
+import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createViewerState,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
   jsonResponse,
   withMockFetch,
   type RecordedFetchRequest,
-} from "@/lib/test-fetch";
+} from "@/test/fetch";
 import {
   createDeferred,
   createViewerIdentityTestResolver,

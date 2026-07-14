@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ResolvedSelection } from "@/lib/backend-api";
-import { createPendingSelection, type PendingSelection } from "@/lib/chat-scope";
+import type { ResolvedSelection } from "@/lib/api/backend";
+import { createPendingSelection, type PendingSelection } from "@/lib/chat/scope";
 import {
   fallbackSelectionData,
   resolvedSelectionData,

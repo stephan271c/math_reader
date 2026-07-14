@@ -5,8 +5,8 @@ import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import type { ProjectRead } from "@/lib/backend-api";
-import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
+import type { ProjectRead } from "@/lib/api/backend";
+import { toDestructiveChatCommandError } from "@/lib/chat/command-errors";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
 

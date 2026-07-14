@@ -11,13 +11,13 @@ import {
   citationDocumentIdsFromKey,
   citationDocumentIdsFromMessages,
   citationDocumentIdsKey,
-} from "@/lib/chat-citation-documents";
+} from "@/sections/chat/citations/documents";
 import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
   type CitationTarget,
-} from "@/lib/chat-citation-targets";
-import type { Message } from "@/lib/chat-types";
+} from "@/sections/chat/citations/targets";
+import type { Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 
 interface UseStatementCitationTargetsOptions {

@@ -4,14 +4,14 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
   jsonResponse,
   withMockFetch,
   type RecordedFetchRequest,
-} from "@/lib/test-fetch";
+} from "@/test/fetch";
 import {
   previewIdByFileName,
   renderLocalUploadActionsHarness,

@@ -5,7 +5,7 @@ import {
   unionHighlightRects,
   type DrawableHighlightRegion,
   type HighlightRect,
-} from "@/lib/pdf-highlights";
+} from "@/lib/pdf/highlights";
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 const TRANSIENT_HIGHLIGHT_ID_PREFIX = "math-reader-highlight-";

@@ -12,11 +12,11 @@ import {
   type SetStateAction,
 } from "react";
 
-import type { PendingSelection } from "@/lib/chat-scope";
+import type { PendingSelection } from "@/lib/chat/scope";
 import {
   pendingSelectionMatchesDocument,
   type SelectionDocumentIdentity,
-} from "@/lib/selection-document-identity";
+} from "@/lib/pdf/selection-document-identity";
 
 export type ClearPendingSelectionDocumentIdentity = SelectionDocumentIdentity;
 

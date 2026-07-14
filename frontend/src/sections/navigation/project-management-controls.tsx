@@ -21,7 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
 
 export type ProjectNavigationProject = Pick<ProjectRead, "id" | "name">;

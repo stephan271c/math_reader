@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
-import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { useThreadRename } from "@/sections/navigation/hooks/use-thread-rename";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";

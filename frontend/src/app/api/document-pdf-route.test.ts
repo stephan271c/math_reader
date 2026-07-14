@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
 
-import { DEFAULT_API_URL } from "@/lib/chat-config";
-import { withMockFetch } from "@/lib/test-fetch";
+import { DEFAULT_API_URL } from "@/lib/chat/config";
+import { withMockFetch } from "@/test/fetch";
 
 import { GET } from "./documents/[documentId]/pdf/route";
 

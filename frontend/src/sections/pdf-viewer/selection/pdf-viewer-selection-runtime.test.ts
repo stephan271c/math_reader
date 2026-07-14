@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement, StrictMode } from "react";
 import { act, render } from "@testing-library/react";
 
-import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import {
   usePdfAdapterEventBridgeRuntime,
   type PdfAdapterEventBridgeRuntime,

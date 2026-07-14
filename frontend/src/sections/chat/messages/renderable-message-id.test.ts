@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat/types";
 import {
   latestRenderableMessageId,
   requireRenderableMessageId,

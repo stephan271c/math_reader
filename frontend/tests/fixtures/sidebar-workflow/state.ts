@@ -1,5 +1,5 @@
-import type { DocumentRead, ProjectRead } from "../../../src/lib/backend-api";
-import type { PendingSelectionInput } from "../../../src/lib/chat-scope";
+import type { DocumentRead, ProjectRead } from "../../../src/lib/api/backend";
+import type { PendingSelectionInput } from "../../../src/lib/chat/scope";
 import type {
   ChatMessageRead,
   ChatThreadRead,

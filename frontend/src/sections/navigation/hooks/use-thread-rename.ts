@@ -5,11 +5,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { updateChatThreadTitleForApi } from "@/lib/chat-api";
-import type { ChatThread } from "@/lib/chat-types";
+import { updateChatThreadTitleForApi } from "@/lib/api/chat";
+import type { ChatThread } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { upsertProjectThread } from "@/lib/thread-list-cache";
+import { upsertProjectThread } from "@/lib/chat/threads/list-cache";
 
 type ThreadRenameTarget = Pick<ChatThread, "id" | "title">;
 

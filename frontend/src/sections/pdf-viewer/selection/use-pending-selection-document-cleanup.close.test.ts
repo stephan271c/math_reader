@@ -8,12 +8,12 @@ import { render, waitFor } from "@testing-library/react";
 import {
   createPendingSelection,
   type PendingSelection,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 

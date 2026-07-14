@@ -1,9 +1,9 @@
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import { documentStatusLabelForDocument } from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
   ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type {
   LocalDocumentUploadListStateByViewerId,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";

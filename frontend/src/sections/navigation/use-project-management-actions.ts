@@ -3,7 +3,7 @@
 import { useCallback, useMemo } from "react";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
 import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
 import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";

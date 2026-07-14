@@ -2,7 +2,7 @@
 
 import { lazy, memo, Suspense } from "react";
 
-import type { CitationTarget } from "@/lib/chat-citation-targets";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { cn } from "@/lib/utils";
 
 export interface MarkdownTextProps {

@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { DocumentChatAnchorRead } from "@/lib/backend-api";
+import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import {
   buildChatAnchorPositions,
   type ChatAnchorViewportRect,
   type PositionedChatAnchor,
-} from "@/lib/pdf-chat-anchor-positioning";
+} from "@/lib/pdf/chat-anchor-positioning";
 import type {
   PdfViewerLayoutElementOptions,
   PdfViewerLayoutElements,

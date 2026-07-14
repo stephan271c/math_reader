@@ -9,9 +9,9 @@ import {
   projectFixture,
   renderProjectActionsHarness,
 } from "./use-project-actions-test-harness";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 
 for (const mutationKind of ["create", "ensure", "delete"] as const) {
   const mutationDescription =

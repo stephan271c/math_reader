@@ -1,4 +1,4 @@
-import type { HighlightRect } from "@/lib/pdf-highlights";
+import type { HighlightRect } from "@/lib/pdf/highlights";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 

@@ -6,7 +6,7 @@ import { createElement, useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import {
   useProjectMutations,

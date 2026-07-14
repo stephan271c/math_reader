@@ -8,7 +8,7 @@ import {
   viewerDocumentIdsForBackendId as selectViewerDocumentIdsForBackendId,
   viewerDocumentMatchesBackendDocumentId as selectViewerDocumentMatchesBackendDocumentId,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 
 export interface ViewerDocumentIdentityResolver {
   backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;

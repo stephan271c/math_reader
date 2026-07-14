@@ -6,7 +6,7 @@ import { act, createElement, useSyncExternalStore } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 
-import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import {
   createPdfViewerRuntimeStore,
   EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT,

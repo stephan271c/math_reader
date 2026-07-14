@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ResolvedSelection } from "@/lib/backend-api";
-import type { PendingSelection } from "@/lib/chat-scope";
-import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import type { ResolvedSelection } from "@/lib/api/backend";
+import type { PendingSelection } from "@/lib/chat/scope";
+import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import type { PdfSelectionChange } from "@/sections/pdf-viewer/adapter/types";
 import {
   createSelectionResolutionController,

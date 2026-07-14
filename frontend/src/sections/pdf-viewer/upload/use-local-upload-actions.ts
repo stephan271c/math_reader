@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import type { ExtractionPipelineSettings } from "@/lib/backend-api";
+import type { ExtractionPipelineSettings } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys } from "@/lib/query-keys";
 import { useLatestRef } from "@/hooks/use-latest-ref";

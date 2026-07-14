@@ -17,13 +17,13 @@ import { useSearchParams } from "next/navigation";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { isApiErrorCode } from "@/lib/api-errors";
-import type { ProjectRead } from "@/lib/backend-api";
-import { getChatThreadForApi } from "@/lib/chat-api";
+import { isApiErrorCode } from "@/lib/api/errors";
+import type { ProjectRead } from "@/lib/api/backend";
+import { getChatThreadForApi } from "@/lib/api/chat";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { findCachedChatThread } from "@/lib/thread-list-cache";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import {
   ChatSurfaceProvider,
   useCreateChatSurfaceContext,

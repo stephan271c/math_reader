@@ -14,17 +14,17 @@ import {
   startChatRunForApi,
   stopCurrentChatRunForApi,
   type ChatEditSelectionMutation,
-} from "@/lib/chat-api";
-import { toDestructiveChatCommandError } from "@/lib/chat-command-errors";
-import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat-scope";
-import type { Message } from "@/lib/chat-types";
+} from "@/lib/api/chat";
+import { toDestructiveChatCommandError } from "@/lib/chat/command-errors";
+import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat/scope";
+import type { Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
   upsertProjectThread,
-} from "@/lib/thread-list-cache";
-import type { ThreadWorkspacePayload } from "@/lib/thread-workspace-state";
+} from "@/lib/chat/threads/list-cache";
+import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
 import {
   useThreadLiveState,
   type RegenerateResponseTarget,

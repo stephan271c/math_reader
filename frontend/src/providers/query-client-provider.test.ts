@@ -12,13 +12,13 @@ import {
 } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
-import { DEFAULT_API_URL } from "@/lib/chat-config";
+import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import { DEFAULT_API_URL } from "@/lib/chat/config";
 import { useProjectDocuments, useProjects } from "@/hooks/use-server-state";
 import {
   projectDocumentsQueryOptions,
   projectsQueryOptions,
-} from "@/lib/workspace-query-options";
+} from "@/lib/workspace/query-options";
 import { WorkspaceQueryClientProvider } from "./query-client-provider";
 
 function QueryClientProbe({

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ProjectRead } from "./backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import {
   normalizeActiveProjectId,
   projectNameFromFileName,

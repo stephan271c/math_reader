@@ -1,7 +1,7 @@
 import { useCallback, useRef, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
-import { isValidWorkspacePageNumber } from "@/lib/workspace-state-store";
+import { isValidWorkspacePageNumber } from "@/lib/workspace/state-store";
 import {
   isStalePageOneReport,
   stalePageOneReportGuardForRestoredPage,

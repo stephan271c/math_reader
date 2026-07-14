@@ -1,11 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
-import { removeDeletedThreadFromCache } from "@/lib/destructive-query-cache";
+import { deleteProjectChatThreadForApi } from "@/lib/api/chat";
+import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import {
   invalidateProjectThreads,
   type ProjectThreadScope,
-} from "@/lib/thread-list-cache";
+} from "@/lib/chat/threads/list-cache";
 
 export type DeleteThreadRequest = ProjectThreadScope & {
   threadId: string;

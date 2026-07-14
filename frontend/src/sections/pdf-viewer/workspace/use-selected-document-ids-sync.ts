@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 function documentIdsEqual(left: readonly string[], right: readonly string[]) {

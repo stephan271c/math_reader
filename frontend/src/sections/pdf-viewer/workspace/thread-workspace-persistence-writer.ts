@@ -1,11 +1,11 @@
 import type {
   ChatThreadWorkspaceStateUpdateForApi,
   UpdateChatThreadWorkspaceStateResponseForApi,
-} from "@/lib/chat-api";
+} from "@/lib/api/chat";
 import {
   cloneThreadWorkspacePayload,
   threadWorkspacePayloadSignature,
-} from "@/lib/thread-workspace-state";
+} from "@/lib/workspace/thread-state";
 
 export const THREAD_WORKSPACE_PATCH_DEBOUNCE_MS = 400;
 

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
 
-import type { Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat/types";
 import {
   PdfViewerHighlightContext,
   type PdfViewerHighlightContextValue,

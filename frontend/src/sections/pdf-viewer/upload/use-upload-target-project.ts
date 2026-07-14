@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { projectNameFromFileName } from "@/lib/projects";
 
 interface UseUploadTargetProjectOptions {

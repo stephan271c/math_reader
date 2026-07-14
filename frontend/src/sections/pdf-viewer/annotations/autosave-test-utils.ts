@@ -3,12 +3,12 @@ import type { RefObject } from "react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
-import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
+import { saveAnnotatedDocumentPdf } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type {
   AnnotationAutosaveCapabilities,
   AnnotationCapability,

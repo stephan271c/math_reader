@@ -6,13 +6,13 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ChatThread } from "@/lib/chat-types";
-import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ChatThread } from "@/lib/chat/types";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import type {
   ProjectThreadInfiniteData,
   ProjectThreadPaginationProfile,
-} from "@/lib/project-thread-pagination";
+} from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 import {
@@ -29,7 +29,7 @@ import {
   projectDocumentsQueryOptions,
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
-} from "@/lib/workspace-query-options";
+} from "@/lib/workspace/query-options";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({

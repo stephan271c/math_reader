@@ -9,8 +9,8 @@ import {
   type ReactNode,
 } from "react";
 
-import type { ProjectRead } from "@/lib/backend-api";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import type { ProjectRead } from "@/lib/api/backend";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";

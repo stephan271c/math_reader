@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 import {
   backendDocumentIdForViewerId,
   isBackendDocumentOpen,
@@ -8,7 +8,7 @@ import {
   viewerDocumentIdsForBackendId,
   viewerDocumentMatchesBackendDocumentId,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 
 export function createRef<T>(current: T): RefObject<T> {

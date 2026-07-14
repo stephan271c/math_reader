@@ -9,7 +9,7 @@ import {
   createPendingSelection,
   type PendingSelection,
   type PendingSelectionInput,
-} from "@/lib/chat-scope";
+} from "@/lib/chat/scope";
 import { SelectionProvider, useSelection } from "./selection";
 
 type SelectionControls = ReturnType<typeof useSelection>;

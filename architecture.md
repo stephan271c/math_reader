@@ -78,11 +78,11 @@ This is the user-facing Next.js application.
 - `src/sections/chat/messages/chat-message-transforms.ts`: pure canonical-message projection helpers.
 - `.openapi/backend.json`, `openapi-ts.config.ts`, and `scripts/export-openapi.sh`: generated OpenAPI input and generation wiring for the frontend client.
 - `src/lib/api-client/`: generated Hey API TypeScript client for FastAPI REST and SSE endpoints.
-- `src/lib/backend-api.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
-- `src/lib/chat-api.ts`: typed wrappers for the generated chat commands, canonical reads, and thread-event subscription.
-- `src/lib/chat-scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
-- `src/lib/embedpdf-selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
-- `src/lib/pdf-highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
+- `src/lib/api/backend.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
+- `src/lib/api/chat.ts`: typed wrappers for the generated chat commands, canonical reads, and thread-event subscription.
+- `src/lib/chat/scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
+- `src/lib/pdf/selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
+- `src/lib/pdf/highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
 
 The frontend talks to two backend surfaces:

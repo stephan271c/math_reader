@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, type ReactNode } from "react";
 
-import { activeViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { activeViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import {
   usePdfAdapterCurrent,
   usePdfAdapterGeometry,

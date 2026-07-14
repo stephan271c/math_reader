@@ -1,4 +1,4 @@
-import type { Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat/types";
 
 type RenderableMessageRole = "assistant" | "user";
 type RenderableMessage = Extract<Message, { role: RenderableMessageRole }>;

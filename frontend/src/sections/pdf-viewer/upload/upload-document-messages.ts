@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/api/backend";
 
 export function uploadFinishedToastForDocument(
   fileName: string,

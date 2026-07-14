@@ -3,15 +3,15 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { connectChatThreadEventsForApi } from "@/lib/chat-api";
+import { connectChatThreadEventsForApi } from "@/lib/api/chat";
 import type {
   ChatThreadRunIdleEventRead,
   ChatThreadRunStatusEventRead,
 } from "@/lib/api-client/types.gen";
-import type { AssistantChatMessage } from "@/lib/chat-types";
+import type { AssistantChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { invalidateProjectThreads } from "@/lib/thread-list-cache";
+import { invalidateProjectThreads } from "@/lib/chat/threads/list-cache";
 import {
   applyEphemeralChunk,
   createEphemeralAssistant,

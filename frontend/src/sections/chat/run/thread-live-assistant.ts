@@ -1,5 +1,5 @@
 import type { ChatThreadRunChunkEventRead } from "@/lib/api-client/types.gen";
-import type { AssistantChatMessage } from "@/lib/chat-types";
+import type { AssistantChatMessage } from "@/lib/chat/types";
 
 type StreamChunk = ChatThreadRunChunkEventRead["chunk"];
 type MutablePart = Record<string, unknown>;

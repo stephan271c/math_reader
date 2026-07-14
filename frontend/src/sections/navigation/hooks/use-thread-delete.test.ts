@@ -9,13 +9,13 @@ import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import { queryKeys } from "@/lib/query-keys";
-import type { ChatThread } from "@/lib/chat-types";
+import type { ChatThread } from "@/lib/chat/types";
 import {
   captureFetchRequest,
   jsonResponse,
   withMockFetch,
   type RecordedFetchRequest,
-} from "@/lib/test-fetch";
+} from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
 import { useThreadDelete } from "./use-thread-delete";
 

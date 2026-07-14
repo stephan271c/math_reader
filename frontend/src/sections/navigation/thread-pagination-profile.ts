@@ -1,7 +1,7 @@
 import type {
   ProjectThreadPaginationConfig,
   ProjectThreadPaginationProfile,
-} from "@/lib/project-thread-pagination";
+} from "@/lib/chat/threads/pagination";
 
 export const PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY =
   "folderPreview" as const;

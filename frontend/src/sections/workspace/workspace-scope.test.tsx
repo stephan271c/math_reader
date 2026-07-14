@@ -18,19 +18,19 @@ import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
-import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
-import type { ChatThread } from "@/lib/chat-types";
+import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ChatThread } from "@/lib/chat/types";
 import {
   selectedProjectThreadHistoryInfiniteData,
   selectedProjectThreadHistoryInfiniteKey,
-} from "@/lib/project-thread-history-cache";
+} from "@/lib/chat/threads/history-cache";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { queryKeys } from "@/lib/query-keys";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,

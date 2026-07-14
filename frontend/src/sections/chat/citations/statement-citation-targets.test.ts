@@ -6,8 +6,8 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { CitationTarget } from "@/lib/chat-citation-targets";
-import type { Message } from "@/lib/chat-types";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { Message } from "@/lib/chat/types";
 import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";

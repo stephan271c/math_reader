@@ -15,10 +15,10 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { act, render, waitFor } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
-import { jsonResponse } from "@/lib/test-fetch";
+import { jsonResponse } from "@/test/fetch";
 import { queryKeys } from "@/lib/query-keys";
-import type { ChatRunContext } from "@/lib/chat-scope";
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { ChatRunContext } from "@/lib/chat/scope";
+import type { ChatThread, Message } from "@/lib/chat/types";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import {
   useWorkspaceScope,

@@ -7,9 +7,9 @@ import { ArrowDown } from "lucide-react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 import { Button } from "@/components/ui/button";
-import type { DocumentRead } from "@/lib/backend-api";
-import type { CitationTarget } from "@/lib/chat-citation-targets";
-import type { AssistantChatMessage, Message } from "@/lib/chat-types";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { AssistantChatMessage, Message } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
 import { requireRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";

@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
-import type { ExtractionPipelineSettings } from "@/lib/backend-api";
+import type { ExtractionPipelineSettings } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 import {
@@ -16,7 +16,7 @@ import {
   jsonResponse,
   withMockFetch,
   type RecordedFetchRequest,
-} from "@/lib/test-fetch";
+} from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 import { useDocumentProcessingRetry } from "./document-processing-retry";
 

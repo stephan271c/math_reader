@@ -13,7 +13,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { mutationKeys } from "@/lib/query-keys";
 import type {
   LocalUploadDraft,

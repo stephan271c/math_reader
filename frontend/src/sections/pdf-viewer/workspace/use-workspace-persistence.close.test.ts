@@ -5,12 +5,12 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
-import { createThreadWorkspacePayloadFromViewerState } from "@/lib/thread-workspace-state";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
 
 test("closed synced local preview removes backend workspace preferences", () => {
   const viewerDocumentId = "local-viewer-doc";

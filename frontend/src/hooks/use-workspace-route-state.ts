@@ -17,8 +17,8 @@ import {
   type Values,
 } from "nuqs";
 
-import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
-import { parseDocumentIds, serializeDocumentIds } from "@/lib/chat-scope";
+import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat/config";
+import { parseDocumentIds, serializeDocumentIds } from "@/lib/chat/scope";
 
 const parseAsDocumentIds = createParser({
   parse: parseDocumentIds,

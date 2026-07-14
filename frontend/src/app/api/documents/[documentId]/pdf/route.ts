@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 
 import { createClient } from "@/lib/api-client/client";
 import type { GetDocumentPdfData } from "@/lib/api-client/types.gen";
-import { DEFAULT_API_URL } from "@/lib/chat-config";
+import { DEFAULT_API_URL } from "@/lib/chat/config";
 
 const UUID_FORMAT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

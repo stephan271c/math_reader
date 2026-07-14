@@ -10,7 +10,7 @@ import {
   applyViewerActiveDocument,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type {
   CitationHighlightAdapterPort,

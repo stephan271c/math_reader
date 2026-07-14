@@ -3,7 +3,7 @@ import type {
   AssistantChatMessage,
   HumanChatMessage,
   SystemChatMessage,
-} from "@/lib/chat-types";
+} from "@/lib/chat/types";
 import type { AssistantMessage } from "./ai";
 
 type Assert<T extends true> = T;

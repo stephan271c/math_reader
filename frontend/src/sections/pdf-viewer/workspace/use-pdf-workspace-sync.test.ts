@@ -8,14 +8,14 @@ import { render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { toast } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ChatThread } from "@/lib/chat-types";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ChatThread } from "@/lib/chat/types";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
-import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
+} from "@/lib/pdf/viewer-state";
+import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
 import { queryKeys } from "@/lib/query-keys";
 import {
   createViewerIdentityTestResolver,

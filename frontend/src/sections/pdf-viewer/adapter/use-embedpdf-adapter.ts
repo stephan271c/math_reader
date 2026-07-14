@@ -12,7 +12,7 @@ import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import { toast } from "sonner";
 
-import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
+import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import type {
   OpenDocumentOptions,

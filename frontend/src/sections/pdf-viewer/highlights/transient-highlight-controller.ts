@@ -1,5 +1,5 @@
-import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
-import { highlightScrollTargetFromRegions } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import { highlightScrollTargetFromRegions } from "@/lib/pdf/highlights";
 import { logApiError } from "@/lib/frontend-logger";
 import type {
   CitationHighlightAdapterPort,

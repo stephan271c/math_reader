@@ -1,5 +1,5 @@
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export type PdfWorkspaceHydrationStatus =

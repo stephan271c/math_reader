@@ -6,12 +6,12 @@ import { render } from "@testing-library/react";
 import type {
   DocumentRead,
   ExtractionPipelineSettings,
-} from "@/lib/backend-api";
+} from "@/lib/api/backend";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
-} from "@/lib/pdf-viewer-state";
+} from "@/lib/pdf/viewer-state";
 import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import { LocalUploadDraftStore } from "@/sections/pdf-viewer/upload/local-upload-draft-store";

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { act, waitFor } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
-import { jsonResponse } from "@/lib/test-fetch";
+import { jsonResponse } from "@/test/fetch";
 import { renderRetryUploadHarness } from "@/sections/pdf-viewer/upload/local-upload-test-harness";
 import {
   createDeferred,

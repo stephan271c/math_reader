@@ -19,27 +19,27 @@ import {
   type DocumentStatementCatalogItem,
   type DocumentStatementDetailRead,
   type ProjectRead,
-} from "@/lib/backend-api";
+} from "@/lib/api/backend";
 import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
   updateChatThreadWorkspaceStateForApi,
   type ChatThreadWorkspaceStateUpdateForApi,
-} from "@/lib/chat-api";
+} from "@/lib/api/chat";
 import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
+import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import {
   type ProjectThreadPaginationProfile,
   renderedProjectThreadsFromInfiniteData,
-} from "@/lib/project-thread-pagination";
+} from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
-import { findCachedChatThread } from "@/lib/thread-list-cache";
+import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
 import {
   projectDocumentsQueryOptions,
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
-} from "@/lib/workspace-query-options";
+} from "@/lib/workspace/query-options";
 
 const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
 

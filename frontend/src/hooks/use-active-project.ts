@@ -2,9 +2,9 @@
 
 import { useMemo } from "react";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { resolveActiveProjectId } from "@/lib/projects";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { useProjects } from "@/hooks/use-server-state";
 import type { WorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 

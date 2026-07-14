@@ -4,7 +4,7 @@ import type {
   AgentProvider,
   AgentReasoningEffort,
   LiteLLMChatProvider,
-} from "./chat-scope";
+} from "@/lib/chat/scope";
 
 type ExtractionProvider = AgentProvider;
 type ExtractionReasoningEffort = AgentReasoningEffort;

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectRead } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import { projectRenameSubmission } from "@/sections/navigation/project-rename-policy";
 

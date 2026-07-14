@@ -1,4 +1,4 @@
-import type { PdfChatMessage } from "@/lib/chat-types";
+import type { PdfChatMessage } from "@/lib/chat/types";
 
 export function chatMessageTail(messages: PdfChatMessage[]) {
   const tail = messages

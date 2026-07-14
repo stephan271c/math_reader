@@ -10,9 +10,9 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { resolveDocumentSelection } from "@/lib/backend-api";
+import { resolveDocumentSelection } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useSelection } from "@/providers/selection";
 import { usePdfAdapterSelection } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import {

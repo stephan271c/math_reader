@@ -2,8 +2,8 @@
 
 import { createContext, use, type ReactNode } from "react";
 
-import type { DocumentRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { PdfViewerRuntimeSnapshot } from "./adapter/pdf-viewer-runtime-store";
 import type { OpenDocumentOptions } from "./pdf-viewer-facade-types";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
