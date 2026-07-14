@@ -6,6 +6,7 @@ import { createElement, StrictMode, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
+import { useThreadMessages } from "@/hooks/use-server-state";
 import { queryKeys } from "@/lib/query-keys";
 import type { Message } from "@/lib/chat-types";
 import {
@@ -39,9 +40,83 @@ function controlledSse() {
   };
 }
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolveValue) => {
+    resolve = resolveValue;
+  });
+  return { promise, resolve };
+}
+
+type ControlledMessageRead = Readonly<{
+  request: Request;
+  response: ReturnType<typeof createDeferred<Response>>;
+}>;
+
+function controlledMessageReads(stream: ReturnType<typeof controlledSse>) {
+  const readsByThread = new Map<string, ControlledMessageRead[]>();
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return stream.response;
+    assert.ok(url.pathname.endsWith("/messages"), url.pathname);
+    const threadId = url.pathname.split("/").at(-2);
+    assert.ok(threadId);
+    const response = createDeferred<Response>();
+    readsByThread.set(threadId, [
+      ...(readsByThread.get(threadId) ?? []),
+      { request, response },
+    ]);
+    return response.promise;
+  };
+  return {
+    fetch,
+    reads(threadId: string) {
+      return readsByThread.get(threadId) ?? [];
+    },
+  };
+}
+
+function canonicalMessagesResponse(
+  threadId: string,
+  includeAssistant: boolean,
+): Response {
+  const timestamp = "2026-07-13T12:00:00Z";
+  return Response.json([
+    {
+      content: "Question",
+      created_at: timestamp,
+      id: "human-1",
+      metadata_json: null,
+      role: "human",
+      thread_id: threadId,
+      updated_at: timestamp,
+    },
+    ...(includeAssistant
+      ? [
+          {
+            content: "Complete answer",
+            created_at: timestamp,
+            id: "assistant-canonical",
+            metadata_json: null,
+            role: "ai",
+            thread_id: threadId,
+            updated_at: timestamp,
+          },
+        ]
+      : []),
+  ]);
+}
+
+function ThreadMessagesProbe({ threadId }: { threadId: string }) {
+  useThreadMessages("http://api.test", threadId);
+  return null;
+}
+
 function renderLiveState(
   queryClient: QueryClient,
   onProjection: (projection: ThreadLiveProjection) => void,
+  messageThreadIds: readonly string[] = [],
 ) {
   function Probe() {
     const projection = useThreadLiveState({
@@ -57,6 +132,12 @@ function renderLiveState(
       QueryClientProvider,
       { client: queryClient },
       createElement(Probe),
+      ...messageThreadIds.map((messageThreadId) =>
+        createElement(ThreadMessagesProbe, {
+          key: messageThreadId,
+          threadId: messageThreadId,
+        }),
+      ),
     ),
   );
 }
@@ -165,6 +246,249 @@ test("observed-start chunks render ephemerally and canonical change clears them"
       ),
       canonical,
     );
+    view.unmount();
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("initial status cancels a cold canonical read before exact recovery", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const messagesKey = queryKeys.threadMessages("http://api.test", "thread-1");
+  const unrelatedKey = queryKeys.threadMessages("http://api.test", "thread-2");
+  const stream = controlledSse();
+  const requests = controlledMessageReads(stream);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = requests.fetch;
+  const projections: ThreadLiveProjection[] = [];
+  const unhandledRejections: unknown[] = [];
+  const recordUnhandledRejection = (error: unknown) => {
+    unhandledRejections.push(error);
+  };
+  process.on("unhandledRejection", recordUnhandledRejection);
+
+  try {
+    const view = renderLiveState(
+      queryClient,
+      (projection) => {
+        projections.push(projection);
+      },
+      ["thread-1", "thread-2"],
+    );
+    await waitFor(() => {
+      assert.equal(requests.reads("thread-1").length, 1);
+      assert.equal(requests.reads("thread-2").length, 1);
+    });
+    const staleRead = requests.reads("thread-1")[0];
+    const unrelatedRead = requests.reads("thread-2")[0];
+    assert.ok(staleRead);
+    assert.ok(unrelatedRead);
+    assert.equal(queryClient.getQueryData(messagesKey), undefined);
+
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+    });
+    await waitFor(() => {
+      assert.equal(staleRead.request.signal.aborted, true);
+      assert.equal(requests.reads("thread-1").length, 2);
+      assert.equal(requests.reads("thread-2").length, 1);
+      assert.equal(unrelatedRead.request.signal.aborted, false);
+      assert.equal(projections.at(-1)?.live?.activity, "idle");
+      assert.equal(projections.at(-1)?.live?.assistant, null);
+      assert.equal(
+        queryClient.getQueryState(messagesKey)?.fetchStatus,
+        "fetching",
+      );
+    });
+    const recoveryRead = requests.reads("thread-1")[1];
+    assert.ok(recoveryRead);
+    assert.equal(staleRead.request.signal.aborted, true);
+    assert.equal(queryClient.getQueryData(messagesKey), undefined);
+
+    await act(async () => {
+      recoveryRead.response.resolve(
+        canonicalMessagesResponse("thread-1", true),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.deepEqual(
+        queryClient
+          .getQueryData<Message[]>(messagesKey)
+          ?.map((message) => message.id),
+        ["human-1", "assistant-canonical"],
+      );
+    });
+
+    await act(async () => {
+      staleRead.response.resolve(canonicalMessagesResponse("thread-1", false));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(messagesKey)
+        ?.map((message) => message.id),
+      ["human-1", "assistant-canonical"],
+    );
+    assert.equal(
+      queryClient
+        .getQueryData<Message[]>(messagesKey)
+        ?.some((message) => message.id === "assistant-live"),
+      false,
+    );
+    assert.equal(requests.reads("thread-2").length, 1);
+    assert.equal(queryClient.getQueryData(unrelatedKey), undefined);
+    assert.equal(projections.at(-1)?.connectionError, null);
+    assert.deepEqual(unhandledRejections, []);
+
+    await act(async () => {
+      unrelatedRead.response.resolve(
+        canonicalMessagesResponse("thread-2", false),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(
+        queryClient.getQueryState(unrelatedKey)?.fetchStatus,
+        "idle",
+      );
+    });
+    view.unmount();
+  } finally {
+    process.off("unhandledRejection", recordUnhandledRejection);
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("connected canonical change supersedes the status replacement read", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const messagesKey = queryKeys.threadMessages("http://api.test", "thread-1");
+  const stream = controlledSse();
+  const requests = controlledMessageReads(stream);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = requests.fetch;
+  const projections: ThreadLiveProjection[] = [];
+
+  try {
+    const view = renderLiveState(
+      queryClient,
+      (projection) => {
+        projections.push(projection);
+      },
+      ["thread-1"],
+    );
+    await waitFor(() => assert.equal(requests.reads("thread-1").length, 1));
+    const preStatusRead = requests.reads("thread-1")[0];
+    assert.ok(preStatusRead);
+
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+    });
+    await waitFor(() => {
+      assert.equal(preStatusRead.request.signal.aborted, true);
+      assert.equal(requests.reads("thread-1").length, 2);
+    });
+    const statusRecoveryRead = requests.reads("thread-1")[1];
+    assert.ok(statusRecoveryRead);
+    assert.equal(
+      queryClient.getQueryState(messagesKey)?.fetchStatus,
+      "fetching",
+    );
+
+    act(() => {
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-1",
+        assistantId: "assistant-live",
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-1",
+        chunk: { type: "text-start", id: "text-live" },
+      });
+      stream.emit({
+        type: "thread.run.chunk",
+        threadId: "thread-1",
+        runId: "run-1",
+        chunk: { type: "text-delta", id: "text-live", delta: "partial" },
+      });
+    });
+    await waitFor(() => {
+      const part = projections.at(-1)?.live?.assistant?.parts[0];
+      assert.equal(part?.type === "text" ? part.text : null, "partial");
+      assert.equal(requests.reads("thread-1").length, 2);
+      assert.equal(statusRecoveryRead.request.signal.aborted, false);
+    });
+
+    act(() => {
+      stream.emit({
+        type: "thread.messages.changed",
+        threadId: "thread-1",
+        runId: "run-1",
+      });
+    });
+    await waitFor(() => {
+      assert.equal(statusRecoveryRead.request.signal.aborted, true);
+      assert.equal(requests.reads("thread-1").length, 3);
+      assert.equal(projections.at(-1)?.live?.assistant, null);
+    });
+    const changeRecoveryRead = requests.reads("thread-1")[2];
+    assert.ok(changeRecoveryRead);
+    assert.equal(statusRecoveryRead.request.signal.aborted, true);
+
+    await act(async () => {
+      changeRecoveryRead.response.resolve(
+        canonicalMessagesResponse("thread-1", true),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.deepEqual(
+        queryClient
+          .getQueryData<Message[]>(messagesKey)
+          ?.map((message) => message.id),
+        ["human-1", "assistant-canonical"],
+      );
+    });
+
+    await act(async () => {
+      statusRecoveryRead.response.resolve(
+        canonicalMessagesResponse("thread-1", false),
+      );
+      preStatusRead.response.resolve(
+        canonicalMessagesResponse("thread-1", false),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(messagesKey)
+        ?.map((message) => message.id),
+      ["human-1", "assistant-canonical"],
+    );
+    assert.equal(projections.at(-1)?.connectionError, null);
     view.unmount();
   } finally {
     globalThis.fetch = originalFetch;

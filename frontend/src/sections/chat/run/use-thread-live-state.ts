@@ -154,6 +154,18 @@ export function useThreadLiveState({
     }
 
     const current = () => !controller.signal.aborted;
+    const refreshCanonicalMessages = async () => {
+      const filters = {
+        exact: true,
+        queryKey: queryKeys.threadMessages(apiUrl, threadId),
+      };
+      await queryClient.cancelQueries(filters);
+      if (!current()) return;
+      void queryClient.invalidateQueries({
+        ...filters,
+        refetchType: "all",
+      });
+    };
     const publishConnectionError = (error: Error) => {
       if (!current()) return;
       setProjection((state) =>
@@ -218,11 +230,7 @@ export function useThreadLiveState({
                 connectionKey: key,
                 live: projectStatus(event),
               });
-              void queryClient.invalidateQueries({
-                exact: true,
-                queryKey: queryKeys.threadMessages(apiUrl, threadId),
-                refetchType: "all",
-              });
+              await refreshCanonicalMessages();
               continue;
             }
             if (event.type === "thread.run.started") {
@@ -270,10 +278,7 @@ export function useThreadLiveState({
                     : state,
                 );
               }
-              void queryClient.invalidateQueries({
-                exact: true,
-                queryKey: queryKeys.threadMessages(apiUrl, threadId),
-              });
+              await refreshCanonicalMessages();
               void queryClient.invalidateQueries({
                 queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
               });
