@@ -439,11 +439,14 @@ test("a newer pending selection wins over an older admitted submit", async () =>
   const newerSelection = selectionFixture("document-2", "Newer selection");
   let messageReads = 0;
   let starts = 0;
+  let submittedMessageId: unknown;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return idleEvents();
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      const body = (await request.clone().json()) as Record<string, unknown>;
+      submittedMessageId = body.message_id;
       starts += 1;
       return startResponse.promise;
     }
@@ -475,9 +478,13 @@ test("a newer pending selection wins over an older admitted submit", async () =>
     await waitFor(() => assert.equal(harness.pendingSelection, newerSelection));
 
     await act(async () => {
+      const admittedMessageId = submittedMessageId;
+      assert.ok(
+        typeof admittedMessageId === "string" && admittedMessageId.length > 0,
+      );
       startResponse.resolve(
         jsonResponse(
-          { humanMessageId: "human-admitted", threadId },
+          { humanMessageId: admittedMessageId, threadId },
           { status: 202 },
         ),
       );
@@ -500,11 +507,14 @@ test("route replacement prevents an old admitted submit from clearing the replac
   const startResponse = createDeferred<Response>();
   const capturedSelection = selectionFixture("document-1", "Route selection");
   let starts = 0;
+  let submittedMessageId: unknown;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return idleEvents();
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      const body = (await request.clone().json()) as Record<string, unknown>;
+      submittedMessageId = body.message_id;
       starts += 1;
       return startResponse.promise;
     }
@@ -549,9 +559,13 @@ test("route replacement prevents an old admitted submit from clearing the replac
     );
 
     await act(async () => {
+      const admittedMessageId = submittedMessageId;
+      assert.ok(
+        typeof admittedMessageId === "string" && admittedMessageId.length > 0,
+      );
       startResponse.resolve(
         jsonResponse(
-          { humanMessageId: "human-admitted", threadId },
+          { humanMessageId: admittedMessageId, threadId },
           { status: 202 },
         ),
       );
