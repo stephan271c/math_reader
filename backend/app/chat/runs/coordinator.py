@@ -490,11 +490,6 @@ class ThreadRunCoordinator:
             ):
                 state.regeneration = regeneration
                 state.version += 1
-                self._publish_idle_locked(
-                    thread_id,
-                    state,
-                    run_id=state.last_run_id,
-                )
             mailbox = self._events.begin_subscription_locked(thread_id)
             status = self._current_status_locked(thread_id, state)
             subscription = self._events.complete_subscription_locked(

@@ -1007,6 +1007,80 @@ async def test_mid_run_attachment_has_no_replay_and_observes_later_settlement(
     await coordinator.shutdown()
 
 
+async def test_idle_subscription_hydration_does_not_republish_previous_run_idle(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    first_prepared = _prepared(thread_id)
+    first_target = RegenerationTarget(first_prepared.human_message_id, None)
+    hydration_loaded = asyncio.Event()
+
+    async def execute(_prepared, publish, notify) -> None:
+        await _publish_empty_assistant(publish)
+        await notify()
+
+    async def load_first_eligibility():
+        return EligibleRegeneration(first_target)
+
+    async def load_hydrated_eligibility():
+        hydration_loaded.set()
+        return IneligibleRegeneration()
+
+    first_subscription = await coordinator.subscribe(thread_id, _ineligible)
+    first_events = first_subscription.events()
+    second_events = None
+    try:
+        assert (await anext(first_events)).activity == "idle"
+
+        await _admit(
+            coordinator,
+            first_prepared,
+            execute,
+            eligibility_loader=load_first_eligibility,
+        )
+        while True:
+            first_idle = await asyncio.wait_for(anext(first_events), timeout=1)
+            if first_idle.type == "thread.run.idle":
+                break
+
+        assert first_idle.regeneration.availability == "eligible"
+        assert (
+            first_idle.regeneration.target.human_message_id
+            == first_prepared.human_message_id
+        )
+
+        second_subscription = await coordinator.subscribe(
+            thread_id,
+            load_hydrated_eligibility,
+        )
+        second_events = second_subscription.events()
+        second_initial = await anext(second_events)
+        assert hydration_loaded.is_set()
+        assert second_initial.type == "thread.run.status"
+        assert second_initial.activity == "idle"
+        assert second_initial.regeneration.availability == "ineligible"
+
+        second_prepared = _prepared(thread_id)
+        await _admit(coordinator, second_prepared, execute)
+
+        next_event = await asyncio.wait_for(anext(first_events), timeout=1)
+        assert next_event.type == "thread.messages.changed"
+        assert next_event.run_id != first_idle.run_id
+        second_run_id = next_event.run_id
+
+        while True:
+            second_idle = await asyncio.wait_for(anext(first_events), timeout=1)
+            if second_idle.type == "thread.run.idle":
+                break
+        assert second_idle.run_id == second_run_id
+    finally:
+        await first_events.aclose()
+        if second_events is not None:
+            await second_events.aclose()
+        await coordinator.shutdown()
+
+
 async def test_initial_status_capture_cannot_miss_settlement_during_eligibility_load(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
