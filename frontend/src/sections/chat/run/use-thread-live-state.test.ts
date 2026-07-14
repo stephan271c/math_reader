@@ -263,15 +263,25 @@ test("initial status cancels a cold canonical read before exact recovery", async
   const requests = controlledMessageReads(stream);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = requests.fetch;
+  const originalCancelQueriesMethod = queryClient.cancelQueries;
+  const originalCancelQueries = originalCancelQueriesMethod.bind(queryClient);
+  const cancellationCompleted = createDeferred<void>();
+  const cancellationSettlementGate = createDeferred<void>();
+  queryClient.cancelQueries = async (...args) => {
+    await originalCancelQueries(...args);
+    cancellationCompleted.resolve();
+    await cancellationSettlementGate.promise;
+  };
   const projections: ThreadLiveProjection[] = [];
   const unhandledRejections: unknown[] = [];
   const recordUnhandledRejection = (error: unknown) => {
     unhandledRejections.push(error);
   };
   process.on("unhandledRejection", recordUnhandledRejection);
+  let view: ReturnType<typeof renderLiveState> | undefined;
 
   try {
-    const view = renderLiveState(
+    view = renderLiveState(
       queryClient,
       (projection) => {
         projections.push(projection);
@@ -297,13 +307,24 @@ test("initial status cancels a cold canonical read before exact recovery", async
         regeneration: { availability: "ineligible" },
       });
     });
+    await act(async () => {
+      await cancellationCompleted.promise;
+    });
     await waitFor(() => {
       assert.equal(staleRead.request.signal.aborted, true);
-      assert.equal(requests.reads("thread-1").length, 2);
+      assert.equal(requests.reads("thread-1").length, 1);
       assert.equal(requests.reads("thread-2").length, 1);
       assert.equal(unrelatedRead.request.signal.aborted, false);
       assert.equal(projections.at(-1)?.live?.activity, "idle");
       assert.equal(projections.at(-1)?.live?.assistant, null);
+    });
+
+    await act(async () => {
+      cancellationSettlementGate.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(requests.reads("thread-1").length, 2);
       assert.equal(
         queryClient.getQueryState(messagesKey)?.fetchStatus,
         "fetching",
@@ -363,8 +384,16 @@ test("initial status cancels a cold canonical read before exact recovery", async
         "idle",
       );
     });
-    view.unmount();
   } finally {
+    view?.unmount();
+    queryClient.cancelQueries = originalCancelQueriesMethod;
+    cancellationCompleted.resolve();
+    cancellationSettlementGate.resolve();
+    for (const threadId of ["thread-1", "thread-2"] as const) {
+      for (const read of requests.reads(threadId)) {
+        read.response.resolve(canonicalMessagesResponse(threadId, false));
+      }
+    }
     process.off("unhandledRejection", recordUnhandledRejection);
     globalThis.fetch = originalFetch;
     queryClient.clear();
