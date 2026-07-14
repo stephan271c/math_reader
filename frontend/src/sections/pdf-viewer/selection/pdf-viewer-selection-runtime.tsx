@@ -14,7 +14,7 @@ import { resolveDocumentSelection } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useSelection } from "@/providers/selection";
-import { usePdfAdapterSelection } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterViewerState } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import {
   usePdfAdapterEventBridge,
   type PdfAdapterEventBridge,
@@ -121,7 +121,7 @@ export function PdfViewerSelectionControllerRuntime({
 
 export function PdfViewerSelectionRuntime() {
   const { apiUrl } = useWorkspaceScope();
-  const pdfAdapter = usePdfAdapterSelection();
+  const pdfAdapter = usePdfAdapterViewerState();
   const eventBridge = usePdfAdapterEventBridge();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();

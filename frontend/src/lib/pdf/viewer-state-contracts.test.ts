@@ -87,8 +87,8 @@ function assertReadonlyViewerContracts(
   delete adapterState.openDocuments["document-1"];
   // @ts-expect-error adapter state exposes the readonly page map.
   adapterState.pageByViewerDocumentId["document-1"] = 3;
-  // @ts-expect-error selector document maps use the canonical readonly shape.
-  selectors.getViewerDocuments()["document-1"] = document;
+  // @ts-expect-error selector viewer-state document maps use the canonical readonly shape.
+  selectors.getViewerState().documents["document-1"] = document;
   // @ts-expect-error selector viewer state uses the canonical readonly shape.
   selectors.getViewerState().openDocumentIds.push("another-document");
   // @ts-expect-error selector page maps are readonly.

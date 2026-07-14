@@ -124,7 +124,6 @@ export interface PdfAdapterActions {
 
 export interface PdfAdapterSelectors {
   getCurrentPageByDocument: () => Readonly<Record<string, number>>;
-  getViewerDocuments: () => ViewerState["documents"];
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   getViewerState: () => ViewerState;
 }
@@ -163,7 +162,7 @@ export type PdfAdapterCurrentSlice = Pick<
   "getCurrentPageByDocument" | "getViewerSnapshot" | "getViewerState"
 >;
 
-export type PdfAdapterIdentitySlice = Pick<
+export type PdfAdapterViewerStateSlice = Pick<
   PdfAdapterSelectors,
   "getViewerState"
 >;
@@ -177,11 +176,6 @@ export interface PdfAdapterHighlightSlice {
   openBackendDocument: PdfAdapterActions["openBackendDocument"];
   transientAnnotationPort: TransientAnnotationAdapterPort;
 }
-
-export type PdfAdapterSelectionSlice = Pick<
-  PdfAdapterSelectors,
-  "getViewerState"
->;
 
 export interface PdfAdapterUploadSlice {
   getViewerState: PdfAdapterSelectors["getViewerState"];

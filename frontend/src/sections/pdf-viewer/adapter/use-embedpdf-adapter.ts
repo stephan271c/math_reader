@@ -282,10 +282,6 @@ export function useEmbedPdfAdapter({
     () => viewerStore.getSnapshot(),
     [viewerStore],
   );
-  const getViewerDocuments = useCallback(
-    () => viewerStore.getSnapshot().viewerState.documents,
-    [viewerStore],
-  );
   const getCurrentPageByDocument = useCallback(
     () => viewerStore.getSnapshot().currentPageByDocument,
     [viewerStore],
@@ -629,7 +625,6 @@ export function useEmbedPdfAdapter({
     geometry,
     selectors: {
       getCurrentPageByDocument,
-      getViewerDocuments,
       getViewerSnapshot,
       getViewerState,
     },
