@@ -2,6 +2,7 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import {
   createElement,
   useState,
@@ -16,13 +17,19 @@ import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import NextImage from "next/image";
 
+import type { DocumentRead } from "@/lib/backend-api";
+import {
+  createPendingSelection,
+  type PendingSelection,
+} from "@/lib/chat-scope";
 import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import { jsonResponse } from "@/lib/test-fetch";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
-import { SelectionProvider } from "@/providers/selection";
+import { SelectionProvider, useSelection } from "@/providers/selection";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ChatPanel } from "./chat-panel";
@@ -30,6 +37,24 @@ import { ChatPanel } from "./chat-panel";
 const apiUrl = "http://api.test";
 const threadId = "thread-1";
 const now = "2026-07-13T12:00:00.000Z";
+const cssLoaderSource = `
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".css")) {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export default {};"
+    };
+  }
+
+  return nextLoad(url, context);
+}
+`;
+
+register(
+  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
+  import.meta.url,
+);
 
 type NuqsProps = Omit<ComponentProps<typeof NuqsTestingAdapter>, "children"> & {
   children?: ReactNode;
@@ -66,6 +91,39 @@ function threadFixture(): ChatThread {
   };
 }
 
+function documentFixture(id: string): DocumentRead {
+  return {
+    checksum_sha256: `${id}-checksum`,
+    created_at: now,
+    file_size: 1,
+    id,
+    original_filename: `${id}.pdf`,
+    project_ids: ["project-1"],
+    status: "indexed",
+    title: `${id}.pdf`,
+    updated_at: now,
+  };
+}
+
+function selectionFixture(documentId: string, text: string): PendingSelection {
+  return createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: documentId,
+      viewerDocumentId: `viewer-${documentId}`,
+    },
+    document_title: `${documentId}.pdf`,
+    pages: [
+      {
+        page_index: 2,
+        rects: [{ x0: 10, x1: 110, y0: 20, y1: 40 }],
+      },
+    ],
+    raw_pdf_text: text,
+    text,
+  });
+}
+
 function idleEvents(): Response {
   const event = {
     type: "thread.run.status",
@@ -97,6 +155,13 @@ function createDeferred<T>() {
 
 function renderPanel(initialThreadId: string | null = threadId) {
   installNextImageTestDouble();
+  const clearedHighlightTargets: ClearDocumentHighlightsTarget[] = [];
+  const routeControls: {
+    replace?: (params: URLSearchParams) => void;
+  } = {};
+  const selectionControls: {
+    current?: ReturnType<typeof useSelection>;
+  } = {};
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -107,7 +172,10 @@ function renderPanel(initialThreadId: string | null = threadId) {
   installWorkspaceQueryFixture(queryClient, {
     activeProjectId: "project-1",
     apiUrl,
-    projectDocuments: [],
+    projectDocuments: [
+      documentFixture("document-1"),
+      documentFixture("document-2"),
+    ],
     projects: [{ id: "project-1", name: "Project 1" }],
     threads: [thread],
   });
@@ -127,8 +195,16 @@ function renderPanel(initialThreadId: string | null = threadId) {
   });
   if (initialThreadId) initialParams.set("threadId", initialThreadId);
 
+  function SelectionProbe() {
+    selectionControls.current = useSelection();
+    return null;
+  }
+
   function Harness() {
     const [params, setParams] = useState(initialParams);
+    routeControls.replace = (nextParams) => {
+      setParams(new URLSearchParams(nextParams));
+    };
     return createElement(
       OptionalChildrenNuqsTestingAdapter,
       {
@@ -164,7 +240,10 @@ function renderPanel(initialThreadId: string | null = threadId) {
                   PdfViewerHighlightContext.Provider,
                   {
                     value: {
-                      clearDocumentHighlights: () => true,
+                      clearDocumentHighlights: (target) => {
+                        clearedHighlightTargets.push(target);
+                        return true;
+                      },
                       highlightBackendDocumentRegions: async () => true,
                       reserveDocumentHighlightFocus: () => ({
                         isCurrent: () => true,
@@ -174,6 +253,7 @@ function renderPanel(initialThreadId: string | null = threadId) {
                   createElement(
                     SelectionProvider,
                     null,
+                    createElement(SelectionProbe),
                     createElement(ChatPanel),
                   ),
                 ),
@@ -186,7 +266,19 @@ function renderPanel(initialThreadId: string | null = threadId) {
   }
 
   const view = render(createElement(Harness));
-  return { queryClient, view };
+  assert.ok(selectionControls.current);
+  assert.ok(routeControls.replace);
+  return {
+    clearedHighlightTargets,
+    get pendingSelection() {
+      return selectionControls.current!.pendingSelection;
+    },
+    queryClient,
+    replaceRoute: (params: URLSearchParams) => routeControls.replace!(params),
+    setPendingSelection: (selection: PendingSelection | null) =>
+      selectionControls.current!.setPendingSelection(selection),
+    view,
+  };
 }
 
 test("accepted atomic submit clears the captured draft and does not restore it", async () => {
@@ -233,6 +325,249 @@ test("accepted atomic submit clears the captured draft and does not restore it",
   } finally {
     view.unmount();
     queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("admitted submit clears its captured pending selection and document highlights", async () => {
+  const originalFetch = globalThis.fetch;
+  const selection = selectionFixture("document-1", "Selected theorem");
+  const runBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      const runBody = (await request.clone().json()) as Record<string, unknown>;
+      runBodies.push(runBody);
+      return jsonResponse(
+        {
+          humanMessageId: runBody.message_id,
+          threadId,
+        },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+
+  try {
+    act(() => harness.setPendingSelection(selection));
+    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+
+    const composer = harness.view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await user.type(composer, "Explain the selection");
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => assert.equal(harness.pendingSelection, null));
+    assert.deepEqual(harness.clearedHighlightTargets, [
+      { type: "backend", backendDocumentId: "document-1" },
+    ]);
+    assert.equal(runBodies.length, 1);
+    assert.deepEqual(runBodies[0]?.selection, {
+      document_id: "document-1",
+      document_title: "document-1.pdf",
+      pages: [
+        {
+          page_index: 2,
+          rects: [{ x0: 10, x1: 110, y0: 20, y1: 40 }],
+        },
+      ],
+      raw_pdf_text: "Selected theorem",
+      text: "Selected theorem",
+    });
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("definitive rejection preserves the captured pending selection and highlights", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const selection = selectionFixture("document-1", "Keep this selection");
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      return jsonResponse(
+        { detail: "invalid" },
+        { status: 422, statusText: "Unprocessable Content" },
+      );
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+
+  try {
+    act(() => harness.setPendingSelection(selection));
+    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+
+    const composer = harness.view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    await user.type(composer, "Rejected selection");
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => assert.equal(composer.value, "Rejected selection"));
+    assert.equal(harness.pendingSelection, selection);
+    assert.deepEqual(harness.clearedHighlightTargets, []);
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a newer pending selection wins over an older admitted submit", async () => {
+  const originalFetch = globalThis.fetch;
+  const startResponse = createDeferred<Response>();
+  const capturedSelection = selectionFixture("document-1", "Older selection");
+  const newerSelection = selectionFixture("document-2", "Newer selection");
+  let messageReads = 0;
+  let starts = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      starts += 1;
+      return startResponse.promise;
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      messageReads += 1;
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+
+  try {
+    await waitFor(() => assert.equal(messageReads, 1));
+    const messageReadsBeforeSubmit = messageReads;
+    act(() => harness.setPendingSelection(capturedSelection));
+    await waitFor(() =>
+      assert.equal(harness.pendingSelection, capturedSelection),
+    );
+
+    const composer = harness.view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await user.type(composer, "Submit the old selection");
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(starts, 1));
+
+    act(() => harness.setPendingSelection(newerSelection));
+    await waitFor(() => assert.equal(harness.pendingSelection, newerSelection));
+
+    await act(async () => {
+      startResponse.resolve(
+        jsonResponse(
+          { humanMessageId: "human-admitted", threadId },
+          { status: 202 },
+        ),
+      );
+      await startResponse.promise;
+    });
+    await waitFor(() =>
+      assert.equal(messageReads, messageReadsBeforeSubmit + 1),
+    );
+    assert.equal(harness.pendingSelection, newerSelection);
+    assert.deepEqual(harness.clearedHighlightTargets, []);
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("route replacement prevents an old admitted submit from clearing the replacement route selection", async () => {
+  const originalFetch = globalThis.fetch;
+  const startResponse = createDeferred<Response>();
+  const capturedSelection = selectionFixture("document-1", "Route selection");
+  let starts = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      starts += 1;
+      return startResponse.promise;
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+  const oldMessageKey = queryKeys.threadMessages(apiUrl, threadId);
+
+  try {
+    await waitFor(() =>
+      assert.equal(
+        harness.queryClient.getQueryState(oldMessageKey)?.isInvalidated,
+        false,
+      ),
+    );
+    act(() => harness.setPendingSelection(capturedSelection));
+    await waitFor(() =>
+      assert.equal(harness.pendingSelection, capturedSelection),
+    );
+
+    const composer = harness.view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await user.type(composer, "Submit before route replacement");
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(starts, 1));
+
+    act(() => {
+      harness.replaceRoute(
+        new URLSearchParams({ apiUrl, projectId: "project-1" }),
+      );
+    });
+    act(() => harness.setPendingSelection(null));
+    await waitFor(() => assert.equal(harness.pendingSelection, null));
+    act(() => harness.setPendingSelection(capturedSelection));
+    await waitFor(() =>
+      assert.equal(harness.pendingSelection, capturedSelection),
+    );
+
+    await act(async () => {
+      startResponse.resolve(
+        jsonResponse(
+          { humanMessageId: "human-admitted", threadId },
+          { status: 202 },
+        ),
+      );
+      await startResponse.promise;
+    });
+    await waitFor(() =>
+      assert.equal(
+        harness.queryClient.getQueryState(oldMessageKey)?.isInvalidated,
+        true,
+      ),
+    );
+    assert.equal(harness.pendingSelection, capturedSelection);
+    assert.deepEqual(harness.clearedHighlightTargets, []);
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
     globalThis.fetch = originalFetch;
   }
 });

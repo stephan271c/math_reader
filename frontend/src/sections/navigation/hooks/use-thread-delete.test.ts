@@ -220,7 +220,16 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
   await withMockFetch(
     async (input, init) => {
       calls.push(await captureFetchRequest(input, init));
-      return new Response("delete failed", { status: 500 });
+      return jsonResponse(
+        {
+          error: {
+            code: "thread_delete_failed",
+            message: "The thread could not be deleted.",
+            request_id: "req_thread_delete_failed",
+          },
+        },
+        { status: 500 },
+      );
     },
     async () => {
       await act(async () => {
@@ -231,6 +240,7 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
 
   assert.equal(calls.length, 1);
   assert.equal(lastToast().title, "Could not delete thread");
+  assert.equal(lastToast().description, "The thread could not be deleted.");
 });
 
 test("active-run thread delete conflict reports stop-first without orchestration", async (t) => {

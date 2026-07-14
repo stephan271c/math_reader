@@ -124,6 +124,52 @@ test("project delete dialog closes declaratively and ignores stale success", asy
   assert.equal(toast.getToasts().length, toastCount);
 });
 
+test("project delete success closes once, toasts once, and reports the deleted project once", async () => {
+  const request = createDeferred<void>();
+  const toastCount = toast.getToasts().length;
+  const deletedProjects: Array<typeof project> = [];
+  let deleteCalls = 0;
+  const hook = renderHook(() =>
+    useProjectDeleteDialog({
+      apiUrl: "http://api.test",
+      onDeleteSuccess: (deletedProject) => {
+        deletedProjects.push(deletedProject);
+      },
+      projectActions: {
+        deleteProject: () => {
+          deleteCalls += 1;
+          return request.promise;
+        },
+        isDeletingProject: () => false,
+      },
+      projects: [project],
+    }),
+  );
+
+  act(() => hook.result.current.startDelete(project));
+  act(() => hook.result.current.confirmDelete());
+  assert.equal(hook.result.current.pendingDeleteProject?.id, project.id);
+
+  await act(async () => {
+    request.resolve();
+    await request.promise;
+  });
+
+  assert.equal(deleteCalls, 1);
+  assert.equal(hook.result.current.pendingDeleteProject, null);
+  assert.deepEqual(deletedProjects, [project]);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  if ("dismiss" in toastEntry) return;
+  assert.equal(toastEntry.title, "Project deleted");
+  assert.equal(
+    toastEntry.description,
+    "The project and its project threads were removed.",
+  );
+});
+
 test("active-run project delete conflict reports stop-first without orchestration", async (t) => {
   const request = createDeferred<void>();
   let deleteCalls = 0;
