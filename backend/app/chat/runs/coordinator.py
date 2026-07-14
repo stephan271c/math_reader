@@ -94,7 +94,6 @@ class _ThreadState:
         default_factory=UnavailableRegeneration
     )
     version: int = 0
-    last_run_id: UUID | None = None
 
 
 class ThreadRunCoordinator:
@@ -337,7 +336,6 @@ class ThreadRunCoordinator:
                 state = self._states.setdefault(active.thread_id, _ThreadState())
                 state.error = None
                 state.regeneration = UnavailableRegeneration()
-                state.last_run_id = active.run_id
                 state.version += 1
                 self._events.publish_locked(
                     thread_id=active.thread_id,
@@ -419,7 +417,6 @@ class ThreadRunCoordinator:
                 return
             del self._active[thread_id]
             state = self._states.setdefault(thread_id, _ThreadState())
-            state.last_run_id = active.run_id
             state.regeneration = regeneration
             state.version += 1
             if outcome == "completed":
