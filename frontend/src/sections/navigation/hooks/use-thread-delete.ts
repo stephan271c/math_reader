@@ -81,7 +81,10 @@ export function useThreadDelete({
         request,
       });
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      if (!visibleScopeMatchesRequest(latestRouteScopeRef.current, variables)) {
+        return;
+      }
       const commandError = toDestructiveChatCommandError(
         error,
         "deleting this thread",

@@ -243,6 +243,78 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
   assert.equal(lastToast().description, "The thread could not be deleted.");
 });
 
+test("useThreadDelete suppresses stale failure presentation after route scope changes", async (t) => {
+  const calls: RecordedFetchRequest[] = [];
+  const response = createDeferred<Response>();
+  const queryClient = createQueryClient();
+  const replacementKey = queryKeys.projectThreads(
+    "http://api-b.test",
+    "project-b",
+  );
+  const replacementThreads = [
+    { ...threadFixture("thread-b"), project_id: "project-b" },
+  ];
+  let clearActiveThreadCalls = 0;
+  let deleteRequest: Promise<void> | undefined;
+  queryClient.setQueryData(replacementKey, replacementThreads);
+  const { controls, rerender } = renderThreadDeleteHarness({
+    clearActiveThreadId: () => {
+      clearActiveThreadCalls += 1;
+    },
+    queryClient,
+  });
+  const toastCount = toast.getToasts().length;
+  const consoleError = t.mock.method(console, "error", () => undefined);
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return response.promise;
+    },
+    async () => {
+      act(() => {
+        deleteRequest = controls.current!.deleteThread(request);
+      });
+      await waitFor(() => {
+        assert.equal(calls.length, 1);
+      });
+
+      rerender({ apiUrl: "http://api-b.test", projectId: "project-b" });
+
+      await act(async () => {
+        response.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: "thread_delete_failed",
+                message: "The thread could not be deleted.",
+                request_id: "req_thread_delete_failed",
+              },
+            },
+            { status: 500 },
+          ),
+        );
+        assert.ok(deleteRequest);
+        await assert.rejects(deleteRequest);
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "DELETE");
+  assert.equal(
+    calls[0].url,
+    `http://api.test${buildApiPath(apiRoutes.deleteProjectChatThread, {
+      project_id: "project-1",
+      thread_id: "thread-1",
+    })}`,
+  );
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(consoleError.mock.calls.length, 0);
+  assert.equal(clearActiveThreadCalls, 0);
+  assert.deepEqual(queryClient.getQueryData(replacementKey), replacementThreads);
+});
+
 test("active-run thread delete conflict reports stop-first without orchestration", async (t) => {
   const calls: RecordedFetchRequest[] = [];
   const { controls } = renderThreadDeleteHarness();
