@@ -22,6 +22,7 @@ from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
+    _cancel_unsettled_task,
     _create_chat_thread,
     _EmptyAgent,
     _FailingAgent,
@@ -65,6 +66,10 @@ async def _canonical_checkpoint_contents(app, thread_id: str, assistant: dict):
 def _sse_record(chunk: str) -> tuple[str, dict]:
     fields = dict(line.split(": ", 1) for line in chunk.strip().splitlines())
     return fields["event"], json.loads(fields["data"])
+
+
+def _sse_records(body: str) -> list[tuple[str, dict]]:
+    return [_sse_record(chunk) for chunk in body.strip().split("\n\n") if chunk.strip()]
 
 
 async def _event_response(app, thread_id: str):
@@ -1200,39 +1205,117 @@ async def test_edit_and_regeneration_reject_wrong_state_and_non_latest_targets(
     assert non_latest_edit.status_code == 409
 
 
-async def test_events_endpoint_emits_real_retained_run_lifecycle(client, app) -> None:
+async def test_events_endpoint_emits_real_retained_run_lifecycle(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Events"})).json()
     thread = await _create_chat_thread(client, project["id"])
     blocking = _BlockingAgent()
     app.state.pdf_chat_agent = blocking
     _install_completed_checkpoint_history(app)
+    coordinator = app.state.thread_run_coordinator
+    original_subscribe = coordinator.subscribe
+    subscribed = asyncio.Event()
 
-    response, event_body = await _event_response(app, thread["id"])
-    first = _sse_record(await anext(event_body))
-    admitted = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Watch me", "message_id": str(uuid4())},
+    async def observed_subscribe(*args, **kwargs):
+        subscription = await original_subscribe(*args, **kwargs)
+        subscribed.set()
+        return subscription
+
+    monkeypatch.setattr(coordinator, "subscribe", observed_subscribe)
+    event_request = asyncio.create_task(
+        client.get(f"/api/v1/chat/threads/{thread['id']}/events")
     )
-    assert admitted.status_code == 202
-    await asyncio.wait_for(blocking.started.wait(), timeout=1)
-    await asyncio.sleep(0.03)
-    blocking.release.set()
-    await _wait_for_run(app, thread["id"])
+    try:
+        await asyncio.wait_for(subscribed.wait(), timeout=1)
+        admitted = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/runs",
+            json={"message": "Watch me", "message_id": str(uuid4())},
+        )
+        assert admitted.status_code == 202
+        await asyncio.wait_for(blocking.started.wait(), timeout=1)
+        blocking.release.set()
+        await _wait_for_run(app, thread["id"])
+        assert [
+            message["content"] for message in await _messages(client, thread["id"])
+        ] == [
+            "Watch me",
+            "Released",
+        ]
+
+        deleted = await client.delete(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+        )
+        assert deleted.status_code == 204
+        response = await asyncio.wait_for(event_request, timeout=1)
+    finally:
+        await _cancel_unsettled_task(event_request)
 
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
-    records = [first]
-    while True:
-        record = _sse_record(await asyncio.wait_for(anext(event_body), timeout=1))
-        records.append(record)
-        if record[0] == "thread.run.idle":
-            break
-    await event_body.aclose()
+    records = _sse_records(response.text)
     event_types = [event_type for event_type, _data in records]
-    assert records[0][1]["activity"] == "idle"
-    assert "activeRunId" not in records[0][1]
-    assert event_types.count("thread.messages.changed") == 2
-    assert event_types[-1] == "thread.run.idle"
+    assert all(event_type == data["type"] for event_type, data in records)
+    assert all(data["threadId"] == thread["id"] for _event_type, data in records)
+
+    first_type, first = records[0]
+    assert first_type == "thread.run.status"
+    assert first["activity"] == "idle"
+    assert "activeRunId" not in first
+
+    started_records = [
+        (index, data)
+        for index, (event_type, data) in enumerate(records)
+        if event_type == "thread.run.started"
+    ]
+    assert len(started_records) == 1
+    started_index, started = started_records[0]
+    run_id = started["runId"]
+    assistant_id = started["assistantId"]
+    UUID(run_id)
+    UUID(assistant_id)
+
+    chunk_records = [
+        (index, data)
+        for index, (event_type, data) in enumerate(records)
+        if event_type == "thread.run.chunk"
+    ]
+    assert chunk_records
+    assert all(index > started_index for index, _data in chunk_records)
+    assert all(data["runId"] == run_id for _index, data in chunk_records)
+
+    start_chunks = [
+        data["chunk"]
+        for _index, data in chunk_records
+        if data["chunk"]["type"] == "start"
+    ]
+    assert len(start_chunks) == 1
+    assert start_chunks[0]["messageId"] == assistant_id
+    assert "message_id" not in start_chunks[0]
+
+    text_deltas = [
+        (index, data["chunk"]["delta"])
+        for index, data in chunk_records
+        if data["chunk"]["type"] == "text-delta"
+    ]
+    assert "".join(delta for _index, delta in text_deltas) == "Released"
+
+    message_changes = [
+        (index, data)
+        for index, (event_type, data) in enumerate(records)
+        if event_type == "thread.messages.changed"
+    ]
+    assert len(message_changes) == 2
+    assert all(data["runId"] == run_id for _index, data in message_changes)
+    assert message_changes[-1][0] > text_deltas[-1][0]
+
+    terminal_type, terminal = records[-1]
+    assert terminal_type == "thread.run.idle"
+    assert terminal["runId"] == run_id
+    assert "error" not in terminal
+    assert message_changes[-1][0] < len(records) - 1
     assert "thread.run.completed" not in event_types
 
 
