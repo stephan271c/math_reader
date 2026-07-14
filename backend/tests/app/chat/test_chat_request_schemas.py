@@ -81,25 +81,29 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
 
 
 @pytest.mark.parametrize(
-    ("model_cls", "valid_payload"),
+    ("model_cls", "valid_payload", "extra_field"),
     [
-        (
-            ChatRunRequest,
-            {"message": "new question", "message_id": str(uuid4())},
-        ),
-        (ChatRegenerateRequest, {}),
-        (ChatEditRequest, {"message": "edited question"}),
-    ],
-)
-@pytest.mark.parametrize(
-    "extra_field",
-    [
-        "operation",
-        "submission_id",
-        "thread_id",
-        "target_message_id",
-        "assistant_message_id",
-        "human_message_id",
+        *[
+            (model_cls, valid_payload, extra_field)
+            for model_cls, valid_payload in (
+                (
+                    ChatRunRequest,
+                    {"message": "new question", "message_id": str(uuid4())},
+                ),
+                (ChatRegenerateRequest, {}),
+                (ChatEditRequest, {"message": "edited question"}),
+            )
+            for extra_field in (
+                "operation",
+                "submission_id",
+                "thread_id",
+                "target_message_id",
+                "assistant_message_id",
+                "human_message_id",
+            )
+        ],
+        (ChatRegenerateRequest, {}, "message_id"),
+        (ChatEditRequest, {"message": "edited question"}, "message_id"),
     ],
 )
 def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
@@ -120,7 +124,6 @@ def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
     "extra_field",
     [
         "message",
-        "message_id",
         "selection",
         "currentPdfName",
         "currentPdfDocumentId",
@@ -132,13 +135,6 @@ def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
 ) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         ChatRegenerateRequest.model_validate({extra_field: "unexpected"})
-
-
-def test_chat_edit_request_rejects_body_message_id() -> None:
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ChatEditRequest.model_validate(
-            {"message": "edited question", "message_id": str(uuid4())}
-        )
 
 
 def test_chat_run_request_accepts_client_generated_message_id() -> None:

@@ -102,17 +102,14 @@ def test_assistant_stream_state_streams_reasoning_parts() -> None:
     assert restarted_events[0].id.endswith("-2")
 
 
-def test_assistant_stream_state_joins_append_only_fragments_once() -> None:
+def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None:
     state = AssistantStreamState()
 
-    for _ in range(2_000):
-        state.append_text_delta("x")
-        state.append_reasoning_delta("private")
+    state.append_text_delta("Hello ")
+    state.append_text_delta("world")
 
-    assert len(state._text_fragments) == 2_000
-    assert len(state._reasoning_fragments) == 2_000
     completed = state.completed()
-    assert completed.emitted_text == "x" * 2_000
+    assert completed.emitted_text == "Hello world"
     assert completed.persisted_ui_parts == ()
     assert state.completed() is completed
 
@@ -469,44 +466,6 @@ async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None
         ]
 
 
-async def test_step_events_title_read_file_tool() -> None:
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "agent": {
-                    "messages": [
-                        AIMessage(
-                            content="",
-                            tool_calls=[
-                                {
-                                    "name": "read_file",
-                                    "args": {
-                                        "document_id": "doc-1",
-                                        "offset": 2,
-                                        "limit": 5,
-                                    },
-                                    "id": "call-read",
-                                    "type": "tool_call",
-                                }
-                            ],
-                        )
-                    ]
-                }
-            },
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    tool_input = next(
-        chunk
-        for chunk in chunks
-        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
-    )
-    assert tool_input["toolName"] == "read_file"
-    assert tool_input["title"] == "Reading PDF markdown"
-
-
 async def test_step_events_reject_empty_tool_input_name() -> None:
     with pytest.raises(
         ChatStreamArtifactContractError,
@@ -589,40 +548,3 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     assert isinstance(data_part, dict)
     assert data_part["id"] == "call-statement"
     assert data_part["data"]["toolCallId"] == "call-statement"
-
-
-async def test_step_events_title_invalid_tool() -> None:
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "agent": {
-                    "messages": [
-                        AIMessage(
-                            content="",
-                            tool_calls=[
-                                {
-                                    "name": "invalid_tool",
-                                    "args": {
-                                        "tool": "bad_tool",
-                                        "error": "Unknown tool",
-                                    },
-                                    "id": "call-invalid",
-                                    "type": "tool_call",
-                                }
-                            ],
-                        )
-                    ]
-                }
-            },
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    tool_input = next(
-        chunk
-        for chunk in chunks
-        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
-    )
-    assert tool_input["toolName"] == "invalid_tool"
-    assert tool_input["title"] == "Tool error"

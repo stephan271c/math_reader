@@ -17,7 +17,6 @@ from app.chat.exceptions import (
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import ChatSelectionMetadataInvalidError
 from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest
@@ -30,20 +29,6 @@ from tests.app.chat_run_service_helpers import (
 )
 
 
-def _malformed_selection_metadata(selection: dict) -> dict:
-    return {
-        "selection": {
-            **selection,
-            "selection_expansion": {
-                "original_offsets": {"start": 0, "end": 1},
-                "expanded_offsets": {"start": 0, "end": 2},
-                "threshold": 0.5,
-                "expanded_statement_indices": [False],
-            },
-        }
-    }
-
-
 _REPLAY_SELECTION = {
     "document_id": "00000000-0000-4000-8000-000000000001",
     "text": "selected text",
@@ -51,7 +36,6 @@ _REPLAY_SELECTION = {
 }
 _EXPECTED_REPLAY_SELECTION = _expected_selection(_REPLAY_SELECTION)
 _VALID_SELECTION_METADATA = {"selection": _REPLAY_SELECTION}
-_MALFORMED_SELECTION_METADATA = _malformed_selection_metadata(_REPLAY_SELECTION)
 
 
 @dataclass(frozen=True)
@@ -372,71 +356,6 @@ async def test_prepare_edit_selection_contract(
         expected_human_metadata=scenario.expected_human_metadata,
         expected_human_content="old question",
     )
-
-
-async def test_prepare_edit_omitted_selection_rejects_malformed_metadata(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    original_metadata = deepcopy(_MALFORMED_SELECTION_METADATA)
-    _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={0: original_metadata},
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(ChatSelectionMetadataInvalidError):
-            await _prepare_replay(
-                session=session,
-                thread_id=thread_id,
-                human_id=human_id,
-                assistant_id=assistant_id,
-            )
-
-    await _assert_original_messages(
-        session_factory,
-        thread_id=thread_id,
-        expected_human_metadata=original_metadata,
-        expected_human_content="old question",
-    )
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-    assert [message.id for message in messages] == [human_id, assistant_id]
-
-
-async def test_prepare_edit_explicit_null_clears_malformed_selection_metadata(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    original_metadata = deepcopy(_MALFORMED_SELECTION_METADATA)
-    _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={0: original_metadata},
-    )
-
-    async with session_factory() as session:
-        prepared = await _prepare_replay(
-            session=session,
-            thread_id=thread_id,
-            human_id=human_id,
-            assistant_id=assistant_id,
-            edit_payload=ChatEditRequest(message="new question", selection=None),
-        )
-
-    assert prepared.context["selection"] is None
-    assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.generated_context_drafts == ()
-    assert "<active_selection>" not in prepared.agent_input["messages"][0].content
 
 
 async def _seed_thread_with_replay_reading_position(

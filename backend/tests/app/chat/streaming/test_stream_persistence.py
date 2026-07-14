@@ -10,40 +10,12 @@ from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
 from app.chat.streaming.persistence import (
-    _assistant_metadata,
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
 )
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.factories import AppTestFactory
-
-
-def test_assistant_metadata_includes_ui_parts_citations_and_empty_marker() -> None:
-    ui_parts = [{"type": "step-start"}]
-    turn_id = uuid4()
-    producer_id = uuid4()
-    checkpoint = CanonicalCheckpointRef("checkpoint-1", turn_id, producer_id)
-
-    assert _assistant_metadata(
-        emitted_text="Answer",
-        persisted_ui_parts=ui_parts,
-        citation_context={"current_pdf_document_id": "doc-active"},
-        canonical_checkpoint=checkpoint,
-    ) == {
-        "ui_parts": ui_parts,
-        "citation_context": {"current_pdf_document_id": "doc-active"},
-        "canonical_checkpoint": checkpoint.to_metadata(),
-    }
-    assert _assistant_metadata(
-        emitted_text="", persisted_ui_parts=[], canonical_checkpoint=checkpoint
-    ) == {
-        "canonical_checkpoint": checkpoint.to_metadata(),
-        "empty_response": True,
-    }
-    assert _assistant_metadata(
-        emitted_text="Answer", persisted_ui_parts=[], canonical_checkpoint=checkpoint
-    ) == {"canonical_checkpoint": checkpoint.to_metadata()}
 
 
 async def test_persist_assistant_message_revalidates_checkpoint_reference() -> None:

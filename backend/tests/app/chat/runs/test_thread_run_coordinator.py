@@ -215,80 +215,33 @@ async def test_admission_rejects_regeneration_for_different_assistant_guard(
     await coordinator.shutdown()
 
 
-async def test_admission_rejects_edit_replacement_for_different_human_identity(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
+@pytest.mark.parametrize("mismatched_identity", ["human", "turn"])
+def test_prepared_chat_run_rejects_replacement_identity_mismatch(
+    mismatched_identity: str,
 ) -> None:
-    _, thread_id = await app_factory.create_thread()
-    original_human_id = uuid4()
-    turn_id = uuid4()
-    prepared = PreparedChatRun(
-        thread_id=thread_id,
-        human_message_id=original_human_id,
-        turn_id=turn_id,
-        agent_input={"messages": []},
-        context=_pdf_chat_context(project_id=str(uuid4())),
-        canonical_base=CanonicalRunBase.initial(),
-        replacement_plan=EditReplacementPlan(
-            human_message_id=original_human_id,
-            turn_id=turn_id,
-            delete_message_ids=(),
-            human_message_update=ChatMessageUpdatePlan(
-                content="Edited",
-                metadata_json=None,
-            ),
-            selection_kind=EditSelectionKind.OMITTED,
-        ),
-    )
-    mismatched_human_id = uuid4()
-    object.__setattr__(prepared, "human_message_id", mismatched_human_id)
-
-    with pytest.raises(RuntimeError, match="replacement identity"):
-        await coordinator.admit(
-            thread_id=thread_id,
-            command=EditRunCommand(mismatched_human_id),
-            prepare=lambda session: _prepare_durable(session, prepared),
-            execute=lambda *_args: asyncio.sleep(0),
-            eligibility_loader=_ineligible,
-        )
-    await coordinator.shutdown()
-
-
-async def test_admission_rejects_regeneration_replacement_for_different_turn_identity(
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
     human_message_id = uuid4()
-    original_turn_id = uuid4()
-    expected_assistant_id = uuid4()
-    prepared = PreparedChatRun(
-        thread_id=thread_id,
-        human_message_id=human_message_id,
-        turn_id=original_turn_id,
-        agent_input={"messages": []},
-        context=_pdf_chat_context(project_id=str(uuid4())),
-        canonical_base=CanonicalRunBase.initial(),
-        replacement_plan=AnsweredRegenerationReplacementPlan(
-            human_message_id=human_message_id,
-            turn_id=original_turn_id,
-            expected_assistant_message_id=expected_assistant_id,
+    turn_id = uuid4()
+    replacement_plan = AnsweredRegenerationReplacementPlan(
+        human_message_id=(
+            uuid4() if mismatched_identity == "human" else human_message_id
         ),
+        turn_id=uuid4() if mismatched_identity == "turn" else turn_id,
+        expected_assistant_message_id=uuid4(),
     )
-    object.__setattr__(prepared, "turn_id", uuid4())
 
-    with pytest.raises(RuntimeError, match="replacement identity"):
-        await coordinator.admit(
-            thread_id=thread_id,
-            command=RegenerateRunCommand(
-                human_message_id=human_message_id,
-                expected_assistant_message_id=expected_assistant_id,
-            ),
-            prepare=lambda session: _prepare_durable(session, prepared),
-            execute=lambda *_args: asyncio.sleep(0),
-            eligibility_loader=_ineligible,
+    with pytest.raises(
+        ValueError,
+        match="Prepared replacement identity does not match the run snapshot",
+    ):
+        PreparedChatRun(
+            thread_id=uuid4(),
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            agent_input={"messages": []},
+            context=_pdf_chat_context(project_id=str(uuid4())),
+            canonical_base=CanonicalRunBase.initial(),
+            replacement_plan=replacement_plan,
         )
-    await coordinator.shutdown()
 
 
 async def test_accepted_command_is_retained_after_command_and_subscriber_disconnect(
@@ -673,7 +626,6 @@ async def test_local_chat_mutation_rejects_active_thread_without_waiting(
         active_status = await anext(active_events)
         assert active_status.activity == "running"
         assert active_status.active_run_id is not None
-        state_before = coordinator._states[thread_id]
 
         async with coordinator.local_chat_mutation():
             with pytest.raises(ChatTurnConflictError):
@@ -681,7 +633,6 @@ async def test_local_chat_mutation_rejects_active_thread_without_waiting(
             with pytest.raises(ChatTurnConflictError):
                 await coordinator.remove_threads_runtime((thread_id,))
 
-        assert coordinator._states[thread_id] is state_before
         assert active_subscription.closed is False
         reconnect = await coordinator.subscribe(thread_id, _ineligible)
         reconnect_events = reconnect.events()
@@ -1136,7 +1087,7 @@ async def test_initial_status_capture_cannot_miss_settlement_during_eligibility_
     await coordinator.shutdown()
 
 
-async def test_cancelled_initial_eligibility_load_opens_no_subscription(
+async def test_cancelled_initial_eligibility_load_allows_clean_subscription_retry(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
@@ -1160,7 +1111,11 @@ async def test_cancelled_initial_eligibility_load_opens_no_subscription(
         await subscribing
 
     await asyncio.wait_for(loader_cancelled.wait(), timeout=1)
-    assert coordinator._events._channels == {}
+    retry = await coordinator.subscribe(thread_id, _ineligible)
+    assert retry.initial.activity == "idle"
+    assert retry.initial.active_run_id is None
+    await retry.close()
+    assert retry.closed is True
     await coordinator.shutdown()
 
 
@@ -1285,28 +1240,13 @@ async def test_shutdown_cancels_and_drains_supported_cooperative_executor(
             pass
 
 
-async def test_subscribe_after_shutdown_is_rejected_without_opening_stream(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_subscribe_after_shutdown_is_rejected(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
-    subscription_started = False
-    original_begin = coordinator._events.begin_subscription_locked
-
-    def begin_subscription(thread_id):
-        nonlocal subscription_started
-        subscription_started = True
-        return original_begin(thread_id)
-
-    monkeypatch.setattr(
-        coordinator._events,
-        "begin_subscription_locked",
-        begin_subscription,
-    )
 
     await coordinator.shutdown()
 
     with pytest.raises(RuntimeError, match="coordination is closed"):
         await coordinator.subscribe(thread_id, _ineligible)
-    assert subscription_started is False

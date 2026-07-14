@@ -8,6 +8,7 @@ from app.chat.streaming.tool_parts import (
     ToolOutputResult,
     ToolStepLedger,
     tool_output_result,
+    tool_step_title,
 )
 
 
@@ -83,17 +84,38 @@ def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None
     assert "read_file" in error
 
 
-def test_tool_output_result_rejects_missing_tool_message_name() -> None:
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(
+            ToolMessage(content="[]", tool_call_id="call-list"),
+            id="missing",
+        ),
+        pytest.param(
+            ToolMessage(content="[]", name="", tool_call_id="call-list"),
+            id="empty",
+        ),
+    ],
+)
+def test_tool_output_result_rejects_missing_or_empty_tool_message_name(
+    message: ToolMessage,
+) -> None:
     with pytest.raises(
         ChatStreamArtifactContractError,
         match="Tool message for 'call-list' tool name must be a non-empty string",
     ):
-        tool_output_result(ToolMessage(content="[]", tool_call_id="call-list"))
+        tool_output_result(message)
 
 
-def test_tool_output_result_rejects_empty_tool_message_name() -> None:
-    with pytest.raises(
-        ChatStreamArtifactContractError,
-        match="Tool message for 'call-list' tool name must be a non-empty string",
-    ):
-        tool_output_result(ToolMessage(content="[]", name="", tool_call_id="call-list"))
+@pytest.mark.parametrize(
+    ("tool_name", "expected_title"),
+    [
+        ("read_file", "Reading PDF markdown"),
+        ("invalid_tool", "Tool error"),
+    ],
+)
+def test_tool_step_title_describes_known_tools(
+    tool_name: str,
+    expected_title: str,
+) -> None:
+    assert tool_step_title(tool_name) == expected_title
