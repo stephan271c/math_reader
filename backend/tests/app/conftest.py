@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 import threading
@@ -10,6 +11,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 import app.db.models  # noqa: F401
 from app.api.dependencies import get_session
@@ -30,17 +32,23 @@ async def session_factory(
     database_url = f"sqlite+aiosqlite:///{database_path}"
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+
+    def create_test_engine(*args, **kwargs):
+        kwargs.setdefault("poolclass", NullPool)
+        return create_async_engine(*args, **kwargs)
+
+    monkeypatch.setattr("app.db.session.create_async_engine", create_test_engine)
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_session_factory.cache_clear()
 
-    engine = create_async_engine(database_url)
+    engine = get_engine()
     if database_url.startswith("sqlite"):
         event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
-    factory = async_sessionmaker(engine, expire_on_commit=False)
+    factory = get_session_factory()
     try:
         yield factory
     finally:
@@ -114,7 +122,10 @@ async def app(
     test_app.dependency_overrides[get_session] = override_get_session
     try:
         async with test_app.router.lifespan_context(test_app):
-            yield test_app
+            try:
+                yield test_app
+            finally:
+                await _settle_test_chat_background_tasks(test_app)
     finally:
         test_app.dependency_overrides.clear()
         get_settings.cache_clear()
@@ -153,3 +164,9 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
     finally:
         cursor.close()
+
+
+async def _settle_test_chat_background_tasks(test_app) -> None:
+    tasks = tuple(test_app.state.thread_run_coordinator._background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
