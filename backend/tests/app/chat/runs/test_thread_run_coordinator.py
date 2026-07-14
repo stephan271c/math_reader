@@ -35,6 +35,9 @@ from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.factories import AppTestFactory
 
 
+_PUBLIC_RUN_ERROR = "The assistant response failed."
+
+
 @pytest.fixture
 async def coordinator(session_factory) -> ThreadRunCoordinator:
     return ThreadRunCoordinator(session_factory)
@@ -372,6 +375,54 @@ async def test_command_cancellation_before_admission_does_not_cancel_retained_ta
     await coordinator.shutdown()
 
 
+async def test_executor_return_without_durable_commit_fails_and_releases_thread(
+    coordinator: ThreadRunCoordinator,
+    app_factory: AppTestFactory,
+    session_factory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    prepared = _prepared(thread_id)
+    subscription = await coordinator.subscribe(thread_id, _ineligible)
+    events = subscription.events()
+
+    async def return_without_commit(_prepared, _publish, _notify) -> None:
+        return
+
+    async def commit_followup(_prepared, _publish, notify) -> None:
+        await notify()
+
+    try:
+        initial = await anext(events)
+        assert initial.activity == "idle"
+
+        admission = await _admit(coordinator, prepared, return_without_commit)
+        assert admission.thread_id == thread_id
+        assert admission.human_message_id == prepared.human_message_id
+
+        observed = []
+        while not observed or observed[-1].type != "thread.run.idle":
+            observed.append(await asyncio.wait_for(anext(events), timeout=1))
+
+        failure, idle = observed[-2:]
+        assert failure.type == "thread.run.failed"
+        assert failure.error == _PUBLIC_RUN_ERROR
+        assert idle.type == "thread.run.idle"
+        assert idle.error == _PUBLIC_RUN_ERROR
+        assert failure.run_id == idle.run_id
+
+        async with session_factory() as session:
+            messages = await ChatRepository(session).list_messages(thread_id)
+        assert [message.role for message in messages] == [ChatMessageRole.human]
+
+        followup = _prepared(thread_id)
+        followup_admission = await _admit(coordinator, followup, commit_followup)
+        assert followup_admission.human_message_id == followup.human_message_id
+        await _wait_until_quiescent(coordinator, thread_id)
+    finally:
+        await events.aclose()
+        await coordinator.shutdown()
+
+
 async def test_exact_inflight_submit_replay_joins_one_admission_and_execution(
     coordinator: ThreadRunCoordinator,
     app_factory: AppTestFactory,
@@ -682,9 +733,10 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
     old_subscription = await coordinator.subscribe(thread_id, _ineligible)
     old_events = old_subscription.events()
     replacement_events = None
+    internal_secret = "sk-coordinator-internal-secret-8f422"
 
     async def fail_after_admission(_prepared, _publish, _notify) -> None:
-        raise RuntimeError("distinctive coordinator failure")
+        raise RuntimeError(f"distinctive coordinator failure: {internal_secret}")
 
     try:
         initial = await anext(old_events)
@@ -693,22 +745,25 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
         await _admit(coordinator, _prepared(thread_id), fail_after_admission)
 
         failure = None
+        idle = None
         while True:
             event = await asyncio.wait_for(anext(old_events), timeout=1)
             if event.type == "thread.run.failed":
                 failure = event
             if event.type == "thread.run.idle":
-                assert event.error is not None
+                idle = event
                 break
         assert failure is not None
-        assert failure.error is not None
-        assert coordinator._states[thread_id].error is not None
+        assert idle is not None
+        assert failure.error == _PUBLIC_RUN_ERROR
+        assert idle.error == _PUBLIC_RUN_ERROR
+        assert internal_secret not in failure.model_dump_json()
+        assert internal_secret not in idle.model_dump_json()
 
         async with coordinator.local_chat_mutation():
             await coordinator.ensure_threads_inactive((thread_id,))
             await coordinator.remove_threads_runtime((thread_id,))
 
-        assert thread_id not in coordinator._states
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(anext(old_events), timeout=1)
         replacement = await coordinator.subscribe(thread_id, _ineligible)

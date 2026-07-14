@@ -30,6 +30,24 @@ def _timeout() -> Timeout:
     return Timeout("transient", model="test-model", llm_provider="test-provider")
 
 
+class _CloseSpyIterator:
+    def __init__(self, steps: list[dict | BaseException]) -> None:
+        self._steps = iter(steps)
+        self.close_calls = 0
+
+    def __iter__(self) -> Iterator[dict]:
+        return self
+
+    def __next__(self) -> dict:
+        step = next(self._steps)
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
 @pytest.mark.parametrize(
     "error_type",
     [BadGatewayError, InternalServerError, ServiceUnavailableError],
@@ -85,6 +103,7 @@ def test_permanent_provider_errors_are_not_retried(
     "chunk",
     [
         {"choices": [{"delta": {"content": "answer"}}]},
+        {"choices": [{"delta": {"content": "   "}}]},
         {"choices": [{"delta": {"content": [{"type": "text", "text": "a"}]}}]},
         {"choices": [{"delta": {"reasoning_content": "thinking"}}]},
         {"choices": [{"delta": {"tool_calls": [{"index": 0}]}}]},
@@ -104,6 +123,92 @@ def test_usable_provider_chunks_close_retry_window(chunk: object) -> None:
 )
 def test_provider_prelude_chunks_do_not_close_retry_window(chunk: object) -> None:
     assert provider_chunk_has_usable_output(chunk) is False
+
+
+def test_sync_transient_failure_before_usable_output_retries_without_failed_prelude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    provider_error = _timeout()
+    failed_prelude = {"choices": [], "attempt": "failed"}
+    successful_prelude = {"choices": [], "attempt": "successful"}
+    answer = {"choices": [{"delta": {"content": "answer"}}]}
+    streams = [
+        _CloseSpyIterator([failed_prelude, provider_error]),
+        _CloseSpyIterator([successful_prelude, answer]),
+    ]
+    attempts = 0
+
+    def create_stream() -> Iterator[dict]:
+        nonlocal attempts
+        stream = streams[attempts]
+        attempts += 1
+        return stream
+
+    chunks = list(stream_provider_call(create_stream, maximum_attempts=3))
+
+    assert attempts == 2
+    assert chunks == [successful_prelude, answer]
+    assert streams[0].close_calls == 1
+
+
+def test_sync_transient_failure_after_usable_output_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    provider_error = _timeout()
+    answer = {"choices": [{"delta": {"content": "started"}}]}
+    stream = _CloseSpyIterator([answer, provider_error])
+    attempts = 0
+    emitted: list[dict] = []
+
+    def create_stream() -> Iterator[dict]:
+        nonlocal attempts
+        attempts += 1
+        return stream
+
+    with pytest.raises(Timeout) as raised:
+        for chunk in stream_provider_call(create_stream, maximum_attempts=3):
+            emitted.append(chunk)
+
+    assert raised.value is provider_error
+    assert attempts == 1
+    assert emitted == [answer]
+    assert stream.close_calls == 1
+
+
+def test_sync_provider_stream_exhaustion_raises_original_error_and_closes_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    provider_error = _timeout()
+    streams = [_CloseSpyIterator([provider_error]) for _ in range(3)]
+    attempts = 0
+
+    def create_stream() -> Iterator[dict]:
+        nonlocal attempts
+        stream = streams[attempts]
+        attempts += 1
+        return stream
+
+    with pytest.raises(Timeout) as raised:
+        list(stream_provider_call(create_stream, maximum_attempts=3))
+
+    assert raised.value is provider_error
+    assert attempts == 3
+    assert [stream.close_calls for stream in streams] == [1, 1, 1]
 
 
 async def test_transient_failure_before_usable_chunk_retries_one_model_call(
@@ -342,27 +447,12 @@ async def test_empty_successful_provider_stream_is_not_retried() -> None:
 
 def test_early_close_closes_provider_stream_without_retry() -> None:
     attempts = 0
-
-    class CloseSpyIterator:
-        def __init__(self) -> None:
-            self._chunks = iter(
-                [
-                    {"choices": [{"delta": {"content": "answer"}}]},
-                    {"choices": [{"delta": {"content": "more"}}]},
-                ]
-            )
-            self.close_calls = 0
-
-        def __iter__(self) -> Iterator[dict]:
-            return self
-
-        def __next__(self) -> dict:
-            return next(self._chunks)
-
-        def close(self) -> None:
-            self.close_calls += 1
-
-    provider_stream = CloseSpyIterator()
+    provider_stream = _CloseSpyIterator(
+        [
+            {"choices": [{"delta": {"content": "answer"}}]},
+            {"choices": [{"delta": {"content": "more"}}]},
+        ]
+    )
 
     def create_stream() -> Iterator[dict]:
         nonlocal attempts
