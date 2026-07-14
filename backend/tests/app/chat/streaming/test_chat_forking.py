@@ -16,10 +16,10 @@ from app.chat.agent.runtime_config import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
+from tests.app.chat_streaming_helpers import _wait_for_run
 from tests.app.factories import AppTestFactory
 
 
@@ -77,45 +77,21 @@ async def _create_thread(client, project_id: str, *, title: str) -> dict:
     return response.json()
 
 
-async def _run(client, thread_id: str, message: str) -> None:
-    for _ in range(100):
-        response = await client.post(
-            f"/api/v1/chat/threads/{thread_id}/runs",
-            json={"message": message, "message_id": str(uuid4())},
-        )
-        if response.status_code != 409:
-            break
-        await asyncio.sleep(0.01)
+async def _run(client, app, thread_id: str, message: str) -> None:
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs",
+        json={"message": message, "message_id": str(uuid4())},
+    )
     assert response.status_code == 202, response.text
-    for _ in range(100):
-        messages = (
-            await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
-        ).json()
-        if messages and messages[-1]["role"] == "ai":
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("Retained chat run did not complete")
+    await _wait_for_run(app, thread_id)
+    messages = await _messages(client, thread_id)
+    assert messages[-1]["role"] == "ai"
 
 
 async def _messages(client, thread_id: str) -> list[dict]:
     response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert response.status_code == 200, response.text
     return response.json()
-
-
-async def _wait_for_run(app, thread_id: str) -> None:
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await app.state.thread_run_coordinator.subscribe(
-        UUID(thread_id), ineligible
-    )
-    events = subscription.events()
-    event = await anext(events)
-    if event.activity != "idle":
-        while event.type != "thread.run.idle":
-            event = await asyncio.wait_for(anext(events), timeout=1)
-    await events.aclose()
 
 
 async def _checkpoint_contents(app, thread_id: str, assistant: dict) -> list[str]:
@@ -187,11 +163,14 @@ def _anchor_graph_snapshot(
     )
 
 
-async def test_fork_creates_named_thread_with_history_through_target(client) -> None:
+async def test_fork_creates_named_thread_with_history_through_target(
+    client,
+    app,
+) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Forks"})).json()
     source = await _create_thread(client, project["id"], title="Thread A")
-    await _run(client, source["id"], "First question")
-    await _run(client, source["id"], "Second question")
+    await _run(client, app, source["id"], "First question")
+    await _run(client, app, source["id"], "Second question")
     source_messages = await _messages(client, source["id"])
 
     first_fork = await _fork(client, source["id"], source_messages[1]["id"])
@@ -206,7 +185,7 @@ async def test_fork_creates_named_thread_with_history_through_target(client) -> 
         {message["id"] for message in source_messages}
     )
 
-    await _run(client, first_fork["id"], "Fork-only question")
+    await _run(client, app, first_fork["id"], "Fork-only question")
     continued_messages = await _messages(client, first_fork["id"])
     assert [message["content"] for message in continued_messages] == [
         "First question",
@@ -226,6 +205,7 @@ async def test_fork_creates_named_thread_with_history_through_target(client) -> 
 
 async def test_fork_copies_only_relational_anchor_prefix(
     client,
+    app,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -235,8 +215,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
     project_id = UUID(project["id"])
     source = await _create_thread(client, project["id"], title="Graph source")
     source_thread_id = UUID(source["id"])
-    await _run(client, source["id"], "First question")
-    await _run(client, source["id"], "Second question")
+    await _run(client, app, source["id"], "First question")
+    await _run(client, app, source["id"], "Second question")
     source_visible = await _messages(client, source["id"])
     first_human_id = UUID(source_visible[0]["id"])
     first_assistant_id = UUID(source_visible[1]["id"])
@@ -356,7 +336,7 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
     project = (await client.post("/api/v1/projects", json={"name": "Deep fork"})).json()
     source = await _create_thread(client, project["id"], title="Ten turns")
     for turn in range(1, 11):
-        await _run(client, source["id"], f"Question {turn}")
+        await _run(client, app, source["id"], f"Question {turn}")
     source_messages = await _messages(client, source["id"])
     source_a5 = source_messages[9]
 
@@ -392,7 +372,7 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
     assert regenerated[-1]["id"] != copied_a5_id
     assert regenerated[-1]["content"] == "Echo: Question 5"
 
-    await _run(client, forked["id"], "Fork-only question")
+    await _run(client, app, forked["id"], "Fork-only question")
     continued = await _messages(client, forked["id"])
     assert [message["content"] for message in continued[-2:]] == [
         "Fork-only question",
@@ -418,8 +398,8 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         await client.post("/api/v1/projects", json={"name": "Exact fork head"})
     ).json()
     source = await _create_thread(client, project["id"], title="Canonical source")
-    await _run(client, source["id"], "First")
-    await _run(client, source["id"], "Second")
+    await _run(client, app, source["id"], "First")
+    await _run(client, app, source["id"], "Second")
     source_messages = await _messages(client, source["id"])
     first_assistant = source_messages[1]
     second_assistant = source_messages[3]
@@ -472,7 +452,7 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         ),
     )
 
-    await _run(client, forked["id"], "Canonical continuation")
+    await _run(client, app, forked["id"], "Canonical continuation")
     continued = await _messages(client, forked["id"])
     assert await _checkpoint_contents(app, forked["id"], continued[-1]) == [
         "First",
@@ -492,7 +472,7 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
         await client.post("/api/v1/projects", json={"name": "Fork recovery"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "First")
+    await _run(client, app, source["id"], "First")
     source_messages = await _messages(client, source["id"])
     forked = await _fork(client, source["id"], source_messages[-1]["id"])
 
@@ -529,12 +509,12 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
     assert await _messages(client, source["id"]) == source_messages
 
 
-async def test_fork_names_increment_across_the_same_lineage(client) -> None:
+async def test_fork_names_increment_across_the_same_lineage(client, app) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Fork names"})
     ).json()
     source = await _create_thread(client, project["id"], title="Thread A")
-    await _run(client, source["id"], "Question")
+    await _run(client, app, source["id"], "Question")
     source_assistant = (await _messages(client, source["id"]))[1]
 
     second = await _fork(client, source["id"], source_assistant["id"])
@@ -551,12 +531,13 @@ async def test_fork_names_increment_across_the_same_lineage(client) -> None:
 
 async def test_renamed_fork_starts_new_naming_lineage_without_reusing_old_number(
     client,
+    app,
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Renamed forks"})
     ).json()
     source = await _create_thread(client, project["id"], title="Thread A")
-    await _run(client, source["id"], "Question")
+    await _run(client, app, source["id"], "Question")
     source_assistant = (await _messages(client, source["id"]))[1]
     second = await _fork(client, source["id"], source_assistant["id"])
 
@@ -575,12 +556,12 @@ async def test_renamed_fork_starts_new_naming_lineage_without_reusing_old_number
     assert original_child["title"] == "Thread A (3)"
 
 
-async def test_fork_rejects_non_assistant_target(client) -> None:
+async def test_fork_rejects_non_assistant_target(client, app) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Invalid fork"})
     ).json()
     thread = await _create_thread(client, project["id"], title="Thread")
-    await _run(client, thread["id"], "Question")
+    await _run(client, app, thread["id"], "Question")
     human_message = (await _messages(client, thread["id"]))[0]
 
     response = await client.post(
@@ -645,7 +626,7 @@ async def test_fork_rolls_back_thread_when_checkpoint_history_is_missing(
         await client.post("/api/v1/projects", json={"name": "Missing checkpoint"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "Question")
+    await _run(client, app, source["id"], "Question")
     assistant_message = (await _messages(client, source["id"]))[1]
     await app.state.pdf_chat_checkpoint_history.delete_thread(UUID(source["id"]))
 
@@ -669,7 +650,7 @@ async def test_fork_rejects_active_source_then_stop_and_idle_allow_retry(
         await client.post("/api/v1/projects", json={"name": "Active fork source"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "First question")
+    await _run(client, app, source["id"], "First question")
     assistant = (await _messages(client, source["id"]))[-1]
 
     blocking = _RecordingBlockingAgent()
@@ -706,7 +687,7 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
         await client.post("/api/v1/projects", json={"name": "Copy failure"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "Question")
+    await _run(client, app, source["id"], "Question")
     source_messages = await _messages(client, source["id"])
     assistant = source_messages[-1]
     history = app.state.pdf_chat_checkpoint_history
@@ -757,7 +738,7 @@ async def test_relational_failure_after_checkpoint_copy_cleans_both_stores(
         await client.post("/api/v1/projects", json={"name": "SQL failure"})
     ).json()
     source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, source["id"], "Question")
+    await _run(client, app, source["id"], "Question")
     source_messages = await _messages(client, source["id"])
     assistant = source_messages[-1]
     history = app.state.pdf_chat_checkpoint_history

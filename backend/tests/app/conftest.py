@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 import threading
@@ -122,10 +121,7 @@ async def app(
     test_app.dependency_overrides[get_session] = override_get_session
     try:
         async with test_app.router.lifespan_context(test_app):
-            try:
-                yield test_app
-            finally:
-                await _settle_test_chat_background_tasks(test_app)
+            yield test_app
     finally:
         test_app.dependency_overrides.clear()
         get_settings.cache_clear()
@@ -164,9 +160,3 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
     finally:
         cursor.close()
-
-
-async def _settle_test_chat_background_tasks(test_app) -> None:
-    tasks = tuple(test_app.state.thread_run_coordinator._background_tasks)
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)

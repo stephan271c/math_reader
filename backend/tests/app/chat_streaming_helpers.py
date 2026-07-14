@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,6 +17,7 @@ from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.routes import observe_chat_thread_events
+from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 
@@ -110,6 +111,27 @@ async def _create_chat_thread(
     )
     assert response.status_code == 200
     return response.json()
+
+
+async def _wait_for_run(app, thread_id: str) -> None:
+    async def ineligible():
+        return IneligibleRegeneration()
+
+    subscription = await app.state.thread_run_coordinator.subscribe(
+        UUID(thread_id), ineligible
+    )
+    async with aclosing(subscription.events()) as events:
+        async with asyncio.timeout(3):
+            initial = await anext(events)
+            if initial.activity == "idle":
+                return
+
+            active_run_id = initial.active_run_id
+            if active_run_id is None:
+                raise AssertionError("running status is missing an active run id")
+            async for event in events:
+                if event.type == "thread.run.idle" and event.run_id == active_run_id:
+                    return
 
 
 async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:

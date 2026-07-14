@@ -24,7 +24,6 @@ from app.chat.agent.runtime import (
     start_pdf_chat_agent,
 )
 from app.chat.runs.coordinator import ThreadRunCoordinator
-from app.chat.streaming.response import drain_agent_stream_close_tasks
 from app.core.config import Settings, get_settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
@@ -97,7 +96,6 @@ async def _lifespan(app: FastAPI):
         with suppress(asyncio.CancelledError):
             await startup_maintenance_task
         await app.state.thread_run_coordinator.shutdown()
-        await drain_agent_stream_close_tasks()
         await close_pdf_chat_agent(app)
 
 

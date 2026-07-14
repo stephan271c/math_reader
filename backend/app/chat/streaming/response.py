@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
 from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
@@ -46,7 +45,6 @@ from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
 
 __all__ = [
-    "drain_agent_stream_close_tasks",
     "execute_chat_run",
     "stream_headers",
 ]
@@ -54,8 +52,6 @@ __all__ = [
 AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
 OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS = 1.0
 logger = logging.getLogger(__name__)
-_AGENT_STREAM_CLOSE_TASKS: set[asyncio.Future[Any]] = set()
-_OBSERVABILITY_SETTLEMENT_TASKS: set[asyncio.Future[Any]] = set()
 
 
 def stream_headers() -> dict[str, str]:
@@ -76,78 +72,30 @@ def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
     return callable(getattr(value, "aclose", None))
 
 
-def _observe_agent_stream_close_task(task: asyncio.Future[Any]) -> None:
-    _AGENT_STREAM_CLOSE_TASKS.discard(task)
-    with suppress(asyncio.CancelledError):
-        exc = task.exception()
-        if exc is not None:
-            logger.warning(
-                "Agent stream close failed after stream cleanup.",
-                exc_info=(type(exc), exc, exc.__traceback__),
-            )
-
-
-def _retain_agent_stream_close_task(task: asyncio.Future[Any]) -> None:
-    _AGENT_STREAM_CLOSE_TASKS.add(task)
-    task.add_done_callback(_observe_agent_stream_close_task)
-
-
-def _observe_observability_task(task: asyncio.Future[Any]) -> None:
-    _OBSERVABILITY_SETTLEMENT_TASKS.discard(task)
-    with suppress(asyncio.CancelledError):
-        exc = task.exception()
-        if exc is not None:
-            logger.warning(
-                "Chat run observability settlement failed.",
-                exc_info=(type(exc), exc, exc.__traceback__),
-            )
-
-
 async def _record_timing_bounded(awaitable: Awaitable[None]) -> None:
-    task = asyncio.ensure_future(awaitable)
-    _OBSERVABILITY_SETTLEMENT_TASKS.add(task)
-    task.add_done_callback(_observe_observability_task)
-    done, _pending = await asyncio.wait(
-        {task}, timeout=OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS
-    )
-    if task not in done:
-        task.cancel()
+    try:
+        async with asyncio.timeout(OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS):
+            await awaitable
+    except TimeoutError:
+        logger.warning("Chat run observability settlement timed out.")
+    except Exception:
+        logger.warning(
+            "Chat run observability settlement failed.",
+            exc_info=True,
+        )
 
 
 async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     if not _supports_async_close(agent_stream):
         return
 
-    close_task = asyncio.ensure_future(agent_stream.aclose())
-    _retain_agent_stream_close_task(close_task)
-    done, _pending = await asyncio.wait(
-        {close_task},
-        timeout=AGENT_STREAM_CLOSE_TIMEOUT_SECONDS,
-    )
-    if close_task in done:
-        return
-    close_task.cancel()
-
-
-def _schedule_agent_stream_close(agent_stream: object | None) -> None:
-    if agent_stream is None or not _supports_async_close(agent_stream):
-        return
-    close_task = asyncio.create_task(_close_agent_stream_best_effort(agent_stream))
-    _retain_agent_stream_close_task(close_task)
-
-
-async def drain_agent_stream_close_tasks() -> None:
-    """Bound and own provider-close work before the agent is torn down."""
-
-    tasks = tuple(_AGENT_STREAM_CLOSE_TASKS | _OBSERVABILITY_SETTLEMENT_TASKS)
-    if not tasks:
-        return
-    _done, pending = await asyncio.wait(
-        tasks,
-        timeout=AGENT_STREAM_CLOSE_TIMEOUT_SECONDS,
-    )
-    for task in pending:
-        task.cancel()
+    try:
+        async with asyncio.timeout(AGENT_STREAM_CLOSE_TIMEOUT_SECONDS):
+            await agent_stream.aclose()
+    except TimeoutError:
+        logger.warning("Agent stream close timed out.")
+    except Exception:
+        logger.warning("Agent stream close failed.", exc_info=True)
 
 
 async def execute_chat_run(
@@ -170,6 +118,7 @@ async def execute_chat_run(
     error_message: str | None = None
     agent_stream: AsyncIterator[object] | None = None
     durable_committed = False
+    cancelled = False
     try:
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
@@ -278,6 +227,7 @@ async def execute_chat_run(
         await publish(FinishChunk(finishReason="stop"))
         status = "completed"
     except (asyncio.CancelledError, GeneratorExit) as exc:
+        cancelled = True
         status = "completed" if durable_committed else "cancelled"
         if durable_committed:
             return
@@ -290,42 +240,30 @@ async def execute_chat_run(
         error_message = str(exc)
         raise
     finally:
-        # Provider iterators may block or fail while closing. Schedule cleanup
-        # out of band so it cannot delay retained-run settlement or replace the
-        # original execution outcome.
-        _schedule_agent_stream_close(agent_stream)
-        if correlation is not None:
-            try:
-                await _record_timing_bounded(
-                    record_chat_stream_timing(
-                        service=observability_service,
-                        correlation=correlation,
-                        status=status or "failed",
-                        duration_ms=duration_ms_since(started_at),
-                        error_type=error_type,
-                        error_message=error_message,
-                    )
+        if agent_stream is not None:
+            await _close_agent_stream_best_effort(agent_stream)
+        if correlation is not None and not cancelled:
+            await _record_timing_bounded(
+                record_chat_stream_timing(
+                    service=observability_service,
+                    correlation=correlation,
+                    status=status or "failed",
+                    duration_ms=duration_ms_since(started_at),
+                    error_type=error_type,
+                    error_message=error_message,
                 )
-            except Exception:
-                logger.warning(
-                    "Chat run observability settlement failed.",
-                    exc_info=True,
-                )
+            )
 
 
 async def _finish_before_propagating_cancellation(
     awaitable: Awaitable[None],
 ) -> None:
     task = asyncio.ensure_future(awaitable)
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-    task.result()
-    if cancelled:
-        raise asyncio.CancelledError
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 def _stream_correlation(

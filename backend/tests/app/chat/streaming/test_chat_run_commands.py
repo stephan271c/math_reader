@@ -28,26 +28,16 @@ from tests.app.chat_streaming_helpers import (
     _FailingAgent,
     _install_test_pdf_chat_agent,
     _message_stream_part,
+    _wait_for_run,
 )
-
-
-async def _wait_for_run(app, thread_id: str) -> None:
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await app.state.thread_run_coordinator.subscribe(
-        UUID(thread_id), ineligible
-    )
-    events = subscription.events()
-    event = await anext(events)
-    if event.activity != "idle":
-        while event.type != "thread.run.idle":
-            event = await asyncio.wait_for(anext(events), timeout=1)
-    await events.aclose()
 
 
 async def _messages(client, thread_id: str):
     return (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
+
+
+async def _ineligible_regeneration() -> IneligibleRegeneration:
+    return IneligibleRegeneration()
 
 
 async def _canonical_checkpoint_contents(app, thread_id: str, assistant: dict):
@@ -97,7 +87,7 @@ async def test_event_response_cancellation_before_first_yield_closes_subscriptio
         return subscription
 
     monkeypatch.setattr(coordinator, "subscribe", observed_subscribe)
-    response, _event_body = await _event_response(app, thread["id"])
+    response, event_body = await _event_response(app, thread["id"])
     response_started = asyncio.Event()
 
     async def receive():
@@ -115,10 +105,14 @@ async def test_event_response_cancellation_before_first_yield_closes_subscriptio
             send,
         )
     )
-    await asyncio.wait_for(response_started.wait(), timeout=1)
-    response_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await response_task
+    try:
+        await asyncio.wait_for(response_started.wait(), timeout=1)
+        response_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await response_task
+    finally:
+        await _cancel_unsettled_task(response_task)
+        await event_body.aclose()
 
     assert len(subscriptions) == 1
     assert subscriptions[0].closed is True
@@ -143,7 +137,7 @@ async def test_event_response_disconnect_before_first_yield_closes_subscription(
         return subscription
 
     monkeypatch.setattr(coordinator, "subscribe", observed_subscribe)
-    response, _event_body = await _event_response(app, thread["id"])
+    response, event_body = await _event_response(app, thread["id"])
 
     async def receive():
         return {"type": "http.disconnect"}
@@ -152,12 +146,15 @@ async def test_event_response_disconnect_before_first_yield_closes_subscription(
         assert message["type"] == "http.response.start"
         raise OSError("client disconnected")
 
-    with pytest.raises(ClientDisconnect):
-        await response(
-            {"type": "http", "asgi": {"spec_version": "2.4"}},
-            receive,
-            send,
-        )
+    try:
+        with pytest.raises(ClientDisconnect):
+            await response(
+                {"type": "http", "asgi": {"spec_version": "2.4"}},
+                receive,
+                send,
+            )
+    finally:
+        await event_body.aclose()
 
     assert len(subscriptions) == 1
     assert subscriptions[0].closed is True
@@ -425,12 +422,12 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
     assert await _messages(client, thread["id"]) == []
     subscription = await app.state.thread_run_coordinator.subscribe(
         UUID(thread["id"]),
-        lambda: asyncio.sleep(0, result=IneligibleRegeneration()),
+        _ineligible_regeneration,
     )
     assert subscription.initial.activity == "idle"
     assert subscription.initial.error is None
     assert subscription.initial.regeneration.availability == "ineligible"
-    await subscription.events().aclose()
+    await subscription.close()
 
 
 async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
@@ -1062,7 +1059,7 @@ async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry
     assert (
         await client.delete(f"/api/v1/chat/threads/{thread['id']}/runs/current")
     ).status_code == 204
-    await _wait_for_run(app, thread["id"])
+
     retry = await client.delete(
         f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
     )

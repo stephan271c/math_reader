@@ -118,10 +118,10 @@ async def test_assistant_commit_and_lifecycle_callback_settle_before_cancellatio
 
     await task
     assert callback_finished.is_set()
-    assert statuses == ["completed"]
+    assert statuses == []
 
 
-async def test_cancellation_before_assistant_commit_records_cancelled(
+async def test_cancellation_before_assistant_commit_skips_timing(
     monkeypatch,
 ) -> None:
     agent = _BlockingAgent()
@@ -147,8 +147,7 @@ async def test_cancellation_before_assistant_commit_records_cancelled(
 
     with pytest.raises(asyncio.CancelledError):
         await task
-    await streaming_response.drain_agent_stream_close_tasks()
-    assert statuses == ["cancelled"]
+    assert statuses == []
 
 
 async def test_missing_completed_checkpoint_aborts_assistant_persistence(
@@ -265,6 +264,7 @@ class _CloseControlledStream:
         self.close_error = close_error
         self.block_close = block_close
         self.close_started = asyncio.Event()
+        self.close_finished = asyncio.Event()
 
     def __aiter__(self):
         return self
@@ -276,10 +276,13 @@ class _CloseControlledStream:
 
     async def aclose(self) -> None:
         self.close_started.set()
-        if self.close_error is not None:
-            raise self.close_error
-        if self.block_close:
-            await asyncio.Event().wait()
+        try:
+            if self.close_error is not None:
+                raise self.close_error
+            if self.block_close:
+                await asyncio.Event().wait()
+        finally:
+            self.close_finished.set()
 
 
 class _StreamAgent:
@@ -339,12 +342,14 @@ async def test_provider_close_failure_does_not_mask_run_failure(
             committed=lambda: asyncio.sleep(0),
             checkpoint_history=_CheckpointHistory(),
         )
-    await streaming_response.drain_agent_stream_close_tasks()
     assert statuses == ["failed"]
     assert stream.close_started.is_set()
+    assert stream.close_finished.is_set()
 
 
-async def test_provider_close_timeout_is_bounded_after_success(monkeypatch) -> None:
+async def test_provider_close_timeout_settles_inline_after_success(
+    monkeypatch,
+) -> None:
     stream = _CloseControlledStream(block_close=True)
 
     async def persist(**kwargs) -> None:
@@ -366,10 +371,8 @@ async def test_provider_close_timeout_is_bounded_after_success(monkeypatch) -> N
         committed=lambda: asyncio.sleep(0),
         checkpoint_history=_CheckpointHistory(),
     )
-    await asyncio.wait_for(stream.close_started.wait(), timeout=1)
-    await asyncio.wait_for(
-        streaming_response.drain_agent_stream_close_tasks(), timeout=1
-    )
+    assert stream.close_started.is_set()
+    assert stream.close_finished.is_set()
 
 
 async def test_observability_failure_does_not_change_success(monkeypatch) -> None:
@@ -399,16 +402,23 @@ async def test_observability_failure_does_not_change_success(monkeypatch) -> Non
     assert persisted is True
 
 
-async def test_observability_timeout_is_bounded_after_success(monkeypatch) -> None:
+async def test_observability_timeout_settles_inline_after_success(monkeypatch) -> None:
     timing_started = asyncio.Event()
+    finalizer_finished = asyncio.Event()
 
     async def persist(**kwargs) -> None:
         del kwargs
 
+    async def committed() -> None:
+        pass
+
     async def block_timing(**kwargs) -> None:
         del kwargs
         timing_started.set()
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finalizer_finished.set()
 
     monkeypatch.setattr(streaming_response, "persist_assistant_message", persist)
     monkeypatch.setattr(streaming_response, "record_chat_stream_timing", block_timing)
@@ -416,17 +426,54 @@ async def test_observability_timeout_is_bounded_after_success(monkeypatch) -> No
         streaming_response, "OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS", 0.01
     )
     publish = _publisher()
-    await asyncio.wait_for(
+    await streaming_response.execute_chat_run(
+        agent=_EmptyAgent(),
+        observability_service=object(),
+        request_id="req-observability-timeout",
+        prepared=_prepared(),
+        publish=publish,
+        committed=committed,
+        checkpoint_history=_CheckpointHistory(),
+    )
+    assert timing_started.is_set()
+    assert finalizer_finished.is_set()
+
+
+async def test_cancellation_during_observability_settles_owned_timing(
+    monkeypatch,
+) -> None:
+    timing_started = asyncio.Event()
+    timing_finished = asyncio.Event()
+
+    async def persist(**kwargs) -> None:
+        del kwargs
+
+    async def block_timing(**kwargs) -> None:
+        del kwargs
+        timing_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            timing_finished.set()
+
+    monkeypatch.setattr(streaming_response, "persist_assistant_message", persist)
+    monkeypatch.setattr(streaming_response, "record_chat_stream_timing", block_timing)
+    monkeypatch.setattr(
+        streaming_response, "OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS", 10
+    )
+    execute_task = asyncio.create_task(
         streaming_response.execute_chat_run(
             agent=_EmptyAgent(),
             observability_service=object(),
-            request_id="req-observability-timeout",
+            request_id="req-observability-cancelled",
             prepared=_prepared(),
-            publish=publish,
+            publish=_publisher(),
             committed=lambda: asyncio.sleep(0),
             checkpoint_history=_CheckpointHistory(),
-        ),
-        timeout=1,
+        )
     )
-    assert timing_started.is_set()
-    await streaming_response.drain_agent_stream_close_tasks()
+    await asyncio.wait_for(timing_started.wait(), timeout=1)
+    execute_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await execute_task
+    assert timing_finished.is_set()

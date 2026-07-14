@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.repository import ChatRepository
-from app.chat.runs import coordinator as coordinator_module
 from app.chat.runs.coordinator import (
     EditRunCommand,
     RegenerateRunCommand,
@@ -730,43 +729,6 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
         await coordinator.shutdown()
 
 
-async def test_stop_keeps_authority_until_cancellation_resistant_executor_settles(
-    monkeypatch: pytest.MonkeyPatch,
-    coordinator: ThreadRunCoordinator,
-    app_factory: AppTestFactory,
-) -> None:
-    monkeypatch.setattr(coordinator_module, "STOP_SETTLEMENT_TIMEOUT_SECONDS", 0.01)
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    started = asyncio.Event()
-    cancellation_seen = asyncio.Event()
-    release = asyncio.Event()
-
-    async def execute(_prepared, _publish, _notify) -> None:
-        started.set()
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            cancellation_seen.set()
-            await release.wait()
-
-    await _admit(coordinator, prepared, execute)
-    await started.wait()
-    await coordinator.stop(thread_id)
-    await cancellation_seen.wait()
-
-    with pytest.raises(ChatTurnConflictError):
-        await _admit(coordinator, _prepared(thread_id), execute)
-
-    release.set()
-    await _wait_until_quiescent(coordinator, thread_id)
-    reconnect = await coordinator.subscribe(thread_id, _ineligible)
-    assert reconnect.initial.activity == "idle"
-    assert reconnect.initial.active_run_id is None
-    await reconnect.events().aclose()
-    await coordinator.shutdown()
-
-
 async def test_stop_after_admission_during_session_exit_settles_cancelled_run(
     session_factory,
     app_factory: AppTestFactory,
@@ -831,11 +793,8 @@ async def test_stop_after_admission_during_session_exit_settles_cancelled_run(
 
     idle = await asyncio.wait_for(anext(events), timeout=1)
     assert idle.type == "thread.run.idle"
-    assert idle.regeneration.availability == "unavailable"
-    await asyncio.wait_for(eligibility_refreshed.wait(), timeout=1)
-    refreshed = await asyncio.wait_for(anext(events), timeout=1)
-    assert refreshed.type == "thread.run.idle"
-    assert refreshed.regeneration.availability == "eligible"
+    assert idle.regeneration.availability == "eligible"
+    assert eligibility_refreshed.is_set()
 
     await events.aclose()
     await coordinator.shutdown()
@@ -986,12 +945,7 @@ async def test_observed_start_receives_ordered_chunks_before_canonical_settlemen
         await notify()
 
     await _admit(coordinator, _prepared(thread_id), next_execute)
-    next_events = []
-    while len(next_events) < 5:
-        event = await asyncio.wait_for(anext(events), timeout=1)
-        if not next_events and event.type == "thread.run.idle":
-            continue
-        next_events.append(event)
+    next_events = [await asyncio.wait_for(anext(events), timeout=1) for _ in range(5)]
     assert [event.type for event in next_events] == [
         "thread.messages.changed",
         "thread.run.started",
@@ -1172,44 +1126,6 @@ async def test_eligibility_distinguishes_eligible_ineligible_and_unavailable(
     unavailable_subscription = await coordinator.subscribe(thread_id, unavailable)
     assert unavailable_subscription.initial.regeneration.availability == "unavailable"
     await unavailable_subscription.events().aclose()
-    await coordinator.shutdown()
-
-
-async def test_shutdown_drains_cooperative_runs_and_bounds_contract_violations(
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory,
-    app_factory: AppTestFactory,
-) -> None:
-    monkeypatch.setattr(
-        coordinator_module,
-        "SHUTDOWN_SETTLEMENT_TIMEOUT_SECONDS",
-        0.01,
-    )
-    coordinator = ThreadRunCoordinator(session_factory)
-    _, thread_id = await app_factory.create_thread()
-    prepared = _prepared(thread_id)
-    started = asyncio.Event()
-    cancellation_seen = asyncio.Event()
-    release = asyncio.Event()
-
-    async def resistant(_prepared, _publish, _notify) -> None:
-        started.set()
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            cancellation_seen.set()
-            await release.wait()
-
-    await _admit(coordinator, prepared, resistant)
-    await started.wait()
-    with pytest.raises(RuntimeError, match="cooperative settlement timeout"):
-        await coordinator.shutdown()
-    assert cancellation_seen.is_set()
-    with pytest.raises(RuntimeError, match="coordination is closed"):
-        await _admit(coordinator, _prepared(thread_id), resistant)
-
-    release.set()
-    await asyncio.sleep(0)
     await coordinator.shutdown()
 
 

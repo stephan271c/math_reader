@@ -74,9 +74,7 @@ from app.chat.schemas import (
 )
 from app.chat.streaming.protocol import StartChunk, StreamChunk
 
-STOP_SETTLEMENT_TIMEOUT_SECONDS = 1.0
 ELIGIBILITY_TIMEOUT_SECONDS = 1.0
-SHUTDOWN_SETTLEMENT_TIMEOUT_SECONDS = 2.0
 logger = logging.getLogger(__name__)
 
 type EligibilityLoader = Callable[[], Awaitable[RegenerationAvailability]]
@@ -110,7 +108,6 @@ class ThreadRunCoordinator:
         self._local_chat_mutation_mutex = asyncio.Lock()
         self._events = ThreadEventBroadcaster(self._mutex)
         self._accepting = True
-        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     @asynccontextmanager
     async def local_chat_mutation(self) -> AsyncIterator[None]:
@@ -265,6 +262,7 @@ class ThreadRunCoordinator:
     ) -> None:
         outcome: Literal["completed", "failed", "cancelled", "rejected"] = "failed"
         error: str | None = None
+        admission_error: Exception | None = None
         assistant_committed = False
 
         async def committed() -> None:
@@ -295,25 +293,35 @@ class ThreadRunCoordinator:
             outcome = "completed"
         except (asyncio.CancelledError, GeneratorExit):
             outcome = "completed" if assistant_committed else "cancelled"
-            if not active.admission.done():
-                active.admission.cancel()
         except Exception as exc:
             admitted = _admission_succeeded(active.admission)
             if admitted:
                 logger.exception("Retained chat run failed.")
             if not active.admission.done():
-                active.admission.set_exception(exc)
+                admission_error = exc
             outcome = "failed" if admitted else "rejected"
             error = _public_error(exc) if admitted else None
         finally:
-            if not active.admission.done():
-                active.admission.cancel()
-            await self._settle_uninterruptibly(
-                active=active,
-                outcome=outcome,
-                error=error,
-                eligibility_loader=eligibility_loader,
+            settlement = asyncio.create_task(
+                self._settle(
+                    active=active,
+                    outcome=outcome,
+                    error=error,
+                    eligibility_loader=eligibility_loader,
+                ),
+                name=f"chat-run-settlement:{active.thread_id}",
             )
+            try:
+                await _finish_before_propagating_cancellation(
+                    settlement,
+                    propagate=False,
+                )
+            finally:
+                if not active.admission.done():
+                    if admission_error is None:
+                        active.admission.cancel()
+                    else:
+                        active.admission.set_exception(admission_error)
 
     async def _commit_admission(
         self,
@@ -396,25 +404,6 @@ class ThreadRunCoordinator:
                 ),
             )
 
-    async def _settle_uninterruptibly(
-        self,
-        *,
-        active: ActiveThreadRun,
-        outcome: Literal["completed", "failed", "cancelled", "rejected"],
-        error: str | None,
-        eligibility_loader: EligibilityLoader,
-    ) -> None:
-        cleanup = asyncio.create_task(
-            self._settle(
-                active=active,
-                outcome=outcome,
-                error=error,
-                eligibility_loader=eligibility_loader,
-            ),
-            name=f"chat-run-settlement:{active.thread_id}",
-        )
-        await _finish_before_propagating_cancellation(cleanup, propagate=False)
-
     async def _settle(
         self,
         *,
@@ -424,13 +413,14 @@ class ThreadRunCoordinator:
         eligibility_loader: EligibilityLoader,
     ) -> None:
         thread_id = active.thread_id
+        regeneration = await self._load_eligibility_bounded(eligibility_loader)
         async with self._mutex:
             if self._active.get(thread_id) is not active:
                 return
             del self._active[thread_id]
             state = self._states.setdefault(thread_id, _ThreadState())
             state.last_run_id = active.run_id
-            state.regeneration = UnavailableRegeneration()
+            state.regeneration = regeneration
             state.version += 1
             if outcome == "completed":
                 state.error = None
@@ -455,15 +445,7 @@ class ThreadRunCoordinator:
                 )
             else:
                 state.error = None
-            terminal_version = state.version
             self._publish_idle_locked(thread_id, state, run_id=active.run_id)
-
-        self._schedule_eligibility_refresh(
-            thread_id=thread_id,
-            expected_state=state,
-            expected_version=terminal_version,
-            loader=eligibility_loader,
-        )
 
     async def stop(self, thread_id: UUID) -> None:
         async with self._mutex:
@@ -475,7 +457,7 @@ class ThreadRunCoordinator:
                 task.cancel()
         if task is asyncio.current_task():
             return
-        await _await_task_bounded(task, STOP_SETTLEMENT_TIMEOUT_SECONDS)
+        await asyncio.shield(task)
 
     async def subscribe(
         self,
@@ -537,83 +519,21 @@ class ThreadRunCoordinator:
                 if not task.done() and task.cancelling() == 0:
                     task.cancel()
                 run_tasks.add(task)
-            background_tasks = set(self._background_tasks)
-            for task in background_tasks:
-                task.cancel()
 
-        tasks = run_tasks | background_tasks
-        if tasks:
-            _done, pending = await asyncio.wait(
-                tasks,
-                timeout=SHUTDOWN_SETTLEMENT_TIMEOUT_SECONDS,
-            )
-            if pending:
-                raise RuntimeError(
-                    "Chat shutdown exceeded the cooperative settlement timeout."
-                )
+        if run_tasks:
+            await asyncio.gather(*run_tasks, return_exceptions=True)
         await self._events.shutdown()
-
-    def _schedule_eligibility_refresh(
-        self,
-        *,
-        thread_id: UUID,
-        expected_state: _ThreadState,
-        expected_version: int,
-        loader: EligibilityLoader,
-    ) -> None:
-        if not self._accepting:
-            return
-
-        async def refresh() -> None:
-            regeneration = await self._load_eligibility_bounded(loader)
-            async with self._mutex:
-                state = self._states.get(thread_id)
-                if (
-                    state is None
-                    or state is not expected_state
-                    or thread_id in self._active
-                    or state.version != expected_version
-                    or not self._accepting
-                ):
-                    return
-                state.regeneration = regeneration
-                state.version += 1
-                self._publish_idle_locked(
-                    thread_id,
-                    state,
-                    run_id=state.last_run_id,
-                )
-
-        self._track_background_task(
-            asyncio.create_task(
-                refresh(),
-                name=f"chat-regeneration-status:{thread_id}",
-            )
-        )
 
     async def _load_eligibility_bounded(
         self,
         loader: EligibilityLoader,
     ) -> RegenerationAvailability:
-        async with self._mutex:
-            if not self._accepting:
-                return UnavailableRegeneration()
-            task = asyncio.ensure_future(loader())
-            self._track_background_task(task)
-        try:
-            done, _pending = await asyncio.wait(
-                {task},
-                timeout=ELIGIBILITY_TIMEOUT_SECONDS,
-            )
-        except asyncio.CancelledError:
-            task.cancel()
-            raise
-        if task not in done:
-            task.cancel()
+        if not self._accepting:
             return UnavailableRegeneration()
         try:
-            return task.result()
-        except asyncio.CancelledError:
+            async with asyncio.timeout(ELIGIBILITY_TIMEOUT_SECONDS):
+                return await loader()
+        except TimeoutError:
             return UnavailableRegeneration()
         except Exception:
             logger.warning(
@@ -621,11 +541,6 @@ class ThreadRunCoordinator:
                 exc_info=True,
             )
             return UnavailableRegeneration()
-
-    def _track_background_task(self, task: asyncio.Task[Any]) -> None:
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        task.add_done_callback(_consume_background_result)
 
     def _current_status_locked(
         self,
@@ -708,38 +623,18 @@ def _consume_future_exception(future: asyncio.Future[Any]) -> None:
         future.exception()
 
 
-def _consume_background_result(task: asyncio.Future[Any]) -> None:
-    with suppress(BaseException):
-        task.result()
-
-
 async def _finish_before_propagating_cancellation(
     task: asyncio.Task[Any],
     *,
     propagate: bool = True,
 ) -> Any:
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-    result = task.result()
-    if cancelled and propagate:
-        raise asyncio.CancelledError
-    return result
-
-
-async def _await_task_bounded(task: asyncio.Task[Any], timeout: float) -> bool:
-    if task is asyncio.current_task():
-        return task.done()
     try:
-        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-    except asyncio.TimeoutError:
-        return False
-    except (asyncio.CancelledError, Exception):
-        return True
-    return True
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        result = await task
+        if propagate:
+            raise
+        return result
 
 
 def get_thread_run_coordinator(request: Request) -> ThreadRunCoordinator:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from typing import Literal
 from uuid import UUID, uuid4
@@ -10,10 +9,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.input_types import PdfTurnAgentInput
-from app.chat.runs.regeneration import IneligibleRegeneration
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _message_stream_part,
+    _wait_for_run,
 )
 
 
@@ -87,21 +86,6 @@ class _ToolAgent:
             },
         }
         yield _message_stream_part("Done.")
-
-
-async def _wait_for_run(app, thread_id: str) -> None:
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await app.state.thread_run_coordinator.subscribe(
-        UUID(thread_id), ineligible
-    )
-    events = subscription.events()
-    event = await anext(events)
-    if event.activity != "idle":
-        while event.type != "thread.run.idle":
-            event = await asyncio.wait_for(anext(events), timeout=1)
-    await events.aclose()
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -11,10 +10,10 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from sqlalchemy import select
 
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
-from app.chat.runs.regeneration import IneligibleRegeneration
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _install_test_pdf_chat_agent,
+    _wait_for_run,
 )
 
 
@@ -99,21 +98,6 @@ class _UsageStreamingChatModel(BaseChatModel):
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
         del tools, tool_choice, kwargs
         return self
-
-
-async def _wait_for_run(app, thread_id: str) -> None:
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await app.state.thread_run_coordinator.subscribe(
-        UUID(thread_id), ineligible
-    )
-    events = subscription.events()
-    event = await anext(events)
-    if event.activity != "idle":
-        while event.type != "thread.run.idle":
-            event = await asyncio.wait_for(anext(events), timeout=1)
-    await events.aclose()
 
 
 async def test_retained_chat_run_persists_correlated_usage_and_timing(
