@@ -11,7 +11,7 @@ import {
   stopCurrentChatRunForApi,
 } from "./chat-api";
 import { ApiError } from "./api-errors";
-import type { ChatRunContext } from "./chat-scope";
+import type { AgentSettingsInput, ChatRunContext } from "./chat-scope";
 
 const apiUrl = "http://api.test";
 const now = "2026-07-13T12:00:00.000Z";
@@ -56,6 +56,14 @@ const context: ChatRunContext = {
   },
 };
 
+const agentSettings: AgentSettingsInput = {
+  agentApiKey: "secret",
+  agentBaseUrl: "http://provider.test",
+  agentModel: "model-1",
+  agentProvider: "provider-1",
+  agentReasoningEffort: "high",
+};
+
 const admissionCommands = [
   {
     name: "start",
@@ -87,7 +95,7 @@ const admissionCommands = [
         threadId,
         humanMessageId,
         "assistant-1",
-        context,
+        agentSettings,
       ),
   },
 ] as const;

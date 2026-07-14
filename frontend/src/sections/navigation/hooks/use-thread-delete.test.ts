@@ -312,7 +312,10 @@ test("useThreadDelete suppresses stale failure presentation after route scope ch
   assert.equal(toast.getToasts().length, toastCount);
   assert.equal(consoleError.mock.calls.length, 0);
   assert.equal(clearActiveThreadCalls, 0);
-  assert.deepEqual(queryClient.getQueryData(replacementKey), replacementThreads);
+  assert.deepEqual(
+    queryClient.getQueryData(replacementKey),
+    replacementThreads,
+  );
 });
 
 test("active-run thread delete conflict reports stop-first without orchestration", async (t) => {

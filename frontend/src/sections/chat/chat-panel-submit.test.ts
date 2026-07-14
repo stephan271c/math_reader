@@ -729,7 +729,7 @@ test("a replacement draft wins over late definitive rejection", async (t) => {
   }
 });
 
-test("503 without the exact canonical human reconciles once without a second command or draft restoration", async (t) => {
+test("503 without the exact canonical human performs one post-error reconciliation without a second command or draft restoration", async (t) => {
   const originalFetch = globalThis.fetch;
   let starts = 0;
   let messageReads = 0;
@@ -752,12 +752,19 @@ test("503 without the exact canonical human reconciles once without a second com
   const user = userEvent.setup();
 
   try {
+    // The initial thread status intentionally refreshes canonical messages.
+    // Establish that connection recovery boundary before counting the one
+    // ambiguity-specific lookup caused by the failed command.
+    await waitFor(() => assert.equal(messageReads, 1));
+    const messageReadsBeforeSubmit = messageReads;
     const composer = view.getByPlaceholderText(
       "Ask about the open PDFs...",
     ) as HTMLTextAreaElement;
     await user.type(composer, "Ambiguous prompt");
     await user.click(view.getByRole("button", { name: "Send" }));
-    await waitFor(() => assert.equal(messageReads, 1));
+    await waitFor(() =>
+      assert.equal(messageReads, messageReadsBeforeSubmit + 1),
+    );
     assert.equal(starts, 1);
     assert.equal(composer.value, "");
   } finally {
