@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -17,6 +18,8 @@ from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
+from app.documents.models import DocumentChatAnchor
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.projects.models import Project
 from tests.app.factories import AppTestFactory
 
@@ -34,6 +37,301 @@ async def _seed_thread(
         )
         await session.commit()
         return UUID(str(project.id)), UUID(str(thread.id))
+
+
+async def test_fork_clones_generated_context_after_its_visible_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, source_thread_id = await app_factory.create_thread(
+        project_id=project_id,
+        title="Fork source",
+    )
+    first_turn_id = uuid4()
+    first_human_id = uuid4()
+    first_assistant_id = uuid4()
+    second_turn_id = uuid4()
+    second_human_id = uuid4()
+    second_assistant_id = uuid4()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        assert source_thread is not None
+
+        first_human = await repository.create_message(
+            thread_id=source_thread_id,
+            role=ChatMessageRole.human,
+            content="First question",
+            message_id=first_human_id,
+            turn_id=first_turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=source_thread_id,
+            human_message_id=first_human_id,
+            turn_id=first_turn_id,
+            generated_context_drafts=[
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="<active_selection>prefix context</active_selection>",
+                    metadata_json={"selection": _selection("prefix context")},
+                )
+            ],
+        )
+        first_assistant = await repository.create_message(
+            thread_id=source_thread_id,
+            role=ChatMessageRole.ai,
+            content="First answer",
+            message_id=first_assistant_id,
+            turn_id=first_turn_id,
+            metadata_json={
+                "canonical_checkpoint": {
+                    "checkpoint_id": str(uuid4()),
+                    "turn_id": str(first_turn_id),
+                    "producer_assistant_run_id": str(first_assistant_id),
+                }
+            },
+        )
+        await repository.create_message(
+            thread_id=source_thread_id,
+            role=ChatMessageRole.human,
+            content="Second question",
+            message_id=second_human_id,
+            turn_id=second_turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=source_thread_id,
+            human_message_id=second_human_id,
+            turn_id=second_turn_id,
+            generated_context_drafts=[
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="<active_selection>later context</active_selection>",
+                    metadata_json={"selection": _selection("later context")},
+                )
+            ],
+        )
+        await repository.create_message(
+            thread_id=source_thread_id,
+            role=ChatMessageRole.ai,
+            content="Second answer",
+            message_id=second_assistant_id,
+            turn_id=second_turn_id,
+            metadata_json={
+                "canonical_checkpoint": {
+                    "checkpoint_id": str(uuid4()),
+                    "turn_id": str(second_turn_id),
+                    "producer_assistant_run_id": str(second_assistant_id),
+                }
+            },
+        )
+
+        source_rows = await repository.list_messages(source_thread_id)
+        first_context = next(
+            message
+            for message in source_rows
+            if message.context_human_message_id == first_human_id
+        )
+        later_context = next(
+            message
+            for message in source_rows
+            if message.context_human_message_id == second_human_id
+        )
+        assert source_rows.index(first_context) < source_rows.index(first_human)
+
+        anchor_repository = DocumentChatAnchorRepository(session)
+        prefix_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=source_thread_id,
+            message_id=first_human_id,
+            selected_text="prefix anchor",
+            pages_json=[{"page_index": 0, "rects": []}],
+            source_offsets_json={"start": 0, "end": 6},
+            sentence_indices_json=[0],
+        )
+        later_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=source_thread_id,
+            message_id=second_human_id,
+            selected_text="later anchor",
+            pages_json=[{"page_index": 1, "rects": []}],
+            source_offsets_json={"start": 7, "end": 12},
+            sentence_indices_json=[1],
+        )
+        await session.commit()
+
+        source_message_snapshot = [
+            (
+                str(message.id),
+                str(message.thread_id),
+                message.role,
+                message.content,
+                deepcopy(message.metadata_json),
+                str(message.turn_id),
+                message.is_generated_context,
+                message.context_event,
+                (
+                    str(message.context_human_message_id)
+                    if message.context_human_message_id is not None
+                    else None
+                ),
+                message.created_at,
+                message.updated_at,
+            )
+            for message in source_rows
+        ]
+        source_anchor_snapshot = sorted(
+            (
+                str(anchor.id),
+                str(anchor.document_id),
+                str(anchor.thread_id),
+                str(anchor.message_id),
+                anchor.source,
+                anchor.selected_text,
+                deepcopy(anchor.pages_json),
+                deepcopy(anchor.source_offsets_json),
+                deepcopy(anchor.sentence_indices_json),
+                anchor.created_at,
+                anchor.updated_at,
+            )
+            for anchor in (prefix_anchor, later_anchor)
+        )
+
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=first_assistant,
+        )
+        await session.commit()
+
+        fork_thread_id = UUID(str(clone.thread.id))
+        first_context_id = UUID(str(first_context.id))
+        assert set(clone.message_id_map) == {
+            first_context_id,
+            first_human_id,
+            first_assistant_id,
+        }
+        assert UUID(str(later_context.id)) not in clone.message_id_map
+        assert second_human_id not in clone.message_id_map
+        assert second_assistant_id not in clone.message_id_map
+
+        fork_rows = await repository.list_messages(fork_thread_id)
+        assert [message.role for message in fork_rows] == [
+            ChatMessageRole.context,
+            ChatMessageRole.human,
+            ChatMessageRole.ai,
+        ]
+        fork_rows_by_id = {UUID(str(message.id)): message for message in fork_rows}
+        for source_message in (first_context, first_human, first_assistant):
+            source_message_id = UUID(str(source_message.id))
+            copied_message = fork_rows_by_id[clone.message_id_map[source_message_id]]
+            assert UUID(str(copied_message.id)) != source_message_id
+            assert UUID(str(copied_message.thread_id)) == fork_thread_id
+            assert copied_message.role == source_message.role
+            assert copied_message.content == source_message.content
+            assert copied_message.turn_id == source_message.turn_id
+            assert (
+                copied_message.is_generated_context
+                == source_message.is_generated_context
+            )
+            assert copied_message.context_event == source_message.context_event
+            assert copied_message.created_at == source_message.created_at
+            assert copied_message.updated_at == source_message.updated_at
+
+        copied_context = fork_rows_by_id[clone.message_id_map[first_context_id]]
+        assert copied_context.metadata_json == first_context.metadata_json
+        assert (
+            UUID(str(copied_context.context_human_message_id))
+            == clone.message_id_map[first_human_id]
+        )
+
+        copied_assistant = fork_rows_by_id[clone.message_id_map[first_assistant_id]]
+        expected_assistant_metadata = deepcopy(first_assistant.metadata_json)
+        assert expected_assistant_metadata is not None
+        expected_assistant_metadata["canonical_checkpoint"][
+            "producer_assistant_run_id"
+        ] = str(clone.message_id_map[first_assistant_id])
+        assert copied_assistant.metadata_json == expected_assistant_metadata
+        assert [UUID(str(message.id)) for message in clone.canonical_assistants] == [
+            clone.message_id_map[first_assistant_id]
+        ]
+
+        fork_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == fork_thread_id
+                    )
+                )
+            ).all()
+        )
+        assert len(fork_anchors) == 1
+        copied_anchor = fork_anchors[0]
+        assert UUID(str(copied_anchor.id)) != UUID(str(prefix_anchor.id))
+        assert UUID(str(copied_anchor.document_id)) == document_id
+        assert UUID(str(copied_anchor.thread_id)) == fork_thread_id
+        assert (
+            UUID(str(copied_anchor.message_id)) == clone.message_id_map[first_human_id]
+        )
+        assert copied_anchor.source == prefix_anchor.source
+        assert copied_anchor.selected_text == prefix_anchor.selected_text
+        assert copied_anchor.pages_json == prefix_anchor.pages_json
+        assert copied_anchor.source_offsets_json == prefix_anchor.source_offsets_json
+        assert (
+            copied_anchor.sentence_indices_json == prefix_anchor.sentence_indices_json
+        )
+        assert copied_anchor.created_at == prefix_anchor.created_at
+        assert copied_anchor.updated_at == prefix_anchor.updated_at
+
+        source_rows_after = await repository.list_messages(source_thread_id)
+        assert [
+            (
+                str(message.id),
+                str(message.thread_id),
+                message.role,
+                message.content,
+                deepcopy(message.metadata_json),
+                str(message.turn_id),
+                message.is_generated_context,
+                message.context_event,
+                (
+                    str(message.context_human_message_id)
+                    if message.context_human_message_id is not None
+                    else None
+                ),
+                message.created_at,
+                message.updated_at,
+            )
+            for message in source_rows_after
+        ] == source_message_snapshot
+        source_anchors_after = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor)
+                    .where(DocumentChatAnchor.thread_id == source_thread_id)
+                    .order_by(DocumentChatAnchor.created_at, DocumentChatAnchor.id)
+                )
+            ).all()
+        )
+        assert (
+            sorted(
+                (
+                    str(anchor.id),
+                    str(anchor.document_id),
+                    str(anchor.thread_id),
+                    str(anchor.message_id),
+                    anchor.source,
+                    anchor.selected_text,
+                    deepcopy(anchor.pages_json),
+                    deepcopy(anchor.source_offsets_json),
+                    deepcopy(anchor.sentence_indices_json),
+                    anchor.created_at,
+                    anchor.updated_at,
+                )
+                for anchor in source_anchors_after
+            )
+            == source_anchor_snapshot
+        )
 
 
 async def test_caller_addressed_concurrent_creates_converge_on_one_thread(

@@ -236,17 +236,14 @@ class ChatRepository:
             for message in visible_prefix
             if message.role == ChatMessageRole.human
         }
-        visible_ids = {UUID(str(message.id)) for message in visible_prefix}
-        messages_to_copy = [
+        owned_context_rows = [
             message
             for message in source_messages
-            if UUID(str(message.id)) in visible_ids
-            or (
-                message.role == ChatMessageRole.context
-                and message.context_human_message_id is not None
-                and UUID(str(message.context_human_message_id)) in copied_human_ids
-            )
+            if message.role == ChatMessageRole.context
+            and message.context_human_message_id is not None
+            and UUID(str(message.context_human_message_id)) in copied_human_ids
         ]
+        messages_to_copy = [*visible_prefix, *owned_context_rows]
 
         fork_base_title, fork_index = await self._next_fork_identity(source_thread)
         fork_title = _fork_title(fork_base_title, fork_index)
@@ -271,45 +268,43 @@ class ChatRepository:
         message_id_map = {
             UUID(str(message.id)): uuid4() for message in messages_to_copy
         }
-        canonical_assistants: list[ChatMessage] = []
-        for message in messages_to_copy:
-            source_message_id = UUID(str(message.id))
-            context_human_message_id = message.context_human_message_id
-            cloned_message = ChatMessage(
-                id=message_id_map[source_message_id],
-                thread_id=forked_thread.id,
-                role=message.role,
-                content=message.content,
-                metadata_json=_forked_message_metadata(
-                    message,
-                    message_id_map=message_id_map,
-                ),
-                turn_id=message.turn_id,
-                is_generated_context=message.is_generated_context,
-                context_event=message.context_event,
-                context_human_message_id=(
-                    message_id_map[UUID(str(context_human_message_id))]
-                    if context_human_message_id is not None
-                    else None
-                ),
-                created_at=message.created_at,
-                updated_at=message.updated_at,
+        forked_thread_id = UUID(str(forked_thread.id))
+        visible_clones = [
+            _forked_message(
+                message,
+                forked_thread_id=forked_thread_id,
+                message_id_map=message_id_map,
             )
-            self.session.add(cloned_message)
-            if cloned_message.role == ChatMessageRole.ai:
-                canonical_assistants.append(cloned_message)
+            for message in visible_prefix
+        ]
+        context_clones = [
+            _forked_message(
+                message,
+                forked_thread_id=forked_thread_id,
+                message_id_map=message_id_map,
+            )
+            for message in owned_context_rows
+        ]
 
+        self.session.add_all(visible_clones)
         await self.session.flush()
+        self.session.add_all(context_clones)
+        await self.session.flush()
+
         await self._copy_message_anchors(
             source_thread_id=source_thread_id,
-            target_thread_id=UUID(str(forked_thread.id)),
+            target_thread_id=forked_thread_id,
             message_id_map=message_id_map,
         )
         await self.session.refresh(forked_thread)
         return ChatThreadForkClone(
             thread=forked_thread,
             message_id_map=MappingProxyType(message_id_map),
-            canonical_assistants=tuple(canonical_assistants),
+            canonical_assistants=tuple(
+                message
+                for message in visible_clones
+                if message.role == ChatMessageRole.ai
+            ),
         )
 
     async def _next_fork_identity(
@@ -1087,6 +1082,38 @@ def _visible_messages_select(thread_id: UUID):
 def _fork_title(base_title: str, fork_index: int) -> str:
     suffix = f" ({fork_index})"
     return f"{base_title[: 255 - len(suffix)].rstrip()}{suffix}"
+
+
+def _forked_message(
+    message: ChatMessage,
+    *,
+    forked_thread_id: UUID,
+    message_id_map: Mapping[UUID, UUID],
+) -> ChatMessage:
+    """Clone one message after every fork-owned identity has been allocated."""
+
+    source_message_id = UUID(str(message.id))
+    context_human_message_id = message.context_human_message_id
+    return ChatMessage(
+        id=message_id_map[source_message_id],
+        thread_id=forked_thread_id,
+        role=message.role,
+        content=message.content,
+        metadata_json=_forked_message_metadata(
+            message,
+            message_id_map=message_id_map,
+        ),
+        turn_id=message.turn_id,
+        is_generated_context=message.is_generated_context,
+        context_event=message.context_event,
+        context_human_message_id=(
+            message_id_map[UUID(str(context_human_message_id))]
+            if context_human_message_id is not None
+            else None
+        ),
+        created_at=message.created_at,
+        updated_at=message.updated_at,
+    )
 
 
 def _forked_message_metadata(
