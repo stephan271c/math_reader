@@ -291,7 +291,21 @@ test("canonical message reads convert only persisted backend messages", async ()
           content: "Question",
           created_at: now,
           id: "human-1",
-          metadata_json: null,
+          metadata_json: {
+            selection: {
+              document_id: "document-1",
+              document_title: "Topology Notes",
+              pages: [
+                {
+                  page_index: 3,
+                  rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
+                },
+              ],
+              sentence_indices: [4, 5],
+              source_offsets: { start: 120, end: 180 },
+              text: "Selected theorem",
+            },
+          },
           role: "human",
           thread_id: "thread-1",
           updated_at: now,
@@ -300,7 +314,32 @@ test("canonical message reads convert only persisted backend messages", async ()
           content: "Answer",
           created_at: now,
           id: "assistant-1",
-          metadata_json: null,
+          metadata_json: {
+            citation_context: {
+              current_pdf_document_id: "document-1",
+            },
+            ui_parts: [
+              {
+                type: "reasoning",
+                text: "Check the selected theorem.",
+                state: "done",
+              },
+              {
+                type: "tool-list_project_documents",
+                toolCallId: "tool-1",
+                state: "output-available",
+                input: {},
+                output: [
+                  {
+                    id: "document-1",
+                    title: "Topology Notes",
+                    status: "fully_indexed",
+                  },
+                ],
+                title: "Listing documents",
+              },
+            ],
+          },
           role: "ai",
           thread_id: "thread-1",
           updated_at: now,
@@ -309,11 +348,59 @@ test("canonical message reads convert only persisted backend messages", async ()
     () => listChatThreadMessagesForApi(apiUrl, "thread-1"),
   );
 
-  assert.deepEqual(
-    messages.map(({ id, role }) => ({ id, role })),
-    [
-      { id: "human-1", role: "user" },
-      { id: "assistant-1", role: "assistant" },
-    ],
-  );
+  assert.deepEqual(messages, [
+    {
+      id: "human-1",
+      role: "user",
+      metadata: {
+        backend_message_id: "human-1",
+        selection: {
+          document_id: "document-1",
+          document_title: "Topology Notes",
+          pages: [
+            {
+              page_index: 3,
+              rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
+            },
+          ],
+          sentence_indices: [4, 5],
+          source_offsets: { start: 120, end: 180 },
+          text: "Selected theorem",
+        },
+      },
+      parts: [{ type: "text", text: "Question" }],
+    },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      metadata: {
+        backend_message_id: "assistant-1",
+        citation_context: {
+          current_pdf_document_id: "document-1",
+        },
+      },
+      parts: [
+        {
+          type: "reasoning",
+          text: "Check the selected theorem.",
+          state: "done",
+        },
+        {
+          type: "tool-list_project_documents",
+          toolCallId: "tool-1",
+          state: "output-available",
+          input: {},
+          output: [
+            {
+              id: "document-1",
+              title: "Topology Notes",
+              status: "fully_indexed",
+            },
+          ],
+          title: "Listing documents",
+        },
+        { type: "text", text: "Answer", state: "done" },
+      ],
+    },
+  ]);
 });
