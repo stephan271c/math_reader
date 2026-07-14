@@ -392,6 +392,20 @@ function commandClient(apiUrl: string, fallback: string) {
   return client;
 }
 
+function validateChatRunAdmissionIdentity(
+  admission: ChatRunAdmissionRead,
+  expectedThreadId: string,
+  expectedHumanMessageId: string,
+): ChatRunAdmissionRead {
+  if (
+    admission.threadId !== expectedThreadId ||
+    admission.humanMessageId !== expectedHumanMessageId
+  ) {
+    throw new ApiError("Chat admission returned mismatched identity.");
+  }
+  return admission;
+}
+
 export async function startChatRunForApi(
   apiUrl: string,
   threadId: string,
@@ -407,13 +421,18 @@ export async function startChatRunForApi(
     message_id: humanMessageId,
   };
   try {
-    return await startChatRun({
+    const admission = await startChatRun({
       body,
       client: commandClient(apiUrl, "Failed to start chat response"),
       path: { thread_id: threadId },
       signal,
       throwOnError: true,
     });
+    return validateChatRunAdmissionIdentity(
+      admission,
+      threadId,
+      humanMessageId,
+    );
   } catch (error) {
     throw toApiError(error, "Failed to start chat response");
   }
@@ -432,7 +451,7 @@ export async function regenerateChatResponseForApi(
     expected_assistant_message_id: expectedAssistantMessageId,
   };
   try {
-    return await regenerateChatResponse({
+    const admission = await regenerateChatResponse({
       body,
       client: commandClient(apiUrl, "Failed to regenerate response"),
       path: {
@@ -442,6 +461,11 @@ export async function regenerateChatResponseForApi(
       signal,
       throwOnError: true,
     });
+    return validateChatRunAdmissionIdentity(
+      admission,
+      threadId,
+      humanMessageId,
+    );
   } catch (error) {
     throw toApiError(error, "Failed to regenerate response");
   }
@@ -462,7 +486,7 @@ export async function editChatMessageForApi(
     ...editSelectionRequestFields(selectionMutation),
   };
   try {
-    return await editChatMessageCommand({
+    const admission = await editChatMessageCommand({
       body,
       client: commandClient(apiUrl, "Failed to edit chat message"),
       path: {
@@ -472,6 +496,11 @@ export async function editChatMessageForApi(
       signal,
       throwOnError: true,
     });
+    return validateChatRunAdmissionIdentity(
+      admission,
+      threadId,
+      humanMessageId,
+    );
   } catch (error) {
     throw toApiError(error, "Failed to edit chat message");
   }

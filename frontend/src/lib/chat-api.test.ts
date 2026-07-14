@@ -10,6 +10,7 @@ import {
   startChatRunForApi,
   stopCurrentChatRunForApi,
 } from "./chat-api";
+import { ApiError } from "./api-errors";
 import type { ChatRunContext } from "./chat-scope";
 
 const apiUrl = "http://api.test";
@@ -55,6 +56,42 @@ const context: ChatRunContext = {
   },
 };
 
+const admissionCommands = [
+  {
+    name: "start",
+    run: (threadId: string, humanMessageId: string) =>
+      startChatRunForApi(
+        apiUrl,
+        threadId,
+        "Explain this",
+        context,
+        humanMessageId,
+      ),
+  },
+  {
+    name: "edit",
+    run: (threadId: string, humanMessageId: string) =>
+      editChatMessageForApi(
+        apiUrl,
+        threadId,
+        humanMessageId,
+        "Revised question",
+        context,
+      ),
+  },
+  {
+    name: "regenerate",
+    run: (threadId: string, humanMessageId: string) =>
+      regenerateChatResponseForApi(
+        apiUrl,
+        threadId,
+        humanMessageId,
+        "assistant-1",
+        context,
+      ),
+  },
+] as const;
+
 test("chat command adapters send one generated command with stable human identity", async () => {
   const requests: Awaited<ReturnType<typeof captureFetchRequest>>[] = [];
 
@@ -94,6 +131,67 @@ test("chat command adapters send one generated command with stable human identit
     selection: context.selection,
   });
 });
+
+for (const command of admissionCommands) {
+  test(`${command.name} returns an admission with matching requested identities`, async () => {
+    const admission = await withMockFetch(
+      async () =>
+        jsonResponse(
+          {
+            humanMessageId: "human-requested",
+            threadId: "thread-requested",
+          },
+          { status: 202 },
+        ),
+      () => command.run("thread-requested", "human-requested"),
+    );
+
+    assert.deepEqual(admission, {
+      humanMessageId: "human-requested",
+      threadId: "thread-requested",
+    });
+  });
+
+  for (const mismatch of [
+    {
+      name: "thread",
+      response: {
+        humanMessageId: "human-requested",
+        threadId: "thread-returned",
+      },
+    },
+    {
+      name: "human message",
+      response: {
+        humanMessageId: "human-returned",
+        threadId: "thread-requested",
+      },
+    },
+  ] as const) {
+    test(`${command.name} rejects a mismatched ${mismatch.name} identity after one command`, async () => {
+      let calls = 0;
+
+      await assert.rejects(
+        withMockFetch(
+          async () => {
+            calls += 1;
+            return jsonResponse(mismatch.response, { status: 202 });
+          },
+          () => command.run("thread-requested", "human-requested"),
+        ),
+        (error: unknown) => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(
+            error.message,
+            "Chat admission returned mismatched identity.",
+          );
+          return true;
+        },
+      );
+      assert.equal(calls, 1);
+    });
+  }
+}
 
 test("ensure thread rejects a malformed response without issuing a second command", async () => {
   const requests: Awaited<ReturnType<typeof captureFetchRequest>>[] = [];
