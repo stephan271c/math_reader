@@ -1029,7 +1029,12 @@ test("route replacement and Strict Mode leave one effective visible subscription
 
   function Probe() {
     const [threadId, setThreadId] = useState("thread-1");
-    selectThread = setThreadId;
+    useEffect(() => {
+      selectThread = setThreadId;
+      return () => {
+        selectThread = null;
+      };
+    }, []);
     useThreadLiveState({
       apiUrl: "http://api.test",
       projectId: "project-1",
@@ -1099,7 +1104,12 @@ test("returning to a thread clears its prior live output before current status",
 
   function Probe() {
     const [threadId, setThreadId] = useState<string | null>("thread-1");
-    selectThread = setThreadId;
+    useEffect(() => {
+      selectThread = setThreadId;
+      return () => {
+        selectThread = null;
+      };
+    }, []);
     const projection = useThreadLiveState({
       apiUrl: "http://api.test",
       projectId: "project-1",

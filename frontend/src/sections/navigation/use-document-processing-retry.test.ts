@@ -69,10 +69,11 @@ function renderRetryHarness(
   }
 
   render(
-    createElement(QueryClientProvider, {
-      client: queryClient,
-      children: createElement(Harness),
-    }),
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness),
+    ),
   );
   assert.ok(controls.current);
   return {

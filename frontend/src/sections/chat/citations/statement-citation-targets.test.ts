@@ -98,10 +98,11 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
   });
 
   const view = render(
-    createElement(QueryClientProvider, {
-      client: queryClient,
-      children: createElement(Harness),
-    }),
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness),
+    ),
   );
 
   await waitFor(() => {
@@ -136,9 +137,8 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
   assert.deepEqual(firstHydrated?.pageIndices, [4]);
   assert.deepEqual(secondHydrated?.pageIndices, [4]);
   assert.equal(
-    calls.filter(
-      (call) => call === "GET /api/v1/documents/doc-1/statements/3",
-    ).length,
+    calls.filter((call) => call === "GET /api/v1/documents/doc-1/statements/3")
+      .length,
     1,
   );
   view.unmount();

@@ -47,11 +47,16 @@ function RuntimeProvider({
     [runtime.registerAnnotationHandler, runtime.registerSelectionHandler],
   );
   onRuntime?.(runtime);
+  const providerProps = { value: eventBridge } as {
+    children: ReactNode;
+    value: PdfAdapterEventBridge;
+  };
 
-  return createElement(PdfAdapterEventBridgeProvider, {
-    children: render(runtime),
-    value: eventBridge,
-  });
+  return createElement(
+    PdfAdapterEventBridgeProvider,
+    providerProps,
+    render(runtime),
+  );
 }
 
 function AnnotationRegistration({
@@ -67,10 +72,7 @@ function AnnotationRegistration({
 }) {
   const { registerAnnotationHandler } = usePdfAdapterEventBridge();
   const handler = useCallback(
-    (
-      event: PdfAnnotationEvent,
-      currentFallbackDocumentId?: string | null,
-    ) => {
+    (event: PdfAnnotationEvent, currentFallbackDocumentId?: string | null) => {
       onEvent(label, event, currentFallbackDocumentId);
     },
     [label, onEvent],
