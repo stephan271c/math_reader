@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import Request
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
@@ -13,6 +16,7 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.routes import observe_chat_thread_events
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 
@@ -106,6 +110,80 @@ async def _create_chat_thread(
     )
     assert response.status_code == 200
     return response.json()
+
+
+async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    done, _pending = await asyncio.wait((task,), timeout=1)
+    if task not in done:
+        task.cancel()
+        raise AssertionError("cancelled task did not settle within 1 second")
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+def _sse_record(chunk: str) -> tuple[str, dict[str, Any]]:
+    fields = dict(line.split(": ", 1) for line in chunk.strip().splitlines())
+    return fields["event"], json.loads(fields["data"])
+
+
+async def _open_thread_event_stream(app, thread_id: UUID):
+    request = Request({"type": "http", "app": app, "headers": []})
+    response = await observe_chat_thread_events(thread_id, request)
+    return response, response.body_iterator
+
+
+async def _read_initial_thread_status(app, thread_id: UUID) -> dict[str, Any]:
+    _response, events = await _open_thread_event_stream(app, thread_id)
+    try:
+        event_type, status = _sse_record(await anext(events))
+        assert event_type == "thread.run.status"
+        return status
+    finally:
+        await events.aclose()
+
+
+async def _seed_failed_run_with_event_stream(client, app, thread_id: UUID):
+    response, events = await _open_thread_event_stream(app, thread_id)
+    original_agent = app.state.pdf_chat_agent
+    app.state.pdf_chat_agent = _FailingAgent()
+    try:
+        event_type, initial = _sse_record(await anext(events))
+        assert event_type == "thread.run.status"
+        assert initial["activity"] == "idle"
+        assert initial.get("activeRunId") is None
+        assert initial.get("error") is None
+
+        admitted = await client.post(
+            f"/api/v1/chat/threads/{thread_id}/runs",
+            json={
+                "message": "Retain a distinctive failure",
+                "message_id": str(uuid4()),
+            },
+        )
+        assert admitted.status_code == 202, admitted.text
+
+        failure = None
+        while True:
+            event_type, event = _sse_record(
+                await asyncio.wait_for(anext(events), timeout=1)
+            )
+            if event_type == "thread.run.failed":
+                failure = event
+            if event_type == "thread.run.idle":
+                assert event.get("error") is not None
+                break
+        assert failure is not None
+        assert failure.get("error") is not None
+    except BaseException:
+        await events.aclose()
+        raise
+    finally:
+        app.state.pdf_chat_agent = original_agent
+    return response, events
 
 
 class _FailingAgent:

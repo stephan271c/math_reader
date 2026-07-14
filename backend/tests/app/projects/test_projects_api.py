@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,8 +25,14 @@ from app.documents.models import (
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
+from app.projects.routes import delete_project
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from tests.app.chat_streaming_helpers import (
+    _cancel_unsettled_task,
+    _read_initial_thread_status,
+    _seed_failed_run_with_event_stream,
+)
 
 
 class _BlockingAgent:
@@ -38,6 +45,10 @@ class _BlockingAgent:
         await asyncio.Event().wait()
         if False:
             yield None
+
+
+def _route_request(app) -> Request:
+    return Request({"type": "http", "app": app, "headers": []})
 
 
 async def _wait_for_idle(app, thread_id: UUID) -> None:
@@ -553,6 +564,7 @@ async def test_project_delete_removes_all_quiescent_runtime_channels(
 async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
     client,
     app,
+    session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
@@ -561,80 +573,101 @@ async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
     thread_ids: set[UUID] = set()
     old_event_streams = []
     coordinator = app.state.thread_run_coordinator
-
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    for title in ("First survivor", "Second survivor"):
-        thread = (
-            await client.put(
-                f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-                json={"title": title},
+    try:
+        for title in ("First survivor", "Second survivor"):
+            thread = (
+                await client.put(
+                    f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+                    json={"title": title},
+                )
+            ).json()
+            thread_id = UUID(thread["id"])
+            thread_ids.add(thread_id)
+            _old_response, events = await _seed_failed_run_with_event_stream(
+                client,
+                app,
+                thread_id,
             )
-        ).json()
-        thread_id = UUID(thread["id"])
-        thread_ids.add(thread_id)
-        subscription = await coordinator.subscribe(thread_id, ineligible)
-        events = subscription.events()
-        await anext(events)
-        old_event_streams.append(events)
+            old_event_streams.append(events)
 
-    inactivity_checks: list[tuple[UUID, ...]] = []
-    cleanup_calls: list[tuple[UUID, ...]] = []
-    original_ensure_threads_inactive = coordinator.ensure_threads_inactive
-    original_remove_threads_runtime = coordinator.remove_threads_runtime
+        inactivity_checks: list[tuple[UUID, ...]] = []
+        cleanup_calls: list[tuple[UUID, ...]] = []
+        original_ensure_threads_inactive = coordinator.ensure_threads_inactive
+        original_remove_threads_runtime = coordinator.remove_threads_runtime
 
-    async def observed_ensure_threads_inactive(thread_ids: tuple[UUID, ...]) -> None:
-        inactivity_checks.append(thread_ids)
-        await original_ensure_threads_inactive(thread_ids)
+        async def observed_ensure_threads_inactive(
+            collected_thread_ids: tuple[UUID, ...],
+        ) -> None:
+            inactivity_checks.append(collected_thread_ids)
+            await original_ensure_threads_inactive(collected_thread_ids)
 
-    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
-        cleanup_calls.append(thread_ids)
-        await original_remove_threads_runtime(thread_ids)
+        async def observed_remove_threads_runtime(
+            collected_thread_ids: tuple[UUID, ...],
+        ) -> None:
+            cleanup_calls.append(collected_thread_ids)
+            await original_remove_threads_runtime(collected_thread_ids)
 
-    commit_started = asyncio.Event()
+        monkeypatch.setattr(
+            coordinator,
+            "ensure_threads_inactive",
+            observed_ensure_threads_inactive,
+        )
+        monkeypatch.setattr(
+            coordinator,
+            "remove_threads_runtime",
+            observed_remove_threads_runtime,
+        )
+        original_commit = AsyncSession.commit
+        commit_started = asyncio.Event()
+        deletion: asyncio.Task[None] | None = None
+        async with session_factory() as deletion_session:
 
-    async def blocked_commit(_session: AsyncSession) -> None:
-        assert len(cleanup_calls) == 1
-        assert set(cleanup_calls[0]) == thread_ids
-        commit_started.set()
-        await asyncio.Event().wait()
+            async def blocked_commit(session: AsyncSession) -> None:
+                if session is not deletion_session:
+                    await original_commit(session)
+                    return
+                assert len(cleanup_calls) == 1
+                assert set(cleanup_calls[0]) == thread_ids
+                commit_started.set()
+                await asyncio.Event().wait()
 
-    monkeypatch.setattr(
-        coordinator,
-        "ensure_threads_inactive",
-        observed_ensure_threads_inactive,
-    )
-    monkeypatch.setattr(
-        coordinator,
-        "remove_threads_runtime",
-        observed_remove_threads_runtime,
-    )
-    monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
+            monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
+            try:
+                deletion = asyncio.create_task(
+                    delete_project(
+                        project_id=UUID(project["id"]),
+                        request=_route_request(app),
+                        session=deletion_session,
+                    )
+                )
+                await asyncio.wait_for(commit_started.wait(), timeout=2)
+                assert len(inactivity_checks) == 1
+                assert set(inactivity_checks[0]) == thread_ids
+                for events in old_event_streams:
+                    with pytest.raises(StopAsyncIteration):
+                        await asyncio.wait_for(anext(events), timeout=1)
 
-    deletion = asyncio.create_task(client.delete(f"/api/v1/projects/{project['id']}"))
-    await asyncio.wait_for(commit_started.wait(), timeout=2)
-    assert len(inactivity_checks) == 1
-    assert set(inactivity_checks[0]) == thread_ids
-    for events in old_event_streams:
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(anext(events), timeout=1)
+                await _cancel_unsettled_task(deletion)
+                assert deletion.cancelled()
+                deletion = None
+            finally:
+                await _cancel_unsettled_task(deletion)
 
-    deletion.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await deletion
-
-    assert (await client.get(f"/api/v1/projects/{project['id']}")).status_code == 200
-    for thread_id in thread_ids:
         assert (
-            await client.get(f"/api/v1/chat/threads/{thread_id}")
+            await client.get(f"/api/v1/projects/{project['id']}")
         ).status_code == 200
-        replacement = await coordinator.subscribe(thread_id, ineligible)
-        replacement_events = replacement.events()
-        initial = await anext(replacement_events)
-        assert initial.activity == "idle"
-        assert initial.active_run_id is None
-        await replacement_events.aclose()
+        for thread_id in thread_ids:
+            assert (
+                await client.get(f"/api/v1/chat/threads/{thread_id}")
+            ).status_code == 200
+            initial = await _read_initial_thread_status(app, thread_id)
+            assert initial["activity"] == "idle"
+            assert initial.get("activeRunId") is None
+            assert initial.get("error") is None
+            assert initial["regeneration"]["availability"] == "eligible"
+    finally:
+        for events in old_event_streams:
+            await events.aclose()
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:

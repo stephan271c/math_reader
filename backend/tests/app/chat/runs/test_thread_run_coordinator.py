@@ -612,16 +612,41 @@ async def test_local_chat_mutation_rejects_active_thread_without_waiting(
         await release.wait()
         await notify()
 
-    await _admit(coordinator, prepared, execute)
-    await started.wait()
+    active_events = None
+    reconnect_events = None
+    try:
+        await _admit(coordinator, prepared, execute)
+        await started.wait()
+        active_subscription = await coordinator.subscribe(thread_id, _ineligible)
+        active_events = active_subscription.events()
+        active_status = await anext(active_events)
+        assert active_status.activity == "running"
+        assert active_status.active_run_id is not None
+        state_before = coordinator._states[thread_id]
 
-    async with coordinator.local_chat_mutation():
-        with pytest.raises(ChatTurnConflictError):
-            await coordinator.ensure_threads_inactive((thread_id,))
+        async with coordinator.local_chat_mutation():
+            with pytest.raises(ChatTurnConflictError):
+                await coordinator.ensure_threads_inactive((thread_id,))
+            with pytest.raises(ChatTurnConflictError):
+                await coordinator.remove_threads_runtime((thread_id,))
 
-    release.set()
-    await _wait_until_quiescent(coordinator, thread_id)
-    await coordinator.shutdown()
+        assert coordinator._states[thread_id] is state_before
+        assert active_subscription.closed is False
+        reconnect = await coordinator.subscribe(thread_id, _ineligible)
+        reconnect_events = reconnect.events()
+        reconnect_status = await anext(reconnect_events)
+        assert reconnect_status.activity == "running"
+        assert reconnect_status.active_run_id == active_status.active_run_id
+
+        release.set()
+        await _wait_until_quiescent(coordinator, thread_id)
+    finally:
+        release.set()
+        if active_events is not None:
+            await active_events.aclose()
+        if reconnect_events is not None:
+            await reconnect_events.aclose()
+        await coordinator.shutdown()
 
 
 async def test_cancelled_local_mutation_waiter_releases_the_single_guard(
@@ -656,18 +681,47 @@ async def test_deleted_runtime_is_forgotten_without_poisoning_the_thread_id(
     _, thread_id = await app_factory.create_thread()
     old_subscription = await coordinator.subscribe(thread_id, _ineligible)
     old_events = old_subscription.events()
-    await anext(old_events)
+    replacement_events = None
 
-    async with coordinator.local_chat_mutation():
-        await coordinator.ensure_threads_inactive((thread_id,))
-        await coordinator.remove_threads_runtime((thread_id,))
+    async def fail_after_admission(_prepared, _publish, _notify) -> None:
+        raise RuntimeError("distinctive coordinator failure")
 
-    with pytest.raises(StopAsyncIteration):
-        await anext(old_events)
-    replacement = await coordinator.subscribe(thread_id, _ineligible)
-    assert replacement.initial.activity == "idle"
-    await replacement.events().aclose()
-    await coordinator.shutdown()
+    try:
+        initial = await anext(old_events)
+        assert initial.activity == "idle"
+        assert initial.error is None
+        await _admit(coordinator, _prepared(thread_id), fail_after_admission)
+
+        failure = None
+        while True:
+            event = await asyncio.wait_for(anext(old_events), timeout=1)
+            if event.type == "thread.run.failed":
+                failure = event
+            if event.type == "thread.run.idle":
+                assert event.error is not None
+                break
+        assert failure is not None
+        assert failure.error is not None
+        assert coordinator._states[thread_id].error is not None
+
+        async with coordinator.local_chat_mutation():
+            await coordinator.ensure_threads_inactive((thread_id,))
+            await coordinator.remove_threads_runtime((thread_id,))
+
+        assert thread_id not in coordinator._states
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(old_events), timeout=1)
+        replacement = await coordinator.subscribe(thread_id, _ineligible)
+        replacement_events = replacement.events()
+        replacement_initial = await anext(replacement_events)
+        assert replacement_initial.activity == "idle"
+        assert replacement_initial.active_run_id is None
+        assert replacement_initial.error is None
+    finally:
+        await old_events.aclose()
+        if replacement_events is not None:
+            await replacement_events.aclose()
+        await coordinator.shutdown()
 
 
 async def test_stop_keeps_authority_until_cancellation_resistant_executor_settles(

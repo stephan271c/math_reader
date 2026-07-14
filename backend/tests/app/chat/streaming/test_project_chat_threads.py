@@ -7,16 +7,25 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
+from app.chat.routes import delete_project_chat_thread
 from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 
-from tests.app.chat_streaming_helpers import _create_chat_thread
+from tests.app.chat_streaming_helpers import (
+    _cancel_unsettled_task,
+    _create_chat_thread,
+    _open_thread_event_stream,
+    _read_initial_thread_status,
+    _seed_failed_run_with_event_stream,
+    _sse_record,
+)
 
 
 class _BlockingAgent:
@@ -29,6 +38,10 @@ class _BlockingAgent:
         await asyncio.Event().wait()
         if False:
             yield None
+
+
+def _route_request(app) -> Request:
+    return Request({"type": "http", "app": app, "headers": []})
 
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
@@ -692,6 +705,7 @@ async def test_individual_and_project_delete_share_local_mutation_authority(
 async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
@@ -705,13 +719,23 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(ChatRepository, "delete_thread", blocked_delete)
-    deletion = asyncio.create_task(
-        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
-    )
-    await asyncio.wait_for(delete_started.wait(), timeout=2)
-    deletion.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await deletion
+    deletion: asyncio.Task[None] | None = None
+    async with session_factory() as deletion_session:
+        try:
+            deletion = asyncio.create_task(
+                delete_project_chat_thread(
+                    project_id=UUID(project["id"]),
+                    thread_id=UUID(thread["id"]),
+                    request=_route_request(app),
+                    session=deletion_session,
+                )
+            )
+            await asyncio.wait_for(delete_started.wait(), timeout=2)
+            await _cancel_unsettled_task(deletion)
+            assert deletion.cancelled()
+            deletion = None
+        finally:
+            await _cancel_unsettled_task(deletion)
 
     async with asyncio.timeout(1):
         async with app.state.thread_run_coordinator.local_chat_mutation():
@@ -722,6 +746,7 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
 async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
@@ -730,13 +755,11 @@ async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
     thread = await _create_chat_thread(client, project["id"], title="Survive rollback")
     thread_id = UUID(thread["id"])
     coordinator = app.state.thread_run_coordinator
-
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await coordinator.subscribe(thread_id, ineligible)
-    old_events = subscription.events()
-    await anext(old_events)
+    _old_response, old_events = await _seed_failed_run_with_event_stream(
+        client,
+        app,
+        thread_id,
+    )
 
     cleanup_calls: list[tuple[UUID, ...]] = []
     original_remove_threads_runtime = coordinator.remove_threads_runtime
@@ -745,38 +768,133 @@ async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
         cleanup_calls.append(thread_ids)
         await original_remove_threads_runtime(thread_ids)
 
+    monkeypatch.setattr(
+        coordinator,
+        "remove_threads_runtime",
+        observed_remove_threads_runtime,
+    )
+    original_commit = AsyncSession.commit
     commit_started = asyncio.Event()
+    deletion: asyncio.Task[None] | None = None
+    try:
+        async with session_factory() as deletion_session:
 
-    async def blocked_commit(_session: AsyncSession) -> None:
-        assert cleanup_calls == [(thread_id,)]
-        commit_started.set()
-        await asyncio.Event().wait()
+            async def blocked_commit(session: AsyncSession) -> None:
+                if session is not deletion_session:
+                    await original_commit(session)
+                    return
+                assert cleanup_calls == [(thread_id,)]
+                commit_started.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
+            try:
+                deletion = asyncio.create_task(
+                    delete_project_chat_thread(
+                        project_id=UUID(project["id"]),
+                        thread_id=thread_id,
+                        request=_route_request(app),
+                        session=deletion_session,
+                    )
+                )
+                await asyncio.wait_for(commit_started.wait(), timeout=2)
+                with pytest.raises(StopAsyncIteration):
+                    await asyncio.wait_for(anext(old_events), timeout=1)
+
+                await _cancel_unsettled_task(deletion)
+                assert deletion.cancelled()
+                deletion = None
+            finally:
+                await _cancel_unsettled_task(deletion)
+
+        assert (
+            await client.get(f"/api/v1/chat/threads/{thread_id}")
+        ).status_code == 200
+        initial = await _read_initial_thread_status(app, thread_id)
+        assert initial["activity"] == "idle"
+        assert initial.get("activeRunId") is None
+        assert initial.get("error") is None
+        assert initial["regeneration"]["availability"] == "eligible"
+    finally:
+        await old_events.aclose()
+
+
+async def test_delete_commit_failure_rolls_back_after_runtime_cleanup(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Commit failure"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Keep on failure")
+    thread_id = UUID(thread["id"])
+    coordinator = app.state.thread_run_coordinator
+    _old_response, old_events = await _seed_failed_run_with_event_stream(
+        client,
+        app,
+        thread_id,
+    )
+
+    cleanup_calls: list[tuple[UUID, ...]] = []
+    cleanup_finished = asyncio.Event()
+    original_remove_threads_runtime = coordinator.remove_threads_runtime
+
+    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
+        cleanup_calls.append(thread_ids)
+        await original_remove_threads_runtime(thread_ids)
+        cleanup_finished.set()
 
     monkeypatch.setattr(
         coordinator,
         "remove_threads_runtime",
         observed_remove_threads_runtime,
     )
-    monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
+    original_commit = AsyncSession.commit
+    deletion: asyncio.Task[None] | None = None
+    try:
+        async with session_factory() as deletion_session:
 
-    deletion = asyncio.create_task(
-        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}")
-    )
-    await asyncio.wait_for(commit_started.wait(), timeout=2)
-    with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(anext(old_events), timeout=1)
+            async def failed_commit(session: AsyncSession) -> None:
+                if session is not deletion_session:
+                    await original_commit(session)
+                    return
+                assert cleanup_calls == [(thread_id,)]
+                raise RuntimeError("deterministic deletion commit failure")
 
-    deletion.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await deletion
+            monkeypatch.setattr(AsyncSession, "commit", failed_commit)
+            try:
+                deletion = asyncio.create_task(
+                    delete_project_chat_thread(
+                        project_id=UUID(project["id"]),
+                        thread_id=thread_id,
+                        request=_route_request(app),
+                        session=deletion_session,
+                    )
+                )
+                await asyncio.wait_for(cleanup_finished.wait(), timeout=2)
+                with pytest.raises(StopAsyncIteration):
+                    await asyncio.wait_for(anext(old_events), timeout=1)
+                with pytest.raises(
+                    RuntimeError,
+                    match="deterministic deletion commit failure",
+                ):
+                    await deletion
+                deletion = None
+            finally:
+                await _cancel_unsettled_task(deletion)
 
-    assert (await client.get(f"/api/v1/chat/threads/{thread_id}")).status_code == 200
-    replacement = await coordinator.subscribe(thread_id, ineligible)
-    replacement_events = replacement.events()
-    initial = await anext(replacement_events)
-    assert initial.activity == "idle"
-    assert initial.active_run_id is None
-    await replacement_events.aclose()
+        assert (
+            await client.get(f"/api/v1/chat/threads/{thread_id}")
+        ).status_code == 200
+        initial = await _read_initial_thread_status(app, thread_id)
+        assert initial["activity"] == "idle"
+        assert initial.get("activeRunId") is None
+        assert initial.get("error") is None
+        assert initial["regeneration"]["availability"] == "eligible"
+    finally:
+        await old_events.aclose()
 
 
 async def test_delete_closes_runtime_and_same_caller_id_can_be_recreated(
@@ -792,47 +910,58 @@ async def test_delete_closes_runtime_and_same_caller_id_can_be_recreated(
         json={"title": "First life"},
     )
     assert created.status_code == 200
-
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await app.state.thread_run_coordinator.subscribe(
+    _old_response, events = await _seed_failed_run_with_event_stream(
+        client,
+        app,
         thread_id,
-        ineligible,
     )
-    events = subscription.events()
-    await anext(events)
+    replacement_events = None
+    try:
+        deleted = await client.delete(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}"
+        )
+        assert deleted.status_code == 204
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(events), timeout=1)
 
-    deleted = await client.delete(
-        f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}"
-    )
-    assert deleted.status_code == 204
-    with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(anext(events), timeout=1)
+        recreated = await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
+            json={"title": "Second life"},
+        )
+        assert recreated.status_code == 200
+        assert recreated.json()["id"] == str(thread_id)
+        assert recreated.json()["title"] == "Second life"
 
-    recreated = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
-        json={"title": "Second life"},
-    )
-    assert recreated.status_code == 200
-    assert recreated.json()["id"] == str(thread_id)
-    assert recreated.json()["title"] == "Second life"
+        _replacement_response, replacement_events = await _open_thread_event_stream(
+            app,
+            thread_id,
+        )
+        event_type, initial = _sse_record(await anext(replacement_events))
+        assert event_type == "thread.run.status"
+        assert initial["activity"] == "idle"
+        assert initial.get("activeRunId") is None
+        assert initial.get("error") is None
+        assert initial["regeneration"]["availability"] == "ineligible"
 
-    replacement = await app.state.thread_run_coordinator.subscribe(
-        thread_id,
-        ineligible,
-    )
-    replacement_events = replacement.events()
-    initial = await anext(replacement_events)
-    assert initial.activity == "idle"
-    assert initial.active_run_id is None
-    await replacement_events.aclose()
-
-    accepted = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
-        json={"message": "Use the recreated thread", "message_id": str(uuid4())},
-    )
-    assert accepted.status_code == 202
+        accepted = await client.post(
+            f"/api/v1/chat/threads/{thread_id}/runs",
+            json={
+                "message": "Use the recreated thread",
+                "message_id": str(uuid4()),
+            },
+        )
+        assert accepted.status_code == 202
+        while True:
+            event_type, event = _sse_record(
+                await asyncio.wait_for(anext(replacement_events), timeout=1)
+            )
+            if event_type == "thread.run.idle":
+                assert event.get("error") is None
+                break
+    finally:
+        await events.aclose()
+        if replacement_events is not None:
+            await replacement_events.aclose()
 
 
 async def _create_threads_with_updated_at_order(
