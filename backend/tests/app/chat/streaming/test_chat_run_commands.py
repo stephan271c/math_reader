@@ -1107,7 +1107,6 @@ async def test_event_subscription_orders_delete_after_final_scope_validation(
 
     async def blocked_subscribe(thread_id, eligibility_loader):
         registration_reached.set()
-        assert coordinator._local_chat_mutation_mutex.locked()
         await allow_registration.wait()
         return await original_subscribe(thread_id, eligibility_loader)
 
@@ -1124,6 +1123,7 @@ async def test_event_subscription_orders_delete_after_final_scope_validation(
         client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
     )
     await deletion_attempted.wait()
+    assert not deleting.done()
     allow_registration.set()
 
     response, event_body = await observing

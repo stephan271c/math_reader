@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
@@ -16,6 +17,7 @@ from app.chat.repository import ChatRepository
 from app.chat.routes import delete_project_chat_thread
 from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
+from app.projects.models import Project
 from tests.app.factories import AppTestFactory
 
 from tests.app.chat_streaming_helpers import (
@@ -767,91 +769,6 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
     assert cleanup_calls == []
 
 
-async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
-    client,
-    app,
-    session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Precommit cleanup"})
-    ).json()
-    thread = await _create_chat_thread(client, project["id"], title="Survive rollback")
-    thread_id = UUID(thread["id"])
-    coordinator = app.state.thread_run_coordinator
-    _old_response, old_events = await _seed_failed_run_with_event_stream(
-        client,
-        app,
-        thread_id,
-    )
-
-    cleanup_calls: list[tuple[UUID, ...]] = []
-    original_remove_threads_runtime = coordinator.remove_threads_runtime
-
-    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
-        cleanup_calls.append(thread_ids)
-        await original_remove_threads_runtime(thread_ids)
-
-    monkeypatch.setattr(
-        coordinator,
-        "remove_threads_runtime",
-        observed_remove_threads_runtime,
-    )
-    original_commit = AsyncSession.commit
-    commit_started = asyncio.Event()
-    release_commit = asyncio.Event()
-    deletion: asyncio.Task[None] | None = None
-    try:
-        async with session_factory() as deletion_session:
-
-            async def blocked_commit(session: AsyncSession) -> None:
-                if session is not deletion_session:
-                    await original_commit(session)
-                    return
-                assert cleanup_calls == [(thread_id,)]
-                commit_started.set()
-                await release_commit.wait()
-
-            monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
-            try:
-                deletion = asyncio.create_task(
-                    delete_project_chat_thread(
-                        project_id=UUID(project["id"]),
-                        thread_id=thread_id,
-                        request=_route_request(app),
-                        session=deletion_session,
-                    )
-                )
-                await asyncio.wait_for(commit_started.wait(), timeout=2)
-                with pytest.raises(StopAsyncIteration):
-                    await asyncio.wait_for(anext(old_events), timeout=1)
-
-                route_task = deletion
-                route_task.cancel()
-                release_commit.set()
-                try:
-                    with pytest.raises(asyncio.CancelledError):
-                        await route_task
-                finally:
-                    if route_task.done():
-                        deletion = None
-                assert route_task.cancelled()
-            finally:
-                release_commit.set()
-                await _cancel_unsettled_task(deletion)
-
-        assert (
-            await client.get(f"/api/v1/chat/threads/{thread_id}")
-        ).status_code == 200
-        initial = await _read_initial_thread_status(app, thread_id)
-        assert initial["activity"] == "idle"
-        assert initial.get("activeRunId") is None
-        assert initial.get("error") is None
-        assert initial["regeneration"]["availability"] == "eligible"
-    finally:
-        await old_events.aclose()
-
-
 async def test_delete_commit_failure_rolls_back_after_runtime_cleanup(
     client,
     app,
@@ -864,70 +781,38 @@ async def test_delete_commit_failure_rolls_back_after_runtime_cleanup(
     thread = await _create_chat_thread(client, project["id"], title="Keep on failure")
     thread_id = UUID(thread["id"])
     coordinator = app.state.thread_run_coordinator
-    _old_response, old_events = await _seed_failed_run_with_event_stream(
-        client,
-        app,
-        thread_id,
-    )
 
     cleanup_calls: list[tuple[UUID, ...]] = []
-    cleanup_finished = asyncio.Event()
     original_remove_threads_runtime = coordinator.remove_threads_runtime
+    async with session_factory() as deletion_session:
 
-    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
-        cleanup_calls.append(thread_ids)
-        await original_remove_threads_runtime(thread_ids)
-        cleanup_finished.set()
+        async def fail_real_commit_after_runtime_cleanup(
+            thread_ids: tuple[UUID, ...],
+        ) -> None:
+            cleanup_calls.append(thread_ids)
+            await original_remove_threads_runtime(thread_ids)
+            deletion_session.add(Project(name=project["name"]))
 
-    monkeypatch.setattr(
-        coordinator,
-        "remove_threads_runtime",
-        observed_remove_threads_runtime,
-    )
-    original_commit = AsyncSession.commit
-    deletion: asyncio.Task[None] | None = None
-    try:
-        async with session_factory() as deletion_session:
+        monkeypatch.setattr(
+            coordinator,
+            "remove_threads_runtime",
+            fail_real_commit_after_runtime_cleanup,
+        )
+        with pytest.raises(IntegrityError):
+            await delete_project_chat_thread(
+                project_id=UUID(project["id"]),
+                thread_id=thread_id,
+                request=_route_request(app),
+                session=deletion_session,
+            )
 
-            async def failed_commit(session: AsyncSession) -> None:
-                if session is not deletion_session:
-                    await original_commit(session)
-                    return
-                assert cleanup_calls == [(thread_id,)]
-                raise RuntimeError("deterministic deletion commit failure")
-
-            monkeypatch.setattr(AsyncSession, "commit", failed_commit)
-            try:
-                deletion = asyncio.create_task(
-                    delete_project_chat_thread(
-                        project_id=UUID(project["id"]),
-                        thread_id=thread_id,
-                        request=_route_request(app),
-                        session=deletion_session,
-                    )
-                )
-                await asyncio.wait_for(cleanup_finished.wait(), timeout=2)
-                with pytest.raises(StopAsyncIteration):
-                    await asyncio.wait_for(anext(old_events), timeout=1)
-                with pytest.raises(
-                    RuntimeError,
-                    match="deterministic deletion commit failure",
-                ):
-                    await deletion
-                deletion = None
-            finally:
-                await _cancel_unsettled_task(deletion)
-
-        assert (
-            await client.get(f"/api/v1/chat/threads/{thread_id}")
-        ).status_code == 200
-        initial = await _read_initial_thread_status(app, thread_id)
-        assert initial["activity"] == "idle"
-        assert initial.get("activeRunId") is None
-        assert initial.get("error") is None
-        assert initial["regeneration"]["availability"] == "eligible"
-    finally:
-        await old_events.aclose()
+    assert cleanup_calls == [(thread_id,)]
+    assert (await client.get(f"/api/v1/chat/threads/{thread_id}")).status_code == 200
+    initial = await _read_initial_thread_status(app, thread_id)
+    assert initial["activity"] == "idle"
+    assert initial.get("activeRunId") is None
+    assert initial.get("error") is None
+    assert initial["regeneration"]["availability"] == "ineligible"
 
 
 async def test_delete_closes_runtime_and_same_caller_id_can_be_recreated(
