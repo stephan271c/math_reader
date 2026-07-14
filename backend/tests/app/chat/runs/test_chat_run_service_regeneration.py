@@ -4,9 +4,11 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.turn_context as turn_context_module
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -160,24 +162,106 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
 async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, original_document_id = await app_factory.create_project_with_document(
         title="original.pdf"
     )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     checkpoint_history = _FakeCheckpointHistory()
-    admitted = await _admit_turn(
-        session_factory=session_factory,
-        thread_id=thread_id,
-        checkpoint_history=checkpoint_history,
-        payload=chat_run_request(
-            message="Explain this page",
-            currentPdfName="original.pdf",
-            currentPdfDocumentId=str(original_document_id),
+    original_document_id_string = str(original_document_id)
+    frozen_selection = {
+        "document_id": original_document_id_string,
+        "document_title": "original.pdf",
+        "pages": [
+            {
+                "page_index": 1,
+                "rects": [{"x0": 10.0, "y0": 20.0, "x1": 30.0, "y1": 40.0}],
+            }
+        ],
+        "text": "Frozen selected theorem text",
+    }
+    frozen_statement = {
+        "document_id": original_document_id_string,
+        "document_title": "original.pdf",
+        "statement_index": 4,
+        "name": "Frozen Theorem 4",
+        "reference_names": ["Lemma 3"],
+        "used_by_names": ["Corollary 5"],
+        "markdown_start_line": 11,
+        "markdown_end_line": 13,
+        "proof_markdown_start_line": 15,
+        "proof_markdown_end_line": 18,
+    }
+    frozen_drafts = (
+        GeneratedContextMessageDraft(
+            event="mentioned_statements",
+            content=(
+                f'<mentioned_statements document_id="{original_document_id_string}" '
+                'document_title="original.pdf">\n'
+                "Statements explicitly mentioned by the user:\n"
+                "- Frozen Theorem 4\n"
+                "  markdown_lines: 11-13\n"
+                "  proof_markdown_lines: 15-18\n"
+                "  references: Lemma 3\n"
+                "  used_by: Corollary 5\n"
+                "</mentioned_statements>"
+            ),
+            metadata_json={"mentioned_statements": [frozen_statement]},
         ),
-        answer=True,
+        GeneratedContextMessageDraft(
+            event="active_selection",
+            content=(
+                "<active_selection>\n"
+                f"Document id: {original_document_id_string}\n"
+                "Document title: original.pdf\n"
+                "Pages: 2\n"
+                "Text:\n"
+                "  Frozen selected theorem text\n"
+                "</active_selection>"
+            ),
+            metadata_json={"selection": frozen_selection},
+        ),
     )
+
+    with monkeypatch.context() as admission_patch:
+        admission_patch.setattr(
+            turn_context_module,
+            "build_generated_context_drafts",
+            lambda _inputs: frozen_drafts,
+        )
+        admitted = await _admit_turn(
+            session_factory=session_factory,
+            thread_id=thread_id,
+            checkpoint_history=checkpoint_history,
+            payload=chat_run_request(
+                message="Explain this page",
+                currentPdfName="original.pdf",
+                currentPdfDocumentId=original_document_id_string,
+                currentPdfPage={
+                    "document_id": original_document_id,
+                    "page_index": 1,
+                    "page_number": 2,
+                },
+                selection=frozen_selection,
+                agentModel="admitted-model",
+            ),
+            answer=True,
+        )
     assert admitted.assistant_id is not None
+    assert admitted.prepared.context["agentModel"] == "admitted-model"
+
+    async with session_factory() as session:
+        persisted_drafts = await ChatRepository(
+            session
+        ).list_generated_context_drafts_for_human_turn(
+            thread_id=thread_id,
+            human_message_id=admitted.prepared.human_message_id,
+            turn_id=admitted.prepared.turn_id,
+        )
+
+    assert persisted_drafts == frozen_drafts
+
     later_document_id = await app_factory.add_project_document(
         project_id,
         title="later.pdf",
@@ -206,15 +290,41 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         )
 
     assert regenerated.context["currentPdfName"] == "original.pdf"
-    assert regenerated.context["currentPdfDocumentId"] == str(original_document_id)
+    assert regenerated.context["currentPdfDocumentId"] == original_document_id_string
+    frozen_page_context = {
+        "document_id": original_document_id_string,
+        "page_index": 1,
+        "page_number": 2,
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
+    }
+    assert regenerated.context["currentPdfPage"] == frozen_page_context
+    assert regenerated.context["selection"] == frozen_selection
     assert regenerated.context["agentModel"] == "current-model"
+    assert (
+        regenerated.context["contextBaseline"]["initialCurrentPdfPage"]
+        == frozen_page_context
+    )
+    baseline_items = regenerated.context["contextBaseline"]["projectDocuments"]["items"]
     assert [
-        (type(message), message.content)
-        for message in regenerated.agent_input["messages"]
-    ] == [
-        (type(message), message.content)
-        for message in admitted.prepared.agent_input["messages"]
-    ]
+        (item["id"], item["title"], item["is_current"]) for item in baseline_items
+    ] == [(original_document_id_string, "original.pdf", True)]
+
+    messages = regenerated.agent_input["messages"]
+    assert len(messages) == 2
+    system_message, human_message = messages
+    assert isinstance(system_message, SystemMessage)
+    assert isinstance(system_message.content, str)
+    assert system_message.content.endswith(
+        "\n\n".join(draft.content for draft in frozen_drafts)
+    )
+    assert "later.pdf" not in system_message.content
+    assert str(later_document_id) not in system_message.content
+    assert isinstance(human_message, HumanMessage)
+    assert human_message.id == str(admitted.prepared.human_message_id)
+    assert human_message.content == "Explain this page"
 
 
 async def test_regeneration_rejects_stale_nonlatest_and_state_mismatched_targets(
