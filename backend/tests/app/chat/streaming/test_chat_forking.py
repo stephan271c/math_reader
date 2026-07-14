@@ -6,15 +6,21 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
+from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.regeneration import IneligibleRegeneration
+from app.documents.models import DocumentChatAnchor
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
+from tests.app.factories import AppTestFactory
 
 
 class _RecordingBlockingAgent:
@@ -133,6 +139,54 @@ async def _fork(client, thread_id: str, assistant_message_id: str) -> dict:
     return response.json()
 
 
+def _message_graph_snapshot(messages: list[ChatMessage]) -> list[tuple[object, ...]]:
+    return sorted(
+        (
+            str(message.id),
+            str(message.thread_id),
+            message.role,
+            message.content,
+            message.is_generated_context,
+            message.context_event,
+            (
+                str(message.context_human_message_id)
+                if message.context_human_message_id is not None
+                else None
+            ),
+        )
+        for message in messages
+    )
+
+
+async def _anchors_for_thread(
+    session: AsyncSession,
+    thread_id: UUID,
+) -> list[DocumentChatAnchor]:
+    return list(
+        (
+            await session.scalars(
+                select(DocumentChatAnchor).where(
+                    DocumentChatAnchor.thread_id == thread_id
+                )
+            )
+        ).all()
+    )
+
+
+def _anchor_graph_snapshot(
+    anchors: list[DocumentChatAnchor],
+) -> list[tuple[str, str, str, str | None]]:
+    return sorted(
+        (
+            str(anchor.id),
+            str(anchor.thread_id),
+            str(anchor.message_id),
+            anchor.selected_text,
+        )
+        for anchor in anchors
+    )
+
+
 async def test_fork_creates_named_thread_with_history_through_target(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Forks"})).json()
     source = await _create_thread(client, project["id"], title="Thread A")
@@ -168,6 +222,131 @@ async def test_fork_creates_named_thread_with_history_through_target(client) -> 
         "Second question",
         "Echo: Second question",
     ]
+
+
+async def test_fork_copies_only_relational_anchor_prefix(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fork graph"})
+    ).json()
+    project_id = UUID(project["id"])
+    source = await _create_thread(client, project["id"], title="Graph source")
+    source_thread_id = UUID(source["id"])
+    await _run(client, source["id"], "First question")
+    await _run(client, source["id"], "Second question")
+    source_visible = await _messages(client, source["id"])
+    first_human_id = UUID(source_visible[0]["id"])
+    first_assistant_id = UUID(source_visible[1]["id"])
+    second_human_id = UUID(source_visible[2]["id"])
+
+    document_id = await app_factory.create_document(title="Anchored paper")
+    await app_factory.link_document(project_id, document_id)
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        anchor_repository = DocumentChatAnchorRepository(session)
+        prefix_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=source_thread_id,
+            message_id=first_human_id,
+            selected_text="prefix anchor",
+            pages_json=[
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            source_offsets_json={"start": 0, "end": 6},
+            sentence_indices_json=[0],
+        )
+        later_anchor = await anchor_repository.create_chat_anchor(
+            document_id=document_id,
+            thread_id=source_thread_id,
+            message_id=second_human_id,
+            selected_text="later anchor",
+            pages_json=[
+                {
+                    "page_index": 1,
+                    "rects": [{"x0": 5, "y0": 6, "x1": 7, "y1": 8}],
+                }
+            ],
+            source_offsets_json={"start": 7, "end": 12},
+            sentence_indices_json=[1],
+        )
+        await session.commit()
+
+        source_row_snapshot = _message_graph_snapshot(
+            await repository.list_messages(source_thread_id)
+        )
+        source_anchor_snapshot = _anchor_graph_snapshot([prefix_anchor, later_anchor])
+        source_first_assistant = await repository.get_message(
+            source_thread_id, first_assistant_id
+        )
+        assert source_first_assistant is not None
+        source_canonical_ref = dict(
+            source_first_assistant.metadata_json["canonical_checkpoint"]
+        )
+        prefix_anchor_id = UUID(str(prefix_anchor.id))
+
+    forked = await _fork(client, source["id"], str(first_assistant_id))
+    fork_thread_id = UUID(forked["id"])
+    fork_visible = await _messages(client, forked["id"])
+    assert [(message["role"], message["content"]) for message in fork_visible] == [
+        ("human", "First question"),
+        ("ai", "Echo: First question"),
+    ]
+    fork_human_id = UUID(fork_visible[0]["id"])
+    fork_assistant_id = UUID(fork_visible[1]["id"])
+
+    async with session_factory() as session:
+        fork_rows = await ChatRepository(session).list_messages(fork_thread_id)
+        fork_rows_by_content = {message.content: message for message in fork_rows}
+        assert set(fork_rows_by_content) == {
+            "First question",
+            "Echo: First question",
+        }
+
+        copied_assistant = fork_rows_by_content["Echo: First question"]
+        copied_canonical_ref = copied_assistant.metadata_json["canonical_checkpoint"]
+        assert copied_canonical_ref == {
+            **source_canonical_ref,
+            "producer_assistant_run_id": str(fork_assistant_id),
+        }
+
+        fork_anchors = await _anchors_for_thread(session, fork_thread_id)
+        assert len(fork_anchors) == 1
+        copied_anchor = fork_anchors[0]
+        assert UUID(str(copied_anchor.id)) != prefix_anchor_id
+        assert UUID(str(copied_anchor.document_id)) == document_id
+        assert UUID(str(copied_anchor.thread_id)) == fork_thread_id
+        assert UUID(str(copied_anchor.message_id)) == fork_human_id
+        assert copied_anchor.selected_text == "prefix anchor"
+        assert copied_anchor.pages_json == [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ]
+        assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
+        assert copied_anchor.sentence_indices_json == [0]
+
+        source_rows_after = await ChatRepository(session).list_messages(
+            source_thread_id
+        )
+        assert _message_graph_snapshot(source_rows_after) == source_row_snapshot
+        assert (
+            _anchor_graph_snapshot(await _anchors_for_thread(session, source_thread_id))
+            == source_anchor_snapshot
+        )
+        source_first_assistant = await session.get(ChatMessage, first_assistant_id)
+        assert source_first_assistant is not None
+        assert (
+            source_first_assistant.metadata_json["canonical_checkpoint"]
+            == source_canonical_ref
+        )
 
 
 async def test_fork_a5_regenerates_and_continues_without_mutating_a10(

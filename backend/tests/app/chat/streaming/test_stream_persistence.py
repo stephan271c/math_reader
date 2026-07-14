@@ -65,6 +65,73 @@ async def test_persist_assistant_message_revalidates_checkpoint_reference() -> N
         )
 
 
+@pytest.mark.parametrize(
+    ("mismatched_identity", "expected_error"),
+    [
+        (
+            "turn",
+            "Canonical checkpoint turn does not match the assistant turn.",
+        ),
+        (
+            "producer",
+            "Canonical checkpoint producer does not match the assistant run.",
+        ),
+    ],
+)
+async def test_persist_assistant_message_rejects_cross_identity_checkpoint_before_mutation(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    mismatched_identity: str,
+    expected_error: str,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, previous_assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "canonical answer"),
+        ],
+    )
+    async with session_factory() as session:
+        previous = await ChatRepository(session).get_message(
+            thread_id, previous_assistant_id
+        )
+        assert previous is not None
+        turn_id = previous.turn_id
+        assert turn_id is not None
+
+    replacement_id = uuid4()
+    checkpoint = CanonicalCheckpointRef(
+        checkpoint_id="replacement-checkpoint",
+        turn_id=(uuid4() if mismatched_identity == "turn" else turn_id),
+        producer_assistant_run_id=(
+            uuid4() if mismatched_identity == "producer" else replacement_id
+        ),
+    )
+    with pytest.raises(ValueError) as exc_info:
+        await persist_assistant_message(
+            thread_id=thread_id,
+            assistant_message_id=replacement_id,
+            turn_id=turn_id,
+            emitted_text="replacement",
+            persisted_ui_parts=[],
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=turn_id,
+                expected_assistant_message_id=previous_assistant_id,
+            ),
+            canonical_checkpoint=checkpoint,
+        )
+    assert str(exc_info.value) == expected_error
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert [(message.id, message.content) for message in messages] == [
+        (human_id, "question"),
+        (previous_assistant_id, "canonical answer"),
+    ]
+
+
 def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> None:
     assert citation_context_from_chat_context(
         _pdf_chat_context(
