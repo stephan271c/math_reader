@@ -712,13 +712,26 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
         await client.post("/api/v1/projects", json={"name": "Cancel delete"})
     ).json()
     thread = await _create_chat_thread(client, project["id"], title="Remain")
+    coordinator = app.state.thread_run_coordinator
     delete_started = asyncio.Event()
+    release_delete = asyncio.Event()
+    cleanup_calls: list[tuple[UUID, ...]] = []
+    original_remove_threads_runtime = coordinator.remove_threads_runtime
 
     async def blocked_delete(_repository, _thread) -> None:
         delete_started.set()
-        await asyncio.Event().wait()
+        await release_delete.wait()
+
+    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
+        cleanup_calls.append(thread_ids)
+        await original_remove_threads_runtime(thread_ids)
 
     monkeypatch.setattr(ChatRepository, "delete_thread", blocked_delete)
+    monkeypatch.setattr(
+        coordinator,
+        "remove_threads_runtime",
+        observed_remove_threads_runtime,
+    )
     deletion: asyncio.Task[None] | None = None
     async with session_factory() as deletion_session:
         try:
@@ -731,16 +744,27 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
                 )
             )
             await asyncio.wait_for(delete_started.wait(), timeout=2)
-            await _cancel_unsettled_task(deletion)
-            assert deletion.cancelled()
-            deletion = None
+            assert cleanup_calls == []
+
+            route_task = deletion
+            route_task.cancel()
+            release_delete.set()
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await route_task
+            finally:
+                if route_task.done():
+                    deletion = None
+            assert route_task.cancelled()
         finally:
+            release_delete.set()
             await _cancel_unsettled_task(deletion)
 
     async with asyncio.timeout(1):
-        async with app.state.thread_run_coordinator.local_chat_mutation():
+        async with coordinator.local_chat_mutation():
             pass
     assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
+    assert cleanup_calls == []
 
 
 async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
@@ -775,6 +799,7 @@ async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
     )
     original_commit = AsyncSession.commit
     commit_started = asyncio.Event()
+    release_commit = asyncio.Event()
     deletion: asyncio.Task[None] | None = None
     try:
         async with session_factory() as deletion_session:
@@ -785,7 +810,7 @@ async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
                     return
                 assert cleanup_calls == [(thread_id,)]
                 commit_started.set()
-                await asyncio.Event().wait()
+                await release_commit.wait()
 
             monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
             try:
@@ -801,10 +826,18 @@ async def test_delete_cleans_runtime_before_commit_and_rollback_rebuilds_idle(
                 with pytest.raises(StopAsyncIteration):
                     await asyncio.wait_for(anext(old_events), timeout=1)
 
-                await _cancel_unsettled_task(deletion)
-                assert deletion.cancelled()
-                deletion = None
+                route_task = deletion
+                route_task.cancel()
+                release_commit.set()
+                try:
+                    with pytest.raises(asyncio.CancelledError):
+                        await route_task
+                finally:
+                    if route_task.done():
+                        deletion = None
+                assert route_task.cancelled()
             finally:
+                release_commit.set()
                 await _cancel_unsettled_task(deletion)
 
         assert (

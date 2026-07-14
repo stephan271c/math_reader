@@ -535,30 +535,35 @@ async def test_project_delete_removes_all_quiescent_runtime_channels(
         await client.post("/api/v1/projects", json={"name": "Runtime cleanup"})
     ).json()
     event_streams = []
-    for title in ("First", "Second"):
-        thread = (
-            await client.put(
-                f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-                json={"title": title},
+    try:
+        for title in ("First", "Second"):
+            thread = (
+                await client.put(
+                    f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+                    json={"title": title},
+                )
+            ).json()
+
+            async def ineligible():
+                return IneligibleRegeneration()
+
+            subscription = await app.state.thread_run_coordinator.subscribe(
+                UUID(thread["id"]),
+                ineligible,
             )
-        ).json()
+            events = subscription.events()
+            event_streams.append(events)
+            await anext(events)
 
-        async def ineligible():
-            return IneligibleRegeneration()
-
-        subscription = await app.state.thread_run_coordinator.subscribe(
-            UUID(thread["id"]),
-            ineligible,
-        )
-        events = subscription.events()
-        await anext(events)
-        event_streams.append(events)
-
-    deleted = await client.delete(f"/api/v1/projects/{project['id']}")
-    assert deleted.status_code == 204
-    for events in event_streams:
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(anext(events), timeout=1)
+        assert len(event_streams) >= 2
+        deleted = await client.delete(f"/api/v1/projects/{project['id']}")
+        assert deleted.status_code == 204
+        for events in event_streams:
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(events), timeout=1)
+    finally:
+        for events in event_streams:
+            await events.aclose()
 
 
 async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
@@ -619,6 +624,7 @@ async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
         )
         original_commit = AsyncSession.commit
         commit_started = asyncio.Event()
+        release_commit = asyncio.Event()
         deletion: asyncio.Task[None] | None = None
         async with session_factory() as deletion_session:
 
@@ -629,7 +635,7 @@ async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
                 assert len(cleanup_calls) == 1
                 assert set(cleanup_calls[0]) == thread_ids
                 commit_started.set()
-                await asyncio.Event().wait()
+                await release_commit.wait()
 
             monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
             try:
@@ -647,10 +653,18 @@ async def test_project_delete_cleans_all_runtime_before_commit_and_rolls_back(
                     with pytest.raises(StopAsyncIteration):
                         await asyncio.wait_for(anext(events), timeout=1)
 
-                await _cancel_unsettled_task(deletion)
-                assert deletion.cancelled()
-                deletion = None
+                route_task = deletion
+                route_task.cancel()
+                release_commit.set()
+                try:
+                    with pytest.raises(asyncio.CancelledError):
+                        await route_task
+                finally:
+                    if route_task.done():
+                        deletion = None
+                assert route_task.cancelled()
             finally:
+                release_commit.set()
                 await _cancel_unsettled_task(deletion)
 
         assert (

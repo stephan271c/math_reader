@@ -118,11 +118,13 @@ async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
     if not task.done():
         task.cancel()
     done, _pending = await asyncio.wait((task,), timeout=1)
-    if task not in done:
+    settlement_timed_out = task not in done
+    if settlement_timed_out:
         task.cancel()
-        raise AssertionError("cancelled task did not settle within 1 second")
     with suppress(asyncio.CancelledError):
         await task
+    if settlement_timed_out:
+        raise AssertionError("cancelled task did not settle within 1 second")
 
 
 def _sse_record(chunk: str) -> tuple[str, dict[str, Any]]:
