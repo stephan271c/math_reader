@@ -9,14 +9,12 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/api/backend";
-import type { ChatThread } from "@/lib/chat/types";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
-import { queryKeys } from "@/lib/query-keys";
 import {
   createViewerIdentityTestResolver,
   documentFixture,
@@ -241,24 +239,106 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
   };
 }
 
-function chatThreadFixture({
-  projectId,
-  threadId,
-  workspace,
-}: {
-  projectId: string;
-  threadId: string;
-  workspace: ChatThreadWorkspaceStateForApi;
-}): ChatThread {
+function rejectedDocumentRecoveryViewerState(): ViewerState {
   return {
-    created_at: "2026-01-01T00:00:00.000Z",
-    id: threadId,
-    preview: threadId,
-    project_id: projectId,
-    title: threadId,
-    updated_at: "2026-01-01T00:00:00.000Z",
-    workspaceState: workspace,
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc", "other-backend-doc", "local-viewer-doc"],
+    documents: {
+      "backend-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loaded",
+      }),
+      "other-backend-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "other-backend-doc",
+        name: "Other.pdf",
+        status: "loaded",
+      }),
+      "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
+        error: null,
+        name: "Local.pdf",
+        status: "loaded",
+        viewerId: "local-viewer-doc",
+      }),
+    },
   };
+}
+
+function rejectedDocumentRecoveryWorkspaceState(
+  page: number,
+): ChatThreadWorkspaceStateForApi {
+  return {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc", "other-backend-doc"],
+    pageByDocumentId: {
+      "backend-doc": page,
+      "other-backend-doc": 6,
+    },
+    schemaVersion: 1,
+  };
+}
+
+function workspacePatchErrorResponse({
+  code,
+  details = {},
+  status,
+}: {
+  code: string;
+  details?: Record<string, unknown>;
+  status: number;
+}): Response {
+  return Response.json(
+    {
+      error: {
+        code,
+        details,
+        message: "Workspace patch rejected.",
+        request_id: `req-${status}`,
+      },
+    },
+    { status },
+  );
+}
+
+function recoveryHarnessElement({
+  onCloseDocument,
+  onOpenDocument = () => undefined,
+  page,
+  queryClient,
+  viewerState,
+}: {
+  onCloseDocument: (documentId: string) => Promise<void> | void;
+  onOpenDocument?: (documentId: string) => unknown;
+  page: number;
+  queryClient: QueryClient;
+  viewerState: ViewerState;
+}) {
+  return createElement(
+    SearchParamsContext.Provider,
+    { value: new URLSearchParams() },
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(SyncHarness, {
+        currentPageByDocument: {
+          "backend-doc": page,
+          "local-viewer-doc": 10,
+          "other-backend-doc": 6,
+        },
+        initialViewerState: viewerState,
+        onCloseDocument,
+        onOpenDocument,
+        projectDocuments: [
+          documentFixture("backend-doc"),
+          documentFixture("other-backend-doc"),
+        ],
+        threadWorkspace: rejectedDocumentRecoveryWorkspaceState(page),
+        viewerStateOverride: viewerState,
+      }),
+    ),
+  );
 }
 
 test("matching thread detail workspace marks the new thread scope hydrated and seeds persistence", async (t) => {
@@ -776,28 +856,13 @@ test("selected document route sync stays gated until retry reaches hydrated", as
   });
 });
 
-test("stale 404 reconciliation cannot affect a replacement workspace scope", async (t) => {
-  const oldApiUrl = "http://old-api.test";
-  const oldProjectId = "old-project";
-  const oldThreadId = "old-thread";
-  const oldHydrationScopeKey = `${oldApiUrl}:${oldProjectId}:${oldThreadId}`;
-  const newApiUrl = "http://new-api.test";
-  const newProjectId = "new-project";
-  const newThreadId = "new-thread";
-  const newHydrationScopeKey = `${newApiUrl}:${newProjectId}:${newThreadId}`;
+test("explicit rejected document IDs close only matching backend-linked PDFs", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createQueryClient();
-  const requests: Array<{
-    body: unknown;
-    signal: AbortSignal;
-    url: string;
-  }> = [];
+  const requests: string[] = [];
   const closedDocumentIds: string[] = [];
-  let resolveOldPatch!: (response: Response) => void;
-  let releaseOldClose!: () => void;
-  const oldCloseReleased = new Promise<void>((resolve) => {
-    releaseOldClose = resolve;
-  });
+  const openedDocumentIds: string[] = [];
+  const viewerState = rejectedDocumentRecoveryViewerState();
   const toastMessage = t.mock.method(toast, "message", () => "toast-id");
   t.mock.method(console, "error", () => undefined);
   t.after(() => {
@@ -805,247 +870,195 @@ test("stale 404 reconciliation cannot affect a replacement workspace scope", asy
   });
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
-    requests.push({
-      body: await request.clone().json(),
-      signal: request.signal,
-      url: request.url,
+    requests.push(request.url);
+    return workspacePatchErrorResponse({
+      code: "chat_workspace_state_invalid",
+      details: {
+        document_ids: ["backend-doc", "not-open-document"],
+      },
+      status: 422,
     });
-    if (requests.length === 1) {
-      return await new Promise<Response>((resolve) => {
-        resolveOldPatch = resolve;
-      });
-    }
-    return Response.json(workspaceState(3));
   };
 
-  const oldCachedWorkspace = workspaceState(1);
-  const newCachedWorkspace = workspaceState(2);
-  queryClient.setQueryData(
-    queryKeys.chatThread(oldApiUrl, oldThreadId),
-    chatThreadFixture({
-      projectId: oldProjectId,
-      threadId: oldThreadId,
-      workspace: oldCachedWorkspace,
-    }),
-  );
-  queryClient.setQueryData(
-    queryKeys.chatThread(newApiUrl, newThreadId),
-    chatThreadFixture({
-      projectId: newProjectId,
-      threadId: newThreadId,
-      workspace: newCachedWorkspace,
-    }),
-  );
+  const renderHarness = (page: number) =>
+    recoveryHarnessElement({
+      onCloseDocument: (documentId) => {
+        closedDocumentIds.push(documentId);
+      },
+      onOpenDocument: (documentId) => {
+        openedDocumentIds.push(documentId);
+      },
+      page,
+      queryClient,
+      viewerState,
+    });
+  const view = render(renderHarness(1));
+  assert.deepEqual(requests, []);
 
-  const backendOnlyViewerState: ViewerState = {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc"],
-    documents: {
-      "backend-doc": createProjectViewerDocumentSnapshot({
-        error: null,
-        id: "backend-doc",
-        name: "Backend.pdf",
-        status: "loaded",
-      }),
+  view.rerender(renderHarness(2));
+  await waitFor(
+    () => {
+      assert.equal(requests.length, 1);
+      assert.deepEqual(closedDocumentIds, ["backend-doc"]);
+      assert.equal(toastMessage.mock.callCount(), 1);
     },
-  };
-  const viewerStateWithLocalDocument: ViewerState = {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc", "local-viewer-doc"],
-    documents: {
-      ...backendOnlyViewerState.documents,
-      "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
-        error: null,
-        name: "Local.pdf",
-        status: "loaded",
-        viewerId: "local-viewer-doc",
-      }),
-    },
-  };
-  const renderHarness = ({
-    apiUrl,
-    hydrationScopeKey,
-    page,
-    projectId,
-    threadId,
-    threadWorkspaceLoaded,
-    viewerStateOverride,
-  }: {
-    apiUrl: string;
-    hydrationScopeKey: string;
-    page: number;
-    projectId: string;
-    threadId: string;
-    threadWorkspaceLoaded: boolean;
-    viewerStateOverride: ViewerState;
-  }) =>
-    createElement(
-      SearchParamsContext.Provider,
-      { value: new URLSearchParams() },
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(SyncHarness, {
-          apiUrl,
-          currentPageByDocument: { "backend-doc": page },
-          hydrationScopeKey,
-          initialViewerState: backendOnlyViewerState,
-          onCloseDocument: async (documentId) => {
-            closedDocumentIds.push(documentId);
-            await oldCloseReleased;
-          },
-          onOpenDocument: () => undefined,
-          projectId,
-          threadId,
-          threadWorkspace: workspaceState(page),
-          threadWorkspaceLoaded,
-          viewerStateOverride,
-        }),
-      ),
-    );
-
-  const view = render(
-    renderHarness({
-      apiUrl: oldApiUrl,
-      hydrationScopeKey: oldHydrationScopeKey,
-      page: 1,
-      projectId: oldProjectId,
-      threadId: oldThreadId,
-      threadWorkspaceLoaded: true,
-      viewerStateOverride: backendOnlyViewerState,
-    }),
+    { timeout: 1500 },
   );
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  assert.equal(requests.length, 0);
 
-  view.rerender(
-    renderHarness({
-      apiUrl: oldApiUrl,
-      hydrationScopeKey: oldHydrationScopeKey,
-      page: 3,
-      projectId: oldProjectId,
-      threadId: oldThreadId,
-      threadWorkspaceLoaded: true,
-      viewerStateOverride: backendOnlyViewerState,
-    }),
-  );
-  await waitFor(() => assert.equal(requests.length, 1), { timeout: 1500 });
+  assert.deepEqual(openedDocumentIds, []);
+  assert.equal(closedDocumentIds.includes("other-backend-doc"), false);
+  assert.equal(closedDocumentIds.includes("local-viewer-doc"), false);
+});
 
-  view.rerender(
-    renderHarness({
-      apiUrl: oldApiUrl,
-      hydrationScopeKey: oldHydrationScopeKey,
-      page: 3,
-      projectId: oldProjectId,
-      threadId: oldThreadId,
-      threadWorkspaceLoaded: true,
-      viewerStateOverride: viewerStateWithLocalDocument,
-    }),
-  );
-  await waitFor(() => {
-    assert.deepEqual(
-      requests.map(({ body }) => body),
-      [
-        {
-          activeDocumentId: "backend-doc",
-          openDocumentIds: ["backend-doc"],
-          pageByDocumentId: { "backend-doc": 3 },
-        },
-      ],
-    );
+test("explicit rejected IDs with no open match leave the viewer unchanged", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createQueryClient();
+  const requests: string[] = [];
+  const closedDocumentIds: string[] = [];
+  const viewerState = rejectedDocumentRecoveryViewerState();
+  const toastMessage = t.mock.method(toast, "message", () => "toast-id");
+  const consoleError = t.mock.method(console, "error", () => undefined);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
   });
-  resolveOldPatch(
-    new Response(
-      JSON.stringify({
-        error: {
-          code: "chat_thread_not_found",
-          details: {},
-          message: "Thread not found.",
-          request_id: "req-old-404",
-        },
-      }),
-      { headers: { "content-type": "application/json" }, status: 404 },
-    ),
-  );
-  await waitFor(() =>
-    assert.deepEqual(closedDocumentIds, ["local-viewer-doc"]),
-  );
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request.url);
+    return workspacePatchErrorResponse({
+      code: "chat_workspace_state_invalid",
+      details: { document_ids: ["not-open-document"] },
+      status: 422,
+    });
+  };
 
-  view.rerender(
-    renderHarness({
-      apiUrl: newApiUrl,
-      hydrationScopeKey: newHydrationScopeKey,
-      page: 2,
-      projectId: newProjectId,
-      threadId: newThreadId,
-      threadWorkspaceLoaded: false,
-      viewerStateOverride: viewerStateWithLocalDocument,
-    }),
-  );
-  await waitFor(() => assert.equal(requests[0].signal.aborted, true));
-  releaseOldClose();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  const renderHarness = (page: number) =>
+    recoveryHarnessElement({
+      onCloseDocument: (documentId) => {
+        closedDocumentIds.push(documentId);
+      },
+      page,
+      queryClient,
+      viewerState,
+    });
+  const view = render(renderHarness(1));
+  view.rerender(renderHarness(2));
 
+  await waitFor(
+    () => {
+      assert.equal(requests.length, 1);
+      assert.equal(consoleError.mock.callCount(), 1);
+    },
+    { timeout: 1500 },
+  );
+  assert.deepEqual(closedDocumentIds, []);
   assert.equal(toastMessage.mock.callCount(), 0);
-  assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread(oldApiUrl, oldThreadId),
-    )?.workspaceState,
-    oldCachedWorkspace,
-  );
-  assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread(newApiUrl, newThreadId),
-    )?.workspaceState,
-    newCachedWorkspace,
-  );
+});
 
-  view.rerender(
-    renderHarness({
-      apiUrl: newApiUrl,
-      hydrationScopeKey: newHydrationScopeKey,
-      page: 2,
-      projectId: newProjectId,
-      threadId: newThreadId,
-      threadWorkspaceLoaded: true,
-      viewerStateOverride: viewerStateWithLocalDocument,
-    }),
+for (const scenario of [
+  {
+    name: "a generic 422 follows ordinary failure handling without closing PDFs",
+    code: "validation_error",
+    details: { document_ids: ["backend-doc"] },
+  },
+  {
+    name: "workspace invalid without usable document IDs follows ordinary failure handling",
+    code: "chat_workspace_state_invalid",
+    details: {
+      documentIds: ["backend-doc"],
+      document_ids: ["", 42],
+    },
+  },
+] as const) {
+  test(scenario.name, async (t) => {
+    const originalFetch = globalThis.fetch;
+    const queryClient = createQueryClient();
+    const requests: string[] = [];
+    const closedDocumentIds: string[] = [];
+    const viewerState = rejectedDocumentRecoveryViewerState();
+    const toastMessage = t.mock.method(toast, "message", () => "toast-id");
+    const consoleError = t.mock.method(console, "error", () => undefined);
+    t.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      requests.push(request.url);
+      return workspacePatchErrorResponse({
+        code: scenario.code,
+        details: scenario.details,
+        status: 422,
+      });
+    };
+
+    const renderHarness = (page: number) =>
+      recoveryHarnessElement({
+        onCloseDocument: (documentId) => {
+          closedDocumentIds.push(documentId);
+        },
+        page,
+        queryClient,
+        viewerState,
+      });
+    const view = render(renderHarness(1));
+    view.rerender(renderHarness(2));
+
+    await waitFor(
+      () => {
+        assert.equal(requests.length, 1);
+        assert.equal(consoleError.mock.callCount(), 1);
+      },
+      { timeout: 1500 },
+    );
+    assert.deepEqual(closedDocumentIds, []);
+    assert.equal(toastMessage.mock.callCount(), 0);
+  });
+}
+
+test("a thread workspace 404 disables PATCH work without rejected-document recovery", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createQueryClient();
+  const requests: string[] = [];
+  const closedDocumentIds: string[] = [];
+  const viewerState = rejectedDocumentRecoveryViewerState();
+  const toastMessage = t.mock.method(toast, "message", () => "toast-id");
+  const consoleError = t.mock.method(console, "error", () => undefined);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request.url);
+    return workspacePatchErrorResponse({
+      code: "chat_thread_not_found",
+      details: { document_ids: ["backend-doc"] },
+      status: 404,
+    });
+  };
+
+  const renderHarness = (page: number) =>
+    recoveryHarnessElement({
+      onCloseDocument: (documentId) => {
+        closedDocumentIds.push(documentId);
+      },
+      page,
+      queryClient,
+      viewerState,
+    });
+  const view = render(renderHarness(1));
+  view.rerender(renderHarness(2));
+
+  await waitFor(
+    () => {
+      assert.equal(requests.length, 1);
+      assert.equal(consoleError.mock.callCount(), 1);
+    },
+    { timeout: 1500 },
   );
+  assert.deepEqual(closedDocumentIds, []);
+  assert.equal(toastMessage.mock.callCount(), 0);
+
+  view.rerender(renderHarness(3));
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(requests.length, 1);
-
-  view.rerender(
-    renderHarness({
-      apiUrl: newApiUrl,
-      hydrationScopeKey: newHydrationScopeKey,
-      page: 3,
-      projectId: newProjectId,
-      threadId: newThreadId,
-      threadWorkspaceLoaded: true,
-      viewerStateOverride: viewerStateWithLocalDocument,
-    }),
-  );
-  await waitFor(() => assert.equal(requests.length, 2), { timeout: 1500 });
-
-  assert.equal(requests[1].url.startsWith(newApiUrl), true);
-  assert.deepEqual(requests[1].body, {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc"],
-    pageByDocumentId: { "backend-doc": 3 },
-  });
-  await waitFor(() =>
-    assert.deepEqual(
-      queryClient.getQueryData<ChatThread>(
-        queryKeys.chatThread(newApiUrl, newThreadId),
-      )?.workspaceState,
-      workspaceState(3),
-    ),
-  );
-  assert.equal(toastMessage.mock.callCount(), 0);
-  assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread(oldApiUrl, oldThreadId),
-    )?.workspaceState,
-    oldCachedWorkspace,
-  );
 });

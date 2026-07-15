@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import type { DocumentRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
-import { ApiError, isApiErrorCode, isApiErrorStatus } from "@/lib/api/errors";
+import { ApiError, isApiErrorStatus } from "@/lib/api/errors";
 import type {
   ChatThreadWorkspaceStateForApi,
   ChatThreadWorkspaceStateUpdateForApi,
@@ -59,49 +59,24 @@ interface UsePdfWorkspaceSyncOptions {
   viewerState: ViewerState;
 }
 
-function isRecoverableWorkspacePatchError(error: unknown): boolean {
-  return (
-    isApiErrorCode(error, "chat_workspace_state_invalid") ||
-    isApiErrorStatus(error, 404) ||
-    isApiErrorStatus(error, 422)
-  );
-}
-
-function stringArrayFromErrorDetail(value: unknown): string[] | null {
-  if (!Array.isArray(value)) {
+function rejectedBackendDocumentIdsForError(
+  error: unknown,
+): Set<string> | null {
+  if (
+    !(error instanceof ApiError) ||
+    error.code !== "chat_workspace_state_invalid"
+  ) {
     return null;
   }
-  const documentIds = value.filter(
+  const documentIds = error.details?.document_ids;
+  if (!Array.isArray(documentIds)) {
+    return null;
+  }
+  const explicitDocumentIds = documentIds.filter(
     (documentId): documentId is string =>
       typeof documentId === "string" && documentId.length > 0,
   );
-  return documentIds.length > 0 ? documentIds : null;
-}
-
-function rejectedBackendDocumentIdsForError(
-  error: unknown,
-  payload: ChatThreadWorkspaceStateUpdateForApi,
-): Set<string> {
-  if (error instanceof ApiError) {
-    const details = error.details ?? {};
-    const explicitDocumentIds =
-      stringArrayFromErrorDetail(details.invalidDocumentIds) ??
-      stringArrayFromErrorDetail(details.invalid_document_ids) ??
-      stringArrayFromErrorDetail(details.documentIds) ??
-      stringArrayFromErrorDetail(details.document_ids);
-    if (explicitDocumentIds) {
-      return new Set(explicitDocumentIds);
-    }
-  }
-
-  if (
-    isApiErrorCode(error, "chat_workspace_state_invalid") ||
-    isApiErrorStatus(error, 422)
-  ) {
-    return new Set(payload.openDocumentIds);
-  }
-
-  return new Set();
+  return explicitDocumentIds.length > 0 ? new Set(explicitDocumentIds) : null;
 }
 
 export function usePdfWorkspaceSync({
@@ -230,37 +205,40 @@ export function usePdfWorkspaceSync({
     async ({
       error,
       isCurrent,
-      payload,
     }: {
       error: unknown;
       isCurrent: () => boolean;
       payload: ChatThreadWorkspaceStateUpdateForApi;
       scopeKey: string;
     }) => {
-      if (!isRecoverableWorkspacePatchError(error)) {
+      if (isApiErrorStatus(error, 404)) {
+        logApiError("Failed to update thread workspace", error);
+        return { disableThreadPatchForScope: true, recoverable: true };
+      }
+
+      const rejectedDocumentIds = rejectedBackendDocumentIdsForError(error);
+      if (!rejectedDocumentIds) {
         return { recoverable: false };
       }
       logApiError("Failed to update thread workspace", error);
 
-      const rejectedDocumentIds = rejectedBackendDocumentIdsForError(
-        error,
-        payload,
-      );
-      try {
-        await Promise.all(
-          viewerState.openDocumentIds.map(async (viewerDocumentId) => {
-            const backendDocumentId =
-              viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-            if (
-              !backendDocumentId ||
-              rejectedDocumentIds.has(backendDocumentId)
-            ) {
-              await closeDocument(viewerDocumentId);
-            }
-          }),
-        );
-      } catch (closeError) {
-        if (isCurrent()) {
+      let removedDocumentCount = 0;
+      for (const viewerDocumentId of viewerState.openDocumentIds) {
+        if (!isCurrent()) {
+          return { recoverable: true };
+        }
+        const backendDocumentId =
+          viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+        if (!backendDocumentId || !rejectedDocumentIds.has(backendDocumentId)) {
+          continue;
+        }
+        try {
+          await closeDocument(viewerDocumentId);
+          removedDocumentCount += 1;
+        } catch (closeError) {
+          if (!isCurrent()) {
+            return { recoverable: true };
+          }
           logApiError(
             "Failed to reconcile rejected thread workspace",
             closeError,
@@ -268,19 +246,15 @@ export function usePdfWorkspaceSync({
         }
       }
       if (!isCurrent()) {
-        return {
-          disableThreadPatchForScope: isApiErrorStatus(error, 404),
-          recoverable: true,
-        };
+        return { recoverable: true };
       }
-      toast.message("Some PDFs were removed from this thread workspace.", {
-        description:
-          "The server rejected stale or unavailable document references.",
-      });
-      return {
-        disableThreadPatchForScope: isApiErrorStatus(error, 404),
-        recoverable: true,
-      };
+      if (removedDocumentCount > 0) {
+        toast.message("Some PDFs were removed from this thread workspace.", {
+          description:
+            "The server rejected stale or unavailable document references.",
+        });
+      }
+      return { recoverable: true };
     },
     [closeDocument, viewerIdentity, viewerState.openDocumentIds],
   );

@@ -82,13 +82,6 @@ export type ProjectThreadListRequestOptions = Pick<
 
 export type ChatThreadRequestOptions = Pick<RequestInit, "cache" | "signal">;
 
-const EMPTY_THREAD_WORKSPACE_STATE: ChatThreadWorkspaceStateRead = {
-  activeDocumentId: null,
-  openDocumentIds: [],
-  pageByDocumentId: {},
-  schemaVersion: 1,
-};
-
 function projectThreadListQuery(
   requestOptions: ProjectThreadListRequestOptions,
 ): ProjectThreadListPagination | undefined {
@@ -135,9 +128,14 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
 }
 
 function normalizeChatThread(thread: ChatThreadRead): ChatThread {
+  if (thread.workspaceState == null) {
+    throw new ApiError(
+      "Failed to normalize chat thread response: missing required workspaceState.",
+    );
+  }
   return {
     ...thread,
-    workspaceState: thread.workspaceState ?? EMPTY_THREAD_WORKSPACE_STATE,
+    workspaceState: thread.workspaceState,
   };
 }
 

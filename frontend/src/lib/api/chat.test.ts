@@ -201,32 +201,56 @@ for (const command of admissionCommands) {
   }
 }
 
-test("ensure thread rejects a malformed response without issuing a second command", async () => {
-  const requests: Awaited<ReturnType<typeof captureFetchRequest>>[] = [];
+test("thread response normalization preserves valid workspace state and rejects nullish state", async () => {
+  const validWorkspaceState = {
+    activeDocumentId: "document-1",
+    openDocumentIds: ["document-1"],
+    pageByDocumentId: { "document-1": 4 },
+    schemaVersion: 1,
+  };
+  const normalized = await withMockFetch(
+    async () =>
+      jsonResponse({
+        ...threadResponse(),
+        workspaceState: validWorkspaceState,
+      }),
+    () =>
+      ensureProjectChatThreadForApi(
+        apiUrl,
+        "project-1",
+        "thread-1",
+        "Question",
+      ),
+  );
+  assert.deepEqual(normalized.workspaceState, validWorkspaceState);
 
-  await assert.rejects(
-    withMockFetch(
-      async (input, init) => {
-        requests.push(await captureFetchRequest(input, init));
-        return jsonResponse({});
+  for (const workspaceState of [undefined, null]) {
+    let calls = 0;
+    await assert.rejects(
+      withMockFetch(
+        async () => {
+          calls += 1;
+          return jsonResponse({ ...threadResponse(), workspaceState });
+        },
+        () =>
+          ensureProjectChatThreadForApi(
+            apiUrl,
+            "project-1",
+            "thread-1",
+            "Question",
+          ),
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        assert.equal(
+          error.message,
+          "Failed to normalize chat thread response: missing required workspaceState.",
+        );
+        return true;
       },
-      () =>
-        ensureProjectChatThreadForApi(
-          apiUrl,
-          "project-1",
-          "thread-1",
-          "Question",
-        ),
-    ),
-  );
-
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].method, "PUT");
-  assert.equal(
-    requests[0].url,
-    `${apiUrl}/api/v1/projects/project-1/chat/threads/thread-1`,
-  );
-  assert.deepEqual(requests[0].jsonBody, { title: "Question" });
+    );
+    assert.equal(calls, 1);
+  }
 });
 
 test("ensure thread rejects a mismatched success identity after one command", async () => {
