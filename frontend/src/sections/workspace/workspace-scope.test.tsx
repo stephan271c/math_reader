@@ -319,7 +319,6 @@ function PdfWorkspaceScopeProbe({
     hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
       scope.threadId ?? ""
     }`,
-    isReady: true,
     openDocument: async (document) => {
       onOpenDocument(document.id);
     },
@@ -398,7 +397,6 @@ function DeferredPdfDocumentRouteSyncProbe({
     hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
       scope.threadId ?? ""
     }`,
-    isReady: true,
     openDocument: async () => undefined,
     projectDocuments: scope.projectDocuments,
     projectDocumentsReadyForWorkspaceSync:

@@ -39,7 +39,6 @@ interface UsePdfWorkspaceSyncOptions {
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;
-  isReady: boolean;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -87,7 +86,6 @@ export function usePdfWorkspaceSync({
   getViewerSnapshot,
   hasDocumentIdsQuery,
   hydrationScopeKey,
-  isReady,
   openDocument,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync,
@@ -149,7 +147,6 @@ export function usePdfWorkspaceSync({
         apiUrl,
         hasDocumentIdsQuery: useRouteDocumentIds,
         hydrationScopeKey,
-        isReady,
         persistedWorkspace: workspaceForHydration,
         projectDocuments,
         projectDocumentsLoaded:
@@ -162,7 +159,6 @@ export function usePdfWorkspaceSync({
     [
       apiUrl,
       hydrationScopeKey,
-      isReady,
       projectDocuments,
       projectDocumentsReadyForWorkspaceSync,
       projectId,

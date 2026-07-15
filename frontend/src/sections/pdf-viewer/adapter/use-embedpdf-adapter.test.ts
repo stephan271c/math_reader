@@ -2,11 +2,12 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { createElement, useEffect, useLayoutEffect } from "react";
 import { act, render } from "@testing-library/react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast, type ToastT } from "sonner";
 
+import type { DocumentRead } from "@/lib/api/backend";
 import type {
   DocumentManagerCapability,
   EmbedPdfDocumentState,
@@ -85,14 +86,31 @@ function renderAdapterHarness(options: {
   return renderLiveAdapterHarness(options);
 }
 
+function HydrationOpen({
+  document,
+  onOpen,
+  openDocument,
+}: {
+  document: DocumentRead;
+  onOpen: (open: Promise<void>) => void;
+  openDocument: (document: DocumentRead) => Promise<void>;
+}) {
+  useEffect(() => {
+    onOpen(openDocument(document));
+  }, [document, onOpen, openDocument]);
+  return null;
+}
+
 function renderLiveAdapterHarness(options: {
   apiUrl?: string;
   docManager: DocumentManagerCapability;
+  hydrationDocumentByProjectId?: Readonly<Record<string, DocumentRead>>;
+  onHydrationOpen?: (open: Promise<void>) => void;
   projectId?: string;
   scroll?: ScrollCapability;
 }): {
   readonly adapter: ReturnType<typeof useEmbedPdfAdapter>;
-  markViewerReady: () => void;
+  markViewerReady: (docManager?: DocumentManagerCapability) => void;
   rerender: (next: { apiUrl?: string; projectId?: string }) => void;
 } {
   let adapter!: ReturnType<typeof useEmbedPdfAdapter>;
@@ -100,27 +118,40 @@ function renderLiveAdapterHarness(options: {
   let projectId = options.projectId ?? "project-1";
 
   function Harness(props: { apiUrl: string; projectId: string }) {
-    adapter = useEmbedPdfAdapter({
+    const currentAdapter = useEmbedPdfAdapter({
       apiUrl: props.apiUrl,
       handleAnnotationEvent: noop,
       projectId: props.projectId,
       syncPendingSelection: noopSyncPendingSelection,
     });
-    return null;
+    useLayoutEffect(() => {
+      adapter = currentAdapter;
+    }, [currentAdapter]);
+    const hydrationDocument =
+      options.hydrationDocumentByProjectId?.[props.projectId];
+    return hydrationDocument && options.onHydrationOpen
+      ? createElement(HydrationOpen, {
+          document: hydrationDocument,
+          onOpen: options.onHydrationOpen,
+          openDocument: currentAdapter.actions.openBackendDocument,
+        })
+      : null;
   }
 
   const view = render(createElement(Harness, { apiUrl, projectId }));
-  const markViewerReady = () => {
-    act(() => {
-      adapter.viewerMount.onViewerReady(
-        createRegistry({
-          "document-manager": plugin(options.docManager),
-          ...(options.scroll ? { scroll: plugin(options.scroll) } : {}),
-        }),
-      );
-    });
+  const markViewerReady = (docManager = options.docManager) => {
+    assert.equal(
+      adapter.viewerMount.enabled,
+      true,
+      "the harness may only signal readiness for an enabled viewer mount",
+    );
+    adapter.viewerMount.onViewerReady(
+      createRegistry({
+        "document-manager": plugin(docManager),
+        ...(options.scroll ? { scroll: plugin(options.scroll) } : {}),
+      }),
+    );
   };
-  markViewerReady();
 
   return {
     get adapter() {
@@ -135,6 +166,24 @@ function renderLiveAdapterHarness(options: {
       });
     },
   };
+}
+
+async function runAfterViewerReady<T>(
+  harness: ReturnType<typeof renderLiveAdapterHarness>,
+  action: () => Promise<T>,
+  docManager?: DocumentManagerCapability,
+): Promise<T> {
+  let pending!: Promise<T>;
+  act(() => {
+    pending = action();
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(() => harness.markViewerReady(docManager));
+  let result!: T;
+  await act(async () => {
+    result = await pending;
+  });
+  return result;
 }
 
 function createPageRestoreDocumentManager(): DocumentManagerCapability {
@@ -247,6 +296,317 @@ function installPdfFetch(t: { after: (callback: () => void) => void }) {
   });
 }
 
+test("the first backend open starts the dormant viewer and the viewer stays started", async (t) => {
+  installPdfFetch(t);
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+  });
+
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+  assert.equal(harness.adapter.state.isReady, false);
+
+  let firstOpen!: Promise<void>;
+  act(() => {
+    firstOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+    );
+  });
+  await waitFor(() => {
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+    assert.equal(harness.adapter.state.isReady, false);
+  });
+
+  await act(async () => {
+    harness.markViewerReady();
+    await firstOpen;
+  });
+  await waitFor(() => {
+    assert.equal(harness.adapter.state.isReady, true);
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "backend-doc",
+    ]);
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.closeDocument("backend-doc");
+  });
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+    assert.equal(harness.adapter.state.isReady, true);
+  });
+});
+
+test("PDF adapter shares one readiness handoff across concurrent document opens", async (t) => {
+  installPdfFetch(t);
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+  });
+
+  let firstOpen!: Promise<void>;
+  let secondOpen!: Promise<void>;
+  act(() => {
+    firstOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc-a"),
+    );
+    secondOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc-b"),
+    );
+  });
+  await waitFor(() => {
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+  });
+
+  await act(async () => {
+    harness.markViewerReady();
+    await Promise.all([firstOpen, secondOpen]);
+  });
+
+  await waitFor(() => {
+    assert.deepEqual([...harness.adapter.state.openViewerDocumentIds].sort(), [
+      "backend-doc-a",
+      "backend-doc-b",
+    ]);
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+  });
+});
+
+test("PDF adapter stays dormant when an empty workspace changes projects", () => {
+  const harness = renderLiveAdapterHarness({
+    docManager: createDocumentManager(),
+  });
+
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+  harness.rerender({ projectId: "project-2" });
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+  assert.equal(harness.adapter.state.isReady, false);
+});
+
+test("a retained no-project local open requests the resolved project viewer", async () => {
+  const docManager = createPageRestoreDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager,
+    projectId: "",
+  });
+  const retainedOpenLocalBuffer = harness.adapter.actions.openLocalBuffer;
+  const noProjectReadyCallback = harness.adapter.viewerMount.onViewerReady;
+
+  harness.rerender({ projectId: "project-created" });
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+
+  let open!: Promise<string>;
+  act(() => {
+    open = retainedOpenLocalBuffer({
+      file: fileBackedBy(new Uint8Array([1, 2, 3]).buffer),
+      fileName: "Local.pdf",
+      tempId: "local-preview",
+    });
+  });
+  await waitFor(() => {
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+    assert.notEqual(
+      harness.adapter.viewerMount.onViewerReady,
+      noProjectReadyCallback,
+    );
+  });
+
+  await act(async () => {
+    harness.markViewerReady(docManager);
+    await open;
+  });
+
+  assert.equal(docManager.isDocumentOpen("local-preview"), true);
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    "local-preview",
+  ]);
+  assert.equal(harness.adapter.state.activeViewerDocumentId, "local-preview");
+});
+
+test("a late ready callback from an abandoned project cannot install capabilities", async (t) => {
+  installPdfFetch(t);
+  const projectABaseManager = createPageRestoreDocumentManager();
+  let projectAOpenedSubscriptions = 0;
+  const projectAManager: DocumentManagerCapability = {
+    ...projectABaseManager,
+    onDocumentOpened: (listener) => {
+      projectAOpenedSubscriptions += 1;
+      return projectABaseManager.onDocumentOpened(listener);
+    },
+  };
+  const projectBManager = createPageRestoreDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager: projectAManager,
+    projectId: "project-a",
+  });
+
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openBackendDocument(
+        documentFixture("project-a-document"),
+      ),
+    projectAManager,
+  );
+  const abandonedReadyCallback = harness.adapter.viewerMount.onViewerReady;
+  const projectASubscriptionBaseline = projectAOpenedSubscriptions;
+
+  harness.rerender({ projectId: "project-b" });
+  let projectBOpen!: Promise<void>;
+  let projectBOpenSettled = false;
+  act(() => {
+    projectBOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("project-b-document"),
+    );
+    void projectBOpen.then(() => {
+      projectBOpenSettled = true;
+    });
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+
+  act(() => {
+    abandonedReadyCallback(
+      createRegistry({ "document-manager": plugin(projectAManager) }),
+    );
+  });
+  await Promise.resolve();
+  assert.equal(projectAOpenedSubscriptions, projectASubscriptionBaseline);
+  assert.equal(harness.adapter.state.isReady, false);
+  assert.equal(projectBOpenSettled, false);
+
+  await act(async () => {
+    harness.markViewerReady(projectBManager);
+    await projectBOpen;
+  });
+  assert.equal(projectAManager.isDocumentOpen("project-b-document"), false);
+  assert.equal(projectBManager.isDocumentOpen("project-b-document"), true);
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    "project-b-document",
+  ]);
+});
+
+test("a late ready callback cannot satisfy a replacement request for the same project", async (t) => {
+  installPdfFetch(t);
+  const originalABaseManager = createPageRestoreDocumentManager();
+  let originalAOpenedSubscriptions = 0;
+  const originalAManager: DocumentManagerCapability = {
+    ...originalABaseManager,
+    onDocumentOpened: (listener) => {
+      originalAOpenedSubscriptions += 1;
+      return originalABaseManager.onDocumentOpened(listener);
+    },
+  };
+  const replacementAManager = createPageRestoreDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager: originalAManager,
+    projectId: "project-a",
+  });
+
+  let originalOpen!: Promise<void>;
+  act(() => {
+    originalOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("original-project-a-document"),
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  const originalReadyCallback = harness.adapter.viewerMount.onViewerReady;
+
+  harness.rerender({ projectId: "project-b" });
+  await act(async () => {
+    await originalOpen;
+  });
+  harness.rerender({ projectId: "project-a" });
+
+  let replacementOpen!: Promise<void>;
+  let replacementOpenSettled = false;
+  act(() => {
+    replacementOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("replacement-project-a-document"),
+    );
+    void replacementOpen.then(() => {
+      replacementOpenSettled = true;
+    });
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+
+  act(() => {
+    originalReadyCallback(
+      createRegistry({ "document-manager": plugin(originalAManager) }),
+    );
+  });
+  await Promise.resolve();
+  assert.equal(originalAOpenedSubscriptions, 0);
+  assert.equal(harness.adapter.state.isReady, false);
+  assert.equal(replacementOpenSettled, false);
+
+  await act(async () => {
+    harness.markViewerReady(replacementAManager);
+    await replacementOpen;
+  });
+  assert.equal(
+    originalAManager.isDocumentOpen("replacement-project-a-document"),
+    false,
+  );
+  assert.equal(
+    replacementAManager.isDocumentOpen("replacement-project-a-document"),
+    true,
+  );
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    "replacement-project-a-document",
+  ]);
+});
+
+test("cached project hydration survives the started-project scope transition", async (t) => {
+  installPdfFetch(t);
+  const projectAManager = createPageRestoreDocumentManager();
+  const projectBManager = createPageRestoreDocumentManager();
+  const projectBDocument = documentFixture("project-b-persisted-document");
+  let hydrationOpen: Promise<void> | null = null;
+  const harness = renderLiveAdapterHarness({
+    docManager: projectAManager,
+    hydrationDocumentByProjectId: {
+      "project-b": projectBDocument,
+    },
+    onHydrationOpen: (open) => {
+      hydrationOpen = open;
+    },
+    projectId: "project-a",
+  });
+
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openBackendDocument(
+        documentFixture("project-a-document"),
+      ),
+    projectAManager,
+  );
+  assert.equal(projectAManager.isDocumentOpen("project-a-document"), true);
+
+  harness.rerender({ projectId: "project-b" });
+  await waitFor(() => {
+    assert.ok(hydrationOpen);
+    assert.equal(harness.adapter.viewerMount.enabled, true);
+    assert.equal(harness.adapter.state.isReady, false);
+  });
+
+  await act(async () => {
+    harness.markViewerReady(projectBManager);
+    await hydrationOpen;
+  });
+  assert.equal(
+    projectAManager.isDocumentOpen("project-b-persisted-document"),
+    false,
+  );
+  assert.equal(
+    projectBManager.isDocumentOpen("project-b-persisted-document"),
+    true,
+  );
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    "project-b-persisted-document",
+  ]);
+});
+
 test("PDF adapter restored backend page ignores immediate stale page-one reports and accepts later page changes", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();
@@ -255,12 +615,12 @@ test("PDF adapter restored backend page ignores immediate stale page-one reports
     scroll: scroll.scroll,
   });
 
-  await act(async () => {
-    await harness.adapter.actions.openBackendDocument(
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
       { initialPageNumber: 4 },
-    );
-  });
+    ),
+  );
 
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
@@ -305,12 +665,12 @@ test("PDF adapter accepts page one reports after the stale restore guard expires
     scroll: scroll.scroll,
   });
 
-  await act(async () => {
-    await harness.adapter.actions.openBackendDocument(
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
       { initialPageNumber: 4 },
-    );
-  });
+    ),
+  );
 
   await waitFor(() => {
     assert.equal(
@@ -347,12 +707,12 @@ test("PDF adapter layout-ready restore keeps the requested target page", async (
     scroll: scroll.scroll,
   });
 
-  await act(async () => {
-    await harness.adapter.actions.openBackendDocument(
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
       { initialPageNumber: 5 },
-    );
-  });
+    ),
+  );
 
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
@@ -384,12 +744,12 @@ test("PDF adapter ignores late page reports for closed backend documents", async
     scroll: scroll.scroll,
   });
 
-  await act(async () => {
-    await harness.adapter.actions.openBackendDocument(
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
       { initialPageNumber: 4 },
-    );
-  });
+    ),
+  );
 
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
@@ -453,6 +813,14 @@ test("PDF adapter close removes only the closed backend document from public sta
     isDocumentOpen: (candidateId) => openDocumentIds.includes(candidateId),
   });
   const harness = renderLiveAdapterHarness({ docManager });
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openBackendDocument(documentFixture(documentId), {
+        autoActivate: false,
+      }),
+    docManager,
+  );
 
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
@@ -471,15 +839,9 @@ test("PDF adapter close removes only the closed backend document from public sta
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
       otherDocumentId,
     ]);
-    assert.equal(
-      harness.adapter.state.activeViewerDocumentId,
-      otherDocumentId,
-    );
+    assert.equal(harness.adapter.state.activeViewerDocumentId, otherDocumentId);
     assert.equal(harness.adapter.actions.isDocumentOpen(documentId), false);
-    assert.equal(
-      harness.adapter.actions.isDocumentOpen(otherDocumentId),
-      true,
-    );
+    assert.equal(harness.adapter.actions.isDocumentOpen(otherDocumentId), true);
     assert.equal(harness.adapter.state.openDocuments[documentId], undefined);
     assert.deepEqual(harness.adapter.state.openDocuments[otherDocumentId], {
       id: otherDocumentId,
@@ -520,11 +882,17 @@ test("PDF adapter close stays UI-safe when post-close manager sync throws", asyn
     isDocumentOpen: (candidateId) => open && candidateId === documentId,
   });
   const harness = renderLiveAdapterHarness({ docManager });
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openBackendDocument(documentFixture(documentId), {
+        autoActivate: false,
+      }),
+    docManager,
+  );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
-      documentId,
-    ]);
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [documentId]);
     assert.equal(harness.adapter.state.activeViewerDocumentId, documentId);
     assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
   });
@@ -580,13 +948,17 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
     },
   });
   const harness = renderLiveAdapterHarness({ docManager });
-
-  await act(async () => {
-    await harness.adapter.actions.openLocalBuffer({
+  let openResult!: Promise<string>;
+  act(() => {
+    openResult = harness.adapter.actions.openLocalBuffer({
       file: fileBackedBy(buffer),
       fileName: "Local.pdf",
       tempId: "viewer-temp",
     });
+  });
+  await act(async () => {
+    harness.markViewerReady();
+    await openResult;
   });
 
   assert.deepEqual(openCalls, [
@@ -633,7 +1005,8 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
       tempId: "viewer-temp",
     });
   });
-
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(harness.markViewerReady);
   await waitFor(() =>
     assert.equal(
       harness.adapter.state.openViewerDocumentIds.includes("viewer-temp"),
@@ -678,7 +1051,8 @@ test("PDF adapter removes visible preview when reset after viewer open starts", 
       tempId: "viewer-temp",
     });
   });
-
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(harness.markViewerReady);
   await managerOpenStarted.promise;
   harness.rerender({ projectId: "project-2" });
 
@@ -700,7 +1074,7 @@ test("PDF adapter throws fetch failures before viewer open is attempted", async 
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { adapter } = renderAdapterHarness({
+  const harness = renderAdapterHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -710,7 +1084,12 @@ test("PDF adapter throws fetch failures before viewer open is attempted", async 
   });
 
   await assert.rejects(
-    () => adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+    () =>
+      runAfterViewerReady(harness, () =>
+        harness.adapter.actions.openBackendDocument(
+          documentFixture("backend-doc"),
+        ),
+      ),
     { message: "PDF unavailable" },
   );
 
@@ -730,7 +1109,7 @@ test("PDF adapter throws viewer open failures after successful PDF fetch", async
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { adapter } = renderAdapterHarness({
+  const harness = renderAdapterHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -744,7 +1123,12 @@ test("PDF adapter throws viewer open failures after successful PDF fetch", async
   });
 
   await assert.rejects(
-    () => adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+    () =>
+      runAfterViewerReady(harness, () =>
+        harness.adapter.actions.openBackendDocument(
+          documentFixture("backend-doc"),
+        ),
+      ),
     { message: "Viewer rejected PDF" },
   );
 
@@ -763,7 +1147,7 @@ test("PDF adapter resolves successful backend opens when post-open sync throws",
   });
   let openBufferCalls = 0;
   let syncShouldThrow = false;
-  const { adapter } = renderAdapterHarness({
+  const harness = renderAdapterHarness({
     docManager: createDocumentManager({
       getOpenDocuments: () => {
         if (!syncShouldThrow) {
@@ -783,7 +1167,11 @@ test("PDF adapter resolves successful backend opens when post-open sync throws",
   });
 
   await assert.doesNotReject(() =>
-    adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+    runAfterViewerReady(harness, () =>
+      harness.adapter.actions.openBackendDocument(
+        documentFixture("backend-doc"),
+      ),
+    ),
   );
 
   assert.equal(openBufferCalls, 1);
@@ -824,9 +1212,10 @@ test("PDF adapter abandons a reset backend open without visible errors and keeps
       documentFixture("backend-doc"),
     );
   });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(harness.markViewerReady);
   await waitFor(() => assert.equal(pdfResponses.length, 1));
   harness.rerender({ projectId: "project-2" });
-  harness.markViewerReady();
 
   let currentOpen!: Promise<void>;
   act(() => {
@@ -834,6 +1223,8 @@ test("PDF adapter abandons a reset backend open without visible errors and keeps
       documentFixture("backend-doc"),
     );
   });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(harness.markViewerReady);
   await waitFor(() => assert.equal(pdfResponses.length, 2));
 
   await act(async () => {
@@ -866,12 +1257,14 @@ test("PDF adapter openDocument keeps UI-safe fetch failure behavior", async (t) 
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
-  const { adapter } = renderAdapterHarness({
+  const harness = renderAdapterHarness({
     docManager: createDocumentManager(),
   });
 
   await assert.doesNotReject(() =>
-    adapter.actions.openDocument(documentFixture("backend-doc")),
+    runAfterViewerReady(harness, () =>
+      harness.adapter.actions.openDocument(documentFixture("backend-doc")),
+    ),
   );
 
   assert.equal(toast.getToasts().length, toastCount + 1);
@@ -883,22 +1276,27 @@ test("PDF adapter openDocument keeps UI-safe fetch failure behavior", async (t) 
 test("PDF adapter openDocument remains UI-safe when sync throws for an already-open document", async (t) => {
   const consoleError = t.mock.method(console, "error", () => {});
   let syncShouldThrow = false;
-  const { adapter } = renderAdapterHarness({
-    docManager: createDocumentManager({
-      getOpenDocuments: () => {
-        if (!syncShouldThrow) {
-          return [];
-        }
-        throw new Error("Manager sync failed");
-      },
-      isDocumentOpen: () => true,
-    }),
+  const docManager = createDocumentManager({
+    getOpenDocuments: () => {
+      if (!syncShouldThrow) {
+        return [];
+      }
+      throw new Error("Manager sync failed");
+    },
+    isDocumentOpen: () => true,
   });
+  const harness = renderAdapterHarness({ docManager });
 
+  let pending!: Promise<void>;
+  act(() => {
+    pending = harness.adapter.actions.openDocument(
+      documentFixture("backend-doc"),
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  act(harness.markViewerReady);
   syncShouldThrow = true;
-  await assert.doesNotReject(() =>
-    adapter.actions.openDocument(documentFixture("backend-doc")),
-  );
+  await assert.doesNotReject(() => pending);
   assert.equal(consoleError.mock.callCount(), 1);
 });
 

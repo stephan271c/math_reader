@@ -22,16 +22,12 @@ export function ProjectDocumentsContent({
   const {
     activateDocument,
     closeDocument,
-    isReady,
     openDocument,
     viewerIdentity,
     viewerState,
   } = usePdfViewerDocument();
-  const {
-    localUploadRowStateByViewerId,
-    openLocalDocument,
-    retryUpload,
-  } = usePdfViewerUpload();
+  const { localUploadRowStateByViewerId, openLocalDocument, retryUpload } =
+    usePdfViewerUpload();
   const extractionSettings = useExtractionSettings();
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
     apiUrl,
@@ -45,13 +41,11 @@ export function ProjectDocumentsContent({
         onFileSelected={(file) => {
           void openLocalDocument(file);
         }}
-        disabled={!isReady}
       />
 
       <ProjectDocumentList
         activateDocument={activateDocument}
         closeDocument={closeDocument}
-        isReady={isReady}
         localUploadRowStateByViewerId={localUploadRowStateByViewerId}
         openDocument={openDocument}
         projectDocuments={projectDocuments}

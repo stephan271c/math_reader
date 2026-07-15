@@ -69,7 +69,6 @@ function HydrationHarness({
     apiUrl: "http://api.test",
     hasDocumentIdsQuery,
     hydrationScopeKey: "scope",
-    isReady: true,
     persistedWorkspace,
     projectDocuments,
     projectDocumentsLoaded: true,
@@ -145,6 +144,31 @@ function HydrationHarness({
   }, [hydration.status.status, onMarkHydrated]);
   return null;
 }
+
+test("an empty workspace becomes a hydration target without viewer readiness", () => {
+  const desiredState = derivePdfWorkspaceHydrationDesiredState({
+    apiUrl: "http://api.test",
+    hasDocumentIdsQuery: false,
+    hydrationScopeKey: "empty-scope",
+    persistedWorkspace: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      updatedAt: "",
+    },
+    projectDocuments: [],
+    projectDocumentsLoaded: true,
+    projectId: "project-empty",
+    selectedDocumentIds: [],
+    threadId: null,
+  });
+
+  assert.equal(desiredState.kind, "target");
+  if (desiredState.kind !== "target") return;
+  assert.deepEqual(desiredState.documents, []);
+  assert.deepEqual(desiredState.desiredDocumentIds, []);
+  assert.equal(desiredState.desiredActiveDocumentId, null);
+});
 
 test("thread hydration uses persisted workspace instead of stale selected document IDs", async () => {
   const openedDocuments: Array<{

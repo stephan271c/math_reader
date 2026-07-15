@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import { toast } from "sonner";
 
 import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import type {
   OpenDocumentOptions,
   ScrollPageTargetOptions,
@@ -63,6 +65,23 @@ type InFlightBackendDocumentOpen = {
   token: number;
 };
 
+type EnsureViewerReady = (
+  token: number,
+) => Promise<DocumentManagerCapability | null>;
+
+type PendingViewerReady = Readonly<{
+  promise: Promise<DocumentManagerCapability | null>;
+  reject: (error: unknown) => void;
+  resolve: (docManager: DocumentManagerCapability | null) => void;
+  scopeKey: string;
+  token: number;
+}>;
+
+type ViewerRequest = Readonly<{
+  scopeKey: string;
+  token: number;
+}>;
+
 interface UseEmbedPdfAdapterOptions {
   apiUrl: string;
   handleAnnotationEvent: (
@@ -76,12 +95,14 @@ interface UseEmbedPdfAdapterOptions {
 function useBackendDocumentOpen({
   apiUrl,
   docManagerRef,
+  ensureViewerReady,
   restoreDocumentPage,
   runState,
   syncFromManager,
 }: {
   apiUrl: string;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
+  ensureViewerReady: EnsureViewerReady;
   restoreDocumentPage: (documentId: string, pageNumber: number) => void;
   runState: AdapterRunState;
   syncFromManager: () => void;
@@ -175,16 +196,13 @@ function useBackendDocumentOpen({
       options: OpenDocumentOptions = {},
     ): Promise<void> => {
       const token = runState.currentRunToken();
-      const autoActivate = options.autoActivate ?? true;
-      const docManager = docManagerRef.current;
-      if (options.initialPageNumber) {
-        restoreDocumentPage(document.id, options.initialPageNumber);
-      }
-      if (!runState.isRunTokenActive(token)) {
+      const docManager = await ensureViewerReady(token);
+      if (!docManager || !runState.isRunTokenActive(token)) {
         return;
       }
-      if (!docManager) {
-        throw pdfViewerUnavailableError();
+      const autoActivate = options.autoActivate ?? true;
+      if (options.initialPageNumber) {
+        restoreDocumentPage(document.id, options.initialPageNumber);
       }
       if (docManager.isDocumentOpen(document.id)) {
         if (autoActivate) {
@@ -211,6 +229,7 @@ function useBackendDocumentOpen({
     },
     [
       docManagerRef,
+      ensureViewerReady,
       openBackendDocumentShared,
       restoreDocumentPage,
       runState,
@@ -259,6 +278,16 @@ export function useEmbedPdfAdapter({
     viewerStore.getSnapshot,
     getPdfViewerRuntimeServerSnapshot,
   );
+  const viewerScopeKey = useMemo(
+    () => JSON.stringify([apiUrl, projectId]),
+    [apiUrl, projectId],
+  );
+  const viewerScopeKeyRef = useLatestRef(viewerScopeKey);
+  const [viewerRequest, setViewerRequest] = useState<ViewerRequest | null>(
+    null,
+  );
+  const pendingViewerReadyRef = useRef<PendingViewerReady | null>(null);
+  const readyViewerScopeKeyRef = useRef<string | null>(null);
 
   const {
     adapterHasDocument,
@@ -298,10 +327,55 @@ export function useEmbedPdfAdapter({
     [],
   );
 
+  const ensureViewerReady = useCallback<EnsureViewerReady>(
+    (token) => {
+      if (!runState.isRunTokenActive(token)) {
+        return Promise.resolve(null);
+      }
+      const scopeKey = viewerScopeKeyRef.current;
+      if (
+        readyViewerScopeKeyRef.current === scopeKey &&
+        docManagerRef.current
+      ) {
+        return Promise.resolve(docManagerRef.current);
+      }
+
+      const pending = pendingViewerReadyRef.current;
+      if (pending?.token === token && pending.scopeKey === scopeKey) {
+        return pending.promise;
+      }
+
+      let resolve!: PendingViewerReady["resolve"];
+      let reject!: PendingViewerReady["reject"];
+      const promise = new Promise<DocumentManagerCapability | null>(
+        (resolvePromise, rejectPromise) => {
+          resolve = resolvePromise;
+          reject = rejectPromise;
+        },
+      );
+      pendingViewerReadyRef.current = {
+        promise,
+        reject,
+        resolve,
+        scopeKey,
+        token,
+      };
+      setViewerRequest({ scopeKey, token });
+      return promise;
+    },
+    [docManagerRef, runState, viewerScopeKeyRef],
+  );
+
+  const cancelPendingViewerReady = useCallback(() => {
+    const pending = pendingViewerReadyRef.current;
+    pendingViewerReadyRef.current = null;
+    pending?.resolve(null);
+  }, []);
+
   const {
     clearSubscriptions,
     closeViewerDocument,
-    onViewerReady,
+    onViewerReady: initializeViewerRegistry,
     refreshViewerStateFromManager,
   } = useViewerRegistry({
     annotationAutosaveRef,
@@ -322,9 +396,36 @@ export function useEmbedPdfAdapter({
     viewportRef,
   });
 
+  const handleViewerReady = useCallback(
+    (registry: PluginRegistry, requestToken: number | null) => {
+      const pending = pendingViewerReadyRef.current;
+      if (
+        !pending ||
+        pending.token !== requestToken ||
+        pending.scopeKey !== viewerScopeKey ||
+        !runState.isRunTokenActive(pending.token)
+      ) {
+        return;
+      }
+
+      initializeViewerRegistry(registry);
+      const docManager = docManagerRef.current;
+      pendingViewerReadyRef.current = null;
+      if (docManager) {
+        readyViewerScopeKeyRef.current = viewerScopeKey;
+        pending.resolve(docManager);
+      } else {
+        readyViewerScopeKeyRef.current = null;
+        pending.reject(pdfViewerUnavailableError());
+      }
+    },
+    [docManagerRef, initializeViewerRegistry, runState, viewerScopeKey],
+  );
+
   const { openBackendDocument, openDocument } = useBackendDocumentOpen({
     apiUrl,
     docManagerRef,
+    ensureViewerReady,
     restoreDocumentPage,
     runState,
     syncFromManager: refreshViewerStateFromManager,
@@ -337,9 +438,9 @@ export function useEmbedPdfAdapter({
       tempId,
     }: LocalBufferOpenInput): Promise<string> => {
       const token = runState.currentRunToken();
-      const docManager = docManagerRef.current;
-      if (!docManager) {
-        throw new Error("PDF viewer is still initializing.");
+      const docManager = await ensureViewerReady(token);
+      if (!docManager || !runState.isRunTokenActive(token)) {
+        return tempId;
       }
 
       openLocalPreviewDocument({
@@ -394,11 +495,11 @@ export function useEmbedPdfAdapter({
     [
       adapterHasDocument,
       bufferCacheRef,
-      docManagerRef,
+      ensureViewerReady,
       openLocalPreviewDocument,
       removeClosedViewerDocument,
-      runState,
       refreshViewerStateFromManager,
+      runState,
     ],
   );
 
@@ -413,8 +514,11 @@ export function useEmbedPdfAdapter({
     });
 
   const resetAdapterState = useCallback(() => {
+    cancelPendingViewerReady();
+    setViewerRequest(null);
     clearSubscriptions();
     docManagerRef.current = null;
+    readyViewerScopeKeyRef.current = null;
     annotationAutosaveRef.current = null;
     exportRef.current = null;
     scrollRef.current = null;
@@ -427,6 +531,7 @@ export function useEmbedPdfAdapter({
     annotationAutosaveRef,
     annotationRef,
     bufferCacheRef,
+    cancelPendingViewerReady,
     clearSubscriptions,
     docManagerRef,
     exportRef,
@@ -436,16 +541,19 @@ export function useEmbedPdfAdapter({
     viewportRef,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     runState.invalidate();
+    // This reset must finish before descendant hydration passive effects run.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     resetAdapterState();
   }, [apiUrl, projectId, resetAdapterState, runState]);
 
   useEffect(
     () => () => {
+      cancelPendingViewerReady();
       clearSubscriptions();
     },
-    [clearSubscriptions],
+    [cancelPendingViewerReady, clearSubscriptions],
   );
 
   const adapterState = useMemo<PdfAdapterState>(
@@ -483,12 +591,17 @@ export function useEmbedPdfAdapter({
     viewerRef,
     viewportRef,
   });
+  const viewerRequestToken =
+    viewerRequest?.scopeKey === viewerScopeKey ? viewerRequest.token : null;
+  const viewerMountEnabled = viewerRequestToken !== null;
   const viewerMount = useMemo<EmbedPdfViewerMountControls>(
     () => ({
-      onViewerReady: onViewerReady as (registry: PluginRegistry) => void,
+      enabled: viewerMountEnabled,
+      onViewerReady: (registry) =>
+        handleViewerReady(registry, viewerRequestToken),
       viewerRef,
     }),
-    [onViewerReady, viewerRef],
+    [handleViewerReady, viewerMountEnabled, viewerRef, viewerRequestToken],
   );
 
   const annotationAutosavePort = useMemo<AnnotationAutosaveAdapterPort>(

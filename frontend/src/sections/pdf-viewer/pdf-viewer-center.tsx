@@ -18,6 +18,9 @@ export function PdfViewerCenter() {
   const { currentPageByDocument, viewerState } = usePdfViewerDocument();
   const { openLocalDocument } = usePdfViewerUpload();
   const hydrationFailure = usePdfWorkspaceHydrationFailure();
+  const hasOpenDocuments = viewerState.openDocumentIds.length > 0;
+  const viewerInteractionDisabled =
+    Boolean(hydrationFailure) || !hasOpenDocuments;
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -46,13 +49,14 @@ export function PdfViewerCenter() {
     <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
       <div className="isolate relative min-h-0 flex-1">
         <div
-          aria-hidden={hydrationFailure ? "true" : undefined}
+          aria-hidden={viewerInteractionDisabled ? "true" : undefined}
           className={cn(
             "relative z-0 h-full w-full",
-            hydrationFailure && "pointer-events-none",
+            viewerInteractionDisabled && "pointer-events-none",
+            !hasOpenDocuments && "opacity-0",
           )}
           data-testid="pdf-viewer-interaction-layer"
-          inert={hydrationFailure ? true : undefined}
+          inert={viewerInteractionDisabled ? true : undefined}
         >
           <EmbedPdfViewerHost className="h-full w-full" />
           <ChatAnchorOverlay />
@@ -72,7 +76,7 @@ export function PdfViewerCenter() {
 
         {hydrationFailure ? (
           <PdfWorkspaceHydrationFailureSurface failure={hydrationFailure} />
-        ) : viewerState.openDocumentIds.length === 0 ? (
+        ) : !hasOpenDocuments ? (
           <div
             className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]"
             onDrop={handleDrop}

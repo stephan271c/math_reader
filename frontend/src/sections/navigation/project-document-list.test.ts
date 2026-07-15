@@ -79,7 +79,6 @@ function projectDocumentListProps(
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
-    isReady: true,
     onRetryProcessing: async () => {},
     openDocument: async () => {},
     projectDocuments: [],
@@ -240,7 +239,6 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
   const [item] = buildProjectDocumentListItems({
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
     closeDocument: (documentId) => closedDocumentIds.push(documentId),
-    isReady: true,
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
@@ -286,7 +284,6 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
   const items = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    isReady: true,
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [loadingDocument, errorDocument],
@@ -309,7 +306,6 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    isReady: true,
     onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
@@ -357,7 +353,6 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    isReady: true,
     onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],

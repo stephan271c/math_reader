@@ -76,7 +76,6 @@ function SyncHarness({
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
   hydrationScopeKey = HYDRATION_SCOPE_KEY,
   hasDocumentIdsQuery = false,
-  isReady = true,
   onCloseDocument,
   onHydrationFailureView,
   onOpenDocument,
@@ -100,7 +99,6 @@ function SyncHarness({
   hasDocumentIdsQuery?: boolean;
   hydrationScopeKey?: string;
   initialViewerState?: ViewerState;
-  isReady?: boolean;
   onCloseDocument: (documentId: string) => Promise<void> | void;
   onHydrationFailureView?: (
     failure: PdfWorkspaceHydrationFailureView | null,
@@ -174,7 +172,6 @@ function SyncHarness({
     }),
     hasDocumentIdsQuery,
     hydrationScopeKey,
-    isReady,
     openDocument: async (document, options) => {
       await onOpenDocument(document.id, options);
       const current = viewerStateRef.current;
@@ -473,7 +470,7 @@ test(
     let openAttempts = 0;
     t.mock.method(console, "error", () => undefined);
 
-    const renderHarness = (isReady: boolean) =>
+    const renderHarness = (projectDocumentsReadyForWorkspaceSync: boolean) =>
       createElement(
         SearchParamsContext.Provider,
         { value: new URLSearchParams() },
@@ -487,12 +484,12 @@ test(
               documents: {},
               openDocumentIds: [],
             },
-            isReady,
             onCloseDocument: () => undefined,
             onOpenDocument: async () => {
               openAttempts += 1;
               throw new Error(failureMessage);
             },
+            projectDocumentsReadyForWorkspaceSync,
           }),
         ),
       );

@@ -19,11 +19,12 @@ export function EmbedPdfViewerMountProvider({
 }) {
   const value = useMemo<EmbedPdfViewerMountContextValue>(
     () => ({
+      enabled: controls.enabled,
       mountKey: projectId || "no-project",
       onViewerReady: controls.onViewerReady,
       viewerRef: controls.viewerRef,
     }),
-    [controls.onViewerReady, controls.viewerRef, projectId],
+    [controls.enabled, controls.onViewerReady, controls.viewerRef, projectId],
   );
 
   return (

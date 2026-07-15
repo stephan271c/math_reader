@@ -46,7 +46,6 @@ function hydrationTarget({
     apiUrl: "http://api.test",
     hasDocumentIdsQuery: false,
     hydrationScopeKey: scopeKey,
-    isReady: true,
     persistedWorkspace: {
       activeDocumentId,
       openDocumentIds: documentIds,

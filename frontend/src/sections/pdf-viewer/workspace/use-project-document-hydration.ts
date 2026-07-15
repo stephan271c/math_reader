@@ -20,7 +20,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
   apiUrl,
   hasDocumentIdsQuery,
   hydrationScopeKey,
-  isReady,
   persistedWorkspace,
   projectDocuments,
   projectDocumentsLoaded,
@@ -32,7 +31,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
   apiUrl: string;
   hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;
-  isReady: boolean;
   persistedWorkspace: PersistedProjectWorkspaceState | undefined;
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
@@ -41,7 +39,7 @@ export function derivePdfWorkspaceHydrationDesiredState({
   selectedDocumentIds: string[];
   threadId: string | null;
 }): PdfWorkspaceHydrationDesiredState {
-  if (!isReady || !projectDocumentsLoaded) {
+  if (!projectDocumentsLoaded) {
     return { kind: "pending", hydrationScopeKey };
   }
 

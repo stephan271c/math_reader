@@ -98,7 +98,7 @@ function CenterHarness({
     getViewerSnapshot: () => ({ currentPageByDocument: {}, viewerState }),
     isDocumentOpen: (documentId) =>
       viewerState.openDocumentIds.includes(documentId),
-    isReady: true,
+    isReady: viewerState.openDocumentIds.length > 0,
     openDocument: async () => undefined,
     openDocumentForHydration: async () => undefined,
     viewerIdentity: {
@@ -136,6 +136,7 @@ function CenterHarness({
                   >
                     <EmbedPdfViewerMountContext.Provider
                       value={{
+                        enabled: viewerState.openDocumentIds.length > 0,
                         mountKey: "test-viewer",
                         // EmbedPDF has no registry in jsdom; Chromium covers its ready path.
                         onViewerReady: undefined as never,
@@ -216,7 +217,7 @@ test("the hydration recovery takes precedence over an open document and isolates
   assert.equal(view.queryByText("Open a paper to start reading"), null);
 });
 
-test("the empty state remains interactive when hydration has not failed", () => {
+test("the empty state hides and isolates EmbedPDF when hydration has not failed", () => {
   const view = render(
     createElement(CenterHarness, {
       failure: null,
@@ -232,7 +233,26 @@ test("the empty state remains interactive when hydration has not failed", () => 
 
   assert.match(emptyStateSurface.className, /z-10/);
   assert.equal(view.queryByRole("alert"), null);
+  assert.equal(viewerLayer.hasAttribute("inert"), true);
+  assert.equal(viewerLayer.getAttribute("aria-hidden"), "true");
+  assert.match(viewerLayer.className, /pointer-events-none/);
+  assert.match(viewerLayer.className, /opacity-0/);
+  assert.equal(view.queryByTestId("embedpdf-viewer-host"), null);
+});
+
+test("an open document reveals and enables EmbedPDF", () => {
+  const view = render(
+    createElement(CenterHarness, {
+      failure: null,
+      viewerState: OPEN_VIEWER_STATE,
+    }),
+  );
+  const viewerLayer = requireInteractionLayer(view.container);
+
+  assert.equal(view.queryByText("Open a paper to start reading"), null);
   assert.equal(viewerLayer.hasAttribute("inert"), false);
   assert.equal(viewerLayer.hasAttribute("aria-hidden"), false);
   assert.doesNotMatch(viewerLayer.className, /pointer-events-none/);
+  assert.doesNotMatch(viewerLayer.className, /opacity-0/);
+  assert.ok(view.getByTestId("embedpdf-viewer-host"));
 });

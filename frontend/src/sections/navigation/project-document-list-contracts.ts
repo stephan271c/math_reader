@@ -157,7 +157,6 @@ function retryActionForIntent(
 export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
-  isReady: boolean;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: DocumentRead) => void;
   projectDocuments: DocumentRead[];
@@ -178,7 +177,6 @@ export function buildProjectDocumentListItems(options: {
 
     const primaryAction: DocumentListItemAction = !open
       ? {
-          disabled: !options.isReady,
           icon: "open",
           id: `${document.id}:open`,
           label: "Open",

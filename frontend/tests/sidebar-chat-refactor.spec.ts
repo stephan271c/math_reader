@@ -371,6 +371,14 @@ test("selected project detail keeps chat active when project plus starts a new t
     "aria-pressed",
     "false",
   );
+  await expect(
+    page.getByRole("heading", { name: "Open a paper to start reading" }),
+  ).toBeVisible();
+  const viewerLayer = page.getByTestId("pdf-viewer-interaction-layer");
+  await expect(viewerLayer).toHaveAttribute("inert", "");
+  await expect(viewerLayer).toHaveAttribute("aria-hidden", "true");
+  await expect(viewerLayer).toHaveCSS("opacity", "0");
+  await expect(page.getByTestId("embedpdf-viewer-host")).toHaveCount(0);
 
   await page
     .getByPlaceholder("Ask about the open PDFs...")

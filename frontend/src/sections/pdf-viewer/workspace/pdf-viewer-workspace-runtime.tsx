@@ -36,7 +36,6 @@ export function PdfViewerWorkspaceRuntime({
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hasDocumentIdsQuery,
     hydrationScopeKey: `${apiUrl}:${projectId}:${threadId ?? ""}`,
-    isReady: documentFacade.isReady,
     openDocument: documentFacade.openDocumentForHydration,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,

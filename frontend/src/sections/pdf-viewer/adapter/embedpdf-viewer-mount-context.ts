@@ -6,6 +6,7 @@ import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import type { PluginRegistry } from "./embedpdf-capabilities";
 
 export type EmbedPdfViewerMountControls = {
+  enabled: boolean;
   onViewerReady: (registry: PluginRegistry) => void;
   viewerRef: RefObject<PDFViewerRef | null>;
 };

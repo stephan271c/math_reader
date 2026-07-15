@@ -6,16 +6,18 @@ import { embedPdfViewerConfig } from "./embedpdf-viewer-config";
 import { useEmbedPdfViewerMount } from "./embedpdf-viewer-mount-context";
 
 export function EmbedPdfViewerHost({ className }: { className?: string }) {
-  const { mountKey, onViewerReady, viewerRef } = useEmbedPdfViewerMount();
+  const mount = useEmbedPdfViewerMount();
 
-  return (
-    <PDFViewer
-      key={mountKey}
-      ref={viewerRef}
-      className={className}
-      style={{ height: "100%", width: "100%" }}
-      onReady={onViewerReady}
-      config={embedPdfViewerConfig}
-    />
-  );
+  return mount.enabled ? (
+    <div className={className} data-testid="embedpdf-viewer-host">
+      <PDFViewer
+        key={mount.mountKey}
+        ref={mount.viewerRef}
+        className="h-full w-full"
+        style={{ height: "100%", width: "100%" }}
+        onReady={mount.onViewerReady}
+        config={embedPdfViewerConfig}
+      />
+    </div>
+  ) : null;
 }
