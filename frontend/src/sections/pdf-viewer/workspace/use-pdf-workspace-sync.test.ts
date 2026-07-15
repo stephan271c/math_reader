@@ -227,38 +227,55 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
 }
 
 function HydrationDesiredStateHarness({
+  hasDocumentIdsQuery = false,
+  hydrationScopeKey = HYDRATION_SCOPE_KEY,
   onDesiredState,
   projectDocuments,
-  selectedDocumentIds,
-  threadWorkspace,
-  viewerState,
+  projectDocumentsReadyForWorkspaceSync = true,
+  selectedDocumentIds = [],
+  threadId = null,
+  threadWorkspace = null,
+  threadWorkspaceLoaded = true,
 }: {
+  hasDocumentIdsQuery?: boolean;
+  hydrationScopeKey?: string;
   onDesiredState: (state: PdfWorkspaceHydrationDesiredState) => void;
   projectDocuments: DocumentRead[];
-  selectedDocumentIds: string[];
-  threadWorkspace: ChatThreadWorkspaceStateForApi;
-  viewerState: ViewerState;
+  projectDocumentsReadyForWorkspaceSync?: boolean;
+  selectedDocumentIds?: string[];
+  threadId?: string | null;
+  threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
+  threadWorkspaceLoaded?: boolean;
 }) {
   const desiredState = usePdfWorkspaceHydrationDesiredState({
     apiUrl: API_URL,
-    hasDocumentIdsQuery: true,
-    hydrationScopeKey: HYDRATION_SCOPE_KEY,
+    hasDocumentIdsQuery,
+    hydrationScopeKey,
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync: true,
+    projectDocumentsReadyForWorkspaceSync,
     projectId: PROJECT_ID,
     selectedDocumentIds,
-    threadId: THREAD_ID,
+    threadId,
     threadWorkspace,
-    threadWorkspaceLoaded: true,
+    threadWorkspaceLoaded,
   });
 
   useEffect(() => {
     onDesiredState(desiredState);
   }, [desiredState, onDesiredState]);
 
-  return createElement("div", {
-    "data-active-viewer-document": viewerState.activeDocumentId,
-  });
+  return null;
+}
+
+function requireHydrationTarget(
+  desiredState: PdfWorkspaceHydrationDesiredState | undefined,
+): Extract<PdfWorkspaceHydrationDesiredState, { kind: "target" }> {
+  assert.ok(desiredState);
+  assert.equal(desiredState.kind, "target");
+  if (desiredState.kind !== "target") {
+    throw new Error("Expected a hydration target.");
+  }
+  return desiredState;
 }
 
 test("matching thread detail workspace hydrates without a thread mutation request", async (t) => {
@@ -381,7 +398,315 @@ test("thread detail workspace adds missing documents without closing existing on
   assert.deepEqual(requests, []);
 });
 
-test("selected-thread viewer, preference, and route changes do not re-offer its target", async (t) => {
+test("a selected thread derives only its saved workspace target", async (t) => {
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  useWorkspaceStateStore
+    .getState()
+    .syncProjectWorkspacePreferences(PROJECT_ID, {
+      activeDocumentId: "project-doc",
+      openDocumentIds: ["project-doc"],
+      pageByDocumentId: { "project-doc": 9 },
+    });
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [
+        documentFixture("thread-doc"),
+        documentFixture("project-doc"),
+        documentFixture("route-doc"),
+      ],
+      selectedDocumentIds: ["route-doc"],
+      threadId: THREAD_ID,
+      threadWorkspace: {
+        activeDocumentId: "thread-doc",
+        openDocumentIds: ["thread-doc"],
+        pageByDocumentId: { "thread-doc": 6 },
+        schemaVersion: 1,
+      },
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+
+  const target = requireHydrationTarget(desiredState);
+  assert.equal(target.source, "thread-workspace");
+  assert.equal(target.threadId, THREAD_ID);
+  assert.equal(target.desiredActiveDocumentId, "thread-doc");
+  assert.deepEqual(
+    target.documents.map(({ document, options }) => ({
+      documentId: document.id,
+      options,
+    })),
+    [
+      {
+        documentId: "thread-doc",
+        options: { autoActivate: false, initialPageNumber: 6 },
+      },
+    ],
+  );
+});
+
+test("selected-thread hydration waits for project documents and thread workspace", async () => {
+  const renderDesiredState = async (
+    projectDocumentsReadyForWorkspaceSync: boolean,
+    threadWorkspaceLoaded: boolean,
+  ) => {
+    let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+    const view = render(
+      createElement(HydrationDesiredStateHarness, {
+        onDesiredState: (state) => {
+          desiredState = state;
+        },
+        projectDocuments: [documentFixture("backend-doc")],
+        projectDocumentsReadyForWorkspaceSync,
+        threadId: THREAD_ID,
+        threadWorkspace: workspaceState(2),
+        threadWorkspaceLoaded,
+      }),
+    );
+    await waitFor(() => assert.ok(desiredState));
+    view.unmount();
+    return desiredState;
+  };
+
+  assert.equal((await renderDesiredState(false, true))?.kind, "pending");
+  assert.equal((await renderDesiredState(true, false))?.kind, "pending");
+  assert.equal((await renderDesiredState(true, true))?.kind, "target");
+});
+
+test("a threadless explicit document query takes precedence over project preference", async (t) => {
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  useWorkspaceStateStore
+    .getState()
+    .syncProjectWorkspacePreferences(PROJECT_ID, {
+      activeDocumentId: "project-doc",
+      openDocumentIds: ["project-doc"],
+      pageByDocumentId: { "project-doc": 9 },
+    });
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [
+        documentFixture("project-doc"),
+        documentFixture("route-doc-a"),
+        documentFixture("route-doc-b"),
+      ],
+      selectedDocumentIds: ["route-doc-a", "route-doc-b"],
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+
+  const target = requireHydrationTarget(desiredState);
+  assert.equal(target.source, "route");
+  assert.equal(target.threadId, null);
+  assert.equal(target.desiredActiveDocumentId, "route-doc-b");
+  assert.deepEqual(
+    target.documents.map(({ document, options }) => ({
+      documentId: document.id,
+      options,
+    })),
+    [
+      {
+        documentId: "route-doc-a",
+        options: { autoActivate: false },
+      },
+      {
+        documentId: "route-doc-b",
+        options: { autoActivate: false },
+      },
+    ],
+  );
+});
+
+test("a threadless scope without an explicit query uses project preference", async (t) => {
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  useWorkspaceStateStore
+    .getState()
+    .syncProjectWorkspacePreferences(PROJECT_ID, {
+      activeDocumentId: "project-doc",
+      openDocumentIds: ["project-doc"],
+      pageByDocumentId: { "project-doc": 9 },
+    });
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [documentFixture("project-doc")],
+      selectedDocumentIds: ["ignored-route-doc"],
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+
+  const target = requireHydrationTarget(desiredState);
+  assert.equal(target.source, "project-workspace");
+  assert.equal(target.desiredActiveDocumentId, "project-doc");
+  assert.deepEqual(
+    target.documents.map(({ document, options }) => ({
+      documentId: document.id,
+      options,
+    })),
+    [
+      {
+        documentId: "project-doc",
+        options: { autoActivate: false, initialPageNumber: 9 },
+      },
+    ],
+  );
+});
+
+test("an empty selected-thread snapshot remains an additive no-op target", async (t) => {
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  useWorkspaceStateStore
+    .getState()
+    .syncProjectWorkspacePreferences(PROJECT_ID, {
+      activeDocumentId: "project-doc",
+      openDocumentIds: ["project-doc"],
+      pageByDocumentId: { "project-doc": 9 },
+    });
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [
+        documentFixture("project-doc"),
+        documentFixture("route-doc"),
+      ],
+      selectedDocumentIds: ["route-doc"],
+      threadId: THREAD_ID,
+      threadWorkspace: {
+        activeDocumentId: null,
+        openDocumentIds: [],
+        pageByDocumentId: {},
+        schemaVersion: 1,
+      },
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+
+  const target = requireHydrationTarget(desiredState);
+  assert.equal(target.source, "thread-workspace");
+  assert.deepEqual(target.documents, []);
+  assert.equal(target.desiredActiveDocumentId, null);
+});
+
+test("switching thread and threadless scopes selects only the current source", async (t) => {
+  const projectDocuments = [
+    documentFixture("thread-a-doc"),
+    documentFixture("project-doc"),
+    documentFixture("thread-b-doc"),
+  ];
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  const captureDesiredState = (state: PdfWorkspaceHydrationDesiredState) => {
+    desiredState = state;
+  };
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  useWorkspaceStateStore
+    .getState()
+    .syncProjectWorkspacePreferences(PROJECT_ID, {
+      activeDocumentId: "project-doc",
+      openDocumentIds: ["project-doc"],
+      pageByDocumentId: { "project-doc": 4 },
+    });
+
+  const view = render(
+    createElement(HydrationDesiredStateHarness, {
+      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:thread-a`,
+      onDesiredState: captureDesiredState,
+      projectDocuments,
+      threadId: "thread-a",
+      threadWorkspace: {
+        activeDocumentId: "thread-a-doc",
+        openDocumentIds: ["thread-a-doc"],
+        pageByDocumentId: { "thread-a-doc": 2 },
+        schemaVersion: 1,
+      },
+    }),
+  );
+  await waitFor(() => {
+    const target = requireHydrationTarget(desiredState);
+    assert.equal(target.source, "thread-workspace");
+    assert.deepEqual(
+      target.documents.map(({ document }) => document.id),
+      ["thread-a-doc"],
+    );
+  });
+
+  view.rerender(
+    createElement(HydrationDesiredStateHarness, {
+      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
+      onDesiredState: captureDesiredState,
+      projectDocuments,
+    }),
+  );
+  await waitFor(() => {
+    const target = requireHydrationTarget(desiredState);
+    assert.equal(target.source, "project-workspace");
+    assert.deepEqual(
+      target.documents.map(({ document }) => document.id),
+      ["project-doc"],
+    );
+  });
+
+  view.rerender(
+    createElement(HydrationDesiredStateHarness, {
+      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:thread-b`,
+      onDesiredState: captureDesiredState,
+      projectDocuments,
+      threadId: "thread-b",
+      threadWorkspace: {
+        activeDocumentId: "thread-b-doc",
+        openDocumentIds: ["thread-b-doc"],
+        pageByDocumentId: { "thread-b-doc": 8 },
+        schemaVersion: 1,
+      },
+    }),
+  );
+  await waitFor(() => {
+    const target = requireHydrationTarget(desiredState);
+    assert.equal(target.source, "thread-workspace");
+    assert.deepEqual(
+      target.documents.map(({ document }) => document.id),
+      ["thread-b-doc"],
+    );
+  });
+});
+
+test("project preference changes do not recalculate a selected-thread target", async (t) => {
   const projectDocuments = [
     documentFixture("backend-doc"),
     documentFixture("new-doc"),
@@ -391,52 +716,21 @@ test("selected-thread viewer, preference, and route changes do not re-offer its 
   const captureDesiredState = (state: PdfWorkspaceHydrationDesiredState) => {
     offeredStates.push(state);
   };
-  const initialViewerState: ViewerState = {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc"],
-    documents: {
-      "backend-doc": createProjectViewerDocumentSnapshot({
-        error: null,
-        id: "backend-doc",
-        name: "Backend.pdf",
-        status: "loaded",
-      }),
-    },
-  };
-  const changedViewerState: ViewerState = {
-    activeDocumentId: "new-doc",
-    openDocumentIds: ["backend-doc", "new-doc"],
-    documents: {
-      ...initialViewerState.documents,
-      "new-doc": createProjectViewerDocumentSnapshot({
-        error: null,
-        id: "new-doc",
-        name: "New.pdf",
-        status: "loaded",
-      }),
-    },
-  };
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   t.after(() => {
     useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   });
 
-  const renderHarness = (
-    viewerStateOverride: ViewerState,
-    selectedDocumentIds: string[],
-  ) =>
+  render(
     createElement(HydrationDesiredStateHarness, {
       onDesiredState: captureDesiredState,
       projectDocuments,
-      selectedDocumentIds,
+      threadId: THREAD_ID,
       threadWorkspace,
-      viewerState: viewerStateOverride,
-    });
-
-  const view = render(renderHarness(initialViewerState, ["route-doc-a"]));
+    }),
+  );
   await waitFor(() => assert.equal(offeredStates.length, 1));
 
-  view.rerender(renderHarness(changedViewerState, ["route-doc-b"]));
   act(() => {
     useWorkspaceStateStore
       .getState()
@@ -449,7 +743,12 @@ test("selected-thread viewer, preference, and route changes do not re-offer its 
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   assert.equal(offeredStates.length, 1);
-  assert.equal(offeredStates[0]?.kind, "target");
+  const target = requireHydrationTarget(offeredStates[0]);
+  assert.equal(target.source, "thread-workspace");
+  assert.deepEqual(
+    target.documents.map(({ document }) => document.id),
+    ["backend-doc"],
+  );
 });
 
 test("an empty thread snapshot preserves focus and does not react to a later user open", async () => {

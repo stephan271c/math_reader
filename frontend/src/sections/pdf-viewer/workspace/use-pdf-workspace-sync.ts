@@ -76,67 +76,49 @@ export function usePdfWorkspaceHydrationDesiredState({
   | "threadWorkspace"
   | "threadWorkspaceLoaded"
 >) {
+  const hasSelectedThread = threadId !== null;
   const persistedWorkspace = useWorkspaceStateStore((state) =>
-    projectId ? state.projects[projectId] : undefined,
+    hasSelectedThread ? undefined : state.projects[projectId],
   );
-  const threadWorkspaceForHydration = useMemo(
-    () =>
-      threadWorkspace
-        ? threadWorkspaceReadToProjectWorkspace(threadWorkspace)
-        : undefined,
-    [threadWorkspace],
-  );
-  const threadHydrationDesiredState = useMemo(() => {
-    if (!threadId) return null;
+  const selectedThreadWorkspace = hasSelectedThread ? threadWorkspace : null;
+  const selectedHasDocumentIdsQuery = hasSelectedThread
+    ? false
+    : hasDocumentIdsQuery;
+  const selectedDocumentIdsForHydration = hasSelectedThread
+    ? null
+    : selectedDocumentIds;
+  const projectDocumentsLoadedForHydration =
+    projectDocumentsReadyForWorkspaceSync &&
+    (!hasSelectedThread || threadWorkspaceLoaded);
 
-    return derivePdfWorkspaceHydrationDesiredState({
-      apiUrl,
-      hasDocumentIdsQuery: false,
-      hydrationScopeKey,
-      persistedWorkspace: threadWorkspaceForHydration,
-      projectDocuments,
-      projectDocumentsLoaded:
-        projectDocumentsReadyForWorkspaceSync && threadWorkspaceLoaded,
-      projectId,
-      selectedDocumentIds: [],
-      threadId,
-    });
-  }, [
-    apiUrl,
-    hydrationScopeKey,
-    projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
-    projectId,
-    threadId,
-    threadWorkspaceForHydration,
-    threadWorkspaceLoaded,
-  ]);
-  const projectHydrationDesiredState = useMemo(
+  return useMemo(
     () =>
       derivePdfWorkspaceHydrationDesiredState({
         apiUrl,
-        hasDocumentIdsQuery,
+        hasDocumentIdsQuery: selectedHasDocumentIdsQuery,
         hydrationScopeKey,
-        persistedWorkspace,
+        persistedWorkspace: selectedThreadWorkspace
+          ? threadWorkspaceReadToProjectWorkspace(selectedThreadWorkspace)
+          : persistedWorkspace,
         projectDocuments,
-        projectDocumentsLoaded: projectDocumentsReadyForWorkspaceSync,
+        projectDocumentsLoaded: projectDocumentsLoadedForHydration,
         projectId,
-        selectedDocumentIds,
-        threadId: null,
+        selectedDocumentIds: selectedDocumentIdsForHydration ?? [],
+        threadId,
       }),
     [
       apiUrl,
-      hasDocumentIdsQuery,
       hydrationScopeKey,
       persistedWorkspace,
       projectDocuments,
-      projectDocumentsReadyForWorkspaceSync,
+      projectDocumentsLoadedForHydration,
       projectId,
-      selectedDocumentIds,
+      selectedDocumentIdsForHydration,
+      selectedHasDocumentIdsQuery,
+      selectedThreadWorkspace,
+      threadId,
     ],
   );
-
-  return threadHydrationDesiredState ?? projectHydrationDesiredState;
 }
 
 export function usePdfWorkspaceSync({
