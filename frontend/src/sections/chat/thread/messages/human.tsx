@@ -8,6 +8,7 @@ import {
   type SelectionDocumentTitleSource,
 } from "@/lib/chat/scope";
 import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
+import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
@@ -20,9 +21,10 @@ interface HumanMessageProps {
   isLoading: boolean;
   canEdit?: boolean;
   canRegenerate?: boolean;
-  onRegenerate?: (messageId: string) => void;
+  onRegenerate?: (target: RegenerateResponseTarget) => void;
   onSubmitEdit?: (messageId: string, content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
+  regenerateTarget?: RegenerateResponseTarget;
 }
 
 export const HumanMessage = memo(function HumanMessage({
@@ -34,6 +36,7 @@ export const HumanMessage = memo(function HumanMessage({
   onRegenerate,
   onSubmitEdit,
   projectDocuments = emptyProjectDocuments,
+  regenerateTarget,
 }: HumanMessageProps) {
   const contentString = contentToString(message);
   const selection = message.metadata?.selection;
@@ -147,7 +150,9 @@ export const HumanMessage = memo(function HumanMessage({
                 className="size-8"
                 disabled={isLoading}
                 tooltip="Regenerate response"
-                onClick={() => onRegenerate?.(messageId)}
+                onClick={() => {
+                  if (regenerateTarget) onRegenerate?.(regenerateTarget);
+                }}
               >
                 <RotateCcw className="size-4" />
               </TooltipIconButton>

@@ -127,8 +127,11 @@ export function MessageList(props: MessageListProps) {
                       projectDocuments={props.projectDocuments}
                       onSubmitEdit={canEdit ? props.onSubmitEdit : undefined}
                       onRegenerate={
+                        canRegenerate ? props.onRegenerate : undefined
+                      }
+                      regenerateTarget={
                         canRegenerate && eligibleTarget
-                          ? () => props.onRegenerate(eligibleTarget)
+                          ? eligibleTarget
                           : undefined
                       }
                     />
@@ -143,16 +146,18 @@ export function MessageList(props: MessageListProps) {
                   return (
                     <AssistantMessage
                       key={messageId}
+                      messageId={messageId}
                       message={message}
                       isLoading={props.isBusy}
                       canFork={!props.isBusy}
                       canRegenerate={canRegenerate}
-                      handleFork={
-                        props.isBusy ? undefined : () => props.onFork(messageId)
+                      onFork={props.isBusy ? undefined : props.onFork}
+                      onRegenerate={
+                        canRegenerate ? props.onRegenerate : undefined
                       }
-                      handleRegenerate={
+                      regenerateTarget={
                         canRegenerate && eligibleTarget
-                          ? () => props.onRegenerate(eligibleTarget)
+                          ? eligibleTarget
                           : undefined
                       }
                       hideToolCalls={props.hideToolCalls}
@@ -171,6 +176,7 @@ export function MessageList(props: MessageListProps) {
             })}
             {liveAssistant ? (
               <AssistantMessage
+                messageId={requireRenderableMessageId(liveAssistant)}
                 message={liveAssistant}
                 isLoading
                 hideToolCalls={props.hideToolCalls}

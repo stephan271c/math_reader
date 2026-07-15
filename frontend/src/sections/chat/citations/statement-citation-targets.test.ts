@@ -8,6 +8,7 @@ import { render, waitFor } from "@testing-library/react";
 
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { Message } from "@/lib/chat/types";
+import { queryKeys } from "@/lib/query-keys";
 import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";
@@ -25,6 +26,18 @@ function assistantMessage(documentId: string): Message {
   } as Message;
 }
 
+function statementCatalogItem(name: string) {
+  return {
+    document_id: "doc-1",
+    document_title: "Paper.pdf",
+    name,
+    page_indices: [0],
+    line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    pdf_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+    statement_index: 3,
+  };
+}
+
 function installFetchMock(t: { after: (fn: () => void) => void }) {
   const originalFetch = globalThis.fetch;
   const calls: string[] = [];
@@ -37,17 +50,14 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
       request.method === "GET" &&
       url.pathname === "/api/v1/documents/doc-1/statement-catalog"
     ) {
-      return Response.json([
-        {
-          document_id: "doc-1",
-          document_title: "Paper.pdf",
-          name: "Theorem A",
-          page_indices: [0],
-          line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-          pdf_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
-          statement_index: 3,
-        },
-      ]);
+      return Response.json([statementCatalogItem("Theorem A")]);
+    }
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/documents/doc-2/statement-catalog"
+    ) {
+      return Response.json([]);
     }
 
     if (
@@ -85,25 +95,27 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     return controls;
   }
 
-  function Harness() {
+  function Harness({ messages }: { messages: Message[] }) {
     controls = useStatementCitationTargets({
       apiUrl,
-      messages: [assistantMessage("doc-1")],
+      messages,
     });
     return null;
+  }
+
+  function renderHarness(messages: Message[]) {
+    return createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness, { messages }),
+    );
   }
 
   t.after(() => {
     queryClient.clear();
   });
 
-  const view = render(
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(Harness),
-    ),
-  );
+  const view = render(renderHarness([assistantMessage("doc-1")]));
 
   await waitFor(() => {
     assert.equal(
@@ -116,6 +128,46 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
       (target) => target.name,
     ),
     ["Theorem A"],
+  );
+  const initialTargetsByDocument =
+    currentControls().statementCitationTargetsByDocument;
+
+  view.rerender(renderHarness([assistantMessage("doc-1")]));
+  assert.equal(
+    currentControls().statementCitationTargetsByDocument,
+    initialTargetsByDocument,
+  );
+
+  queryClient.setQueryData(
+    queryKeys.documentStatementCatalog(apiUrl, "doc-1"),
+    [statementCatalogItem("Lemma B")],
+  );
+  await waitFor(() => {
+    assert.deepEqual(
+      currentControls().statementCitationTargetsByDocument["doc-1"]?.map(
+        (target) => target.name,
+      ),
+      ["Lemma B"],
+    );
+  });
+  const updatedTargetsByDocument =
+    currentControls().statementCitationTargetsByDocument;
+  assert.notEqual(updatedTargetsByDocument, initialTargetsByDocument);
+
+  view.rerender(renderHarness([assistantMessage("doc-2")]));
+  await waitFor(() => {
+    assert.deepEqual(
+      Object.keys(currentControls().statementCitationTargetsByDocument),
+      ["doc-2"],
+    );
+  });
+  assert.deepEqual(
+    currentControls().statementCitationTargetsByDocument["doc-2"],
+    [],
+  );
+  assert.notEqual(
+    currentControls().statementCitationTargetsByDocument,
+    updatedTargetsByDocument,
   );
 
   const detailTarget: CitationTarget = {

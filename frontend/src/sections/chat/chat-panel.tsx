@@ -79,6 +79,7 @@ export function ChatPanel() {
     projectId,
     threadId: threadId ?? null,
   });
+  const { edit, fork, regenerate } = chatActions;
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
       composerTextareaRef.current?.focus();
@@ -232,25 +233,25 @@ export function ChatPanel() {
 
   const handleRegenerate = useCallback(
     (target: RegenerateResponseTarget) => {
-      void chatActions.regenerate(target, settingsPayload);
+      void regenerate(target, settingsPayload);
     },
-    [chatActions, settingsPayload],
+    [regenerate, settingsPayload],
   );
 
   const handleFork = useCallback(
     (assistantMessageId: string) => {
-      void chatActions.fork(assistantMessageId);
+      void fork(assistantMessageId);
     },
-    [chatActions],
+    [fork],
   );
 
   const handleSubmitEdit = useCallback(
     (messageId: string, content: string) => {
-      void chatActions.edit(messageId, content, buildCurrentRunContext(), {
+      void edit(messageId, content, buildCurrentRunContext(), {
         selectionMutation: { kind: "preserve" },
       });
     },
-    [buildCurrentRunContext, chatActions],
+    [buildCurrentRunContext, edit],
   );
 
   const handleHideToolCallsChange = useCallback(

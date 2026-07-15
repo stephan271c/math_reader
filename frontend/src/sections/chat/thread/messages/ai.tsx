@@ -10,6 +10,7 @@ import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
+import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 
 const emptyStatementCitationTargetsByDocument: Record<
   string,
@@ -17,12 +18,14 @@ const emptyStatementCitationTargetsByDocument: Record<
 > = {};
 
 interface AssistantMessageProps {
+  messageId: string;
   message: AssistantChatMessage;
   isLoading: boolean;
   canRegenerate?: boolean;
   canFork?: boolean;
-  handleFork?: () => void;
-  handleRegenerate?: () => void;
+  onFork?: (assistantMessageId: string) => void;
+  onRegenerate?: (target: RegenerateResponseTarget) => void;
+  regenerateTarget?: RegenerateResponseTarget;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
   statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
@@ -30,17 +33,24 @@ interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  messageId,
   message,
   isLoading,
   canRegenerate,
   canFork,
-  handleFork,
-  handleRegenerate,
+  onFork,
+  onRegenerate,
+  regenerateTarget,
   showReasoning = false,
   hideToolCalls = false,
   statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
   hydrateCitationTarget,
 }: AssistantMessageProps) {
+  const handleFork = onFork ? () => onFork(messageId) : undefined;
+  const handleRegenerate =
+    onRegenerate && regenerateTarget
+      ? () => onRegenerate(regenerateTarget)
+      : undefined;
   const contentString = contentToString(message);
   const {
     clearDocumentHighlights,

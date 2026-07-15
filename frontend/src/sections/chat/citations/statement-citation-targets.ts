@@ -40,22 +40,25 @@ export function useStatementCitationTargets(
     [statementCitationDocumentIdKey],
   );
 
-  const catalogQueries = useQueries({
+  const combineCatalogQueries = useCallback(
+    (results: Array<{ data: unknown }>) => {
+      const targetsByDocument: Record<string, CitationTarget[]> = {};
+      documentIds.forEach((documentId, index) => {
+        targetsByDocument[documentId] = citationTargetsFromStatementCatalog(
+          results[index]?.data ?? [],
+        );
+      });
+      return targetsByDocument;
+    },
+    [documentIds],
+  );
+  const statementCitationTargetsByDocument = useQueries({
     queries: documentIds.map((documentId) => ({
       ...documentStatementCatalogQueryOptions(apiUrl, documentId),
       enabled: Boolean(apiUrl && documentId),
     })),
+    combine: combineCatalogQueries,
   });
-
-  const statementCitationTargetsByDocument = useMemo(() => {
-    const targetsByDocument: Record<string, CitationTarget[]> = {};
-    documentIds.forEach((documentId, index) => {
-      targetsByDocument[documentId] = citationTargetsFromStatementCatalog(
-        catalogQueries[index]?.data ?? [],
-      );
-    });
-    return targetsByDocument;
-  }, [catalogQueries, documentIds]);
 
   const hydrateStatementCitationTarget = useCallback(
     async (target: CitationTarget): Promise<CitationTarget> => {

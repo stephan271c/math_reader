@@ -87,6 +87,7 @@ test("older citation hydration cannot focus after a newer click", async () => {
         },
       },
       createElement(AssistantMessage, {
+        messageId: message.id,
         message,
         isLoading: false,
         hydrateCitationTarget: async (target) =>
@@ -155,17 +156,25 @@ test("citation intent is shared across distinct assistant messages", async () =>
       return { isCurrent: () => reservationRevision === focusRevision };
     },
   };
+  const messageA = messageWithRagSources("First [source:chunk-a].", [
+    citationA,
+  ]);
+  const messageB = messageWithRagSources("Second [source:chunk-b].", [
+    citationB,
+  ]);
   const view = render(
     createElement(
       PdfViewerHighlightContext.Provider,
       { value: contextValue },
       createElement(AssistantMessage, {
-        message: messageWithRagSources("First [source:chunk-a].", [citationA]),
+        messageId: messageA.id,
+        message: messageA,
         isLoading: false,
         hydrateCitationTarget: async () => await hydratedA.promise,
       }),
       createElement(AssistantMessage, {
-        message: messageWithRagSources("Second [source:chunk-b].", [citationB]),
+        messageId: messageB.id,
+        message: messageB,
         isLoading: false,
         hydrateCitationTarget: async (target) => target,
       }),
