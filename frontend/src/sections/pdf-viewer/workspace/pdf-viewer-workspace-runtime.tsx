@@ -7,7 +7,7 @@ import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-id
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { PdfWorkspaceHydrationFailureContext } from "./pdf-workspace-hydration-failure-context";
-import { PdfWorkspaceHydrationReadinessContext } from "./pdf-workspace-hydration-readiness-context";
+import { usePdfWorkspaceCaptureRegistration } from "./use-pdf-workspace-capture-registration";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 export function PdfViewerWorkspaceRuntime({
@@ -29,13 +29,14 @@ export function PdfViewerWorkspaceRuntime({
     useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
+  const hydrationScopeKey = `${apiUrl}:${projectId}:${threadId ?? ""}`;
   const { hydratedScopeKey, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
     currentPageByDocument: documentFacade.currentPageByDocument,
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hasDocumentIdsQuery,
-    hydrationScopeKey: `${apiUrl}:${projectId}:${threadId ?? ""}`,
+    hydrationScopeKey,
     openDocument: documentFacade.openDocumentForHydration,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
@@ -48,12 +49,21 @@ export function PdfViewerWorkspaceRuntime({
     viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
+  usePdfWorkspaceCaptureRegistration({
+    apiUrl,
+    getViewerSnapshot: documentFacade.getViewerSnapshot,
+    hydratedScopeKey,
+    hydrationScopeKey,
+    projectDocuments,
+    projectDocumentsReadyForWorkspaceSync,
+    projectId,
+    threadId: threadId ?? null,
+    viewerIdentity,
+  });
 
   return (
-    <PdfWorkspaceHydrationReadinessContext.Provider value={hydratedScopeKey}>
-      <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
-        {children}
-      </PdfWorkspaceHydrationFailureContext.Provider>
-    </PdfWorkspaceHydrationReadinessContext.Provider>
+    <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
+      {children}
+    </PdfWorkspaceHydrationFailureContext.Provider>
   );
 }

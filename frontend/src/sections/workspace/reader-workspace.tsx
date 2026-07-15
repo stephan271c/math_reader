@@ -1,29 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useState } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
-import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { cn } from "@/lib/utils";
-import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import {
-  createThreadWorkspaceCapture,
-  createThreadWorkspacePayloadFromViewerState,
-  type ThreadWorkspaceCapture,
-} from "@/lib/workspace/thread-state";
-import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
-import { usePdfWorkspaceHydratedScopeKey } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-readiness-context";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -49,8 +34,6 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type CaptureWorkspace = () => ThreadWorkspaceCapture | null;
-
 export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
 }
@@ -58,7 +41,6 @@ export function ReaderWorkspace() {
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
-  const captureWorkspaceRef = useWorkspaceCaptureRef();
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -76,7 +58,6 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 
   const content = (
     <>
-      <WorkspaceChatCaptureBridge captureWorkspaceRef={captureWorkspaceRef} />
       <div
         ref={workspaceRef}
         data-testid="reader-workspace"
@@ -109,69 +90,4 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
       {content}
     </OverlayPortalContainerContext.Provider>
   );
-}
-
-export function WorkspaceChatCaptureBridge({
-  captureWorkspaceRef,
-}: {
-  captureWorkspaceRef: RefObject<CaptureWorkspace | null>;
-}) {
-  const {
-    activeProjectId,
-    apiUrl,
-    projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
-    threadId,
-  } = useWorkspaceScope();
-  const pdfViewerDocument = useOptionalPdfViewerDocument();
-  const hydratedScopeKey = usePdfWorkspaceHydratedScopeKey();
-  const visibleScopeKey = `${apiUrl}:${activeProjectId}:${threadId ?? ""}`;
-
-  useLayoutEffect(() => {
-    if (
-      !activeProjectId ||
-      !pdfViewerDocument ||
-      !projectDocumentsReadyForWorkspaceSync ||
-      hydratedScopeKey !== visibleScopeKey
-    ) {
-      captureWorkspaceRef.current = null;
-      return;
-    }
-
-    const captureWorkspace: CaptureWorkspace = () => {
-      const viewerSnapshot = pdfViewerDocument.getViewerSnapshot();
-      return createThreadWorkspaceCapture({
-        scope: {
-          apiUrl,
-          projectId: activeProjectId,
-          threadId,
-        },
-        payload: createThreadWorkspacePayloadFromViewerState({
-          currentPageByDocument: viewerSnapshot.currentPageByDocument,
-          projectDocuments,
-          viewerIdentity: pdfViewerDocument.viewerIdentity,
-          viewerState: viewerSnapshot.viewerState,
-        }),
-      });
-    };
-    captureWorkspaceRef.current = captureWorkspace;
-
-    return () => {
-      if (captureWorkspaceRef.current === captureWorkspace) {
-        captureWorkspaceRef.current = null;
-      }
-    };
-  }, [
-    activeProjectId,
-    apiUrl,
-    captureWorkspaceRef,
-    hydratedScopeKey,
-    pdfViewerDocument,
-    projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
-    threadId,
-    visibleScopeKey,
-  ]);
-
-  return null;
 }
