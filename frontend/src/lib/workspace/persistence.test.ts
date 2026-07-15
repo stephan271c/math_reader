@@ -8,10 +8,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
-import {
-  createThreadWorkspacePayloadFromViewerState,
-  threadWorkspaceStateWithSchemaVersion,
-} from "@/lib/workspace/thread-state";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
 
 function documentFixture(id: string, title: string): DocumentRead {
   return {
@@ -126,20 +123,4 @@ test("workspace preferences fall back active document when resolved active is in
   });
 
   assert.equal(preferences.activeDocumentId, "doc-1");
-});
-
-test("thread workspace contract adds its schema version", () => {
-  const payload = {
-    activeDocumentId: "doc-2",
-    openDocumentIds: ["doc-1", "doc-2"],
-    pageByDocumentId: {
-      "doc-2": 9,
-      "doc-1": 6,
-    },
-  };
-
-  assert.deepEqual(threadWorkspaceStateWithSchemaVersion(payload), {
-    ...payload,
-    schemaVersion: 1,
-  });
 });

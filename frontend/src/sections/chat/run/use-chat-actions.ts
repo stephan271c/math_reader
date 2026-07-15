@@ -4,10 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import {
-  patchChatThreadWorkspaceStateInDetailCache,
-  useThreadMessages,
-} from "@/hooks/use-server-state";
+import { useThreadMessages } from "@/hooks/use-server-state";
 import {
   editChatMessageForApi,
   ensureProjectChatThreadForApi,
@@ -30,11 +27,9 @@ import {
 } from "@/lib/workspace/visible-scope";
 import {
   invalidateProjectThreads,
-  patchProjectThreadWorkspaceState,
   upsertProjectThread,
 } from "@/lib/chat/threads/list-cache";
 import {
-  threadWorkspaceStateWithSchemaVersion,
   type ThreadWorkspaceCapture,
   type ThreadWorkspacePayload,
 } from "@/lib/workspace/thread-state";
@@ -279,30 +274,23 @@ export function useChatActions({
     [queryClient],
   );
 
-  const publishAcceptedWorkspace = useCallback(
-    (
-      scope: VisibleWorkspaceScope & { threadId: string },
-      workspaceState: ThreadWorkspacePayload,
-    ) => {
+  const refreshAcceptedThreadWorkspaceQueries = useCallback(
+    (scope: VisibleWorkspaceScope & { threadId: string }) => {
       try {
-        const readState = threadWorkspaceStateWithSchemaVersion(workspaceState);
-        patchChatThreadWorkspaceStateInDetailCache(
-          queryClient,
-          scope.apiUrl,
-          scope.threadId,
-          readState,
-        );
-        patchProjectThreadWorkspaceState(
-          queryClient,
-          scope,
-          scope.threadId,
-          readState,
-        );
+        void queryClient
+          .invalidateQueries({
+            exact: true,
+            queryKey: queryKeys.chatThread(scope.apiUrl, scope.threadId),
+          })
+          .catch((error) => {
+            logApiError("Failed to refresh accepted chat workspace", error);
+          });
       } catch (error) {
-        logApiError("Failed to publish accepted chat workspace", error);
+        logApiError("Failed to refresh accepted chat workspace", error);
       }
+      refreshProjectThreads(scope);
     },
-    [queryClient],
+    [queryClient, refreshProjectThreads],
   );
 
   const publishCreatedThread = useCallback(
@@ -480,8 +468,7 @@ export function useChatActions({
             workspaceState,
           );
           invalidateThreadMessages(commandScope);
-          publishAcceptedWorkspace(commandScope, workspaceState);
-          refreshProjectThreads(commandScope);
+          refreshAcceptedThreadWorkspaceQueries(commandScope);
           return {
             createdThreadId,
             error: null,
@@ -505,8 +492,7 @@ export function useChatActions({
             intent.humanMessageId,
           );
           if (admitted) {
-            publishAcceptedWorkspace(commandScope, workspaceState);
-            refreshProjectThreads(commandScope);
+            refreshAcceptedThreadWorkspaceQueries(commandScope);
             return {
               createdThreadId,
               error: null,
@@ -532,10 +518,10 @@ export function useChatActions({
       markCommandThreadCreated,
       navigation,
       invalidateThreadMessages,
-      publishAcceptedWorkspace,
       publishCommandError,
       publishCreatedThread,
       reconcileAmbiguousSubmit,
+      refreshAcceptedThreadWorkspaceQueries,
       refreshProjectThreads,
       routeScopeRef,
     ],
@@ -577,11 +563,10 @@ export function useChatActions({
           undefined,
           selectionMutation,
         );
-        publishAcceptedWorkspace(
-          { ...scope, threadId: scope.threadId },
-          workspaceState,
-        );
-        refreshProjectThreads(scope);
+        refreshAcceptedThreadWorkspaceQueries({
+          ...scope,
+          threadId: scope.threadId,
+        });
         return true;
       } catch (error) {
         const commandError =
@@ -596,9 +581,8 @@ export function useChatActions({
       beginCommand,
       finishCommand,
       isBusy,
-      publishAcceptedWorkspace,
       publishCommandError,
-      refreshProjectThreads,
+      refreshAcceptedThreadWorkspaceQueries,
       routeScopeRef,
     ],
   );

@@ -25,7 +25,6 @@ import {
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
-import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import {
   type ProjectThreadPaginationProfile,
@@ -172,18 +171,6 @@ export function setChatThreadDetailCache(
   queryClient.setQueryData<ChatThread>(
     queryKeys.chatThread(apiUrl, thread.id),
     thread,
-  );
-}
-
-export function patchChatThreadWorkspaceStateInDetailCache(
-  queryClient: QueryClient,
-  apiUrl: string,
-  threadId: string,
-  workspaceState: ChatThreadWorkspaceStateRead,
-): void {
-  queryClient.setQueryData<ChatThread | undefined>(
-    queryKeys.chatThread(apiUrl, threadId),
-    (thread) => (thread ? { ...thread, workspaceState } : thread),
   );
 }
 

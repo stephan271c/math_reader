@@ -62,15 +62,6 @@ export function createThreadWorkspaceCapture({
   };
 }
 
-export function threadWorkspaceStateWithSchemaVersion(
-  state: ChatThreadWorkspaceStateUpdate,
-): ChatThreadWorkspaceStateRead {
-  return {
-    ...cloneThreadWorkspacePayload(state),
-    schemaVersion: 1,
-  };
-}
-
 export function createThreadWorkspacePayloadFromViewerState({
   currentPageByDocument,
   projectDocuments,

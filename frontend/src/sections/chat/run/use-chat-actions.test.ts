@@ -1,7 +1,8 @@
 import "@/test/dom-test-setup";
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import {
   createElement,
   useEffect,
@@ -79,6 +80,34 @@ function cachedProjectThread(
     if (thread) return thread;
   }
   return undefined;
+}
+
+type InvalidationFilters = Parameters<QueryClient["invalidateQueries"]>[0];
+
+function recordQueryInvalidations(
+  testContext: TestContext,
+  queryClient: QueryClient,
+): InvalidationFilters[] {
+  const invalidations: InvalidationFilters[] = [];
+  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
+  testContext.mock.method(
+    queryClient,
+    "invalidateQueries",
+    (filters: InvalidationFilters) => {
+      invalidations.push(filters);
+      return invalidateQueries(filters);
+    },
+  );
+  return invalidations;
+}
+
+function invalidationForQueryKey(
+  invalidations: InvalidationFilters[],
+  queryKey: readonly unknown[],
+): InvalidationFilters | undefined {
+  return invalidations.find((filters) =>
+    isDeepStrictEqual(filters?.queryKey, queryKey),
+  );
 }
 
 function contextWithSelection(documentId: string): ChatRunContext {
@@ -412,7 +441,7 @@ const regenerationDispatchScenarios = [
 ] as const;
 
 for (const scenario of regenerationDispatchScenarios) {
-  test(`regenerate dispatches the exact backend ${scenario.name} without a canonical-tail preflight`, async () => {
+  test(`regenerate dispatches the exact backend ${scenario.name} without a canonical-tail preflight`, async (t) => {
     const { initialMessages, target } = scenario;
     const live = liveEventStream(
       runEvent("idle", {
@@ -443,6 +472,7 @@ for (const scenario of regenerationDispatchScenarios) {
       return new Response("Unexpected request", { status: 500 });
     };
     const harness = createHarness([...initialMessages]);
+    const invalidations = recordQueryInvalidations(t, harness.queryClient);
 
     try {
       await waitFor(() =>
@@ -465,6 +495,20 @@ for (const scenario of regenerationDispatchScenarios) {
       assert.equal(
         regenerateBody.expected_assistant_message_id,
         target.expectedAssistantMessageId,
+      );
+      assert.equal(
+        invalidationForQueryKey(
+          invalidations,
+          queryKeys.chatThread(apiUrl, threadId),
+        ),
+        undefined,
+      );
+      assert.equal(
+        invalidationForQueryKey(
+          invalidations,
+          queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+        ),
+        undefined,
       );
       assert.deepEqual(harness.actions.canonicalMessages, initialMessages);
     } finally {
@@ -758,7 +802,7 @@ test("terminal completion remains authoritative while the Stop request is pendin
   }
 });
 
-test("accepted submit ends command pending before assistant completion", async () => {
+test("accepted submit ends command pending before assistant completion", async (t) => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
@@ -785,6 +829,7 @@ test("accepted submit ends command pending before assistant completion", async (
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
+  const invalidations = recordQueryInvalidations(t, harness.queryClient);
   const capture = workspaceCapture();
 
   try {
@@ -803,17 +848,35 @@ test("accepted submit ends command pending before assistant completion", async (
     assert.equal(outcome.kind, "admitted");
     assert.equal(startCalls, 1);
     assert.deepEqual(captured.runBody?.workspaceState, capture.payload);
-    const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
+    assert.deepEqual(
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.chatThread(apiUrl, threadId),
+      ),
+      {
+        exact: true,
+        queryKey: queryKeys.chatThread(apiUrl, threadId),
+      },
+    );
+    assert.deepEqual(
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+      ),
+      {
+        queryKey: queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+      },
+    );
     assert.deepEqual(
       harness.queryClient.getQueryData<ChatThread>(
         queryKeys.chatThread(apiUrl, threadId),
       )?.workspaceState,
-      expectedWorkspace,
+      threadFixture().workspaceState,
     );
     assert.deepEqual(
       cachedProjectThread(harness.queryClient, "project-1", threadId)
         ?.workspaceState,
-      expectedWorkspace,
+      threadFixture().workspaceState,
     );
     assert.equal(harness.actions.isBusy, false);
     assert.equal(harness.actions.isRunning, false);
@@ -825,7 +888,100 @@ test("accepted submit ends command pending before assistant completion", async (
   }
 });
 
-test("ambiguous submit reconciles once by exact human id and never resubmits", async () => {
+for (const failureMode of ["synchronous", "rejected"] as const) {
+  test(`${failureMode} workspace query invalidation failure is logged without retrying or rejecting an admitted submit`, async (t) => {
+    const live = liveEventStream(runEvent("idle"));
+    const originalFetch = globalThis.fetch;
+    let startCalls = 0;
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/events")) return live.response;
+      if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+        startCalls += 1;
+        return jsonResponse(
+          { humanMessageId: "human-new", threadId },
+          { status: 202 },
+        );
+      }
+      if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+        return jsonResponse([]);
+      }
+      return new Response("Unexpected request", { status: 500 });
+    };
+    const harness = createHarness([]);
+    const invalidationFailure = new Error(`${failureMode} cache failure`);
+    const invalidateQueries = harness.queryClient.invalidateQueries.bind(
+      harness.queryClient,
+    );
+    const logCalls: unknown[][] = [];
+    let projectThreadInvalidations = 0;
+    t.mock.method(console, "error", (...args: unknown[]) => {
+      logCalls.push(args);
+    });
+    t.mock.method(
+      harness.queryClient,
+      "invalidateQueries",
+      (filters: InvalidationFilters) => {
+        if (
+          isDeepStrictEqual(
+            filters?.queryKey,
+            queryKeys.chatThread(apiUrl, threadId),
+          )
+        ) {
+          if (failureMode === "synchronous") {
+            throw invalidationFailure;
+          }
+          return Promise.reject(invalidationFailure);
+        }
+        if (
+          isDeepStrictEqual(
+            filters?.queryKey,
+            queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+          )
+        ) {
+          projectThreadInvalidations += 1;
+        }
+        return invalidateQueries(filters);
+      },
+    );
+
+    try {
+      await waitFor(() => assert.equal(harness.actions.isBusy, false));
+      let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
+      await act(async () => {
+        outcome = await harness.actions.submit({
+          context,
+          humanMessageId: "human-new",
+          text: "Question",
+          threadId,
+          workspaceCapture: workspaceCapture(),
+        });
+      });
+
+      assert.equal(outcome.kind, "admitted");
+      assert.equal(outcome.error, null);
+      assert.equal(startCalls, 1);
+      assert.equal(projectThreadInvalidations, 1);
+      await waitFor(() =>
+        assert.equal(
+          logCalls.some(
+            ([message]) =>
+              message === "Failed to refresh accepted chat workspace",
+          ),
+          true,
+        ),
+      );
+    } finally {
+      harness.unmount();
+      globalThis.fetch = originalFetch;
+      harness.queryClient.clear();
+    }
+  });
+}
+
+test("ambiguous submit reconciles once by exact human id and never resubmits", async (t) => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
@@ -862,6 +1018,7 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
+  const invalidations = recordQueryInvalidations(t, harness.queryClient);
   const capture = workspaceCapture();
 
   try {
@@ -885,17 +1042,24 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
     assert.equal(startCalls, 1);
     assert.equal(messageReads, 1);
     assert.deepEqual(submittedMessageIds, ["human-stable"]);
-    const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
     assert.deepEqual(
-      harness.queryClient.getQueryData<ChatThread>(
+      invalidationForQueryKey(
+        invalidations,
         queryKeys.chatThread(apiUrl, threadId),
-      )?.workspaceState,
-      expectedWorkspace,
+      ),
+      {
+        exact: true,
+        queryKey: queryKeys.chatThread(apiUrl, threadId),
+      },
     );
     assert.deepEqual(
-      cachedProjectThread(harness.queryClient, "project-1", threadId)
-        ?.workspaceState,
-      expectedWorkspace,
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+      ),
+      {
+        queryKey: queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+      },
     );
     assert.deepEqual(
       harness.queryClient
@@ -1071,6 +1235,7 @@ test("mismatched ensure responses never seed caches, navigate, or start a run", 
 
 test("route replacement during thread ensure does not navigate the replacement route", async () => {
   const newThreadId = "thread-new";
+  const canonicalCreatedThread = threadFixture(newThreadId);
   const originalFetch = globalThis.fetch;
   let resolveEnsure!: (response: Response) => void;
   let markEnsureStarted!: () => void;
@@ -1119,11 +1284,21 @@ test("route replacement during thread ensure does not navigate the replacement r
       new URLSearchParams({ apiUrl, projectId: "project-2" }),
     );
     await act(async () => {
-      resolveEnsure(jsonResponse(threadFixture(newThreadId)));
+      resolveEnsure(jsonResponse(canonicalCreatedThread));
       assert.equal((await submission).kind, "admitted");
     });
 
     assert.equal(startCalls, 1);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(
+        queryKeys.chatThread(apiUrl, newThreadId),
+      ),
+      canonicalCreatedThread,
+    );
+    assert.deepEqual(
+      cachedProjectThread(harness.queryClient, "project-1", newThreadId),
+      canonicalCreatedThread,
+    );
     assert.equal(harness.searchParams.get("projectId"), "project-2");
     assert.equal(harness.searchParams.get("threadId"), null);
   } finally {
@@ -1309,7 +1484,7 @@ for (const selectionMutation of [
   },
   { kind: "clear" },
 ] as const) {
-  test(`successful edit ${selectionMutation.kind} refreshes anchors only after canonical messages change`, async () => {
+  test(`successful edit ${selectionMutation.kind} refreshes anchors only after canonical messages change`, async (t) => {
     const live = liveEventStream(runEvent("idle"));
     const originalFetch = globalThis.fetch;
     const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
@@ -1347,6 +1522,7 @@ for (const selectionMutation of [
       existingHuman,
       assistant("assistant-1", "Answer"),
     ]);
+    const invalidations = recordQueryInvalidations(t, harness.queryClient);
     harness.queryClient.setQueryData(oldAnchorKey, []);
     harness.queryClient.setQueryData(newAnchorKey, []);
     const capture = workspaceCapture();
@@ -1367,17 +1543,24 @@ for (const selectionMutation of [
       });
       assert.equal(editCalls, 1);
       assert.deepEqual(captured.editBody?.workspaceState, capture.payload);
-      const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
       assert.deepEqual(
-        harness.queryClient.getQueryData<ChatThread>(
+        invalidationForQueryKey(
+          invalidations,
           queryKeys.chatThread(apiUrl, threadId),
-        )?.workspaceState,
-        expectedWorkspace,
+        ),
+        {
+          exact: true,
+          queryKey: queryKeys.chatThread(apiUrl, threadId),
+        },
       );
       assert.deepEqual(
-        cachedProjectThread(harness.queryClient, "project-1", threadId)
-          ?.workspaceState,
-        expectedWorkspace,
+        invalidationForQueryKey(
+          invalidations,
+          queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+        ),
+        {
+          queryKey: queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+        },
       );
       assert.equal(
         harness.queryClient.getQueryState(oldAnchorKey)?.isInvalidated,
