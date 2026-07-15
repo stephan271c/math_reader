@@ -376,14 +376,9 @@ async def fork_chat_thread_at_message(
     coordinator = get_thread_run_coordinator(request)
     async with coordinator.local_chat_mutation():
         await coordinator.ensure_threads_inactive((thread_id,))
-        project_id = await fork_service.require_persisted_assistant_target(
-            source_thread_id=thread_id,
-            assistant_message_id=assistant_message_id,
-        )
         forked = await fork_service.fork_at_assistant_message(
             source_thread_id=thread_id,
             assistant_message_id=assistant_message_id,
-            project_id=project_id,
         )
         return _serialize_thread(
             forked.thread,

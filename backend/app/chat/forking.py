@@ -21,8 +21,6 @@ from app.chat.exceptions import (
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository, ChatThreadWorkspaceRead
-from app.projects.exceptions import ProjectNotFoundError
-from app.projects.repository import ProjectsRepository
 
 
 class ChatForkService:
@@ -39,33 +37,15 @@ class ChatForkService:
         self.request = request
         self.repository = ChatRepository(session)
 
-    async def require_persisted_assistant_target(
-        self,
-        *,
-        source_thread_id: UUID,
-        assistant_message_id: UUID,
-    ) -> UUID:
-        """Reject ids that are not already persisted assistant responses."""
-
-        source_thread, _assistant = await self._load_assistant_target(
-            source_thread_id=source_thread_id,
-            assistant_message_id=assistant_message_id,
-        )
-        return UUID(str(source_thread.project_id))
-
     async def fork_at_assistant_message(
         self,
         *,
         source_thread_id: UUID,
         assistant_message_id: UUID,
-        project_id: UUID,
     ) -> ChatThreadWorkspaceRead:
-        if await ProjectsRepository(self.session).get(project_id) is None:
-            raise ProjectNotFoundError()
         source_thread, assistant_message = await self._load_assistant_target(
             source_thread_id=source_thread_id,
             assistant_message_id=assistant_message_id,
-            expected_project_id=project_id,
         )
         if assistant_message.turn_id is None:
             raise ChatTurnReplayUnavailableError()
@@ -129,17 +109,13 @@ class ChatForkService:
         *,
         source_thread_id: UUID,
         assistant_message_id: UUID,
-        expected_project_id: UUID | None = None,
     ) -> tuple[ChatThread, ChatMessage]:
         source_thread = await self.session.scalar(
             select(ChatThread)
             .where(ChatThread.id == source_thread_id)
             .execution_options(populate_existing=True)
         )
-        if source_thread is None or (
-            expected_project_id is not None
-            and UUID(str(source_thread.project_id)) != expected_project_id
-        ):
+        if source_thread is None:
             raise ThreadNotFoundError()
         assistant_message = await self.session.scalar(
             select(ChatMessage)
