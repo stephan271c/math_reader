@@ -24,7 +24,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
   projectDocuments,
   projectDocumentsLoaded,
   projectId,
-  reconcileOpenDocuments,
   selectedDocumentIds,
   threadId,
 }: {
@@ -35,7 +34,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
   projectId: string;
-  reconcileOpenDocuments?: boolean;
   selectedDocumentIds: string[];
   threadId: string | null;
 }): PdfWorkspaceHydrationDesiredState {
@@ -78,17 +76,12 @@ export function derivePdfWorkspaceHydrationDesiredState({
   const desiredActiveDocumentId = useRouteDocumentIds
     ? (workspace.openDocumentIds.at(-1) ?? null)
     : workspace.activeDocumentId;
-  const closeExtraViewerDocuments = reconcileOpenDocuments ?? threadId !== null;
-  // Reconciliation is an admission policy for a semantic hydration target, not
-  // part of its identity. Viewer changes after hydration must not re-admit the
-  // same thread snapshot and reconcile the live working set back to it.
   const targetKey = JSON.stringify({
     apiUrl,
     projectId,
     threadId,
     hydrationScopeKey,
     source,
-    desiredDocumentIds: workspace.openDocumentIds,
     desiredActiveDocumentId,
     documents: documents.map(({ document, options }) => ({
       documentId: document.id,
@@ -105,15 +98,12 @@ export function derivePdfWorkspaceHydrationDesiredState({
     hydrationScopeKey,
     source,
     documents,
-    desiredDocumentIds: workspace.openDocumentIds,
     desiredActiveDocumentId,
-    closeExtraViewerDocuments,
   };
 }
 
 interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;
-  closeDocument: (documentId: string) => Promise<void>;
   desiredState: PdfWorkspaceHydrationDesiredState;
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   openDocument: (
@@ -122,7 +112,6 @@ interface UseProjectDocumentHydrationOptions {
   ) => Promise<void>;
   reportFailure: (failure: PdfWorkspaceHydrationFailure) => void;
   viewerIdentity: {
-    backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
     openViewerDocumentIdForBackendId: (
       backendDocumentId: string,
     ) => string | null;
@@ -136,7 +125,6 @@ export type PdfWorkspaceHydrationController = Readonly<{
 
 export function useProjectDocumentHydration({
   activateDocument,
-  closeDocument,
   desiredState,
   getViewerSnapshot,
   openDocument,
@@ -146,8 +134,6 @@ export function useProjectDocumentHydration({
   const ports = useMemo<PdfWorkspaceHydrationPorts>(
     () => ({
       activateDocument,
-      backendDocumentIdForViewerId: viewerIdentity.backendDocumentIdForViewerId,
-      closeDocument,
       getViewerSnapshot,
       openDocument,
       openViewerDocumentIdForBackendId:
@@ -156,11 +142,9 @@ export function useProjectDocumentHydration({
     }),
     [
       activateDocument,
-      closeDocument,
       getViewerSnapshot,
       openDocument,
       reportFailure,
-      viewerIdentity.backendDocumentIdForViewerId,
       viewerIdentity.openViewerDocumentIdForBackendId,
     ],
   );

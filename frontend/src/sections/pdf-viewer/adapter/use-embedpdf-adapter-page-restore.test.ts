@@ -193,6 +193,53 @@ test("PDF adapter layout-ready restore keeps the requested target page", async (
   );
 });
 
+test("PDF adapter restores an already-open backend document without activating it", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await runAfterViewerReady(harness, async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("background-doc"),
+    );
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("active-doc"),
+    );
+  });
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "active-doc",
+    );
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("background-doc"),
+      { autoActivate: false, initialPageNumber: 6 },
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["background-doc"],
+      6,
+    );
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "active-doc",
+    );
+  });
+  await waitFor(() => {
+    assert.deepEqual(scroll.scrollCalls, [
+      { documentId: "background-doc", pageNumber: 6 },
+    ]);
+  });
+});
+
 test("PDF adapter ignores late page reports for closed backend documents", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();

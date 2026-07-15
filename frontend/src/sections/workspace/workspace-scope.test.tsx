@@ -281,10 +281,8 @@ function viewerStateWithOpenThreadDocuments(): ViewerState {
 }
 
 function PdfWorkspaceScopeProbe({
-  onCloseDocument,
   onOpenDocument,
 }: {
-  onCloseDocument: (documentId: string) => void;
   onOpenDocument: (documentId: string) => void;
 }) {
   const scope = useWorkspaceScope();
@@ -301,9 +299,6 @@ function PdfWorkspaceScopeProbe({
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
     apiUrl: scope.apiUrl,
-    closeDocument: async (documentId) => {
-      onCloseDocument(documentId);
-    },
     currentPageByDocument: {
       "backend-doc": 2,
       "local-viewer-doc": 10,
@@ -387,7 +382,6 @@ function DeferredPdfDocumentRouteSyncProbe({
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
     apiUrl: scope.apiUrl,
-    closeDocument: async () => undefined,
     currentPageByDocument: {},
     getViewerSnapshot: () => ({
       viewerState,
@@ -1125,7 +1119,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
     selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
-  const closedDocumentIds: string[] = [];
   const openedDocumentIds: string[] = [];
   const snapshots: ScopeSnapshot[] = [];
   const urlUpdates: string[] = [];
@@ -1163,7 +1156,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
           onSnapshot: (snapshot) => snapshots.push(snapshot),
         }),
         createElement(PdfWorkspaceScopeProbe, {
-          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
           onOpenDocument: (documentId) => openedDocumentIds.push(documentId),
         }),
       ),
@@ -1183,7 +1175,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
   });
 
   assert.deepEqual(urlUpdates, []);
-  assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocumentIds, []);
 });
 
@@ -1197,7 +1188,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
   const queryClient = createQueryClient(
     initialData({ projectDocuments: null }),
   );
-  const closedDocumentIds: string[] = [];
   const openedDocumentIds: string[] = [];
   const snapshots: ScopeSnapshot[] = [];
   const restoreFetch = installFetchMock(async (request) => {
@@ -1237,7 +1227,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
           onSnapshot: (snapshot) => snapshots.push(snapshot),
         }),
         createElement(PdfWorkspaceScopeProbe, {
-          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
           onOpenDocument: (documentId) => openedDocumentIds.push(documentId),
         }),
       ),
@@ -1258,7 +1247,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
   });
 
-  assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocumentIds, []);
 });
 
@@ -1310,7 +1298,6 @@ test("project document failure preserves project workspace without a selected th
           onSnapshot: (snapshot) => snapshots.push(snapshot),
         }),
         createElement(PdfWorkspaceScopeProbe, {
-          onCloseDocument: () => undefined,
           onOpenDocument: () => undefined,
         }),
       ),

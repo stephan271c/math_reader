@@ -15,11 +15,6 @@ export type ThreadWorkspaceCapture = {
   payload: ThreadWorkspacePayload;
 };
 
-type ThreadWorkspaceShape = Pick<
-  ChatThreadWorkspaceStateRead,
-  "activeDocumentId" | "openDocumentIds" | "pageByDocumentId"
->;
-
 export const EMPTY_THREAD_WORKSPACE_STATE: ThreadWorkspaceReadState = {
   activeDocumentId: null,
   openDocumentIds: [],
@@ -74,36 +69,6 @@ export function threadWorkspaceStateWithSchemaVersion(
     ...cloneThreadWorkspacePayload(state),
     schemaVersion: 1,
   };
-}
-
-export function threadWorkspaceUpdateFromRead(
-  state: ChatThreadWorkspaceStateRead,
-): ChatThreadWorkspaceStateUpdate {
-  return cloneThreadWorkspacePayload(state);
-}
-
-export function threadWorkspacePayloadSignature(
-  payload: ThreadWorkspaceShape,
-): string {
-  return JSON.stringify({
-    activeDocumentId: payload.activeDocumentId,
-    openDocumentIds: payload.openDocumentIds,
-    pageByDocumentId: Object.fromEntries(
-      Object.entries(payload.pageByDocumentId).sort(([left], [right]) =>
-        left.localeCompare(right),
-      ),
-    ),
-  });
-}
-
-export function sameThreadWorkspaceState(
-  left: ThreadWorkspaceShape,
-  right: ThreadWorkspaceShape,
-): boolean {
-  return (
-    threadWorkspacePayloadSignature(left) ===
-    threadWorkspacePayloadSignature(right)
-  );
 }
 
 export function createThreadWorkspacePayloadFromViewerState({

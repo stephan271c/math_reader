@@ -33,9 +33,7 @@ export type PdfWorkspaceHydrationTarget = Readonly<{
   hydrationScopeKey: string;
   source: "route" | "project-workspace" | "thread-workspace";
   documents: readonly PdfWorkspaceHydrationDocument[];
-  desiredDocumentIds: readonly string[];
   desiredActiveDocumentId: string | null;
-  closeExtraViewerDocuments: boolean;
 }>;
 
 export type PdfWorkspaceHydrationDesiredState =
@@ -48,7 +46,7 @@ export type PdfWorkspaceHydrationViewerSnapshot = Readonly<{
 }>;
 
 export type PdfWorkspaceHydrationFailure = Readonly<{
-  type: "close-failed" | "open-failed" | "activate-failed";
+  type: "open-failed" | "page-failed" | "activate-failed";
   targetKey: string;
   error: unknown;
   viewerDocumentId?: string;
@@ -57,11 +55,9 @@ export type PdfWorkspaceHydrationFailure = Readonly<{
 
 export type PdfWorkspaceHydrationPorts = Readonly<{
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
-  backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
   openViewerDocumentIdForBackendId: (
     backendDocumentId: string,
   ) => string | null;
-  closeDocument: (viewerDocumentId: string) => Promise<void>;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -70,14 +66,16 @@ export type PdfWorkspaceHydrationPorts = Readonly<{
   reportFailure: (failure: PdfWorkspaceHydrationFailure) => void;
 }>;
 
-type CloseOperation = Readonly<{
-  type: "close";
-  viewerDocumentId: string;
-}>;
-
 type OpenOperation = Readonly<{
   type: "open";
   hydrationDocument: PdfWorkspaceHydrationDocument;
+}>;
+
+type RestorePageOperation = Readonly<{
+  type: "restore-page";
+  hydrationDocument: PdfWorkspaceHydrationDocument;
+  pageNumber: number;
+  viewerDocumentId: string;
 }>;
 
 type ActivateOperation = Readonly<{
@@ -86,16 +84,19 @@ type ActivateOperation = Readonly<{
   viewerDocumentId: string;
 }>;
 
-type HydrationOperation = CloseOperation | OpenOperation | ActivateOperation;
+type HydrationOperation =
+  | OpenOperation
+  | RestorePageOperation
+  | ActivateOperation;
 
 function operationFailureType(
   operation: HydrationOperation,
 ): PdfWorkspaceHydrationFailure["type"] {
   switch (operation.type) {
-    case "close":
-      return "close-failed";
     case "open":
       return "open-failed";
+    case "restore-page":
+      return "page-failed";
     case "activate":
       return "activate-failed";
   }
@@ -216,12 +217,6 @@ export class PdfWorkspaceHydrationCoordinator {
     return !this.disposed && this.desiredState === target;
   }
 
-  private backendDocumentIdForViewerId(
-    viewerDocumentId: string,
-  ): string | null {
-    return this.ports.backendDocumentIdForViewerId(viewerDocumentId);
-  }
-
   private openViewerDocumentId(
     snapshot: PdfWorkspaceHydrationViewerSnapshot,
     backendDocumentId: string,
@@ -233,34 +228,23 @@ export class PdfWorkspaceHydrationCoordinator {
       : null;
   }
 
-  private documentIsSatisfied(
+  private documentIsOpen(
     snapshot: PdfWorkspaceHydrationViewerSnapshot,
     hydrationDocument: PdfWorkspaceHydrationDocument,
   ): boolean {
-    const viewerDocumentId = this.openViewerDocumentId(
-      snapshot,
-      hydrationDocument.document.id,
-    );
-    if (!viewerDocumentId) return false;
-    const initialPageNumber = hydrationDocument.options.initialPageNumber;
-    return (
-      initialPageNumber === undefined ||
-      snapshot.currentPageByDocument[viewerDocumentId] === initialPageNumber
+    return Boolean(
+      this.openViewerDocumentId(snapshot, hydrationDocument.document.id),
     );
   }
 
-  private extraViewerDocument(
+  private activeHydrationDocument(
     target: PdfWorkspaceHydrationTarget,
-    snapshot: PdfWorkspaceHydrationViewerSnapshot,
-  ): string | null {
-    if (!target.closeExtraViewerDocuments) return null;
-    const desiredDocumentIds = new Set(target.desiredDocumentIds);
+  ): PdfWorkspaceHydrationDocument | null {
+    if (!target.desiredActiveDocumentId) return null;
     return (
-      snapshot.viewerState.openDocumentIds.find((viewerDocumentId) => {
-        const backendDocumentId =
-          this.backendDocumentIdForViewerId(viewerDocumentId);
-        return !backendDocumentId || !desiredDocumentIds.has(backendDocumentId);
-      }) ?? null
+      target.documents.find(
+        ({ document }) => document.id === target.desiredActiveDocumentId,
+      ) ?? null
     );
   }
 
@@ -268,20 +252,26 @@ export class PdfWorkspaceHydrationCoordinator {
     target: PdfWorkspaceHydrationTarget,
     snapshot: PdfWorkspaceHydrationViewerSnapshot,
   ): boolean {
-    if (this.extraViewerDocument(target, snapshot)) return false;
     if (
       target.documents.some(
-        (document) => !this.documentIsSatisfied(snapshot, document),
+        (document) => !this.documentIsOpen(snapshot, document),
       )
     ) {
       return false;
     }
     if (!target.desiredActiveDocumentId) return true;
-    const activeViewerDocumentId = snapshot.viewerState.activeDocumentId;
-    return Boolean(
-      activeViewerDocumentId &&
-      this.backendDocumentIdForViewerId(activeViewerDocumentId) ===
-        target.desiredActiveDocumentId,
+    const hydrationDocument = this.activeHydrationDocument(target);
+    if (!hydrationDocument) return false;
+    const viewerDocumentId = this.openViewerDocumentId(
+      snapshot,
+      target.desiredActiveDocumentId,
+    );
+    if (!viewerDocumentId) return false;
+    const desiredPageNumber = hydrationDocument.options.initialPageNumber;
+    return (
+      snapshot.viewerState.activeDocumentId === viewerDocumentId &&
+      (desiredPageNumber === undefined ||
+        snapshot.currentPageByDocument[viewerDocumentId] === desiredPageNumber)
     );
   }
 
@@ -289,19 +279,31 @@ export class PdfWorkspaceHydrationCoordinator {
     target: PdfWorkspaceHydrationTarget,
     snapshot: PdfWorkspaceHydrationViewerSnapshot,
   ): HydrationOperation | null {
-    const extraViewerDocumentId = this.extraViewerDocument(target, snapshot);
-    if (extraViewerDocumentId) {
-      return { type: "close", viewerDocumentId: extraViewerDocumentId };
-    }
     const hydrationDocument = target.documents.find(
-      (document) => !this.documentIsSatisfied(snapshot, document),
+      (document) => !this.documentIsOpen(snapshot, document),
     );
     if (hydrationDocument) return { type: "open", hydrationDocument };
     if (target.desiredActiveDocumentId) {
+      const activeHydrationDocument = this.activeHydrationDocument(target);
       const viewerDocumentId = this.openViewerDocumentId(
         snapshot,
         target.desiredActiveDocumentId,
       );
+      const desiredPageNumber =
+        activeHydrationDocument?.options.initialPageNumber;
+      if (
+        activeHydrationDocument &&
+        viewerDocumentId &&
+        desiredPageNumber !== undefined &&
+        snapshot.currentPageByDocument[viewerDocumentId] !== desiredPageNumber
+      ) {
+        return {
+          type: "restore-page",
+          hydrationDocument: activeHydrationDocument,
+          pageNumber: desiredPageNumber,
+          viewerDocumentId,
+        };
+      }
       if (
         viewerDocumentId &&
         snapshot.viewerState.activeDocumentId !== viewerDocumentId
@@ -321,18 +323,16 @@ export class PdfWorkspaceHydrationCoordinator {
     snapshot: PdfWorkspaceHydrationViewerSnapshot,
   ): boolean {
     switch (operation.type) {
-      case "close":
-        return !snapshot.viewerState.openDocumentIds.includes(
-          operation.viewerDocumentId,
-        );
       case "open":
-        return this.documentIsSatisfied(snapshot, operation.hydrationDocument);
+        return this.documentIsOpen(snapshot, operation.hydrationDocument);
+      case "restore-page":
+        return (
+          snapshot.currentPageByDocument[operation.viewerDocumentId] ===
+          operation.pageNumber
+        );
       case "activate":
-        return Boolean(
-          snapshot.viewerState.activeDocumentId &&
-          this.backendDocumentIdForViewerId(
-            snapshot.viewerState.activeDocumentId,
-          ) === operation.backendDocumentId,
+        return (
+          snapshot.viewerState.activeDocumentId === operation.viewerDocumentId
         );
     }
   }
@@ -348,14 +348,18 @@ export class PdfWorkspaceHydrationCoordinator {
       type: operationFailureType(operation),
       targetKey: target.targetKey,
       error,
-      ...(operation.type === "close" || operation.type === "activate"
+      ...(operation.type === "restore-page" || operation.type === "activate"
         ? { viewerDocumentId: operation.viewerDocumentId }
         : {}),
       ...(operation.type === "open"
         ? { backendDocumentId: operation.hydrationDocument.document.id }
-        : operation.type === "activate"
-          ? { backendDocumentId: operation.backendDocumentId }
-          : {}),
+        : operation.type === "restore-page"
+          ? {
+              backendDocumentId: operation.hydrationDocument.document.id,
+            }
+          : operation.type === "activate"
+            ? { backendDocumentId: operation.backendDocumentId }
+            : {}),
     });
   }
 
@@ -396,9 +400,7 @@ export class PdfWorkspaceHydrationCoordinator {
 
       let commandError: unknown;
       try {
-        if (operation.type === "close") {
-          await this.ports.closeDocument(operation.viewerDocumentId);
-        } else if (operation.type === "open") {
+        if (operation.type === "open" || operation.type === "restore-page") {
           await this.ports.openDocument(
             operation.hydrationDocument.document,
             operation.hydrationDocument.options,
@@ -414,19 +416,6 @@ export class PdfWorkspaceHydrationCoordinator {
       if (!this.isCurrent(target)) continue;
 
       if (!this.operationIsSatisfied(operation, after)) {
-        this.failCurrentTarget(
-          target,
-          operation,
-          commandError ?? ineffectiveOperationError(operation),
-        );
-        return;
-      }
-
-      if (operation.type === "activate") {
-        if (this.targetIsSatisfied(target, after)) {
-          this.publish({ status: "hydrated", targetKey: target.targetKey });
-          return;
-        }
         this.failCurrentTarget(
           target,
           operation,

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 
 import type { DocumentRead } from "@/lib/api/backend";
@@ -14,6 +14,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   createViewerIdentityTestResolver,
@@ -21,7 +22,11 @@ import {
 } from "@/sections/pdf-viewer/test-utils";
 import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration-failure-context";
 import { PdfWorkspaceHydrationFailureSurface } from "./pdf-workspace-hydration-failure-surface";
-import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
+import type { PdfWorkspaceHydrationDesiredState } from "./pdf-workspace-hydration-coordinator";
+import {
+  usePdfWorkspaceHydrationDesiredState,
+  usePdfWorkspaceSync,
+} from "./use-pdf-workspace-sync";
 
 const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
@@ -75,9 +80,9 @@ function SyncHarness({
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
   hydrationScopeKey = HYDRATION_SCOPE_KEY,
   hasDocumentIdsQuery = false,
-  onCloseDocument,
   onHydrationFailureView,
   onOpenDocument,
+  onViewerState,
   projectDocuments = [documentFixture("backend-doc")],
   projectDocumentsReadyForWorkspaceSync = true,
   projectId = PROJECT_ID,
@@ -98,7 +103,6 @@ function SyncHarness({
   hasDocumentIdsQuery?: boolean;
   hydrationScopeKey?: string;
   initialViewerState?: ViewerState;
-  onCloseDocument: (documentId: string) => Promise<void> | void;
   onHydrationFailureView?: (
     failure: PdfWorkspaceHydrationFailureView | null,
   ) => void;
@@ -106,6 +110,7 @@ function SyncHarness({
     documentId: string,
     options?: { autoActivate?: boolean; initialPageNumber?: number },
   ) => unknown;
+  onViewerState?: (viewerState: ViewerState) => void;
   projectDocuments?: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
   projectId?: string;
@@ -134,6 +139,10 @@ function SyncHarness({
     getViewerState: () => viewerStateOverride ?? viewerStateRef.current,
   });
 
+  useEffect(() => {
+    onViewerState?.(viewerStateForSync);
+  }, [onViewerState, viewerStateForSync]);
+
   const { hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: (documentId) => {
       const nextState = {
@@ -144,24 +153,6 @@ function SyncHarness({
       setViewerState(nextState);
     },
     apiUrl,
-    closeDocument: async (documentId) => {
-      await onCloseDocument(documentId);
-      const current = viewerStateRef.current;
-      const { [documentId]: _removed, ...documents } = current.documents;
-      const openDocumentIds = current.openDocumentIds.filter(
-        (openDocumentId) => openDocumentId !== documentId,
-      );
-      const nextState = {
-        activeDocumentId:
-          current.activeDocumentId === documentId
-            ? (openDocumentIds[0] ?? null)
-            : current.activeDocumentId,
-        documents,
-        openDocumentIds,
-      };
-      viewerStateRef.current = nextState;
-      setViewerState(nextState);
-    },
     currentPageByDocument: currentPageByDocumentForSync,
     getViewerSnapshot: () => ({
       viewerState: viewerStateOverride ?? viewerStateRef.current,
@@ -235,10 +226,44 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
   };
 }
 
+function HydrationDesiredStateHarness({
+  onDesiredState,
+  projectDocuments,
+  selectedDocumentIds,
+  threadWorkspace,
+  viewerState,
+}: {
+  onDesiredState: (state: PdfWorkspaceHydrationDesiredState) => void;
+  projectDocuments: DocumentRead[];
+  selectedDocumentIds: string[];
+  threadWorkspace: ChatThreadWorkspaceStateForApi;
+  viewerState: ViewerState;
+}) {
+  const desiredState = usePdfWorkspaceHydrationDesiredState({
+    apiUrl: API_URL,
+    hasDocumentIdsQuery: true,
+    hydrationScopeKey: HYDRATION_SCOPE_KEY,
+    projectDocuments,
+    projectDocumentsReadyForWorkspaceSync: true,
+    projectId: PROJECT_ID,
+    selectedDocumentIds,
+    threadId: THREAD_ID,
+    threadWorkspace,
+    threadWorkspaceLoaded: true,
+  });
+
+  useEffect(() => {
+    onDesiredState(desiredState);
+  }, [desiredState, onDesiredState]);
+
+  return createElement("div", {
+    "data-active-viewer-document": viewerState.activeDocumentId,
+  });
+}
+
 test("matching thread detail workspace hydrates without a thread mutation request", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
   const openedDocuments: Array<{
     documentId: string;
     initialPageNumber?: number;
@@ -265,9 +290,6 @@ test("matching thread detail workspace hydrates without a thread mutation reques
         QueryClientProvider,
         { client: createQueryClient() },
         createElement(SyncHarness, {
-          onCloseDocument: (documentId) => {
-            closedDocumentIds.push(documentId);
-          },
           onOpenDocument: (documentId, options) =>
             openedDocuments.push({
               documentId,
@@ -280,19 +302,18 @@ test("matching thread detail workspace hydrates without a thread mutation reques
 
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocuments, []);
   assert.deepEqual(requests, []);
 });
 
-test("thread detail workspace hydrates stale viewer state without close/open churn afterward", async (t) => {
+test("thread detail workspace adds missing documents without closing existing ones", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
   const openedDocuments: Array<{
     documentId: string;
     initialPageNumber?: number;
   }> = [];
+  const viewerStates: ViewerState[] = [];
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -330,14 +351,12 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
               }),
             },
           },
-          onCloseDocument: (documentId) => {
-            closedDocumentIds.push(documentId);
-          },
           onOpenDocument: (documentId, options) =>
             openedDocuments.push({
               documentId,
               initialPageNumber: options?.initialPageNumber,
             }),
+          onViewerState: (viewerState) => viewerStates.push(viewerState),
           projectDocuments: [
             documentFixture("stale-doc"),
             documentFixture("backend-doc"),
@@ -348,24 +367,30 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
   );
 
   await waitFor(() => {
-    assert.deepEqual(closedDocumentIds, ["stale-doc"]);
     assert.deepEqual(openedDocuments, [
       { documentId: "backend-doc", initialPageNumber: 2 },
     ]);
+    assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, [
+      "stale-doc",
+      "backend-doc",
+    ]);
+    assert.equal(viewerStates.at(-1)?.activeDocumentId, "backend-doc");
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   assert.deepEqual(requests, []);
 });
 
-test("viewer changes after thread hydration are not reconciled back to the thread snapshot", async () => {
-  const queryClient = createQueryClient();
+test("selected-thread viewer, preference, and route changes do not re-offer its target", async (t) => {
   const projectDocuments = [
     documentFixture("backend-doc"),
     documentFixture("new-doc"),
   ];
-  const closedDocumentIds: string[] = [];
-  const openedDocumentIds: string[] = [];
+  const threadWorkspace = workspaceState(2);
+  const offeredStates: PdfWorkspaceHydrationDesiredState[] = [];
+  const captureDesiredState = (state: PdfWorkspaceHydrationDesiredState) => {
+    offeredStates.push(state);
+  };
   const initialViewerState: ViewerState = {
     activeDocumentId: "backend-doc",
     openDocumentIds: ["backend-doc"],
@@ -391,6 +416,70 @@ test("viewer changes after thread hydration are not reconciled back to the threa
       }),
     },
   };
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+
+  const renderHarness = (
+    viewerStateOverride: ViewerState,
+    selectedDocumentIds: string[],
+  ) =>
+    createElement(HydrationDesiredStateHarness, {
+      onDesiredState: captureDesiredState,
+      projectDocuments,
+      selectedDocumentIds,
+      threadWorkspace,
+      viewerState: viewerStateOverride,
+    });
+
+  const view = render(renderHarness(initialViewerState, ["route-doc-a"]));
+  await waitFor(() => assert.equal(offeredStates.length, 1));
+
+  view.rerender(renderHarness(changedViewerState, ["route-doc-b"]));
+  act(() => {
+    useWorkspaceStateStore
+      .getState()
+      .syncProjectWorkspacePreferences(PROJECT_ID, {
+        activeDocumentId: "new-doc",
+        openDocumentIds: ["backend-doc", "new-doc"],
+        pageByDocumentId: { "backend-doc": 7, "new-doc": 9 },
+      });
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.equal(offeredStates.length, 1);
+  assert.equal(offeredStates[0]?.kind, "target");
+});
+
+test("an empty thread snapshot preserves focus and does not react to a later user open", async () => {
+  const queryClient = createQueryClient();
+  const openedDocumentIds: string[] = [];
+  const initialViewerState: ViewerState = {
+    activeDocumentId: "existing-doc",
+    openDocumentIds: ["existing-doc"],
+    documents: {
+      "existing-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "existing-doc",
+        name: "Existing.pdf",
+        status: "loaded",
+      }),
+    },
+  };
+  const userOpenedViewerState: ViewerState = {
+    activeDocumentId: "user-opened-doc",
+    openDocumentIds: ["existing-doc", "user-opened-doc"],
+    documents: {
+      ...initialViewerState.documents,
+      "user-opened-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "user-opened-doc",
+        name: "User opened.pdf",
+        status: "loaded",
+      }),
+    },
+  };
   const renderHarness = (viewerStateOverride: ViewerState) =>
     createElement(
       SearchParamsContext.Provider,
@@ -399,14 +488,22 @@ test("viewer changes after thread hydration are not reconciled back to the threa
         QueryClientProvider,
         { client: queryClient },
         createElement(SyncHarness, {
+          currentPageByDocument: {
+            "existing-doc": 3,
+            "user-opened-doc": 8,
+          },
           initialViewerState,
-          onCloseDocument: (documentId) => {
-            closedDocumentIds.push(documentId);
+          onOpenDocument: (documentId) => openedDocumentIds.push(documentId),
+          projectDocuments: [
+            documentFixture("existing-doc"),
+            documentFixture("user-opened-doc"),
+          ],
+          threadWorkspace: {
+            activeDocumentId: null,
+            openDocumentIds: [],
+            pageByDocumentId: {},
+            schemaVersion: 1,
           },
-          onOpenDocument: (documentId) => {
-            openedDocumentIds.push(documentId);
-          },
-          projectDocuments,
           viewerStateOverride,
         }),
       ),
@@ -414,11 +511,9 @@ test("viewer changes after thread hydration are not reconciled back to the threa
 
   const view = render(renderHarness(initialViewerState));
   await new Promise<void>((resolve) => setImmediate(resolve));
-
-  view.rerender(renderHarness(changedViewerState));
+  view.rerender(renderHarness(userOpenedViewerState));
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocumentIds, []);
 });
 
@@ -445,7 +540,6 @@ test(
               documents: {},
               openDocumentIds: [],
             },
-            onCloseDocument: () => undefined,
             onOpenDocument: async () => {
               openAttempts += 1;
               throw new Error(failureMessage);
@@ -507,16 +601,17 @@ test("inline hydration recovery normalizes blank and non-Error failures", () => 
   assert.ok(view.getByText("The PDF viewer could not restore this workspace."));
 });
 
-test("inline hydration Retry admits the current target once while persistence stays gated", async (t) => {
+test("inline hydration Retry preserves unrelated documents and admits the current target once", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createQueryClient();
   const requests: unknown[] = [];
   const openedDocumentIds: string[] = [];
-  let closeAttempts = 0;
-  let failClose = true;
-  let releaseRetryClose!: () => void;
-  const retryCloseReleased = new Promise<void>((resolve) => {
-    releaseRetryClose = resolve;
+  const viewerStates: ViewerState[] = [];
+  let openAttempts = 0;
+  let failOpen = true;
+  let releaseRetryOpen!: () => void;
+  const retryOpenReleased = new Promise<void>((resolve) => {
+    releaseRetryOpen = resolve;
   });
   t.mock.method(console, "error", () => undefined);
   t.after(() => {
@@ -549,14 +644,13 @@ test("inline hydration Retry admits the current target once while persistence st
             },
             openDocumentIds: ["stale-doc"],
           },
-          onCloseDocument: async () => {
-            closeAttempts += 1;
-            if (failClose) throw new Error("transient close failure");
-            await retryCloseReleased;
-          },
-          onOpenDocument: (documentId) => {
+          onOpenDocument: async (documentId) => {
+            openAttempts += 1;
             openedDocumentIds.push(documentId);
+            if (failOpen) throw new Error("transient open failure");
+            await retryOpenReleased;
           },
+          onViewerState: (viewerState) => viewerStates.push(viewerState),
           projectDocuments: [
             documentFixture("stale-doc"),
             documentFixture("backend-doc"),
@@ -567,9 +661,10 @@ test("inline hydration Retry admits the current target once while persistence st
 
   const view = render(renderHarness());
   await waitFor(() => {
-    assert.equal(closeAttempts, 1);
-    assert.ok(view.getByText("transient close failure"));
+    assert.equal(openAttempts, 1);
+    assert.ok(view.getByText("transient open failure"));
     assert.equal(view.getAllByRole("alert").length, 1);
+    assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, ["stale-doc"]);
   });
   const initialSurface = view.getByRole("alert").parentElement;
   assert.ok(initialSurface);
@@ -579,19 +674,24 @@ test("inline hydration Retry admits the current target once while persistence st
   assert.equal(view.getByRole("alert").parentElement, initialSurface);
   assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
 
-  failClose = false;
+  failOpen = false;
   const retry = view.getByRole("button", { name: "Retry" });
   retry.click();
   retry.click();
-  await waitFor(() => assert.equal(closeAttempts, 2));
+  await waitFor(() => assert.equal(openAttempts, 2));
   assert.equal(view.queryByRole("alert"), null);
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.deepEqual(requests, []);
-  assert.deepEqual(openedDocumentIds, []);
+  assert.deepEqual(openedDocumentIds, ["backend-doc", "backend-doc"]);
+  assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, ["stale-doc"]);
 
-  releaseRetryClose();
+  releaseRetryOpen();
   await waitFor(() => {
-    assert.deepEqual(openedDocumentIds, ["backend-doc"]);
+    assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, [
+      "stale-doc",
+      "backend-doc",
+    ]);
+    assert.equal(viewerStates.at(-1)?.activeDocumentId, "backend-doc");
     assert.equal(view.queryByRole("alert"), null);
   });
   await new Promise((resolve) => setTimeout(resolve, 600));
@@ -623,7 +723,6 @@ test("an immediate retry failure updates one inline target surface", async (t) =
             documents: {},
             openDocumentIds: [],
           },
-          onCloseDocument: () => undefined,
           onHydrationFailureView: captureFailure,
           onOpenDocument: async () => {
             openAttempts += 1;
@@ -688,7 +787,6 @@ test("inline hydration recovery follows the current target and captured retry is
             documents: {},
             openDocumentIds: [],
           },
-          onCloseDocument: () => undefined,
           onHydrationFailureView: captureFailure,
           onOpenDocument: async (documentId) => {
             openAttempts.push(documentId);
@@ -768,7 +866,6 @@ test("selected document route sync stays gated until retry reaches hydrated", as
             documents: {},
             openDocumentIds: [],
           },
-          onCloseDocument: () => undefined,
           onOpenDocument: async () => {
             openAttempts += 1;
             if (failOpen) throw new Error("transient route open failure");

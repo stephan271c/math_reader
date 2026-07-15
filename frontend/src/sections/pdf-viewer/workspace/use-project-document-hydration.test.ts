@@ -24,7 +24,6 @@ import {
 } from "./use-project-document-hydration";
 
 function HydrationHarness({
-  closeDocument = async () => undefined,
   hasDocumentIdsQuery,
   onActivateDocument = () => undefined,
   onController = () => undefined,
@@ -33,11 +32,10 @@ function HydrationHarness({
   onReportFailure = () => undefined,
   persistedWorkspace,
   projectDocuments,
-  reconcileOpenDocuments = false,
   selectedDocumentIds = [],
+  threadId = null,
   viewerState,
 }: {
-  closeDocument?: (documentId: string) => Promise<void>;
   hasDocumentIdsQuery: boolean;
   onActivateDocument?: (documentId: string) => void;
   onController?: (controller: PdfWorkspaceHydrationController) => void;
@@ -54,8 +52,8 @@ function HydrationHarness({
     updatedAt: string;
   };
   projectDocuments: DocumentRead[];
-  reconcileOpenDocuments?: boolean;
   selectedDocumentIds?: string[];
+  threadId?: string | null;
   viewerState: ViewerState;
 }) {
   const viewerStateRef = useRef(viewerState);
@@ -74,7 +72,7 @@ function HydrationHarness({
     projectDocumentsLoaded: true,
     projectId: "project-1",
     selectedDocumentIds,
-    threadId: reconcileOpenDocuments ? "thread-1" : null,
+    threadId,
   });
   const hydration = useProjectDocumentHydration({
     activateDocument: (documentId) => {
@@ -84,23 +82,6 @@ function HydrationHarness({
         activeDocumentId: documentId,
       };
       forceRender((current) => current + 1);
-    },
-    closeDocument: async (documentId) => {
-      await closeDocument(documentId);
-      const current = viewerStateRef.current;
-      const { [documentId]: _closed, ...documents } = current.documents;
-      const openDocumentIds = current.openDocumentIds.filter(
-        (openDocumentId) => openDocumentId !== documentId,
-      );
-      viewerStateRef.current = {
-        activeDocumentId:
-          current.activeDocumentId === documentId
-            ? (openDocumentIds[0] ?? null)
-            : current.activeDocumentId,
-        documents,
-        openDocumentIds,
-      };
-      forceRender((value) => value + 1);
     },
     desiredState,
     getViewerSnapshot: () => ({
@@ -166,7 +147,6 @@ test("an empty workspace becomes a hydration target without viewer readiness", (
   assert.equal(desiredState.kind, "target");
   if (desiredState.kind !== "target") return;
   assert.deepEqual(desiredState.documents, []);
-  assert.deepEqual(desiredState.desiredDocumentIds, []);
   assert.equal(desiredState.desiredActiveDocumentId, null);
 });
 
@@ -205,6 +185,7 @@ test("thread hydration uses persisted workspace instead of stale selected docume
           documentFixture("stale-url-doc"),
         ],
         selectedDocumentIds: ["stale-url-doc"],
+        threadId: "thread-1",
         viewerState,
       }),
     ),
@@ -222,8 +203,8 @@ test("thread hydration uses persisted workspace instead of stale selected docume
   });
 });
 
-test("thread hydration closes stale project and unresolved local viewer documents", async () => {
-  const closedDocuments: string[] = [];
+test("thread hydration preserves stale project and unresolved local viewer documents", async () => {
+  const activatedDocuments: string[] = [];
   const viewerState: ViewerState = {
     activeDocumentId: "stale-doc",
     openDocumentIds: ["stale-doc", "local-viewer-doc", "thread-doc"],
@@ -251,10 +232,8 @@ test("thread hydration closes stale project and unresolved local viewer document
 
   render(
     createElement(HydrationHarness, {
-      closeDocument: async (documentId) => {
-        closedDocuments.push(documentId);
-      },
       hasDocumentIdsQuery: false,
+      onActivateDocument: (documentId) => activatedDocuments.push(documentId),
       onMarkHydrated: () => undefined,
       onOpenDocument: async () => undefined,
       persistedWorkspace: {
@@ -264,13 +243,13 @@ test("thread hydration closes stale project and unresolved local viewer document
         updatedAt: "",
       },
       projectDocuments: [documentFixture("thread-doc")],
-      reconcileOpenDocuments: true,
+      threadId: "thread-1",
       viewerState,
     }),
   );
 
   await waitFor(() => {
-    assert.deepEqual(closedDocuments, ["stale-doc", "local-viewer-doc"]);
+    assert.deepEqual(activatedDocuments, ["thread-doc"]);
   });
 });
 

@@ -10,7 +10,6 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import {
   createThreadWorkspacePayloadFromViewerState,
-  threadWorkspacePayloadSignature,
   threadWorkspaceStateWithSchemaVersion,
 } from "@/lib/workspace/thread-state";
 
@@ -102,7 +101,7 @@ test("workspace preferences fall back active document when resolved active is in
   assert.equal(preferences.activeDocumentId, "doc-1");
 });
 
-test("thread workspace contract adds schema version and uses stable signatures", () => {
+test("thread workspace contract adds its schema version", () => {
   const payload = {
     activeDocumentId: "doc-2",
     openDocumentIds: ["doc-1", "doc-2"],
@@ -116,14 +115,4 @@ test("thread workspace contract adds schema version and uses stable signatures",
     ...payload,
     schemaVersion: 1,
   });
-  assert.equal(
-    threadWorkspacePayloadSignature(payload),
-    threadWorkspacePayloadSignature({
-      ...payload,
-      pageByDocumentId: {
-        "doc-1": 6,
-        "doc-2": 9,
-      },
-    }),
-  );
 });

@@ -404,7 +404,6 @@ function HydratedCaptureBridgeHost({
   const { hydratedScopeKey } = usePdfWorkspaceSync({
     activateDocument,
     apiUrl: scope.apiUrl,
-    closeDocument,
     currentPageByDocument: snapshot.currentPageByDocument,
     getViewerSnapshot,
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
@@ -563,8 +562,8 @@ test("thread capture is unavailable until replacement-thread hydration completes
       scope: { apiUrl, projectId, threadId: "thread-b" },
       payload: {
         activeDocumentId: "document-b",
-        openDocumentIds: ["document-b"],
-        pageByDocumentId: { "document-b": 8 },
+        openDocumentIds: ["document-a", "document-b"],
+        pageByDocumentId: { "document-a": 3, "document-b": 8 },
       },
     });
   });

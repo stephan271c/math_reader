@@ -32,7 +32,6 @@ export function PdfViewerWorkspaceRuntime({
   const { hydratedScopeKey, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
-    closeDocument: documentFacade.closeDocument,
     currentPageByDocument: documentFacade.currentPageByDocument,
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hasDocumentIdsQuery,

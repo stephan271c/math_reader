@@ -31,19 +31,23 @@ function deferred() {
 
 function hydrationTarget({
   activeDocumentId,
+  apiUrl = "http://api.test",
   documentIds,
   pages = {},
+  projectId = "project-1",
   scopeKey,
   thread = true,
 }: {
   activeDocumentId: string | null;
+  apiUrl?: string;
   documentIds: string[];
   pages?: Record<string, number>;
+  projectId?: string;
   scopeKey: string;
   thread?: boolean;
 }): PdfWorkspaceHydrationTarget {
   const desiredState = derivePdfWorkspaceHydrationDesiredState({
-    apiUrl: "http://api.test",
+    apiUrl,
     hasDocumentIdsQuery: false,
     hydrationScopeKey: scopeKey,
     persistedWorkspace: {
@@ -54,7 +58,7 @@ function hydrationTarget({
     },
     projectDocuments: documentIds.map(documentFixture),
     projectDocumentsLoaded: true,
-    projectId: "project-1",
+    projectId,
     selectedDocumentIds: [],
     threadId: thread ? scopeKey : null,
   });
@@ -64,7 +68,6 @@ function hydrationTarget({
 
 type CommandOverrides = {
   activate?: (documentId: string) => void;
-  close?: (documentId: string) => Promise<void>;
   open?: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -85,23 +88,6 @@ function createHarness(
   const events: string[] = [];
   const failures: PdfWorkspaceHydrationFailure[] = [];
 
-  const closeDefault = async (viewerDocumentId: string) => {
-    const { [viewerDocumentId]: _closed, ...documents } = viewerState.documents;
-    const openDocumentIds = viewerState.openDocumentIds.filter(
-      (documentId) => documentId !== viewerDocumentId,
-    );
-    viewerState = {
-      activeDocumentId:
-        viewerState.activeDocumentId === viewerDocumentId
-          ? (openDocumentIds[0] ?? null)
-          : viewerState.activeDocumentId,
-      documents,
-      openDocumentIds,
-    };
-    const { [viewerDocumentId]: _page, ...remainingPages } =
-      currentPageByDocument;
-    currentPageByDocument = remainingPages;
-  };
   const openDefault = async (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -138,14 +124,6 @@ function createHarness(
         viewerState = { ...viewerState, activeDocumentId: documentId };
       }
     },
-    backendDocumentIdForViewerId: (viewerDocumentId) => {
-      const document = viewerState.documents[viewerDocumentId];
-      return document?.source === "project" ? document.backendDocumentId : null;
-    },
-    closeDocument: async (documentId) => {
-      events.push(`close:${documentId}`);
-      await (overrides.close?.(documentId) ?? closeDefault(documentId));
-    },
     getViewerSnapshot: () => ({ viewerState, currentPageByDocument }),
     openDocument: async (document, options) => {
       events.push(
@@ -175,7 +153,6 @@ function createHarness(
       document: DocumentRead,
       options?: OpenDocumentOptions,
     ) => openDefault(document, options),
-    removeDocument: closeDefault,
   };
 }
 
@@ -208,20 +185,14 @@ test("simple project hydration opens, restores the page, and activates", async (
   assert.equal(harness.getViewerState().activeDocumentId, "doc-a");
 });
 
-test("thread reconciliation closes extras before open and activation", async () => {
+test("thread resume adds missing documents and restores saved focus", async () => {
   const harness = createHarness({
-    activeDocumentId: "stale",
-    openDocumentIds: ["stale", "local"],
+    activeDocumentId: "doc-1",
+    openDocumentIds: ["doc-1"],
     documents: {
-      stale: createProjectViewerDocumentSnapshot({
-        id: "stale",
-        name: "Stale.pdf",
-        status: "loaded",
-        error: null,
-      }),
-      local: createLocalUploadViewerDocumentSnapshot({
-        viewerId: "local",
-        name: "Local.pdf",
+      "doc-1": createProjectViewerDocumentSnapshot({
+        id: "doc-1",
+        name: "One.pdf",
         status: "loaded",
         error: null,
       }),
@@ -229,27 +200,46 @@ test("thread reconciliation closes extras before open and activation", async () 
   });
   harness.coordinator.offerDesiredState(
     hydrationTarget({
-      activeDocumentId: "doc-a",
-      documentIds: ["doc-a"],
+      activeDocumentId: "doc-3",
+      documentIds: ["doc-2", "doc-3"],
+      pages: { "doc-2": 6, "doc-3": 11 },
       scopeKey: "thread",
     }),
   );
 
   await waitForStatus(harness.coordinator, "hydrated");
   assert.deepEqual(harness.events, [
-    "close:stale",
-    "close:local",
-    "open:doc-a:none",
-    "activate:doc-a",
+    "open:doc-2:6",
+    "open:doc-3:11",
+    "activate:doc-3",
   ]);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "doc-1",
+    "doc-2",
+    "doc-3",
+  ]);
+  assert.equal(harness.getViewerState().activeDocumentId, "doc-3");
+  assert.equal(harness.getPages()["doc-3"], 11);
 });
 
-test("already-satisfied target avoids close and open churn", async () => {
+test("already-satisfied target ignores extra viewer documents", async () => {
   const harness = createHarness(
     {
       activeDocumentId: "doc-a",
-      openDocumentIds: ["doc-a"],
+      openDocumentIds: ["extra", "local", "doc-a"],
       documents: {
+        extra: createProjectViewerDocumentSnapshot({
+          id: "extra",
+          name: "Extra.pdf",
+          status: "loaded",
+          error: null,
+        }),
+        local: createLocalUploadViewerDocumentSnapshot({
+          viewerId: "local",
+          name: "Local.pdf",
+          status: "loaded",
+          error: null,
+        }),
         "doc-a": createProjectViewerDocumentSnapshot({
           id: "doc-a",
           name: "A.pdf",
@@ -270,9 +260,14 @@ test("already-satisfied target avoids close and open churn", async () => {
   );
   await waitForStatus(harness.coordinator, "hydrated");
   assert.deepEqual(harness.events, []);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "extra",
+    "local",
+    "doc-a",
+  ]);
 });
 
-test("an open target change coalesces to the latest and stale target cannot publish", async () => {
+test("rapid thread switching coalesces to the latest target without stale focus", async () => {
   const pendingOpen = deferred();
   const harness = createHarness(
     undefined,
@@ -315,7 +310,10 @@ test("an open target change coalesces to the latest and stale target cannot publ
   pendingOpen.resolve();
 
   await waitForStatus(harness.coordinator, "hydrated");
-  assert.deepEqual(harness.getViewerState().openDocumentIds, ["doc-c"]);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "doc-a",
+    "doc-c",
+  ]);
   assert.equal(harness.getViewerState().activeDocumentId, "doc-c");
   assert.deepEqual(published, [latest.targetKey]);
   assert.equal(harness.events.includes("open:doc-b:none"), false);
@@ -356,55 +354,103 @@ test("a pending newest scope invalidates an awaited old target", async () => {
   );
 });
 
-test("a target change during a pending close replans from actual viewer truth", async () => {
-  const pendingClose = deferred();
+test("a project and API replacement leaves an obsolete open completion inert", async () => {
+  const pendingOpen = deferred();
   const harness = createHarness(
-    {
-      activeDocumentId: "stale",
-      openDocumentIds: ["stale"],
-      documents: {
-        stale: createProjectViewerDocumentSnapshot({
-          id: "stale",
-          name: "Stale.pdf",
-          status: "loaded",
-          error: null,
-        }),
-      },
-    },
+    undefined,
     {},
     {
-      close: async (documentId) => {
-        await pendingClose.promise;
-        await harness.removeDocument(documentId);
+      open: async (document, options) => {
+        if (document.id === "old-doc") {
+          await pendingOpen.promise;
+          return;
+        }
+        await harness.installProjectDocument(document, options);
       },
     },
   );
   harness.coordinator.offerDesiredState(
     hydrationTarget({
-      activeDocumentId: "doc-a",
-      documentIds: ["doc-a"],
-      scopeKey: "a",
+      activeDocumentId: "old-doc",
+      apiUrl: "http://old-api.test",
+      documentIds: ["old-doc"],
+      projectId: "old-project",
+      scopeKey: "old-scope",
     }),
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
-  const latest = hydrationTarget({
-    activeDocumentId: "doc-b",
-    documentIds: ["doc-b"],
-    scopeKey: "b",
+  const replacement = hydrationTarget({
+    activeDocumentId: "new-doc",
+    apiUrl: "http://new-api.test",
+    documentIds: ["new-doc"],
+    projectId: "new-project",
+    scopeKey: "new-scope",
   });
-  harness.coordinator.offerDesiredState(latest);
-  pendingClose.resolve();
+  harness.coordinator.offerDesiredState(replacement);
+  pendingOpen.resolve();
+
   await waitForStatus(harness.coordinator, "hydrated");
-  assert.deepEqual(harness.getViewerState().openDocumentIds, ["doc-b"]);
-  assert.equal(harness.events.includes("open:doc-a:none"), false);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, ["new-doc"]);
+  assert.equal(harness.getViewerState().activeDocumentId, "new-doc");
+  assert.equal(harness.events.includes("activate:old-doc"), false);
+  assert.deepEqual(harness.coordinator.getSnapshot(), {
+    status: "hydrated",
+    targetKey: replacement.targetKey,
+  });
+});
+
+test("an empty thread target preserves viewer state and later user opens", async () => {
+  const harness = createHarness({
+    activeDocumentId: "existing",
+    openDocumentIds: ["existing"],
+    documents: {
+      existing: createProjectViewerDocumentSnapshot({
+        id: "existing",
+        name: "Existing.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  });
+  harness.coordinator.offerDesiredState(
+    hydrationTarget({
+      activeDocumentId: null,
+      documentIds: [],
+      scopeKey: "empty",
+    }),
+  );
+  await waitForStatus(harness.coordinator, "hydrated");
+  assert.deepEqual(harness.events, []);
+  assert.equal(harness.getViewerState().activeDocumentId, "existing");
+
+  await harness.installProjectDocument(documentFixture("user-opened"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.events, []);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "existing",
+    "user-opened",
+  ]);
+  assert.equal(harness.getViewerState().activeDocumentId, "existing");
 });
 
 test("current unchanged failure reports once and requires explicit retry", async () => {
   const failure = new Error("open failed");
   let shouldFail = true;
   const harness = createHarness(
-    undefined,
-    {},
+    {
+      activeDocumentId: "existing",
+      openDocumentIds: ["existing"],
+      documents: {
+        existing: createProjectViewerDocumentSnapshot({
+          id: "existing",
+          name: "Existing.pdf",
+          status: "loaded",
+          error: null,
+        }),
+      },
+    },
+    { existing: 2 },
     {
       open: async (document, options) => {
         if (shouldFail) throw failure;
@@ -420,6 +466,8 @@ test("current unchanged failure reports once and requires explicit retry", async
   harness.coordinator.offerDesiredState(target);
   await waitForStatus(harness.coordinator, "failed");
   assert.equal(harness.failures.length, 1);
+  assert.deepEqual(harness.getViewerState().openDocumentIds, ["existing"]);
+  assert.equal(harness.getViewerState().activeDocumentId, "existing");
   harness.coordinator.offerDesiredState({ ...target });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(harness.events.length, 1);
@@ -435,6 +483,11 @@ test("current unchanged failure reports once and requires explicit retry", async
     harness.events.filter((event) => event.startsWith("open:")).length,
     2,
   );
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "existing",
+    "doc-a",
+  ]);
+  assert.equal(harness.getViewerState().activeDocumentId, "doc-a");
   assert.equal(harness.coordinator.retryFailedTarget(target.targetKey), false);
 });
 
@@ -529,61 +582,110 @@ test("a command that throws after changing viewer truth continues", async () => 
   assert.deepEqual(harness.failures, []);
 });
 
-test("a close that throws without changing truth fails once", async () => {
-  const closeError = new Error("close failed");
+test("an already-open saved active document is restored before activation", async () => {
   const harness = createHarness(
     {
-      activeDocumentId: "stale",
-      openDocumentIds: ["stale"],
+      activeDocumentId: "extra",
+      openDocumentIds: ["extra", "doc-a"],
       documents: {
-        stale: createProjectViewerDocumentSnapshot({
-          id: "stale",
-          name: "Stale.pdf",
+        extra: createProjectViewerDocumentSnapshot({
+          id: "extra",
+          name: "Extra.pdf",
+          status: "loaded",
+          error: null,
+        }),
+        "doc-a": createProjectViewerDocumentSnapshot({
+          id: "doc-a",
+          name: "A.pdf",
           status: "loaded",
           error: null,
         }),
       },
     },
-    {},
-    { close: async () => Promise.reject(closeError) },
+    { extra: 2, "doc-a": 1 },
   );
-  const target = hydrationTarget({
-    activeDocumentId: null,
-    documentIds: [],
-    scopeKey: "thread",
-  });
-  harness.coordinator.offerDesiredState(target);
-  await waitForStatus(harness.coordinator, "failed");
-  harness.coordinator.offerDesiredState({ ...target });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(
-    harness.events.filter((event) => event === "close:stale").length,
-    1,
+  harness.coordinator.offerDesiredState(
+    hydrationTarget({
+      activeDocumentId: "doc-a",
+      documentIds: ["doc-a"],
+      pages: { "doc-a": 4 },
+      scopeKey: "thread",
+    }),
   );
-  assert.equal(harness.failures.length, 1);
-  assert.equal(harness.failures[0]?.type, "close-failed");
+
+  await waitForStatus(harness.coordinator, "hydrated");
+  assert.deepEqual(harness.events, ["open:doc-a:4", "activate:doc-a"]);
+  assert.equal(harness.getPages()["doc-a"], 4);
+  assert.equal(harness.getViewerState().activeDocumentId, "doc-a");
+  assert.deepEqual(harness.getViewerState().openDocumentIds, [
+    "extra",
+    "doc-a",
+  ]);
 });
 
-test("a close that throws after removing the document is replanned", async () => {
-  const closeError = new Error("late close error");
+test("an already-open non-active thread document is not rewound", async () => {
   const harness = createHarness(
     {
-      activeDocumentId: "stale",
-      openDocumentIds: ["stale"],
+      activeDocumentId: "doc-active",
+      openDocumentIds: ["doc-background", "doc-active"],
       documents: {
-        stale: createProjectViewerDocumentSnapshot({
-          id: "stale",
-          name: "Stale.pdf",
+        "doc-background": createProjectViewerDocumentSnapshot({
+          id: "doc-background",
+          name: "Background.pdf",
+          status: "loaded",
+          error: null,
+        }),
+        "doc-active": createProjectViewerDocumentSnapshot({
+          id: "doc-active",
+          name: "Active.pdf",
           status: "loaded",
           error: null,
         }),
       },
     },
-    {},
+    { "doc-background": 1, "doc-active": 8 },
+  );
+  harness.coordinator.offerDesiredState(
+    hydrationTarget({
+      activeDocumentId: "doc-active",
+      documentIds: ["doc-background", "doc-active"],
+      pages: { "doc-background": 6, "doc-active": 8 },
+      scopeKey: "thread",
+    }),
+  );
+
+  await waitForStatus(harness.coordinator, "hydrated");
+  assert.deepEqual(harness.events, []);
+  assert.deepEqual(harness.failures, []);
+  assert.equal(harness.getPages()["doc-background"], 1);
+});
+
+test("a page command that throws after changing viewer truth continues", async () => {
+  const pageError = new Error("late page error");
+  const harness = createHarness(
     {
-      close: async (documentId) => {
-        await harness.removeDocument(documentId);
-        throw closeError;
+      activeDocumentId: "extra",
+      openDocumentIds: ["extra", "doc-a"],
+      documents: {
+        extra: createProjectViewerDocumentSnapshot({
+          id: "extra",
+          name: "Extra.pdf",
+          status: "loaded",
+          error: null,
+        }),
+        "doc-a": createProjectViewerDocumentSnapshot({
+          id: "doc-a",
+          name: "A.pdf",
+          status: "loaded",
+          error: null,
+        }),
+      },
+    },
+    { extra: 2, "doc-a": 1 },
+    {
+      open: async (document, options) => {
+        await harness.installProjectDocument(document, options);
+        throw pageError;
       },
     },
   );
@@ -591,12 +693,14 @@ test("a close that throws after removing the document is replanned", async () =>
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
+      pages: { "doc-a": 4 },
       scopeKey: "thread",
     }),
   );
+
   await waitForStatus(harness.coordinator, "hydrated");
+  assert.deepEqual(harness.events, ["open:doc-a:4", "activate:doc-a"]);
   assert.deepEqual(harness.failures, []);
-  assert.deepEqual(harness.getViewerState().openDocumentIds, ["doc-a"]);
 });
 
 test("activation must be confirmed before hydration is published", async () => {
