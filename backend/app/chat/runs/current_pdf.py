@@ -77,6 +77,16 @@ async def resolve_and_persist_current_pdf_for_payload(
     document_id = previous.document_id
     if "currentPdfDocumentId" in fields:
         document_id = payload.currentPdfDocumentId
+        if document_id is not None and not any(
+            snapshot.id == document_id for snapshot in await document_loader.list()
+        ):
+            raise ChatCurrentPageInvalidError(
+                details={
+                    "reason": (
+                        "Current PDF document is not linked to the thread project."
+                    )
+                }
+            )
 
     if (
         "currentPdfDocumentId" in fields

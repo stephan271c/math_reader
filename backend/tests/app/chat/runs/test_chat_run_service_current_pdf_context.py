@@ -234,6 +234,60 @@ async def test_prepare_new_run_preserves_unrelated_metadata_when_persisting_curr
     }
 
 
+async def test_prepare_new_run_rejects_unlinked_explicit_current_pdf_document_id(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    (
+        _other_project_id,
+        unlinked_document_id,
+    ) = await app_factory.create_project_with_document(title="Other.pdf")
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    original_metadata = {
+        "retained": "metadata",
+        "current_pdf_state": {
+            "name": "paper.pdf",
+            "document_id": str(document_id),
+            "page": None,
+        },
+    }
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        assert thread is not None
+        thread.metadata_json = original_metadata.copy()
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatCurrentPageInvalidError) as exc_info:
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(),
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_run_request(
+                    message="Open an unlinked PDF",
+                    currentPdfName="Other.pdf",
+                    currentPdfDocumentId=str(unlinked_document_id),
+                    currentPdfPage=None,
+                ),
+            )
+
+    assert exc_info.value.details == {
+        "reason": "Current PDF document is not linked to the thread project."
+    }
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json == original_metadata
+    assert "context_baseline" not in thread.metadata_json
+    assert messages == []
+
+
 async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_without_mutation(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
