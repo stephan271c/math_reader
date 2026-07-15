@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import {
   createElement,
+  useLayoutEffect,
   useState,
   type ComponentProps,
   type ComponentType,
@@ -12,7 +13,7 @@ import {
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import NextImage from "next/image";
@@ -22,7 +23,7 @@ import {
   createPendingSelection,
   type PendingSelection,
 } from "@/lib/chat/scope";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, Message } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { jsonResponse } from "@/test/fetch";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
@@ -30,13 +31,22 @@ import { SelectionProvider, useSelection } from "@/providers/selection";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import {
+  useWorkspaceScope,
+  WorkspaceScopeProvider,
+} from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import { ChatPanel } from "./chat-panel";
 
 const apiUrl = "http://api.test";
 const threadId = "thread-1";
 const now = "2026-07-13T12:00:00.000Z";
+const capturedWorkspacePayload = {
+  activeDocumentId: "document-2",
+  openDocumentIds: ["document-1", "document-2"],
+  pageByDocumentId: { "document-1": 3, "document-2": 7 },
+};
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
   if (url.endsWith(".css")) {
@@ -91,6 +101,18 @@ function threadFixture(): ChatThread {
   };
 }
 
+function humanMessage(id: string, text: string): Message {
+  return { id, role: "user", parts: [{ type: "text", text }] };
+}
+
+function assistantMessage(id: string, text: string): Message {
+  return {
+    id,
+    role: "assistant",
+    parts: [{ type: "text", text, state: "done" }],
+  };
+}
+
 function documentFixture(id: string): DocumentRead {
   return {
     checksum_sha256: `${id}-checksum`,
@@ -124,14 +146,14 @@ function selectionFixture(documentId: string, text: string): PendingSelection {
   });
 }
 
-function idleEvents(): Response {
+function idleEvents(eventThreadId = threadId): Response {
   const event = {
     type: "thread.run.status",
     activity: "idle",
     activeRunId: null,
     error: null,
     regeneration: { availability: "ineligible" },
-    threadId,
+    threadId: eventThreadId,
   };
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -153,7 +175,10 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-function renderPanel(initialThreadId: string | null = threadId) {
+function renderPanel(
+  initialThreadId: string | null = threadId,
+  initialMessages: Message[] = [],
+) {
   installNextImageTestDouble();
   const clearedHighlightTargets: ClearDocumentHighlightsTarget[] = [];
   const routeControls: {
@@ -162,6 +187,15 @@ function renderPanel(initialThreadId: string | null = threadId) {
   const selectionControls: {
     current?: ReturnType<typeof useSelection>;
   } = {};
+  const captureControls: {
+    available: boolean;
+    calls: number;
+    scopeOverride: {
+      apiUrl: string;
+      projectId: string;
+      threadId: string | null;
+    } | null;
+  } = { available: true, calls: 0, scopeOverride: null };
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -186,7 +220,7 @@ function renderPanel(initialThreadId: string | null = threadId) {
     );
     queryClient.setQueryData(
       queryKeys.threadMessages(apiUrl, initialThreadId),
-      [],
+      initialMessages,
     );
   }
   const initialParams = new URLSearchParams({
@@ -197,6 +231,32 @@ function renderPanel(initialThreadId: string | null = threadId) {
 
   function SelectionProbe() {
     selectionControls.current = useSelection();
+    return null;
+  }
+
+  function WorkspaceCaptureFixture() {
+    const captureWorkspaceRef = useWorkspaceCaptureRef();
+    const scope = useWorkspaceScope();
+    useLayoutEffect(() => {
+      const capture = () => {
+        captureControls.calls += 1;
+        if (!captureControls.available) return null;
+        return {
+          scope: captureControls.scopeOverride ?? {
+            apiUrl: scope.apiUrl,
+            projectId: scope.activeProjectId,
+            threadId: scope.threadId,
+          },
+          payload: capturedWorkspacePayload,
+        };
+      };
+      captureWorkspaceRef.current = capture;
+      return () => {
+        if (captureWorkspaceRef.current === capture) {
+          captureWorkspaceRef.current = null;
+        }
+      };
+    }, [captureWorkspaceRef, scope]);
     return null;
   }
 
@@ -254,6 +314,7 @@ function renderPanel(initialThreadId: string | null = threadId) {
                     SelectionProvider,
                     null,
                     createElement(SelectionProbe),
+                    createElement(WorkspaceCaptureFixture),
                     createElement(ChatPanel),
                   ),
                 ),
@@ -270,6 +331,7 @@ function renderPanel(initialThreadId: string | null = threadId) {
   assert.ok(routeControls.replace);
   return {
     clearedHighlightTargets,
+    captureControls,
     get pendingSelection() {
       return selectionControls.current!.pendingSelection;
     },
@@ -284,13 +346,17 @@ function renderPanel(initialThreadId: string | null = threadId) {
 test("accepted atomic submit clears the captured draft and does not restore it", async () => {
   const originalFetch = globalThis.fetch;
   let starts = 0;
+  const captured: { runBody?: Record<string, unknown> } = {};
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return idleEvents();
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
       starts += 1;
-      const body = (await request.clone().json()) as { message_id: string };
+      const body = (await request.clone().json()) as Record<string, unknown> & {
+        message_id: string;
+      };
+      captured.runBody = body;
       return jsonResponse(
         { humanMessageId: body.message_id, threadId },
         { status: 202 },
@@ -301,7 +367,7 @@ test("accepted atomic submit clears the captured draft and does not restore it",
     }
     return new Response("Unexpected request", { status: 500 });
   };
-  const { queryClient, view } = renderPanel();
+  const { captureControls, queryClient, view } = renderPanel();
   const user = userEvent.setup();
 
   try {
@@ -322,12 +388,119 @@ test("accepted atomic submit clears the captured draft and does not restore it",
     await user.click(view.getByRole("button", { name: "Send" }));
     await waitFor(() => assert.equal(starts, 1));
     assert.equal((composer as HTMLTextAreaElement).value, "");
+    assert.equal(captureControls.calls, 1);
+    assert.deepEqual(captured.runBody?.workspaceState, {
+      activeDocumentId: "document-2",
+      openDocumentIds: ["document-1", "document-2"],
+      pageByDocumentId: { "document-1": 3, "document-2": 7 },
+    });
   } finally {
     view.unmount();
     queryClient.clear();
     globalThis.fetch = originalFetch;
   }
 });
+
+test("new-thread create and admission use one identical captured workspace", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: {
+    create?: Record<string, unknown>;
+    run?: Record<string, unknown>;
+  } = {};
+  let createdThreadId = "";
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) {
+      return idleEvents(url.pathname.split("/").at(-2) ?? threadId);
+    }
+    if (request.method === "PUT") {
+      createdThreadId = url.pathname.split("/").at(-1) ?? "";
+      bodies.create = (await request.clone().json()) as Record<string, unknown>;
+      const workspaceState = bodies.create.workspaceState as Record<
+        string,
+        unknown
+      >;
+      return jsonResponse({
+        ...threadFixture(),
+        id: createdThreadId,
+        workspaceState: { ...workspaceState, schemaVersion: 1 },
+      });
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      bodies.run = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse(
+        {
+          humanMessageId: bodies.run.message_id,
+          threadId: createdThreadId,
+        },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET") return jsonResponse([]);
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { captureControls, queryClient, view } = renderPanel(null);
+  const user = userEvent.setup();
+
+  try {
+    await user.type(
+      view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Create with workspace",
+    );
+    await user.click(view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.ok(bodies.run));
+    assert.equal(captureControls.calls, 1);
+    assert.deepEqual(bodies.create?.workspaceState, bodies.run?.workspaceState);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+for (const captureFailure of ["unavailable", "mismatched"] as const) {
+  test(`${captureFailure} workspace capture leaves the draft intact and sends no command`, async (t) => {
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    t.mock.method(console, "error", () => undefined);
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/events")) return idleEvents();
+      if (request.method === "GET") return jsonResponse([]);
+      requests += 1;
+      return new Response("Unexpected mutation", { status: 500 });
+    };
+    const { captureControls, queryClient, view } = renderPanel();
+    if (captureFailure === "unavailable") {
+      captureControls.available = false;
+    } else {
+      captureControls.scopeOverride = {
+        apiUrl,
+        projectId: "project-1",
+        threadId: "replacement-thread",
+      };
+    }
+    const user = userEvent.setup();
+
+    try {
+      const composer = view.getByPlaceholderText(
+        "Ask about the open PDFs...",
+      ) as HTMLTextAreaElement;
+      await user.type(composer, "Keep this draft");
+      await user.click(view.getByRole("button", { name: "Send" }));
+      await waitFor(() => assert.equal(captureControls.calls, 1));
+      assert.equal(requests, 0);
+      assert.equal(composer.value, "Keep this draft");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
 
 test("admitted submit clears its captured pending selection and document highlights", async () => {
   const originalFetch = globalThis.fetch;
@@ -767,6 +940,217 @@ test("503 without the exact canonical human performs one post-error reconciliati
     );
     assert.equal(starts, 1);
     assert.equal(composer.value, "");
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("edit captures the visible workspace once and sends that immutable snapshot", async () => {
+  const originalFetch = globalThis.fetch;
+  const captured: { editBody?: Record<string, unknown> } = {};
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/edit")) {
+      captured.editBody = (await request.clone().json()) as Record<
+        string,
+        unknown
+      >;
+      return jsonResponse(
+        { humanMessageId: "human-1", threadId },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([
+        {
+          content: "Question",
+          created_at: now,
+          id: "human-1",
+          metadata_json: null,
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+        {
+          content: "Answer",
+          created_at: now,
+          id: "assistant-1",
+          metadata_json: null,
+          role: "ai",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { captureControls, queryClient, view } = renderPanel(threadId, [
+    humanMessage("human-1", "Question"),
+    assistantMessage("assistant-1", "Answer"),
+  ]);
+  const user = userEvent.setup();
+
+  try {
+    const editButton = await view.findByRole("button", { name: "Edit" });
+    const humanRow = view.getByText("Question").closest(".group");
+    assert.ok(humanRow instanceof HTMLElement);
+    await user.click(editButton);
+    const editTextbox = within(humanRow).getByRole("textbox");
+    await user.clear(editTextbox);
+    await user.type(editTextbox, "Updated question");
+    await user.click(
+      within(humanRow).getByRole("button", { name: "Submit edit" }),
+    );
+
+    await waitFor(() => assert.ok(captured.editBody));
+    assert.equal(captureControls.calls, 1);
+    assert.deepEqual(
+      captured.editBody?.workspaceState,
+      capturedWorkspacePayload,
+    );
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("stale edit capture leaves the inline draft intact and sends no command", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let commandCalls = 0;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([
+        {
+          content: "Question",
+          created_at: now,
+          id: "human-1",
+          metadata_json: null,
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+        {
+          content: "Answer",
+          created_at: now,
+          id: "assistant-1",
+          metadata_json: null,
+          role: "ai",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    if (request.method !== "GET") commandCalls += 1;
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { captureControls, queryClient, view } = renderPanel(threadId, [
+    humanMessage("human-1", "Question"),
+    assistantMessage("assistant-1", "Answer"),
+  ]);
+  const user = userEvent.setup();
+
+  try {
+    const editButton = await view.findByRole("button", { name: "Edit" });
+    const humanRow = view.getByText("Question").closest(".group");
+    assert.ok(humanRow instanceof HTMLElement);
+    await user.click(editButton);
+    const editTextbox = within(humanRow).getByRole("textbox");
+    await user.clear(editTextbox);
+    await user.type(editTextbox, "Keep this edited question");
+    captureControls.scopeOverride = {
+      apiUrl,
+      projectId: "project-1",
+      threadId: "replacement-thread",
+    };
+    await user.click(
+      within(humanRow).getByRole("button", { name: "Submit edit" }),
+    );
+
+    await waitFor(() => assert.equal(captureControls.calls, 1));
+    assert.equal(commandCalls, 0);
+    assert.equal(
+      (within(humanRow).getByRole("textbox") as HTMLTextAreaElement).value,
+      "Keep this edited question",
+    );
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fork captures current viewer state once instead of reading message metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  let forkBody: Record<string, unknown> | null = null;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) {
+      return idleEvents(
+        url.pathname.includes("thread-fork") ? "thread-fork" : threadId,
+      );
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/fork")) {
+      forkBody = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse({
+        ...threadFixture(),
+        id: "thread-fork",
+        workspaceState: {
+          ...capturedWorkspacePayload,
+          schemaVersion: 1,
+        },
+      });
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      if (url.pathname.includes("thread-fork")) return jsonResponse([]);
+      return jsonResponse([
+        {
+          content: "Question",
+          created_at: now,
+          id: "human-1",
+          metadata_json: null,
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+        {
+          content: "Answer",
+          created_at: now,
+          id: "assistant-1",
+          metadata_json: { unrelated_message_workspace: "stale" },
+          role: "ai",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    if (request.method === "GET") return jsonResponse([]);
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { captureControls, queryClient, view } = renderPanel(threadId, [
+    humanMessage("human-1", "Question"),
+    assistantMessage("assistant-1", "Answer"),
+  ]);
+  const user = userEvent.setup();
+
+  try {
+    await user.click(
+      await view.findByRole("button", { name: "Fork conversation" }),
+    );
+    await waitFor(() => assert.ok(forkBody));
+    assert.equal(captureControls.calls, 1);
+    assert.deepEqual(forkBody, {
+      workspaceState: capturedWorkspacePayload,
+    });
   } finally {
     view.unmount();
     queryClient.clear();

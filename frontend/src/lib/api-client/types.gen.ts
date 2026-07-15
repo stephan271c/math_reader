@@ -233,6 +233,16 @@ export type ChatEditRequest = {
      */
     message: string;
     selection?: ActiveSelectionRequest | null;
+    workspaceState: ChatThreadWorkspaceStateUpdate;
+};
+
+/**
+ * ChatForkRequest
+ *
+ * Current reader snapshot installed on a conversation fork.
+ */
+export type ChatForkRequest = {
+    workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
 /**
@@ -414,6 +424,7 @@ export type ChatRunRequest = {
      */
     message_id: string;
     selection?: ActiveSelectionRequest | null;
+    workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
 /**
@@ -3127,7 +3138,7 @@ export type ListChatThreadMessagesResponses = {
 export type ListChatThreadMessagesResponse = ListChatThreadMessagesResponses[keyof ListChatThreadMessagesResponses];
 
 export type ForkChatThreadAtMessageData = {
-    body?: never;
+    body: ChatForkRequest;
     path: {
         /**
          * Thread Id

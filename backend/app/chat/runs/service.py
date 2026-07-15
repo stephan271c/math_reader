@@ -365,6 +365,12 @@ class ChatRunService:
         """Prepare a new human turn in the caller-owned transaction."""
 
         loaded = await _load_thread(self.repository, thread_id)
+        await self.repository.replace_thread_workspace_state(
+            loaded.thread,
+            open_document_ids=payload.workspace_state.open_document_ids,
+            active_document_id=payload.workspace_state.active_document_id,
+            page_by_document_id=payload.workspace_state.page_by_document_id,
+        )
         latest_visible = await self.repository.get_latest_visible_message(thread_id)
         canonical_base = await self._base_after_visible_message(
             thread_id=thread_id,
@@ -536,6 +542,12 @@ class ChatRunService:
             human_message,
             latest_human_message,
             human_message_id,
+        )
+        await self.repository.replace_thread_workspace_state(
+            loaded.thread,
+            open_document_ids=payload.workspace_state.open_document_ids,
+            active_document_id=payload.workspace_state.active_document_id,
+            page_by_document_id=payload.workspace_state.page_by_document_id,
         )
 
         selection_state = _edit_selection_state(payload)

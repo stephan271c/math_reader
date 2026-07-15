@@ -288,6 +288,15 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
                 agentModel="current-model",
             ),
         )
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_after_regeneration = await ChatRepository(
+            session
+        ).read_thread_workspace_state(thread)
+
+    assert workspace_after_regeneration.open_document_ids == (later_document_id,)
+    assert workspace_after_regeneration.active_document_id == later_document_id
+    assert workspace_after_regeneration.page_by_document_id == {later_document_id: 7}
 
     assert regenerated.context["currentPdfName"] == "original.pdf"
     assert regenerated.context["currentPdfDocumentId"] == original_document_id_string

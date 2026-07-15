@@ -5,6 +5,7 @@ import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 import {
   editChatMessageForApi,
   ensureProjectChatThreadForApi,
+  forkChatThreadAtMessageForApi,
   listChatThreadMessagesForApi,
   regenerateChatResponseForApi,
   startChatRunForApi,
@@ -64,6 +65,12 @@ const agentSettings: AgentSettingsInput = {
   agentReasoningEffort: "high",
 };
 
+const workspaceState = {
+  activeDocumentId: "document-1",
+  openDocumentIds: ["document-1", "document-2"],
+  pageByDocumentId: { "document-1": 4, "document-2": 9 },
+};
+
 const admissionCommands = [
   {
     name: "start",
@@ -74,6 +81,7 @@ const admissionCommands = [
         "Explain this",
         context,
         humanMessageId,
+        workspaceState,
       ),
   },
   {
@@ -85,6 +93,7 @@ const admissionCommands = [
         humanMessageId,
         "Revised question",
         context,
+        workspaceState,
       ),
   },
   {
@@ -118,6 +127,7 @@ test("chat command adapters send one generated command with stable human identit
         "Explain this",
         context,
         "human-1",
+        workspaceState,
       );
     },
   );
@@ -137,7 +147,32 @@ test("chat command adapters send one generated command with stable human identit
     message: "Explain this",
     message_id: "human-1",
     selection: context.selection,
+    workspaceState,
   });
+});
+
+test("fork sends the current workspace as its only request body", async () => {
+  let request: Awaited<ReturnType<typeof captureFetchRequest>> | undefined;
+  await withMockFetch(
+    async (input, init) => {
+      request = await captureFetchRequest(input, init);
+      return jsonResponse(threadResponse("thread-fork"), { status: 201 });
+    },
+    () =>
+      forkChatThreadAtMessageForApi(
+        apiUrl,
+        "thread-1",
+        "assistant-1",
+        workspaceState,
+      ),
+  );
+
+  assert.ok(request);
+  assert.equal(
+    request.url,
+    `${apiUrl}/api/v1/chat/threads/thread-1/messages/assistant-1/fork`,
+  );
+  assert.deepEqual(request.jsonBody, { workspaceState });
 });
 
 for (const command of admissionCommands) {
@@ -323,6 +358,7 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
         "human-1",
         "preserve",
         context,
+        workspaceState,
       );
       await editChatMessageForApi(
         apiUrl,
@@ -330,6 +366,7 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
         "human-1",
         "replace",
         context,
+        workspaceState,
         undefined,
         { kind: "replace", selection: context.selection! },
       );
@@ -339,6 +376,7 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
         "human-1",
         "clear",
         context,
+        workspaceState,
         undefined,
         { kind: "clear" },
       );

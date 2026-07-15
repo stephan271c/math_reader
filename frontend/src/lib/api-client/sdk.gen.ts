@@ -64,7 +64,11 @@ export const listChatThreadMessages = <ThrowOnError extends boolean = false>(opt
 export const forkChatThreadAtMessage = <ThrowOnError extends boolean = false>(options: Options<ForkChatThreadAtMessageData, ThrowOnError>) => (options.client ?? client).post<ForkChatThreadAtMessageResponses, ForkChatThreadAtMessageErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

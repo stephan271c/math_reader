@@ -4,7 +4,7 @@ import pytest
 
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
-from tests.app.chat_request_helpers import chat_run_request
+from tests.app.chat_request_helpers import chat_edit_request, chat_run_request
 
 
 @pytest.mark.parametrize(
@@ -12,7 +12,7 @@ from tests.app.chat_request_helpers import chat_run_request
     [
         chat_run_request(message="Explain this"),
         ChatRegenerateRequest(),
-        ChatEditRequest(message="Revise this"),
+        chat_edit_request(message="Revise this"),
     ],
 )
 def test_agent_runtime_override_absent_fields_produce_context_none_values(

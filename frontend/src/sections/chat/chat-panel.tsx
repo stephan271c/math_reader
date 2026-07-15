@@ -33,7 +33,7 @@ import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
 import {
   useRegisterChatSurfaceReset,
-  useWorkspaceHandoffCaptureRef,
+  useWorkspaceCaptureRef,
 } from "@/sections/chat/run/chat-surface-context";
 import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
@@ -77,7 +77,7 @@ export function ChatPanel() {
   const { clearPendingSelection, pendingSelection } = useSelection();
   const pendingSelectionRef = useLatestRef(pendingSelection);
   const { clearDocumentHighlights } = usePdfViewerHighlights();
-  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
+  const captureWorkspaceRef = useWorkspaceCaptureRef();
   const chatActions = useChatActions({
     apiUrl,
     projectId,
@@ -166,25 +166,29 @@ export function ChatPanel() {
       const intentThreadId = sourceScope.threadId ?? uuidv4();
       const humanMessageId = uuidv4();
       const context = buildRunContextForSelection(capturedSelection);
-      const workspaceHandoff =
-        sourceScope.threadId === null
-          ? (captureWorkspaceHandoffRef.current?.() ?? null)
-          : null;
-      const initialWorkspaceState =
-        workspaceHandoff &&
-        sameVisibleWorkspaceScope(workspaceHandoff.scope, sourceScope) &&
-        workspaceHandoff.payload
-          ? workspaceHandoff.payload
-          : undefined;
+      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      if (
+        !workspaceCapture ||
+        !sameVisibleWorkspaceScope(workspaceCapture.scope, sourceScope)
+      ) {
+        void chatActions.submit({
+          context,
+          humanMessageId,
+          text: input,
+          threadId: intentThreadId,
+          workspaceCapture,
+        });
+        return;
+      }
       const draftCapture = captureAndClearDraft(input);
 
       void (async () => {
         const outcome = await chatActions.submit({
           context,
           humanMessageId,
-          ...(initialWorkspaceState ? { initialWorkspaceState } : {}),
           text: input,
           threadId: intentThreadId,
+          workspaceCapture,
         });
         const currentScope = routeScopeRef.current;
         const ownsCurrentScope = visibleWorkspaceScopeBelongsToCommand(
@@ -220,7 +224,7 @@ export function ChatPanel() {
     [
       buildRunContextForSelection,
       captureAndClearDraft,
-      captureWorkspaceHandoffRef,
+      captureWorkspaceRef,
       chatActions,
       clearDocumentHighlights,
       clearPendingSelection,
@@ -241,18 +245,26 @@ export function ChatPanel() {
 
   const handleFork = useCallback(
     (assistantMessageId: string) => {
-      void fork(assistantMessageId);
+      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      void fork(assistantMessageId, workspaceCapture);
     },
-    [fork],
+    [captureWorkspaceRef, fork],
   );
 
   const handleSubmitEdit = useCallback(
     (messageId: string, content: string) => {
-      void edit(messageId, content, buildCurrentRunContext(), {
-        selectionMutation: { kind: "preserve" },
-      });
+      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      return edit(
+        messageId,
+        content,
+        buildCurrentRunContext(),
+        workspaceCapture,
+        {
+          selectionMutation: { kind: "preserve" },
+        },
+      );
     },
-    [buildCurrentRunContext, edit],
+    [buildCurrentRunContext, captureWorkspaceRef, edit],
   );
 
   const handleHideToolCallsChange = useCallback(

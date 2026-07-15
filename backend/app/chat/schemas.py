@@ -240,6 +240,7 @@ class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
 class ChatRunRequest(_SelectionChatRuntimeContextRequest):
     message: str
     message_id: UUID
+    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
 
 class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):
@@ -250,6 +251,15 @@ class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):
 
 class ChatEditRequest(_SelectionChatRuntimeContextRequest):
     message: str
+    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
+
+
+class ChatForkRequest(BaseModel):
+    """Current reader snapshot installed on a conversation fork."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
 
 class ChatRunAdmissionRead(BaseModel):

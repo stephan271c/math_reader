@@ -20,7 +20,7 @@ interface HumanMessageProps {
   message: HumanChatMessage;
   isLoading: boolean;
   onRegenerate: (target: RegenerateResponseTarget) => void;
-  onSubmitEdit?: (messageId: string, content: string) => void;
+  onSubmitEdit?: (messageId: string, content: string) => Promise<boolean>;
   projectDocuments?: SelectionDocumentTitleSource[];
   regenerateTarget?: RegenerateResponseTarget;
 }
@@ -43,15 +43,16 @@ export const HumanMessage = memo(function HumanMessage({
     ? selectionDocumentTitle(selection, projectDocuments)
     : null;
 
-  const submitEdit = () => {
+  const submitEdit = async () => {
     const nextContent = draft.trim();
     if (!nextContent || nextContent === contentString) {
       setDraft(contentString);
       setIsEditing(false);
       return;
     }
-    onSubmitEdit?.(messageId, nextContent);
-    setIsEditing(false);
+    if (await onSubmitEdit?.(messageId, nextContent)) {
+      setIsEditing(false);
+    }
   };
 
   return (

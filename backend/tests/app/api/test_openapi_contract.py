@@ -251,17 +251,20 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     }
     expected = {
         "ChatRunRequest": (
-            runtime_fields | mutable_context_fields | {"message", "message_id"},
-            {"message", "message_id"},
+            runtime_fields
+            | mutable_context_fields
+            | {"message", "message_id", "workspaceState"},
+            {"message", "message_id", "workspaceState"},
         ),
         "ChatRegenerateRequest": (
             runtime_fields | {"expected_assistant_message_id"},
             set(),
         ),
         "ChatEditRequest": (
-            runtime_fields | mutable_context_fields | {"message"},
-            {"message"},
+            runtime_fields | mutable_context_fields | {"message", "workspaceState"},
+            {"message", "workspaceState"},
         ),
+        "ChatForkRequest": ({"workspaceState"}, {"workspaceState"}),
     }
 
     for schema_name, (properties, required) in expected.items():
@@ -278,6 +281,9 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         (
             "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit"
         ): "ChatEditRequest",
+        (
+            "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork"
+        ): "ChatForkRequest",
     }
     for path, schema_name in request_schemas_by_path.items():
         request_schema = _operation(openapi_schema, path, "post")["requestBody"][

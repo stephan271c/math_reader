@@ -7,6 +7,7 @@ import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-id
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { PdfWorkspaceHydrationFailureContext } from "./pdf-workspace-hydration-failure-context";
+import { PdfWorkspaceHydrationReadinessContext } from "./pdf-workspace-hydration-readiness-context";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 export function PdfViewerWorkspaceRuntime({
@@ -28,7 +29,7 @@ export function PdfViewerWorkspaceRuntime({
     useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
-  const hydrationFailure = usePdfWorkspaceSync({
+  const { hydratedScopeKey, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
     closeDocument: documentFacade.closeDocument,
@@ -50,8 +51,10 @@ export function PdfViewerWorkspaceRuntime({
   });
 
   return (
-    <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
-      {children}
-    </PdfWorkspaceHydrationFailureContext.Provider>
+    <PdfWorkspaceHydrationReadinessContext.Provider value={hydratedScopeKey}>
+      <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
+        {children}
+      </PdfWorkspaceHydrationFailureContext.Provider>
+    </PdfWorkspaceHydrationReadinessContext.Provider>
   );
 }

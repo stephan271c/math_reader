@@ -327,6 +327,9 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
         clone = await repository.fork_thread_at_message(
             source_thread=source_thread,
             assistant_message=fork_target,
+            open_document_ids=[graph.document_id],
+            active_document_id=graph.document_id,
+            page_by_document_id={graph.document_id: 5},
         )
         fork_thread_id = UUID(str(clone.thread.id))
         assert set(clone.message_id_map) == {
@@ -439,15 +442,21 @@ async def test_fork_commit_leaves_durable_source_graph_unchanged(
         clone = await repository.fork_thread_at_message(
             source_thread=source_thread,
             assistant_message=fork_target,
+            open_document_ids=[graph.document_id],
+            active_document_id=graph.document_id,
+            page_by_document_id={graph.document_id: 8},
         )
         fork_thread_id = UUID(str(clone.thread.id))
         await fork_session.commit()
 
     async with session_factory() as fresh_session:
-        assert (
-            await ChatRepository(fresh_session).get_thread_basic(fork_thread_id)
-            is not None
-        )
+        repository = ChatRepository(fresh_session)
+        fork_thread = await repository.get_thread_basic(fork_thread_id)
+        assert fork_thread is not None
+        fork_workspace = await repository.read_thread_workspace_state(fork_thread)
         after = await _durable_source_facts(fresh_session, graph)
 
+    assert fork_workspace.open_document_ids == (graph.document_id,)
+    assert fork_workspace.active_document_id == graph.document_id
+    assert fork_workspace.page_by_document_id == {graph.document_id: 8}
     assert after == before

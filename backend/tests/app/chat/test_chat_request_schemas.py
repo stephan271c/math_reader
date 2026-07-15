@@ -7,10 +7,20 @@ from pydantic import BaseModel, ValidationError
 
 from app.chat.schemas import (
     ChatEditRequest,
+    ChatForkRequest,
     ChatRegenerateRequest,
     ChatRunRequest,
     ChatThreadCreate,
 )
+
+
+def _workspace_payload() -> dict[str, object]:
+    document_id = str(uuid4())
+    return {
+        "openDocumentIds": [document_id],
+        "activeDocumentId": document_id,
+        "pageByDocumentId": {document_id: 2},
+    }
 
 
 def _shared_context_payload() -> dict[str, object]:
@@ -42,6 +52,7 @@ def _shared_context_payload() -> dict[str, object]:
         "agentProvider": "test-provider",
         "agentBaseUrl": "https://provider.test/v1",
         "agentReasoningEffort": "high",
+        "workspaceState": _workspace_payload(),
     }
 
 
@@ -70,6 +81,7 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
             "currentPdfName",
             "currentPdfDocumentId",
             "currentPdfPage",
+            "workspaceState",
         ):
             payload.pop(field_name)
     request = model_cls.model_validate(payload)
@@ -88,10 +100,20 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
             for model_cls, valid_payload in (
                 (
                     ChatRunRequest,
-                    {"message": "new question", "message_id": str(uuid4())},
+                    {
+                        "message": "new question",
+                        "message_id": str(uuid4()),
+                        "workspaceState": _workspace_payload(),
+                    },
                 ),
                 (ChatRegenerateRequest, {}),
-                (ChatEditRequest, {"message": "edited question"}),
+                (
+                    ChatEditRequest,
+                    {
+                        "message": "edited question",
+                        "workspaceState": _workspace_payload(),
+                    },
+                ),
             )
             for extra_field in (
                 "operation",
@@ -103,7 +125,14 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
             )
         ],
         (ChatRegenerateRequest, {}, "message_id"),
-        (ChatEditRequest, {"message": "edited question"}, "message_id"),
+        (
+            ChatEditRequest,
+            {
+                "message": "edited question",
+                "workspaceState": _workspace_payload(),
+            },
+            "message_id",
+        ),
     ],
 )
 def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
@@ -128,6 +157,7 @@ def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
         "currentPdfName",
         "currentPdfDocumentId",
         "currentPdfPage",
+        "workspaceState",
     ],
 )
 def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
@@ -140,7 +170,11 @@ def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
 def test_chat_run_request_accepts_client_generated_message_id() -> None:
     message_id = uuid4()
 
-    request = ChatRunRequest(message="new question", message_id=message_id)
+    request = ChatRunRequest(
+        message="new question",
+        message_id=message_id,
+        workspaceState=_workspace_payload(),
+    )
 
     assert request.message_id == message_id
 
@@ -148,8 +182,12 @@ def test_chat_run_request_accepts_client_generated_message_id() -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"message": "new question"},
-        {"message": "new question", "message_id": "not-a-uuid"},
+        {"message": "new question", "workspaceState": _workspace_payload()},
+        {
+            "message": "new question",
+            "message_id": "not-a-uuid",
+            "workspaceState": _workspace_payload(),
+        },
     ],
 )
 def test_chat_run_request_requires_valid_client_generated_message_id(
@@ -170,3 +208,28 @@ def test_chat_thread_create_rejects_initial_message() -> None:
                 },
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "payload"),
+    [
+        (ChatRunRequest, {"message": "new", "message_id": str(uuid4())}),
+        (ChatEditRequest, {"message": "edited"}),
+        (ChatForkRequest, {}),
+    ],
+)
+def test_workspace_commands_require_workspace_state(
+    model_cls: type[BaseModel], payload: dict[str, object]
+) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        model_cls.model_validate(payload)
+
+    assert any(error["loc"] == ("workspaceState",) for error in exc_info.value.errors())
+
+
+@pytest.mark.parametrize("workspace_state", [None, {}, {"openDocumentIds": []}])
+def test_fork_request_rejects_malformed_workspace_state(
+    workspace_state: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        ChatForkRequest.model_validate({"workspaceState": workspace_state})

@@ -12,7 +12,6 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.baseline import ChatContextBaselineInvalidError
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
@@ -91,11 +90,16 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 message_id=first_human_message_id,
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
+                workspaceState={
+                    "openDocumentIds": [str(document_id)],
+                    "activeDocumentId": str(document_id),
+                    "pageByDocumentId": {},
+                },
             ),
         )
         await _commit_and_complete_turn(

@@ -79,7 +79,7 @@ interface MessageListProps {
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
   onFork: (assistantMessageId: string) => void;
   onRegenerate: (target: RegenerateResponseTarget) => void;
-  onSubmitEdit: (messageId: string, content: string) => void;
+  onSubmitEdit: (messageId: string, content: string) => Promise<boolean>;
 }
 
 export function MessageList(props: MessageListProps) {

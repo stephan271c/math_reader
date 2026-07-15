@@ -58,6 +58,11 @@ interface UsePdfWorkspaceSyncOptions {
   viewerState: ViewerState;
 }
 
+export type PdfWorkspaceSyncState = Readonly<{
+  hydratedScopeKey: string | null;
+  hydrationFailure: PdfWorkspaceHydrationFailureView | null;
+}>;
+
 function rejectedBackendDocumentIdsForError(
   error: unknown,
 ): Set<string> | null {
@@ -97,7 +102,7 @@ export function usePdfWorkspaceSync({
   threadWorkspaceLoaded,
   viewerIdentity,
   viewerState,
-}: UsePdfWorkspaceSyncOptions): PdfWorkspaceHydrationFailureView | null {
+}: UsePdfWorkspaceSyncOptions): PdfWorkspaceSyncState {
   const threadWorkspacePayload = useMemo(
     () =>
       threadWorkspace ? threadWorkspaceUpdateFromRead(threadWorkspace) : null,
@@ -301,12 +306,26 @@ export function usePdfWorkspaceSync({
   });
 
   return useMemo(() => {
-    if (hydrationStatus.status !== "failed") return null;
-    const { error, targetKey } = hydrationStatus;
+    const hydrationFailure =
+      hydrationStatus.status === "failed"
+        ? {
+            error: hydrationStatus.error,
+            retry: () => retryFailedTarget(hydrationStatus.targetKey),
+            targetKey: hydrationStatus.targetKey,
+          }
+        : null;
     return {
-      error,
-      retry: () => retryFailedTarget(targetKey),
-      targetKey,
+      hydratedScopeKey:
+        isWorkspaceHydrated && projectDocumentsReadyForWorkspaceSync
+          ? hydrationScopeKey
+          : null,
+      hydrationFailure,
     };
-  }, [hydrationStatus, retryFailedTarget]);
+  }, [
+    hydrationScopeKey,
+    hydrationStatus,
+    isWorkspaceHydrated,
+    projectDocumentsReadyForWorkspaceSync,
+    retryFailedTarget,
+  ]);
 }

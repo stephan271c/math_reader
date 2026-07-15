@@ -613,7 +613,15 @@ async def test_active_thread_delete_preserves_durable_and_runtime_state(
     app.state.pdf_chat_agent = blocking
     accepted = await client.post(
         f"/api/v1/chat/threads/{thread_id}/runs",
-        json={"message": "Remain active", "message_id": str(uuid4())},
+        json={
+            "message": "Remain active",
+            "message_id": str(uuid4()),
+            "workspaceState": {
+                "openDocumentIds": [],
+                "activeDocumentId": None,
+                "pageByDocumentId": {},
+            },
+        },
     )
     assert accepted.status_code == 202
     await blocking.started.wait()
@@ -866,6 +874,11 @@ async def test_delete_closes_runtime_and_same_caller_id_can_be_recreated(
             json={
                 "message": "Use the recreated thread",
                 "message_id": str(uuid4()),
+                "workspaceState": {
+                    "openDocumentIds": [],
+                    "activeDocumentId": None,
+                    "pageByDocumentId": {},
+                },
             },
         )
         assert accepted.status_code == 202

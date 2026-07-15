@@ -116,7 +116,15 @@ async def test_retained_run_persists_completed_tool_state(
 
     admission = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Use the PDF tool", "message_id": str(uuid4())},
+        json={
+            "message": "Use the PDF tool",
+            "message_id": str(uuid4()),
+            "workspaceState": {
+                "openDocumentIds": [],
+                "activeDocumentId": None,
+                "pageByDocumentId": {},
+            },
+        },
     )
 
     assert admission.status_code == 202

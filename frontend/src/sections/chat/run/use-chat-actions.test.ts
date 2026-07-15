@@ -19,6 +19,7 @@ import { jsonResponse } from "@/test/fetch";
 import { queryKeys } from "@/lib/query-keys";
 import type { ChatRunContext } from "@/lib/chat/scope";
 import type { ChatThread, Message } from "@/lib/chat/types";
+import { projectThreadsFromCachedQueryData } from "@/lib/chat/threads/list-cache";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import {
   useWorkspaceScope,
@@ -49,6 +50,36 @@ const context: ChatRunContext = {
   project_id: "project-1",
   selection: null,
 };
+
+function workspaceCapture(
+  capturedThreadId: string | null = threadId,
+  projectId = "project-1",
+) {
+  return {
+    scope: { apiUrl, projectId, threadId: capturedThreadId },
+    payload: {
+      activeDocumentId: "document-1",
+      openDocumentIds: ["document-1", "document-2"],
+      pageByDocumentId: { "document-1": 4, "document-2": 9 },
+    },
+  };
+}
+
+function cachedProjectThread(
+  queryClient: QueryClient,
+  projectId: string,
+  expectedThreadId: string,
+): ChatThread | undefined {
+  for (const [, data] of queryClient.getQueriesData({
+    queryKey: queryKeys.projectThreadsRoot(apiUrl, projectId),
+  })) {
+    const thread = projectThreadsFromCachedQueryData(data).find(
+      (candidate) => candidate.id === expectedThreadId,
+    );
+    if (thread) return thread;
+  }
+  return undefined;
+}
 
 function contextWithSelection(documentId: string): ChatRunContext {
   return {
@@ -731,12 +762,17 @@ test("accepted submit ends command pending before assistant completion", async (
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
+  const captured: { runBody?: Record<string, unknown> } = {};
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return live.response;
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
       startCalls += 1;
+      captured.runBody = (await request.clone().json()) as Record<
+        string,
+        unknown
+      >;
       return jsonResponse(
         { humanMessageId: "human-new", threadId },
         { status: 202 },
@@ -749,6 +785,7 @@ test("accepted submit ends command pending before assistant completion", async (
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
+  const capture = workspaceCapture();
 
   try {
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
@@ -759,11 +796,25 @@ test("accepted submit ends command pending before assistant completion", async (
         humanMessageId: "human-new",
         text: "Question",
         threadId,
+        workspaceCapture: capture,
       });
     });
 
     assert.equal(outcome.kind, "admitted");
     assert.equal(startCalls, 1);
+    assert.deepEqual(captured.runBody?.workspaceState, capture.payload);
+    const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
+    assert.deepEqual(
+      harness.queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, threadId),
+      )?.workspaceState,
+      expectedWorkspace,
+    );
+    assert.deepEqual(
+      cachedProjectThread(harness.queryClient, "project-1", threadId)
+        ?.workspaceState,
+      expectedWorkspace,
+    );
     assert.equal(harness.actions.isBusy, false);
     assert.equal(harness.actions.isRunning, false);
     assert.equal(harness.actions.liveAssistant, null);
@@ -811,6 +862,7 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
+  const capture = workspaceCapture();
 
   try {
     await waitFor(() => {
@@ -825,6 +877,7 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
         humanMessageId: "human-stable",
         text: "Question",
         threadId,
+        workspaceCapture: capture,
       });
     });
     assert.equal(outcome.kind, "admitted");
@@ -832,6 +885,18 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
     assert.equal(startCalls, 1);
     assert.equal(messageReads, 1);
     assert.deepEqual(submittedMessageIds, ["human-stable"]);
+    const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
+    assert.deepEqual(
+      harness.queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, threadId),
+      )?.workspaceState,
+      expectedWorkspace,
+    );
+    assert.deepEqual(
+      cachedProjectThread(harness.queryClient, "project-1", threadId)
+        ?.workspaceState,
+      expectedWorkspace,
+    );
     assert.deepEqual(
       harness.queryClient
         .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, threadId))
@@ -901,6 +966,7 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
         humanMessageId: "human-stable",
         text: "Question",
         threadId,
+        workspaceCapture: workspaceCapture(),
       });
     });
     assert.equal(outcome.kind, "admitted");
@@ -945,6 +1011,7 @@ test("unresolved new-thread transport failure remains ambiguous without a run", 
         humanMessageId: "human-stable",
         text: "Question",
         threadId: "thread-stable",
+        workspaceCapture: workspaceCapture(null),
       });
     });
     assert.equal(outcome.kind, "ambiguous");
@@ -983,6 +1050,7 @@ test("mismatched ensure responses never seed caches, navigate, or start a run", 
         humanMessageId: "human-stable",
         text: "Question",
         threadId: "thread-stable",
+        workspaceCapture: workspaceCapture(null),
       });
     });
     assert.equal(outcome.kind, "ambiguous");
@@ -1043,6 +1111,7 @@ test("route replacement during thread ensure does not navigate the replacement r
         humanMessageId: "human-stable",
         text: "Question",
         threadId: newThreadId,
+        workspaceCapture: workspaceCapture(null),
       });
     });
     await ensureStarted;
@@ -1125,6 +1194,7 @@ test("route-scoped command pending does not leak or let stale completion clear n
         humanMessageId: "human-first",
         text: "First question",
         threadId,
+        workspaceCapture: workspaceCapture(),
       });
     });
     await firstStarted;
@@ -1145,6 +1215,7 @@ test("route-scoped command pending does not leak or let stale completion clear n
         humanMessageId: "human-second",
         text: "Second question",
         threadId: secondThreadId,
+        workspaceCapture: workspaceCapture(null, "project-2"),
       });
     });
     await secondEnsureStarted;
@@ -1219,6 +1290,7 @@ test("definitive pre-admission rejection is classified without reconciliation", 
         humanMessageId: "human-rejected",
         text: "Question",
         threadId,
+        workspaceCapture: workspaceCapture(),
       });
     });
     assert.equal(outcome.kind, "definitive-rejection");
@@ -1243,6 +1315,7 @@ for (const selectionMutation of [
     const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
     const newAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-new");
     let editCalls = 0;
+    const captured: { editBody?: Record<string, unknown> } = {};
     globalThis.fetch = async (input, init) => {
       const request =
         input instanceof Request ? input : new Request(input, init);
@@ -1250,6 +1323,10 @@ for (const selectionMutation of [
       if (url.pathname.endsWith("/events")) return live.response;
       if (request.method === "POST" && url.pathname.endsWith("/edit")) {
         editCalls += 1;
+        captured.editBody = (await request.clone().json()) as Record<
+          string,
+          unknown
+        >;
         return jsonResponse(
           { humanMessageId: "human-1", threadId },
           { status: 202 },
@@ -1272,18 +1349,36 @@ for (const selectionMutation of [
     ]);
     harness.queryClient.setQueryData(oldAnchorKey, []);
     harness.queryClient.setQueryData(newAnchorKey, []);
+    const capture = workspaceCapture();
 
     try {
       await waitFor(() => assert.equal(harness.actions.isBusy, false));
       await act(async () => {
         assert.equal(
-          await harness.actions.edit("human-1", "Edited question", context, {
-            selectionMutation,
-          }),
+          await harness.actions.edit(
+            "human-1",
+            "Edited question",
+            context,
+            capture,
+            { selectionMutation },
+          ),
           true,
         );
       });
       assert.equal(editCalls, 1);
+      assert.deepEqual(captured.editBody?.workspaceState, capture.payload);
+      const expectedWorkspace = { ...capture.payload, schemaVersion: 1 };
+      assert.deepEqual(
+        harness.queryClient.getQueryData<ChatThread>(
+          queryKeys.chatThread(apiUrl, threadId),
+        )?.workspaceState,
+        expectedWorkspace,
+      );
+      assert.deepEqual(
+        cachedProjectThread(harness.queryClient, "project-1", threadId)
+          ?.workspaceState,
+        expectedWorkspace,
+      );
       assert.equal(
         harness.queryClient.getQueryState(oldAnchorKey)?.isInvalidated,
         false,
@@ -1316,13 +1411,21 @@ test("fork accepts canonical assistants only", async () => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
   let forkCalls = 0;
+  let forkBody: Record<string, unknown> | null = null;
+  const capture = workspaceCapture();
+  const forkedThread = {
+    ...threadFixture(),
+    id: "thread-fork",
+    workspaceState: { ...capture.payload, schemaVersion: 1 },
+  };
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return live.response;
     if (request.method === "POST" && url.pathname.endsWith("/fork")) {
       forkCalls += 1;
-      return jsonResponse({ ...threadFixture(), id: "thread-fork" });
+      forkBody = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse(forkedThread);
     }
     return new Response("Unexpected request", { status: 500 });
   };
@@ -1333,11 +1436,72 @@ test("fork accepts canonical assistants only", async () => {
 
   try {
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
-    assert.equal(await harness.actions.fork("assistant-live"), false);
+    assert.equal(
+      await harness.actions.fork("assistant-live", workspaceCapture()),
+      false,
+    );
     await act(async () => {
-      assert.equal(await harness.actions.fork("assistant-1"), true);
+      assert.equal(await harness.actions.fork("assistant-1", capture), true);
     });
     assert.equal(forkCalls, 1);
+    assert.deepEqual(forkBody, { workspaceState: capture.payload });
+    assert.deepEqual(
+      harness.queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, "thread-fork"),
+      ),
+      forkedThread,
+    );
+    assert.deepEqual(
+      cachedProjectThread(harness.queryClient, "project-1", "thread-fork"),
+      forkedThread,
+    );
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("edit and fork reject stale workspace capture scopes before mutation", async (t) => {
+  const live = liveEventStream(runEvent("idle"));
+  const originalFetch = globalThis.fetch;
+  let commandCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return live.response;
+    if (request.method === "POST") commandCalls += 1;
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = createHarness([
+    human("human-1", "Question"),
+    assistant("assistant-1", "Answer"),
+  ]);
+  const staleCapture = workspaceCapture("thread-replaced");
+  t.mock.method(console, "error", () => undefined);
+
+  try {
+    await waitFor(() => assert.equal(harness.actions.isBusy, false));
+    await act(async () => {
+      assert.equal(
+        await harness.actions.edit(
+          "human-1",
+          "Edited question",
+          context,
+          staleCapture,
+        ),
+        false,
+      );
+      assert.equal(
+        await harness.actions.fork("assistant-1", staleCapture),
+        false,
+      );
+    });
+    assert.equal(commandCalls, 0);
+    assert.match(
+      harness.actions.commandError?.message ?? "",
+      /visible PDF workspace changed/i,
+    );
   } finally {
     harness.unmount();
     globalThis.fetch = originalFetch;
@@ -1377,7 +1541,10 @@ test("active-run Fork conflict reports stop-first without orchestration", async 
   try {
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
     await act(async () => {
-      assert.equal(await harness.actions.fork("assistant-1"), false);
+      assert.equal(
+        await harness.actions.fork("assistant-1", workspaceCapture()),
+        false,
+      );
     });
     assert.equal(
       harness.actions.commandError?.message,

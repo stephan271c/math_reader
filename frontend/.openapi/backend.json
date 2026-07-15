@@ -472,12 +472,30 @@
                 "type": "null"
               }
             ]
+          },
+          "workspaceState": {
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
           }
         },
         "required": [
-          "message"
+          "message",
+          "workspaceState"
         ],
         "title": "ChatEditRequest",
+        "type": "object"
+      },
+      "ChatForkRequest": {
+        "additionalProperties": false,
+        "description": "Current reader snapshot installed on a conversation fork.",
+        "properties": {
+          "workspaceState": {
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
+          }
+        },
+        "required": [
+          "workspaceState"
+        ],
+        "title": "ChatForkRequest",
         "type": "object"
       },
       "ChatMessageRead": {
@@ -817,11 +835,15 @@
                 "type": "null"
               }
             ]
+          },
+          "workspaceState": {
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
           }
         },
         "required": [
           "message",
-          "message_id"
+          "message_id",
+          "workspaceState"
         ],
         "title": "ChatRunRequest",
         "type": "object"
@@ -5667,6 +5689,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatForkRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
             "content": {

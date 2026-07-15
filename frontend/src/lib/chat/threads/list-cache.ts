@@ -180,6 +180,42 @@ export function upsertProjectThread(
   }
 }
 
+export function patchProjectThreadWorkspaceState(
+  queryClient: QueryClient,
+  scope: ProjectThreadScope,
+  threadId: string,
+  workspaceState: ChatThread["workspaceState"],
+): void {
+  if (!hasProjectThreadScope(scope)) {
+    return;
+  }
+
+  const patchThread = (thread: ChatThread) =>
+    thread.id === threadId ? { ...thread, workspaceState } : thread;
+  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: rootKey,
+  })) {
+    if (Array.isArray(cachedData)) {
+      if (!isProjectThreadsListQuery(queryKey, rootKey)) {
+        continue;
+      }
+      queryClient.setQueryData<ChatThread[]>(queryKey, () =>
+        cachedData.map(patchThread),
+      );
+      continue;
+    }
+
+    if (!isProjectThreadInfiniteData(cachedData)) {
+      continue;
+    }
+    queryClient.setQueryData<ProjectThreadInfiniteData>(queryKey, {
+      ...cachedData,
+      pages: cachedData.pages.map((page) => page.map(patchThread)),
+    });
+  }
+}
+
 export function invalidateProjectThreads(
   queryClient: QueryClient,
   scope: ProjectThreadScope,

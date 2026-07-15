@@ -212,6 +212,11 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
                 selection=_selection_payload(document_id),
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
+                workspaceState={
+                    "openDocumentIds": [str(document_id)],
+                    "activeDocumentId": str(document_id),
+                    "pageByDocumentId": {str(document_id): 2},
+                },
             ),
         )
         await session.commit()

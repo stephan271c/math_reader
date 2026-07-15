@@ -4,7 +4,10 @@ import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { useThreadMessages } from "@/hooks/use-server-state";
+import {
+  patchChatThreadWorkspaceStateInDetailCache,
+  useThreadMessages,
+} from "@/hooks/use-server-state";
 import {
   editChatMessageForApi,
   ensureProjectChatThreadForApi,
@@ -17,7 +20,7 @@ import {
 } from "@/lib/api/chat";
 import { toDestructiveChatCommandError } from "@/lib/chat/command-errors";
 import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat/scope";
-import type { Message } from "@/lib/chat/types";
+import type { ChatThread, Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -27,9 +30,14 @@ import {
 } from "@/lib/workspace/visible-scope";
 import {
   invalidateProjectThreads,
+  patchProjectThreadWorkspaceState,
   upsertProjectThread,
 } from "@/lib/chat/threads/list-cache";
-import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
+import {
+  threadWorkspaceStateWithSchemaVersion,
+  type ThreadWorkspaceCapture,
+  type ThreadWorkspacePayload,
+} from "@/lib/workspace/thread-state";
 import {
   useThreadLiveState,
   type RegenerateResponseTarget,
@@ -52,9 +60,9 @@ export type SubmitOutcome = Readonly<{
 export type ChatSubmissionIntent = Readonly<{
   context: ChatRunContext;
   humanMessageId: string;
-  initialWorkspaceState?: ThreadWorkspacePayload;
   text: string;
   threadId: string;
+  workspaceCapture: ThreadWorkspaceCapture | null;
 }>;
 
 export type ChatActions = Readonly<{
@@ -66,9 +74,13 @@ export type ChatActions = Readonly<{
     humanMessageId: string,
     message: string,
     context: ChatRunContext,
+    workspaceCapture: ThreadWorkspaceCapture | null,
     options?: { selectionMutation?: ChatEditSelectionMutation },
   ) => Promise<boolean>;
-  fork: (assistantMessageId: string) => Promise<boolean>;
+  fork: (
+    assistantMessageId: string,
+    workspaceCapture: ThreadWorkspaceCapture | null,
+  ) => Promise<boolean>;
   generationError: string | null;
   isBackgroundGeneration: boolean;
   isBusy: boolean;
@@ -122,6 +134,23 @@ function requireSubmissionIntent(intent: ChatSubmissionIntent): string {
     throw new Error("Cannot submit an empty chat message.");
   }
   return text;
+}
+
+function requireWorkspaceCapture(
+  capture: ThreadWorkspaceCapture | null,
+  scope: VisibleWorkspaceScope,
+): ThreadWorkspacePayload {
+  if (!capture) {
+    throw new Error(
+      "The current PDF workspace is not ready. Your chat command was not sent.",
+    );
+  }
+  if (!sameVisibleWorkspaceScope(capture.scope, scope)) {
+    throw new Error(
+      "The visible PDF workspace changed before the chat command could be sent.",
+    );
+  }
+  return capture.payload;
 }
 
 export function useChatActions({
@@ -239,9 +268,72 @@ export function useChatActions({
 
   const refreshProjectThreads = useCallback(
     (scope: Pick<VisibleWorkspaceScope, "apiUrl" | "projectId">) => {
-      void invalidateProjectThreads(queryClient, scope).catch((error) => {
+      try {
+        void invalidateProjectThreads(queryClient, scope).catch((error) => {
+          logApiError("Failed to refresh chat threads", error);
+        });
+      } catch (error) {
         logApiError("Failed to refresh chat threads", error);
-      });
+      }
+    },
+    [queryClient],
+  );
+
+  const publishAcceptedWorkspace = useCallback(
+    (
+      scope: VisibleWorkspaceScope & { threadId: string },
+      workspaceState: ThreadWorkspacePayload,
+    ) => {
+      try {
+        const readState = threadWorkspaceStateWithSchemaVersion(workspaceState);
+        patchChatThreadWorkspaceStateInDetailCache(
+          queryClient,
+          scope.apiUrl,
+          scope.threadId,
+          readState,
+        );
+        patchProjectThreadWorkspaceState(
+          queryClient,
+          scope,
+          scope.threadId,
+          readState,
+        );
+      } catch (error) {
+        logApiError("Failed to publish accepted chat workspace", error);
+      }
+    },
+    [queryClient],
+  );
+
+  const publishCreatedThread = useCallback(
+    (scope: VisibleWorkspaceScope, thread: ChatThread) => {
+      try {
+        queryClient.setQueryData(
+          queryKeys.chatThread(scope.apiUrl, thread.id),
+          thread,
+        );
+        upsertProjectThread(queryClient, scope, thread);
+      } catch (error) {
+        logApiError("Failed to publish created chat thread", error);
+      }
+    },
+    [queryClient],
+  );
+
+  const invalidateThreadMessages = useCallback(
+    (scope: VisibleWorkspaceScope & { threadId: string }) => {
+      try {
+        void queryClient
+          .invalidateQueries({
+            exact: true,
+            queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+          })
+          .catch((error) => {
+            logApiError("Failed to refresh chat messages", error);
+          });
+      } catch (error) {
+        logApiError("Failed to refresh chat messages", error);
+      }
     },
     [queryClient],
   );
@@ -257,17 +349,25 @@ export function useChatActions({
           scope.threadId,
           { cache: "no-store" },
         );
-        queryClient.setQueryData(
-          queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-          canonical,
-        );
         const admitted = canonical.some(
           (message) => message.role === "user" && message.id === humanMessageId,
         );
-        if (admitted) {
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.documentChatAnchorsRoot(scope.apiUrl),
-          });
+        try {
+          queryClient.setQueryData(
+            queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+            canonical,
+          );
+          if (admitted) {
+            void queryClient
+              .invalidateQueries({
+                queryKey: queryKeys.documentChatAnchorsRoot(scope.apiUrl),
+              })
+              .catch((error) => {
+                logApiError("Failed to refresh chat selection anchors", error);
+              });
+          }
+        } catch (error) {
+          logApiError("Failed to publish reconciled chat admission", error);
         }
         return admitted;
       } catch (error) {
@@ -283,8 +383,13 @@ export function useChatActions({
       const sourceScope = { ...routeScopeRef.current };
       let createdThreadId: string | null = null;
       let text: string;
+      let workspaceState: ThreadWorkspacePayload;
       try {
         text = requireSubmissionIntent(intent);
+        workspaceState = requireWorkspaceCapture(
+          intent.workspaceCapture,
+          sourceScope,
+        );
         if (
           sourceScope.threadId !== null &&
           sourceScope.threadId !== intent.threadId
@@ -292,9 +397,12 @@ export function useChatActions({
           throw new Error("Chat submission intent does not match its route.");
         }
       } catch (error) {
+        const rejection =
+          error instanceof Error ? error : new Error(String(error));
+        publishCommandError(rejection, sourceScope);
         return {
           createdThreadId,
-          error: error instanceof Error ? error : new Error(String(error)),
+          error: rejection,
           kind: "definitive-rejection",
           sourceScope,
         };
@@ -317,40 +425,19 @@ export function useChatActions({
             threadId: sourceScope.threadId,
           };
         } else {
+          let createdThread: ChatThread;
           try {
-            const createdThread = await ensureProjectChatThreadForApi(
+            createdThread = await ensureProjectChatThreadForApi(
               sourceScope.apiUrl,
               sourceScope.projectId,
               intent.threadId,
               {
                 title: text,
-                ...(intent.initialWorkspaceState
-                  ? { workspaceState: intent.initialWorkspaceState }
-                  : {}),
+                workspaceState,
               },
             );
             createdThreadId = createdThread.id;
             markCommandThreadCreated(command, createdThreadId);
-            queryClient.setQueryData(
-              queryKeys.chatThread(sourceScope.apiUrl, createdThread.id),
-              createdThread,
-            );
-            upsertProjectThread(queryClient, sourceScope, createdThread);
-            void queryClient.invalidateQueries({
-              exact: true,
-              queryKey: queryKeys.threadMessages(
-                sourceScope.apiUrl,
-                createdThread.id,
-              ),
-              refetchType: "all",
-            });
-            refreshProjectThreads(sourceScope);
-            if (sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
-              void navigation.selectCreatedChatThread(
-                sourceScope.projectId,
-                createdThread.id,
-              );
-            }
           } catch (error) {
             const rejection =
               error instanceof Error ? error : new Error(String(error));
@@ -363,6 +450,19 @@ export function useChatActions({
                 : "ambiguous",
               sourceScope,
             };
+          }
+          publishCreatedThread(sourceScope, createdThread);
+          invalidateThreadMessages({
+            ...sourceScope,
+            threadId: createdThread.id,
+          });
+          refreshProjectThreads(sourceScope);
+          if (sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
+            void navigation
+              .selectCreatedChatThread(sourceScope.projectId, createdThread.id)
+              .catch((error) => {
+                logApiError("Failed to select created chat thread", error);
+              });
           }
           commandScope = {
             ...sourceScope,
@@ -377,14 +477,10 @@ export function useChatActions({
             text,
             intent.context,
             intent.humanMessageId,
+            workspaceState,
           );
-          void queryClient.invalidateQueries({
-            exact: true,
-            queryKey: queryKeys.threadMessages(
-              commandScope.apiUrl,
-              commandScope.threadId,
-            ),
-          });
+          invalidateThreadMessages(commandScope);
+          publishAcceptedWorkspace(commandScope, workspaceState);
           refreshProjectThreads(commandScope);
           return {
             createdThreadId,
@@ -409,6 +505,7 @@ export function useChatActions({
             intent.humanMessageId,
           );
           if (admitted) {
+            publishAcceptedWorkspace(commandScope, workspaceState);
             refreshProjectThreads(commandScope);
             return {
               createdThreadId,
@@ -434,8 +531,10 @@ export function useChatActions({
       finishCommand,
       markCommandThreadCreated,
       navigation,
+      invalidateThreadMessages,
+      publishAcceptedWorkspace,
       publishCommandError,
-      queryClient,
+      publishCreatedThread,
       reconcileAmbiguousSubmit,
       refreshProjectThreads,
       routeScopeRef,
@@ -443,9 +542,25 @@ export function useChatActions({
   );
 
   const edit = useCallback<ChatActions["edit"]>(
-    async (humanMessageId, message, context, options = {}) => {
+    async (
+      humanMessageId,
+      message,
+      context,
+      workspaceCapture,
+      options = {},
+    ) => {
       const scope = { ...routeScopeRef.current };
       if (!scope.threadId || isBusy) return false;
+      let workspaceState: ThreadWorkspacePayload;
+      try {
+        workspaceState = requireWorkspaceCapture(workspaceCapture, scope);
+      } catch (error) {
+        publishCommandError(
+          error instanceof Error ? error : new Error(String(error)),
+          scope,
+        );
+        return false;
+      }
       const command = beginCommand(scope);
       if (!command) return false;
       const selectionMutation = options.selectionMutation ?? {
@@ -458,9 +573,15 @@ export function useChatActions({
           humanMessageId,
           message.trim(),
           context,
+          workspaceState,
           undefined,
           selectionMutation,
         );
+        publishAcceptedWorkspace(
+          { ...scope, threadId: scope.threadId },
+          workspaceState,
+        );
+        refreshProjectThreads(scope);
         return true;
       } catch (error) {
         const commandError =
@@ -471,7 +592,15 @@ export function useChatActions({
         finishCommand(command);
       }
     },
-    [beginCommand, finishCommand, isBusy, publishCommandError, routeScopeRef],
+    [
+      beginCommand,
+      finishCommand,
+      isBusy,
+      publishAcceptedWorkspace,
+      publishCommandError,
+      refreshProjectThreads,
+      routeScopeRef,
+    ],
   );
 
   const regenerate = useCallback<ChatActions["regenerate"]>(
@@ -518,7 +647,7 @@ export function useChatActions({
   );
 
   const fork = useCallback<ChatActions["fork"]>(
-    async (assistantMessageId) => {
+    async (assistantMessageId, workspaceCapture) => {
       const scope = { ...routeScopeRef.current };
       const canonicalAssistant = canonicalMessages.some(
         (message) =>
@@ -527,34 +656,47 @@ export function useChatActions({
       if (!scope.threadId || isBusy || !canonicalAssistant) {
         return false;
       }
+      let workspaceState: ThreadWorkspacePayload;
+      try {
+        workspaceState = requireWorkspaceCapture(workspaceCapture, scope);
+      } catch (error) {
+        publishCommandError(
+          error instanceof Error ? error : new Error(String(error)),
+          scope,
+        );
+        return false;
+      }
       const command = beginCommand(scope);
       if (!command) return false;
       try {
-        const forkedThread = await forkChatThreadAtMessageForApi(
-          scope.apiUrl,
-          scope.threadId,
-          assistantMessageId,
-        );
-        queryClient.setQueryData(
-          queryKeys.chatThread(scope.apiUrl, forkedThread.id),
-          forkedThread,
-        );
-        upsertProjectThread(queryClient, scope, forkedThread);
-        refreshProjectThreads(scope);
-        if (sameVisibleWorkspaceScope(routeScopeRef.current, scope)) {
-          await navigation.selectCreatedChatThread(
-            scope.projectId,
-            forkedThread.id,
+        try {
+          const forkedThread = await forkChatThreadAtMessageForApi(
+            scope.apiUrl,
+            scope.threadId,
+            assistantMessageId,
+            workspaceState,
           );
+          publishCreatedThread(scope, forkedThread);
+          refreshProjectThreads(scope);
+          if (sameVisibleWorkspaceScope(routeScopeRef.current, scope)) {
+            try {
+              await navigation.selectCreatedChatThread(
+                scope.projectId,
+                forkedThread.id,
+              );
+            } catch (error) {
+              logApiError("Failed to select forked chat thread", error);
+            }
+          }
+          return true;
+        } catch (error) {
+          const commandError = toDestructiveChatCommandError(
+            error,
+            "forking this conversation",
+          );
+          publishCommandError(commandError, scope);
+          return false;
         }
-        return true;
-      } catch (error) {
-        const commandError = toDestructiveChatCommandError(
-          error,
-          "forking this conversation",
-        );
-        publishCommandError(commandError, scope);
-        return false;
       } finally {
         finishCommand(command);
       }
@@ -566,7 +708,7 @@ export function useChatActions({
       isBusy,
       navigation,
       publishCommandError,
-      queryClient,
+      publishCreatedThread,
       refreshProjectThreads,
       routeScopeRef,
     ],

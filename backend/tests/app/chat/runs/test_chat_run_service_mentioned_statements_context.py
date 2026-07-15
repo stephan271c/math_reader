@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
@@ -61,11 +60,16 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="How does Lemma 4.5 depend on previous results?",
                 message_id=human_message_id,
                 currentPdfName="OCR document",
                 currentPdfDocumentId=str(document_id),
+                workspaceState={
+                    "openDocumentIds": [str(document_id)],
+                    "activeDocumentId": str(document_id),
+                    "pageByDocumentId": {},
+                },
             ),
         )
         await session.commit()

@@ -216,6 +216,9 @@ class ChatRepository:
         *,
         source_thread: ChatThread,
         assistant_message: ChatMessage,
+        open_document_ids: Sequence[UUID],
+        active_document_id: UUID | None,
+        page_by_document_id: Mapping[UUID, int],
     ) -> ChatThreadForkClone:
         """Clone persisted conversation state through one assistant message."""
 
@@ -295,6 +298,12 @@ class ChatRepository:
             source_thread_id=source_thread_id,
             target_thread_id=forked_thread_id,
             message_id_map=message_id_map,
+        )
+        await self.replace_thread_workspace_state(
+            forked_thread,
+            open_document_ids=open_document_ids,
+            active_document_id=active_document_id,
+            page_by_document_id=page_by_document_id,
         )
         await self.session.refresh(forked_thread)
         return ChatThreadForkClone(
@@ -500,6 +509,25 @@ class ChatRepository:
         """Validate and persist the authoritative PDF workspace for one thread."""
 
         thread = await self.reload_thread_for_metadata_mutation(thread_id)
+        workspace_state = await self.replace_thread_workspace_state(
+            thread,
+            open_document_ids=open_document_ids,
+            active_document_id=active_document_id,
+            page_by_document_id=page_by_document_id,
+        )
+        await self.session.refresh(thread)
+        return workspace_state
+
+    async def replace_thread_workspace_state(
+        self,
+        thread: ChatThread,
+        *,
+        open_document_ids: Sequence[UUID],
+        active_document_id: UUID | None,
+        page_by_document_id: Mapping[UUID, int],
+    ) -> ThreadWorkspaceState:
+        """Validate and replace workspace metadata in the caller's transaction."""
+
         project_id = UUID(str(thread.project_id))
         valid_document_ids = set(
             await ProjectsRepository(self.session).list_project_document_ids(project_id)
@@ -516,7 +544,6 @@ class ChatRepository:
             workspace_state=workspace_state,
         )
         await self.session.flush()
-        await self.session.refresh(thread)
         return workspace_state
 
     async def reload_thread_for_metadata_mutation(

@@ -10,9 +10,9 @@ import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 
 export type ThreadWorkspacePayload = ChatThreadWorkspaceStateUpdate;
 export type ThreadWorkspaceReadState = ChatThreadWorkspaceStateRead;
-export type NewThreadWorkspaceHandoff = {
-  scope: VisibleWorkspaceScope & Readonly<{ threadId: null }>;
-  payload: ThreadWorkspacePayload | null;
+export type ThreadWorkspaceCapture = {
+  scope: VisibleWorkspaceScope;
+  payload: ThreadWorkspacePayload;
 };
 
 type ThreadWorkspaceShape = Pick<
@@ -57,13 +57,13 @@ export function cloneThreadWorkspacePayload(
   };
 }
 
-export function createNewThreadWorkspaceHandoff({
+export function createThreadWorkspaceCapture({
   payload,
   scope,
-}: NewThreadWorkspaceHandoff): NewThreadWorkspaceHandoff {
+}: ThreadWorkspaceCapture): ThreadWorkspaceCapture {
   return {
     scope,
-    payload: payload ? cloneThreadWorkspacePayload(payload) : null,
+    payload: cloneThreadWorkspacePayload(payload),
   };
 }
 

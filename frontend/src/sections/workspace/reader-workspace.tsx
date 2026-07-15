@@ -18,11 +18,12 @@ import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import {
-  createNewThreadWorkspaceHandoff,
+  createThreadWorkspaceCapture,
   createThreadWorkspacePayloadFromViewerState,
-  type NewThreadWorkspaceHandoff,
+  type ThreadWorkspaceCapture,
 } from "@/lib/workspace/thread-state";
-import { useWorkspaceHandoffCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import { usePdfWorkspaceHydratedScopeKey } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-readiness-context";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -48,7 +49,7 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type CaptureWorkspaceHandoff = () => NewThreadWorkspaceHandoff | null;
+type CaptureWorkspace = () => ThreadWorkspaceCapture | null;
 
 export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
@@ -57,7 +58,7 @@ export function ReaderWorkspace() {
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
-  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
+  const captureWorkspaceRef = useWorkspaceCaptureRef();
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -75,9 +76,7 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 
   const content = (
     <>
-      <WorkspaceChatCaptureBridge
-        captureWorkspaceHandoffRef={captureWorkspaceHandoffRef}
-      />
+      <WorkspaceChatCaptureBridge captureWorkspaceRef={captureWorkspaceRef} />
       <div
         ref={workspaceRef}
         data-testid="reader-workspace"
@@ -112,10 +111,10 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   );
 }
 
-function WorkspaceChatCaptureBridge({
-  captureWorkspaceHandoffRef,
+export function WorkspaceChatCaptureBridge({
+  captureWorkspaceRef,
 }: {
-  captureWorkspaceHandoffRef: RefObject<CaptureWorkspaceHandoff | null>;
+  captureWorkspaceRef: RefObject<CaptureWorkspace | null>;
 }) {
   const {
     activeProjectId,
@@ -125,44 +124,53 @@ function WorkspaceChatCaptureBridge({
     threadId,
   } = useWorkspaceScope();
   const pdfViewerDocument = useOptionalPdfViewerDocument();
+  const hydratedScopeKey = usePdfWorkspaceHydratedScopeKey();
+  const visibleScopeKey = `${apiUrl}:${activeProjectId}:${threadId ?? ""}`;
 
   useLayoutEffect(() => {
     if (
       !activeProjectId ||
-      threadId ||
       !pdfViewerDocument ||
-      !projectDocumentsReadyForWorkspaceSync
+      !projectDocumentsReadyForWorkspaceSync ||
+      hydratedScopeKey !== visibleScopeKey
     ) {
-      captureWorkspaceHandoffRef.current = null;
+      captureWorkspaceRef.current = null;
       return;
     }
 
-    captureWorkspaceHandoffRef.current = () =>
-      createNewThreadWorkspaceHandoff({
+    const captureWorkspace: CaptureWorkspace = () => {
+      const viewerSnapshot = pdfViewerDocument.getViewerSnapshot();
+      return createThreadWorkspaceCapture({
         scope: {
           apiUrl,
           projectId: activeProjectId,
-          threadId: null,
+          threadId,
         },
         payload: createThreadWorkspacePayloadFromViewerState({
-          currentPageByDocument: pdfViewerDocument.currentPageByDocument,
+          currentPageByDocument: viewerSnapshot.currentPageByDocument,
           projectDocuments,
           viewerIdentity: pdfViewerDocument.viewerIdentity,
-          viewerState: pdfViewerDocument.viewerState,
+          viewerState: viewerSnapshot.viewerState,
         }),
       });
+    };
+    captureWorkspaceRef.current = captureWorkspace;
 
     return () => {
-      captureWorkspaceHandoffRef.current = null;
+      if (captureWorkspaceRef.current === captureWorkspace) {
+        captureWorkspaceRef.current = null;
+      }
     };
   }, [
     activeProjectId,
     apiUrl,
-    captureWorkspaceHandoffRef,
+    captureWorkspaceRef,
+    hydratedScopeKey,
     pdfViewerDocument,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
     threadId,
+    visibleScopeKey,
   ]);
 
   return null;

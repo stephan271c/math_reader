@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import InvalidChatEditError
+from app.chat.exceptions import ChatWorkspaceStateInvalidError, InvalidChatEditError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
@@ -22,7 +22,11 @@ from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.schemas import ChatEditRequest
 
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_edit_request,
+    checkpoint_history_dependency,
+    empty_workspace_state_payload,
+)
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _expected_selection,
@@ -60,6 +64,7 @@ def test_chat_edit_request_rejects_explicit_invalid_active_selection(
     with pytest.raises(ValidationError):
         ChatEditRequest(
             message="updated question",
+            workspaceState=empty_workspace_state_payload(),
             selection={
                 "document_id": str(uuid4()),
                 "text": "selected text",
@@ -131,7 +136,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
-                payload=ChatEditRequest(message="wrong role"),
+                payload=chat_edit_request(message="wrong role"),
             )
     assert exc_info.value.status_code == 409
     assert "not a user message" in exc_info.value.detail
@@ -143,7 +148,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
-                payload=ChatEditRequest(message="old human"),
+                payload=chat_edit_request(message="old human"),
             )
     assert exc_info.value.status_code == 409
     assert "latest user message" in exc_info.value.detail
@@ -172,7 +177,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question"),
+            payload=chat_edit_request(message="new question"),
         )
 
     assert prepared.turn_id is not None
@@ -202,6 +207,112 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     ]
 
 
+async def test_edit_admission_atomically_replaces_workspace_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+
+    async with session_factory() as session:
+        await ChatRunService(
+            session,
+            checkpoint_history_dependency(
+                checkpoint_history=_FakeCheckpointHistory(
+                    before_human_checkpoint_id="cp-before-edit"
+                )
+            ),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=chat_edit_request(
+                message="new question",
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 6},
+                },
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_state = await repository.read_thread_workspace_state(thread)
+        messages = await repository.list_messages(thread_id)
+
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 6}
+    assert [(message.id, message.role, message.content) for message in messages] == [
+        (human_id, ChatMessageRole.human, "old question"),
+        (assistant_id, ChatMessageRole.ai, "old answer"),
+    ]
+
+
+async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, foreign_document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 1},
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatWorkspaceStateInvalidError):
+            await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=chat_edit_request(
+                    message="new question",
+                    workspaceState={
+                        "openDocumentIds": [foreign_document_id],
+                        "activeDocumentId": foreign_document_id,
+                        "pageByDocumentId": {},
+                    },
+                ),
+            )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_state = await repository.read_thread_workspace_state(thread)
+        messages = await repository.list_messages(thread_id)
+
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 1}
+    assert [message.content for message in messages] == ["old question", "old answer"]
+
+
 async def test_prepare_edit_retries_dangling_human_without_checkpoint(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -222,7 +333,7 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="question saved before a crash"),
+            payload=chat_edit_request(message="question saved before a crash"),
         )
 
     assert prepared.canonical_base == CanonicalRunBase.clean_root()
@@ -273,7 +384,7 @@ async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=ChatEditRequest(message="new question"),
+                payload=chat_edit_request(message="new question"),
             )
 
     assert checkpoint_history.before_turn_calls
@@ -303,7 +414,7 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question"),
+            payload=chat_edit_request(message="new question"),
         )
 
     assert prepared.replacement_plan is not None
@@ -335,7 +446,7 @@ async def test_prepare_edit_clears_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question", selection=None),
+            payload=chat_edit_request(message="new question", selection=None),
         )
 
     assert prepared.replacement_plan is not None
@@ -365,7 +476,7 @@ async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question", selection=None),
+            payload=chat_edit_request(message="new question", selection=None),
         )
 
     assert prepared.context["selection"] is None
@@ -402,7 +513,7 @@ async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=ChatEditRequest(message="new question"),
+                payload=chat_edit_request(message="new question"),
             )
 
     async with session_factory() as session:
@@ -440,7 +551,7 @@ async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question"),
+            payload=chat_edit_request(message="new question"),
         )
 
     assert prepared.context["selection"] == legacy_selection

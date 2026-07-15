@@ -61,7 +61,7 @@ function renderList(
     liveAssistant: null,
     onFork: () => undefined,
     onRegenerate: () => undefined,
-    onSubmitEdit: () => undefined,
+    onSubmitEdit: async () => true,
     projectDocuments: [],
     regeneration: { availability: "ineligible" },
     showBackgroundGeneration: false,
@@ -123,7 +123,7 @@ test("renders canonical history plus one distinct running assistant overlay", as
             liveAssistant: assistant("ai-1", "Duplicate"),
             onFork: () => undefined,
             onRegenerate: () => undefined,
-            onSubmitEdit: () => undefined,
+            onSubmitEdit: async () => true,
             projectDocuments: [],
             regeneration: { availability: "ineligible" },
             showBackgroundGeneration: false,
@@ -302,8 +302,9 @@ test("offers edit only on the tail human and submits its identity", async () => 
       human("human-older", "Older question"),
       human("human-tail", "Latest question"),
     ],
-    onSubmitEdit: (messageId, content) => {
+    onSubmitEdit: async (messageId, content) => {
       submittedEdit = { content, messageId };
+      return true;
     },
   });
 

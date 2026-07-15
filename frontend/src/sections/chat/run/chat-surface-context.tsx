@@ -12,13 +12,13 @@ import {
   type RefObject,
 } from "react";
 
-import type { NewThreadWorkspaceHandoff } from "@/lib/workspace/thread-state";
+import type { ThreadWorkspaceCapture } from "@/lib/workspace/thread-state";
 
-type CaptureWorkspaceHandoff = () => NewThreadWorkspaceHandoff | null;
+type CaptureWorkspace = () => ThreadWorkspaceCapture | null;
 type ResetChatSurface = () => void;
 
 export type ChatSurfaceContextValue = Readonly<{
-  captureWorkspaceHandoffRef: RefObject<CaptureWorkspaceHandoff | null>;
+  captureWorkspaceRef: RefObject<CaptureWorkspace | null>;
   resetChatSurface: () => void;
   resetChatSurfaceRef: RefObject<ResetChatSurface | null>;
 }>;
@@ -26,13 +26,11 @@ export type ChatSurfaceContextValue = Readonly<{
 const ChatSurfaceContext = createContext<ChatSurfaceContextValue | null>(null);
 
 export function useCreateChatSurfaceContext(): ChatSurfaceContextValue {
-  const captureWorkspaceHandoffRef = useRef<CaptureWorkspaceHandoff | null>(
-    null,
-  );
+  const captureWorkspaceRef = useRef<CaptureWorkspace | null>(null);
   const resetChatSurfaceRef = useRef<ResetChatSurface | null>(null);
   return useMemo(
     () => ({
-      captureWorkspaceHandoffRef,
+      captureWorkspaceRef,
       resetChatSurface: () => resetChatSurfaceRef.current?.(),
       resetChatSurfaceRef,
     }),
@@ -64,8 +62,8 @@ function useChatSurfaceContext(): ChatSurfaceContextValue {
   return value;
 }
 
-export function useWorkspaceHandoffCaptureRef(): RefObject<CaptureWorkspaceHandoff | null> {
-  return useChatSurfaceContext().captureWorkspaceHandoffRef;
+export function useWorkspaceCaptureRef(): RefObject<CaptureWorkspace | null> {
+  return useChatSurfaceContext().captureWorkspaceRef;
 }
 
 export function useRegisterChatSurfaceReset(reset: ResetChatSurface): void {

@@ -389,7 +389,15 @@ async def test_project_delete_rejects_any_active_child_then_stop_allows_retry(
         app.state.pdf_chat_agent = blocking
         accepted = await client.post(
             f"/api/v1/chat/threads/{thread_id}/runs",
-            json={"message": "Remain active", "message_id": str(uuid4())},
+            json={
+                "message": "Remain active",
+                "message_id": str(uuid4()),
+                "workspaceState": {
+                    "openDocumentIds": [],
+                    "activeDocumentId": None,
+                    "pageByDocumentId": {},
+                },
+            },
         )
         assert accepted.status_code == 202
         await blocking.started.wait()
@@ -493,7 +501,14 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     )
     fork = asyncio.create_task(
         client.post(
-            f"/api/v1/chat/threads/{source['id']}/messages/{assistant_message_id}/fork"
+            f"/api/v1/chat/threads/{source['id']}/messages/{assistant_message_id}/fork",
+            json={
+                "workspaceState": {
+                    "openDocumentIds": [],
+                    "activeDocumentId": None,
+                    "pageByDocumentId": {},
+                }
+            },
         )
     )
     await all_mutations_attempted.wait()

@@ -36,6 +36,41 @@ async def _messages(client, thread_id: str):
     return (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
 
 
+def _workspace_state(
+    document_id: str | None = None,
+    *,
+    page_number: int = 1,
+) -> dict[str, object]:
+    return {
+        "openDocumentIds": [] if document_id is None else [document_id],
+        "activeDocumentId": document_id,
+        "pageByDocumentId": ({} if document_id is None else {document_id: page_number}),
+    }
+
+
+def _run_payload(
+    message: str,
+    *,
+    message_id: UUID | str | None = None,
+    workspace_state: dict[str, object] | None = None,
+    **extra: object,
+) -> dict[str, object]:
+    return {
+        "message": message,
+        "message_id": str(message_id or uuid4()),
+        "workspaceState": workspace_state or _workspace_state(),
+        **extra,
+    }
+
+
+def _edit_payload(message: str, **extra: object) -> dict[str, object]:
+    return {
+        "message": message,
+        "workspaceState": _workspace_state(),
+        **extra,
+    }
+
+
 async def _ineligible_regeneration() -> IneligibleRegeneration:
     return IneligibleRegeneration()
 
@@ -242,7 +277,7 @@ async def test_start_command_requires_valid_human_message_identity(
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json=payload,
+        json=payload | {"workspaceState": _workspace_state()},
     )
 
     assert response.status_code == 422
@@ -258,7 +293,7 @@ async def test_start_command_returns_accepted_and_persists_in_background(
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Detached", "message_id": str(human_message_id)},
+        json=_run_payload("Detached", message_id=human_message_id),
     )
 
     assert response.status_code == 202
@@ -293,14 +328,14 @@ async def test_committed_human_id_replay_returns_canonical_without_model_call(
 
     first = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "First payload", "message_id": str(first_human_id)},
+        json=_run_payload("First payload", message_id=first_human_id),
     )
     assert first.status_code == 202
     await _wait_for_run(app, thread["id"])
 
     later = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Later mutable state", "message_id": str(uuid4())},
+        json=_run_payload("Later mutable state"),
     )
     assert later.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -308,7 +343,7 @@ async def test_committed_human_id_replay_returns_canonical_without_model_call(
 
     replay = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Changed replay payload", "message_id": str(first_human_id)},
+        json=_run_payload("Changed replay payload", message_id=first_human_id),
     )
     assert replay.status_code == 202
     assert replay.json() == {
@@ -336,11 +371,11 @@ async def test_submit_identity_reuse_returns_scoped_errors_instead_of_500(
 
     cross_thread = await client.post(
         f"/api/v1/chat/threads/{second_thread_id}/runs",
-        json={"message": "Must not alias", "message_id": str(human_id)},
+        json=_run_payload("Must not alias", message_id=human_id),
     )
     wrong_role = await client.post(
         f"/api/v1/chat/threads/{first_thread_id}/runs",
-        json={"message": "Must not become human", "message_id": str(assistant_id)},
+        json=_run_payload("Must not become human", message_id=assistant_id),
     )
 
     assert cross_thread.status_code == 404, cross_thread.text
@@ -369,15 +404,19 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
 
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={
-            "message": "Use the admitted document",
-            "message_id": str(uuid4()),
-            "currentPdfName": "before.pdf",
-            "currentPdfDocumentId": before_document_id,
-        },
+        json=_run_payload(
+            "Use the admitted document",
+            workspace_state=_workspace_state(before_document_id),
+            currentPdfName="before.pdf",
+            currentPdfDocumentId=before_document_id,
+        ),
     )
     assert admitted.status_code == 202
     await asyncio.wait_for(agent.started.wait(), timeout=1)
+    admitted_thread = (await client.get(f"/api/v1/chat/threads/{thread['id']}")).json()
+    assert admitted_thread["workspaceState"] == _workspace_state(before_document_id) | {
+        "schemaVersion": 1
+    }
 
     workspace_update = await client.patch(
         f"/api/v1/chat/threads/{thread['id']}/workspace-state",
@@ -394,7 +433,11 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
     assert agent.context_seen is not None
     assert agent.context_seen["currentPdfName"] == "before.pdf"
     assert agent.context_seen["currentPdfDocumentId"] == before_document_id
-    assert agent.context_seen["currentPdfPage"] is None
+    assert agent.context_seen["currentPdfPage"] == {
+        "document_id": before_document_id,
+        "page_index": 0,
+        "page_number": 1,
+    }
 
 
 async def test_pre_admission_context_failure_rolls_back_without_run_failure(
@@ -416,7 +459,7 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
     with pytest.raises(RuntimeError, match="context preparation failed"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": "Must roll back", "message_id": str(uuid4())},
+            json=_run_payload("Must roll back"),
         )
 
     assert await _messages(client, thread["id"]) == []
@@ -431,7 +474,7 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
 
 
 async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
-    client, app
+    client, app, app_factory
 ) -> None:
     class RichAgent:
         async def astream(self, *args, **kwargs):
@@ -469,7 +512,11 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
                 },
             }
 
-    project = (await client.post("/api/v1/projects", json={"name": "Effects"})).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="active.pdf"
+    )
+    project = {"id": str(project_id)}
+    active_document_id = str(document_id)
     _install_completed_checkpoint_history(app)
 
     empty_thread = await _create_chat_thread(client, project["id"])
@@ -477,7 +524,7 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
     assert (
         await client.post(
             f"/api/v1/chat/threads/{empty_thread['id']}/runs",
-            json={"message": "Empty", "message_id": str(uuid4())},
+            json=_run_payload("Empty"),
         )
     ).status_code == 202
     await _wait_for_run(app, empty_thread["id"])
@@ -498,11 +545,11 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
     assert (
         await client.post(
             f"/api/v1/chat/threads/{rich_thread['id']}/runs",
-            json={
-                "message": "Rich",
-                "message_id": str(uuid4()),
-                "currentPdfDocumentId": "doc-active",
-            },
+            json=_run_payload(
+                "Rich",
+                workspace_state=_workspace_state(active_document_id),
+                currentPdfDocumentId=active_document_id,
+            ),
         )
     ).status_code == 202
     await _wait_for_run(app, rich_thread["id"])
@@ -511,7 +558,7 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
     assert assistant["content"] == "Public"
     assert "private" not in assistant["content"]
     assert assistant["metadata_json"]["citation_context"] == {
-        "current_pdf_document_id": "doc-active"
+        "current_pdf_document_id": active_document_id
     }
     assert set(assistant["metadata_json"]) == {
         "canonical_checkpoint",
@@ -539,7 +586,7 @@ async def test_failed_command_regenerates_human_without_duplication(
 
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Try once", "message_id": str(uuid4())},
+        json=_run_payload("Try once"),
     )
     assert admitted.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -583,7 +630,7 @@ async def test_regeneration_after_initial_persistence_failure_uses_clean_root(
     monkeypatch.setattr(ChatRepository, "create_message", fail_one_assistant)
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Try once", "message_id": str(uuid4())},
+        json=_run_payload("Try once"),
     )
     await _wait_for_run(app, thread["id"])
     failed = await _messages(client, thread["id"])
@@ -614,7 +661,7 @@ async def test_regenerate_unanswered_later_turn_uses_preceding_checkpoint(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "First", "message_id": str(uuid4())},
+        json=_run_payload("First"),
     )
     await _wait_for_run(app, thread["id"])
 
@@ -623,7 +670,7 @@ async def test_regenerate_unanswered_later_turn_uses_preceding_checkpoint(
     app.state.pdf_chat_agent = _FailingAgent()
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Second", "message_id": str(uuid4())},
+        json=_run_payload("Second"),
     )
     await _wait_for_run(app, thread["id"])
     failed = await _messages(client, thread["id"])
@@ -655,7 +702,7 @@ async def test_failed_edit_and_regeneration_preserve_canonical_tail(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original", "message_id": str(uuid4())},
+        json=_run_payload("Original"),
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -671,7 +718,7 @@ async def test_failed_edit_and_regeneration_preserve_canonical_tail(
 
     edit = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{original[0]['id']}/edit",
-        json={"message": "Edited"},
+        json=_edit_payload("Edited"),
     )
     assert edit.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -688,7 +735,7 @@ async def test_failed_regeneration_checkpoint_is_not_base_for_next_submit(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original", "message_id": str(uuid4())},
+        json=_run_payload("Original"),
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -713,7 +760,7 @@ async def test_failed_regeneration_checkpoint_is_not_base_for_next_submit(
 
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Next", "message_id": str(uuid4())},
+        json=_run_payload("Next"),
     )
     await _wait_for_run(app, thread["id"])
     messages = await _messages(client, thread["id"])
@@ -743,7 +790,7 @@ async def test_cancelled_regeneration_keeps_canonical_predecessor(client, app) -
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt, "message_id": str(uuid4())},
+            json=_run_payload(prompt),
         )
         await _wait_for_run(app, thread["id"])
     canonical = await _messages(client, thread["id"])
@@ -785,7 +832,7 @@ async def test_repeated_regeneration_uses_current_committed_replacement_branch(
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt, "message_id": str(uuid4())},
+            json=_run_payload(prompt),
         )
         await _wait_for_run(app, thread["id"])
 
@@ -815,14 +862,14 @@ async def test_edit_rewinds_to_exact_canonical_predecessor(client, app) -> None:
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt, "message_id": str(uuid4())},
+            json=_run_payload(prompt),
         )
         await _wait_for_run(app, thread["id"])
     before = await _messages(client, thread["id"])
 
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{before[-2]['id']}/edit",
-        json={"message": "Edited second"},
+        json=_edit_payload("Edited second"),
     )
     await _wait_for_run(app, thread["id"])
     messages = await _messages(client, thread["id"])
@@ -843,7 +890,7 @@ async def test_first_turn_replacement_uses_clean_root(client, app, operation) ->
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original", "message_id": str(uuid4())},
+        json=_run_payload("Original"),
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -857,7 +904,7 @@ async def test_first_turn_replacement_uses_clean_root(client, app, operation) ->
     else:
         response = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/messages/{original[0]['id']}/edit",
-            json={"message": "Edited"},
+            json=_edit_payload("Edited"),
         )
         expected_human = "Edited"
     assert response.status_code == 202
@@ -878,7 +925,7 @@ async def test_successful_edit_and_regeneration_replace_atomically(client, app) 
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original", "message_id": str(uuid4())},
+        json=_run_payload("Original"),
     )
     await _wait_for_run(app, thread["id"])
     messages = await _messages(client, thread["id"])
@@ -897,7 +944,7 @@ async def test_successful_edit_and_regeneration_replace_atomically(client, app) 
 
     edit = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{regenerated_messages[0]['id']}/edit",
-        json={"message": "Edited"},
+        json=_edit_payload("Edited"),
     )
     assert edit.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -917,7 +964,7 @@ async def test_edit_persistence_failure_rolls_back_replacement_and_assistant(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original", "message_id": str(uuid4())},
+        json=_run_payload("Original"),
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -931,7 +978,7 @@ async def test_edit_persistence_failure_rolls_back_replacement_and_assistant(
     monkeypatch.setattr(ChatRepository, "create_message", fail_assistant)
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{original[0]['id']}/edit",
-        json={"message": "Edited"},
+        json=_edit_payload("Edited"),
     )
     assert response.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -950,13 +997,13 @@ async def test_same_thread_conflicts_while_different_thread_runs(client, app) ->
 
     first = await client.post(
         f"/api/v1/chat/threads/{blocked_thread['id']}/runs",
-        json={"message": "Blocked", "message_id": str(uuid4())},
+        json=_run_payload("Blocked"),
     )
     assert first.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
     conflict = await client.post(
         f"/api/v1/chat/threads/{blocked_thread['id']}/runs",
-        json={"message": "Duplicate", "message_id": str(uuid4())},
+        json=_run_payload("Duplicate"),
     )
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "chat_turn_conflict"
@@ -964,7 +1011,7 @@ async def test_same_thread_conflicts_while_different_thread_runs(client, app) ->
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     independent = await client.post(
         f"/api/v1/chat/threads/{other_thread['id']}/runs",
-        json={"message": "Independent", "message_id": str(uuid4())},
+        json=_run_payload("Independent"),
     )
     assert independent.status_code == 202
     await _wait_for_run(app, other_thread["id"])
@@ -987,7 +1034,7 @@ async def test_command_response_and_subscribers_can_end_before_persistence(
 
     accepted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Persist later", "message_id": str(uuid4())},
+        json=_run_payload("Persist later"),
     )
     assert accepted.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
@@ -1014,7 +1061,7 @@ async def test_stop_cancels_exact_active_run_and_idle_stop_is_harmless(
     app.state.pdf_chat_agent = blocking
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Cancel me", "message_id": str(uuid4())},
+        json=_run_payload("Cancel me"),
     )
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
 
@@ -1045,7 +1092,7 @@ async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry
     app.state.pdf_chat_agent = blocking
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Finish before delete", "message_id": str(uuid4())},
+        json=_run_payload("Finish before delete"),
     )
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
 
@@ -1071,7 +1118,7 @@ async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry
     assert (
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": "Do not recreate", "message_id": str(uuid4())},
+            json=_run_payload("Do not recreate"),
         )
     ).status_code == 404
 
@@ -1149,11 +1196,7 @@ async def test_command_request_validation_remains_strict(client, app) -> None:
     thread = await _create_chat_thread(client, project["id"])
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={
-            "message": "No extras",
-            "message_id": str(uuid4()),
-            "thread_id": thread["id"],
-        },
+        json=_run_payload("No extras", thread_id=thread["id"]),
     )
     assert response.status_code == 422
 
@@ -1168,7 +1211,7 @@ async def test_edit_and_regeneration_reject_wrong_state_and_non_latest_targets(
         assert (
             await client.post(
                 f"/api/v1/chat/threads/{thread['id']}/runs",
-                json={"message": prompt, "message_id": str(uuid4())},
+                json=_run_payload(prompt),
             )
         ).status_code == 202
         await _wait_for_run(app, thread["id"])
@@ -1188,11 +1231,11 @@ async def test_edit_and_regeneration_reject_wrong_state_and_non_latest_targets(
     )
     wrong_role_edit = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/edit",
-        json={"message": "Wrong role"},
+        json=_edit_payload("Wrong role"),
     )
     non_latest_edit = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit",
-        json={"message": "Too old"},
+        json=_edit_payload("Too old"),
     )
 
     assert non_latest_regeneration.status_code == 409
@@ -1229,7 +1272,7 @@ async def test_events_endpoint_emits_real_retained_run_lifecycle(
         await asyncio.wait_for(subscribed.wait(), timeout=1)
         admitted = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": "Watch me", "message_id": str(uuid4())},
+            json=_run_payload("Watch me"),
         )
         assert admitted.status_code == 202
         await asyncio.wait_for(blocking.started.wait(), timeout=1)
@@ -1326,7 +1369,7 @@ async def test_events_reconnect_after_failure_observes_regeneration(
     app.state.pdf_chat_agent = _FailingAgent()
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Fail then regenerate", "message_id": str(uuid4())},
+        json=_run_payload("Fail then regenerate"),
     )
     assert admitted.status_code == 202
     await _wait_for_run(app, thread["id"])

@@ -21,7 +21,10 @@ from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_edit_request,
+    checkpoint_history_dependency,
+)
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _expected_selection,
@@ -54,7 +57,7 @@ _SELECTION_REPLAY_SCENARIOS = (
     _SelectionReplayScenario(
         id="preserve-omitted",
         original_metadata=_VALID_SELECTION_METADATA,
-        edit_payload=ChatEditRequest(message="new question"),
+        edit_payload=chat_edit_request(message="new question"),
         expected_context_selection=_EXPECTED_REPLAY_SELECTION,
         expected_generated_context_events=("active_selection",),
         expected_active_selection_prompt=True,
@@ -145,7 +148,7 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
             thread_id=thread_id,
             human_id=second_human_id,
             assistant_id=second_assistant_id,
-            edit_payload=ChatEditRequest(message="new follow-up"),
+            edit_payload=chat_edit_request(message="new follow-up"),
         )
 
     _assert_later_turn_replay_without_initial_prompt(
@@ -197,10 +200,15 @@ async def test_prepare_edit_commits_current_pdf_state_before_streaming(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(
+            payload=chat_edit_request(
                 message="new question",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
+                workspaceState={
+                    "openDocumentIds": [str(document_id)],
+                    "activeDocumentId": str(document_id),
+                    "pageByDocumentId": {},
+                },
             ),
         )
         await session.commit()
@@ -234,7 +242,7 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=second_human_id,
-            payload=ChatEditRequest(message="new follow-up"),
+            payload=chat_edit_request(message="new follow-up"),
         )
 
     assert prepared.replacement_plan is not None
@@ -312,7 +320,7 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
                 thread_id=thread_id,
                 human_id=human_id,
                 assistant_id=assistant_id,
-                edit_payload=ChatEditRequest(message="updated legacy question"),
+                edit_payload=chat_edit_request(message="updated legacy question"),
                 checkpoint_history=checkpoint_history,
             )
 
@@ -456,7 +464,7 @@ async def _prepare_replay(
     return await service.prepare_edit_for_streaming(
         thread_id=thread_id,
         human_message_id=human_id,
-        payload=edit_payload or ChatEditRequest(message="new question"),
+        payload=edit_payload or chat_edit_request(message="new question"),
     )
 
 

@@ -21,6 +21,7 @@ from app.chat.exceptions import (
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository, ChatThreadWorkspaceRead
+from app.chat.schemas import ChatThreadWorkspaceStateUpdate
 
 
 class ChatForkService:
@@ -42,6 +43,7 @@ class ChatForkService:
         *,
         source_thread_id: UUID,
         assistant_message_id: UUID,
+        workspace_state: ChatThreadWorkspaceStateUpdate,
     ) -> ChatThreadWorkspaceRead:
         source_thread, assistant_message = await self._load_assistant_target(
             source_thread_id=source_thread_id,
@@ -65,6 +67,9 @@ class ChatForkService:
             clone = await self.repository.fork_thread_at_message(
                 source_thread=source_thread,
                 assistant_message=assistant_message,
+                open_document_ids=workspace_state.open_document_ids,
+                active_document_id=workspace_state.active_document_id,
+                page_by_document_id=workspace_state.page_by_document_id,
             )
             forked_thread = clone.thread
             forked_thread_id = UUID(str(forked_thread.id))

@@ -135,7 +135,7 @@ function SyncHarness({
     getViewerState: () => viewerStateOverride ?? viewerStateRef.current,
   });
 
-  const hydrationFailure = usePdfWorkspaceSync({
+  const { hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: (documentId) => {
       const nextState = {
         ...viewerStateRef.current,

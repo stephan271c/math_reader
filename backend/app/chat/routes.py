@@ -36,6 +36,7 @@ from app.chat.agent.runtime import (
 )
 from app.chat.schemas import (
     ChatEditRequest,
+    ChatForkRequest,
     ChatMessageRead,
     ChatRegenerateRequest,
     ChatRunRequest,
@@ -369,6 +370,7 @@ async def regenerate_chat_response(
 async def fork_chat_thread_at_message(
     thread_id: UUID,
     assistant_message_id: UUID,
+    payload: ChatForkRequest,
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
@@ -379,6 +381,7 @@ async def fork_chat_thread_at_message(
         forked = await fork_service.fork_at_assistant_message(
             source_thread_id=thread_id,
             assistant_message_id=assistant_message_id,
+            workspace_state=payload.workspace_state,
         )
         return _serialize_thread(
             forked.thread,

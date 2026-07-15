@@ -13,6 +13,7 @@ import app.chat.runs.service as chat_run_service_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatWorkspaceStateInvalidError
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
@@ -30,6 +31,7 @@ from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_run_request,
     checkpoint_history_dependency,
+    empty_workspace_state_payload,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
@@ -393,9 +395,19 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
             payload=ChatRunRequest(
                 message="Explain the proof",
                 message_id=message_id,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 4},
+                },
                 selection=selection,
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 3,
+                    "page_number": 4,
+                },
             ),
         )
         await session.commit()
@@ -418,8 +430,14 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert agent_message.content == "Explain the proof"
 
     async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        messages = await ChatRepository(session).list_messages(thread_id)
+        repository = ChatRepository(session)
+        thread = await repository.get_thread(thread_id)
+        messages = await repository.list_messages(thread_id)
+        workspace_state = (
+            await repository.read_thread_workspace_state(thread)
+            if thread is not None
+            else None
+        )
         submitted_anchor = await session.scalar(
             select(DocumentChatAnchor).where(
                 DocumentChatAnchor.message_id == message_id
@@ -429,6 +447,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert thread is not None
     assert thread.title == "New chat"
     assert thread.metadata_json is not None
+    assert workspace_state is not None
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 4}
     baseline = thread.metadata_json["context_baseline"]
     assert baseline["schemaVersion"] == 1
     assert baseline["initialCurrentPdfName"] == "paper.pdf"
@@ -501,6 +523,12 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
         assert staged_thread.metadata_json is not None
         assert staged_thread.metadata_json["retained"] == {"unchanged": True}
         assert "current_pdf_state" in staged_thread.metadata_json
+        assert staged_thread.metadata_json["thread_workspace_state"] == {
+            "schema_version": 1,
+            "open_document_ids": [str(document_id)],
+            "active_document_id": str(document_id),
+            "page_by_document_id": {str(document_id): 2},
+        }
         assert "context_baseline" in staged_thread.metadata_json
         assert any(message.role == ChatMessageRole.human for message in staged_messages)
         assert any(
@@ -518,6 +546,11 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
             payload=ChatRunRequest(
                 message="Retry me after the failure",
                 message_id=message_id,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 2},
+                },
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
                 selection={
@@ -572,6 +605,52 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
     assert thread.metadata_json == {"retained": {"unchanged": True}}
 
 
+async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, foreign_document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 1},
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatWorkspaceStateInvalidError):
+            await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_run_request(
+                    message="Do not admit",
+                    workspaceState={
+                        "openDocumentIds": [foreign_document_id],
+                        "activeDocumentId": foreign_document_id,
+                        "pageByDocumentId": {foreign_document_id: 3},
+                    },
+                ),
+            )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_state = await repository.read_thread_workspace_state(thread)
+        messages = await repository.list_messages(thread_id)
+
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 1}
+    assert messages == []
+
+
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -618,6 +697,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
                     payload=ChatRunRequest(
                         message="Explain the proof",
                         message_id=message_id,
+                        workspaceState=empty_workspace_state_payload(),
                         selection=selection,
                     ),
                 )

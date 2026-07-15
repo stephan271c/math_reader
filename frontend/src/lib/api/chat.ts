@@ -17,6 +17,7 @@ import { createClient } from "@/lib/api-client/client";
 import type {
   ActiveSelectionRequest,
   ChatEditRequest,
+  ChatForkRequest,
   ChatMessageRead,
   ChatRegenerateRequest,
   ChatRunAdmissionRead,
@@ -279,11 +280,13 @@ export async function forkChatThreadAtMessageForApi(
   apiUrl: string,
   threadId: string,
   assistantMessageId: string,
+  workspaceState: ChatThreadWorkspaceStateUpdate,
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
     const thread = await forkChatThreadAtMessage({
       baseUrl: apiUrl,
+      body: { workspaceState } satisfies ChatForkRequest,
       path: {
         thread_id: threadId,
         assistant_message_id: assistantMessageId,
@@ -410,6 +413,7 @@ export async function startChatRunForApi(
   message: string,
   context: ChatRunContext,
   humanMessageId: string,
+  workspaceState: ChatThreadWorkspaceStateUpdate,
   signal?: AbortSignal,
 ): Promise<ChatRunAdmissionRead> {
   const body: ChatRunRequest = {
@@ -417,6 +421,7 @@ export async function startChatRunForApi(
     message,
     selection: context.selection,
     message_id: humanMessageId,
+    workspaceState,
   };
   try {
     const admission = await startChatRun({
@@ -475,12 +480,14 @@ export async function editChatMessageForApi(
   humanMessageId: string,
   message: string,
   context: ChatRunContext,
+  workspaceState: ChatThreadWorkspaceStateUpdate,
   signal?: AbortSignal,
   selectionMutation: ChatEditSelectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
 ): Promise<ChatRunAdmissionRead> {
   const body: ChatEditRequest = {
     ...runContextBody(context),
     message,
+    workspaceState,
     ...editSelectionRequestFields(selectionMutation),
   };
   try {

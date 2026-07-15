@@ -6,7 +6,15 @@ from uuid import UUID, uuid4
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
-from app.chat.schemas import ChatRunRequest
+from app.chat.schemas import ChatEditRequest, ChatRunRequest
+
+
+def empty_workspace_state_payload() -> dict[str, object]:
+    return {
+        "openDocumentIds": [],
+        "activeDocumentId": None,
+        "pageByDocumentId": {},
+    }
 
 
 class NoopChatCheckpointHistory:
@@ -49,8 +57,22 @@ def chat_run_request(
 ) -> ChatRunRequest:
     """Build a submit payload with a caller-owned identity for service tests."""
 
+    message_id = kwargs.pop("message_id", uuid4())
+    workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
     return ChatRunRequest(
         message=message,
-        message_id=uuid4(),
+        message_id=message_id,
+        workspaceState=workspace_state,
+        **kwargs,
+    )
+
+
+def chat_edit_request(*, message: str, **kwargs: Any) -> ChatEditRequest:
+    """Build an edit payload with an explicit empty command workspace."""
+
+    workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
+    return ChatEditRequest(
+        message=message,
+        workspaceState=workspace_state,
         **kwargs,
     )
