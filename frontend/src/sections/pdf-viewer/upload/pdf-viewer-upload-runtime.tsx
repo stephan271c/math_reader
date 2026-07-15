@@ -4,6 +4,7 @@ import { createContext, use, useMemo, type ReactNode } from "react";
 
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfAdapterUpload } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import {
@@ -27,7 +28,8 @@ export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
   const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterUpload();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
-  const { ensureProjectByName, selectProject } = useProjectActions();
+  const { ensureProjectByName } = useProjectActions();
+  const { selectProject } = useWorkspaceNavigation();
   const uploadDrafts = useLocalUploadDraftRuntime({
     apiUrl,
     projectId,

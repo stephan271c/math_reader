@@ -342,7 +342,6 @@ test("local upload runtime keeps ensured project identity through public upload 
 
         await waitFor(() => {
           assert.deepEqual(harness.localUploadRowState(previewId), {
-            canRetry: false,
             status: "uploading",
           });
         });
@@ -351,7 +350,6 @@ test("local upload runtime keeps ensured project identity through public upload 
 
         await waitFor(() => {
           assert.deepEqual(harness.localUploadRowState(previewId), {
-            canRetry: false,
             status: "uploading",
           });
         });
@@ -373,7 +371,6 @@ test("local upload runtime keeps ensured project identity through public upload 
             true,
           );
           assert.deepEqual(harness.localUploadRowState(previewId), {
-            canRetry: false,
             status: "synced",
           });
           assert.equal(

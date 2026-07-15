@@ -21,7 +21,7 @@ import { toast, type ToastT } from "sonner";
 
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
-import { PdfViewerProvider } from "@/providers/PdfViewer";
+import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import {
   installWorkspaceQueryFixture,

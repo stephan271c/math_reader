@@ -21,9 +21,6 @@ import {
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
 
-const RETRY_UPLOAD_FAILURE_MESSAGE =
-  'Upload failed: {"error":{"message":"Backend upload rejected the PDF."}}';
-
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
   assert.ok(toastEntry);
@@ -45,7 +42,6 @@ function assertSyncedLocalUpload(
   previewId: string,
 ): void {
   assert.deepEqual(harness.getLocalUploadListState()[previewId], {
-    canRetry: false,
     status: "synced",
   });
 }
@@ -541,8 +537,6 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
 
   const previewId = requirePreviewId(harness, "Failed Upload.pdf");
   assert.deepEqual(harness.getLocalUploadListState()[previewId], {
-    canRetry: true,
-    errorMessage: RETRY_UPLOAD_FAILURE_MESSAGE,
     status: "error",
   });
   assert.equal(harness.projectDocumentsInvalidated("project-active"), false);

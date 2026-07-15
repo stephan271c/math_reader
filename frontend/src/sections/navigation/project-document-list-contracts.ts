@@ -4,9 +4,7 @@ import type {
   ViewerDocumentSnapshot,
   ViewerState,
 } from "@/lib/pdf/viewer-state";
-import type {
-  LocalDocumentUploadListStateByViewerId,
-} from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import type { LocalDocumentUploadListStateByViewerId } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import {
   documentProcessingRetryIntentsForDocument,
   type DocumentProcessingRetryIntent,
@@ -257,12 +255,13 @@ export function buildLocalDocumentListItems(options: {
             variant: "outline",
             onClick: () => options.activateDocument(document.id),
           },
-      retryUploadAction: uploadState?.canRetry
-        ? {
-            label: "Retry upload",
-            onClick: () => options.retryUpload(document.id),
-          }
-        : undefined,
+      retryUploadAction:
+        uploadState?.status === "error"
+          ? {
+              label: "Retry upload",
+              onClick: () => options.retryUpload(document.id),
+            }
+          : undefined,
       statusIcon:
         uploadState?.status === "uploading" || uploadState?.status === "synced"
           ? uploadState.status

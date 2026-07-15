@@ -24,6 +24,7 @@ import {
 } from "@/sections/workspace/workspace-scope";
 import {
   WorkspaceNavigationProvider,
+  useWorkspaceNavigation,
   useWorkspaceNavigationPresentation,
   type NavigationPresentation,
 } from "@/sections/workspace/workspace-navigation";
@@ -89,20 +90,27 @@ function initialWorkspaceData({
 
 function ProjectActionsProbe({
   onControls,
+  onNavigation,
   onPresentation,
   onRouteState,
 }: {
   onControls: (controls: ProjectActions) => void;
+  onNavigation: (navigation: ReturnType<typeof useWorkspaceNavigation>) => void;
   onPresentation: (presentation: NavigationPresentation) => void;
   onRouteState: (routeState: ReturnType<typeof useWorkspaceRouteState>) => void;
 }) {
   const actions = useProjectActions();
+  const navigation = useWorkspaceNavigation();
   const presentation = useWorkspaceNavigationPresentation();
   const routeState = useWorkspaceRouteState();
 
   useEffect(() => {
     onControls(actions);
   }, [actions, onControls]);
+
+  useEffect(() => {
+    onNavigation(navigation);
+  }, [navigation, onNavigation]);
 
   useEffect(() => {
     onPresentation(presentation);
@@ -168,6 +176,7 @@ export function renderProjectActionsHarness(
   let controls: ProjectActions | null = null;
   let secondaryControls: ProjectActions | null = null;
   let getUploadProjectId: GetUploadProjectId | null = null;
+  let latestNavigation: ReturnType<typeof useWorkspaceNavigation> | null = null;
   let latestPresentation: NavigationPresentation | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
@@ -181,6 +190,11 @@ export function renderProjectActionsHarness(
     nextGetUploadProjectId: GetUploadProjectId,
   ) => {
     getUploadProjectId = nextGetUploadProjectId;
+  };
+  const observeNavigation = (
+    navigation: ReturnType<typeof useWorkspaceNavigation>,
+  ) => {
+    latestNavigation = navigation;
   };
   const observePresentation = (presentation: NavigationPresentation) => {
     latestPresentation = presentation;
@@ -233,6 +247,7 @@ export function renderProjectActionsHarness(
                 null,
                 createElement(ProjectActionsProbe, {
                   onControls: observeControls,
+                  onNavigation: observeNavigation,
                   onPresentation: observePresentation,
                   onRouteState: observeRouteState,
                 }),
@@ -268,6 +283,10 @@ export function renderProjectActionsHarness(
     get presentation() {
       assert.ok(latestPresentation);
       return latestPresentation;
+    },
+    get navigation() {
+      assert.ok(latestNavigation);
+      return latestNavigation;
     },
     get secondaryControls() {
       assert.ok(secondaryControls);

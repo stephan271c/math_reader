@@ -85,7 +85,7 @@ for (const mutationKind of ["create", "ensure", "delete"] as const) {
       await waitFor(() => assert.equal(backendStarted, true));
 
       await act(async () => {
-        await harness.controls.startNewThreadInProject(projectB.id);
+        await harness.navigation.startNewThreadInProject(projectB.id);
       });
       await waitFor(() => {
         assert.equal(harness.routeState.projectId, projectB.id);
@@ -262,74 +262,6 @@ test("createProject can preserve pending new-thread submission workspace by skip
     assert.equal(harness.routeState.projectId, "project-1");
   } finally {
     globalThis.fetch = originalFetch;
-    harness.unmount();
-  }
-});
-
-test("startNewThreadInProject preserves document route params by omission", async () => {
-  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
-  const apiUrl = "http://api.test";
-  const harness = renderProjectActionsHarness({
-    activeProjectId: "project-1",
-    apiUrl,
-  });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
-    projectFixture("project-1"),
-    projectFixture("project-2"),
-  ]);
-
-  try {
-    await waitFor(() => {
-      assert.ok(harness.controls);
-    });
-
-    await act(async () => {
-      await harness.controls.startNewThreadInProject("project-2");
-    });
-
-    await waitFor(() => {
-      assert.equal(harness.routeState.projectId, "project-2");
-      assert.equal(harness.routeState.threadId, null);
-    });
-    assert.equal(
-      useWorkspaceStateStore.getState().activeProjectId,
-      "project-2",
-    );
-  } finally {
-    harness.unmount();
-  }
-});
-
-test("selectProjectThread writes project and thread in one route update", async () => {
-  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
-  const apiUrl = "http://api.test";
-  const harness = renderProjectActionsHarness({
-    activeProjectId: "project-1",
-    apiUrl,
-  });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
-    projectFixture("project-1"),
-    projectFixture("project-2"),
-  ]);
-
-  try {
-    await waitFor(() => {
-      assert.ok(harness.controls);
-    });
-
-    await act(async () => {
-      await harness.controls.selectProjectThread("project-2", "thread-2");
-    });
-
-    await waitFor(() => {
-      assert.equal(harness.routeState.projectId, "project-2");
-      assert.equal(harness.routeState.threadId, "thread-2");
-    });
-    assert.equal(
-      useWorkspaceStateStore.getState().activeProjectId,
-      "project-2",
-    );
-  } finally {
     harness.unmount();
   }
 });
@@ -816,7 +748,7 @@ test("upload auto-project provisioning returns before explicit selection", async
     await act(async () => {
       request.resolve(ensuredProject);
       assert.equal(await uploadProjectId, ensuredProject.id);
-      await harness.controls.selectProject(ensuredProject.id);
+      await harness.navigation.selectProject(ensuredProject.id);
     });
     await waitFor(() => {
       assert.equal(harness.controls.isCreatingProject, false);

@@ -197,7 +197,6 @@ test("ProjectDocumentList renders valid local document cards", () => {
       ProjectDocumentList,
       projectDocumentListProps({
         localUploadRowStateByViewerId: localUploadListState("temp-1", {
-          canRetry: false,
           status: "uploading",
         }),
         viewerState: {
@@ -408,8 +407,6 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
     activateDocument: () => {},
     closeDocument: () => {},
     localUploadRowStateByViewerId: localUploadListState("temp-1", {
-      canRetry: true,
-      errorMessage: "Upload failed",
       status: "error",
     }),
     projectDocuments: [],

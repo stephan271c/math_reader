@@ -10,6 +10,7 @@ import type {
   ChatThreadWorkspaceStateUpdateForApi,
 } from "@/lib/api/chat";
 import { logApiError } from "@/lib/frontend-logger";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   createThreadWorkspacePayloadFromViewerState,
   sameThreadWorkspaceState,
@@ -18,7 +19,6 @@ import {
 } from "@/lib/workspace/thread-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
 import type {
   PdfWorkspaceHydrationFailure,
   PdfWorkspaceHydrationViewerSnapshot,

@@ -128,33 +128,23 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
         }),
       },
       pendingUploadTempIds: new Set(["pending"]),
-      uploadErrorByTempId: new Map([
-        ["error", new Error("Upload failed.")],
-        ["generic-error", undefined],
-      ]),
+      uploadErrorTempIds: new Set(["error", "generic-error"]),
       viewerState,
     }),
     {
       opening: {
-        canRetry: false,
         status: "opening",
       },
       pending: {
-        canRetry: false,
         status: "uploading",
       },
       error: {
-        canRetry: true,
-        errorMessage: "Upload failed.",
         status: "error",
       },
       "generic-error": {
-        canRetry: true,
-        errorMessage: "Upload failed.",
         status: "error",
       },
       "synced-draft": {
-        canRetry: false,
         status: "synced",
       },
     },
@@ -172,7 +162,7 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   ];
   let displayInputs: LocalUploadMutationDisplayInputs = {
     pendingUploadTempIds: new Set<string>(),
-    uploadErrorByTempId: new Map<string, Error | null | undefined>(),
+    uploadErrorTempIds: new Set<string>(),
   };
   let startUpload!: () => void;
   let attemptIndex = 0;
@@ -212,11 +202,7 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   });
   await waitFor(() => {
     assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
-    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), true);
-    assert.equal(
-      displayInputs.uploadErrorByTempId.get("viewer-temp")?.message,
-      "First upload failed.",
-    );
+    assert.equal(displayInputs.uploadErrorTempIds.has("viewer-temp"), true);
   });
 
   act(() => {
@@ -224,7 +210,7 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   });
   await waitFor(() => {
     assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), true);
-    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), false);
+    assert.equal(displayInputs.uploadErrorTempIds.has("viewer-temp"), false);
   });
 
   await act(async () => {
@@ -232,7 +218,7 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   });
   await waitFor(() => {
     assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
-    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), false);
+    assert.equal(displayInputs.uploadErrorTempIds.has("viewer-temp"), false);
   });
 
   act(() => {
@@ -243,11 +229,7 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   });
   await waitFor(() => {
     assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
-    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), true);
-    assert.equal(
-      displayInputs.uploadErrorByTempId.get("viewer-temp"),
-      undefined,
-    );
+    assert.equal(displayInputs.uploadErrorTempIds.has("viewer-temp"), true);
   });
 
   rendered.unmount();

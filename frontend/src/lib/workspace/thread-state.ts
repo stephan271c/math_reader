@@ -6,15 +6,12 @@ import type { DocumentRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { isValidWorkspacePageNumber } from "@/lib/workspace/state-transitions";
 import type { PersistedProjectWorkspaceState } from "@/lib/workspace/state-types";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 
 export type ThreadWorkspacePayload = ChatThreadWorkspaceStateUpdate;
 export type ThreadWorkspaceReadState = ChatThreadWorkspaceStateRead;
 export type NewThreadWorkspaceHandoff = {
-  scope: {
-    apiUrl: string;
-    projectId: string;
-    threadId: null;
-  };
+  scope: VisibleWorkspaceScope & Readonly<{ threadId: null }>;
   payload: ThreadWorkspacePayload | null;
 };
 

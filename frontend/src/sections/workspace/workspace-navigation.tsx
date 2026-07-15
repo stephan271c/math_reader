@@ -24,6 +24,7 @@ import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   ChatSurfaceProvider,
   useCreateChatSurfaceContext,
@@ -35,7 +36,6 @@ import {
   type NavigationPresentation,
   type ProjectDeleteCapture,
   type ProjectSelectionCapture,
-  type VisibleWorkspaceScope,
   type WorkspaceNavigationCoordinatorPorts,
 } from "@/sections/workspace/workspace-navigation-coordinator";
 import { createWorkspaceNavigationRouteAdapter } from "@/sections/workspace/workspace-navigation-route-adapter";
@@ -45,7 +45,6 @@ export type {
   NavigationPresentation,
   SelectedProjectDetailContent,
   SelectedProjectHighlightedTab,
-  VisibleWorkspaceScope,
 } from "@/sections/workspace/workspace-navigation-coordinator";
 
 export type ChatThreadNavigationPort = (

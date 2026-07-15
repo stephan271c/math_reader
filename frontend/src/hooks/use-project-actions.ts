@@ -41,11 +41,7 @@ export interface ProjectActions {
   isCreatingProject: boolean;
   isDeletingProject: (projectId: string) => boolean;
   isRenamingProject: (projectId: string) => boolean;
-  refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
-  selectProject: (projectId: string) => Promise<void>;
-  selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
-  startNewThreadInProject: (projectId: string) => Promise<void>;
 }
 
 const ProjectActionsContext = createContext<ProjectActions | undefined>(
@@ -53,13 +49,12 @@ const ProjectActionsContext = createContext<ProjectActions | undefined>(
 );
 
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
-  const { activeProjectId, apiUrl } = useWorkspaceScope();
+  const { apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );
   const mutations = useProjectMutations({
-    activeProjectId,
     apiUrl,
     completeProjectDelete: navigation.completeProjectDelete,
     completeProjectSelection: navigation.afterProjectSelected,
@@ -130,11 +125,7 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
       isCreatingProject: mutations.isCreatingProject,
       isDeletingProject: mutations.isDeletingProject,
       isRenamingProject: mutations.isRenamingProject,
-      refreshProjectDocuments: mutations.refreshProjectDocuments,
       renameProject: mutations.renameProject,
-      selectProject: navigation.selectProject,
-      selectProjectThread: navigation.selectProjectThread,
-      startNewThreadInProject: navigation.startNewThreadInProject,
     }),
     [
       createProject,
@@ -143,11 +134,7 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
       mutations.isCreatingProject,
       mutations.isDeletingProject,
       mutations.isRenamingProject,
-      mutations.refreshProjectDocuments,
       mutations.renameProject,
-      navigation.selectProject,
-      navigation.selectProjectThread,
-      navigation.startNewThreadInProject,
     ],
   );
 

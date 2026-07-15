@@ -21,6 +21,11 @@ import type { Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  sameVisibleWorkspaceScope,
+  visibleWorkspaceScopeBelongsToCommand,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
+import {
   invalidateProjectThreads,
   upsertProjectThread,
 } from "@/lib/chat/threads/list-cache";
@@ -37,17 +42,11 @@ const UNAVAILABLE_REGENERATION = Object.freeze({
   availability: "unavailable",
 } as const);
 
-type ChatRouteScope = Readonly<{
-  apiUrl: string;
-  projectId: string;
-  threadId: string | null;
-}>;
-
 export type SubmitOutcome = Readonly<{
   createdThreadId: string | null;
   error: Error | null;
   kind: "admitted" | "ambiguous" | "definitive-rejection";
-  sourceScope: ChatRouteScope;
+  sourceScope: VisibleWorkspaceScope;
 }>;
 
 export type ChatSubmissionIntent = Readonly<{
@@ -93,7 +92,7 @@ export type UseChatActionsOptions = {
 
 type ScopedCommandError = Readonly<{
   error: Error;
-  scope: ChatRouteScope;
+  scope: VisibleWorkspaceScope;
 }>;
 
 type StopRequest = Readonly<{
@@ -104,29 +103,8 @@ type StopRequest = Readonly<{
 type PendingCommand = Readonly<{
   createdThreadId: string | null;
   requestId: symbol;
-  sourceScope: ChatRouteScope;
+  sourceScope: VisibleWorkspaceScope;
 }>;
-
-function sameScope(left: ChatRouteScope, right: ChatRouteScope): boolean {
-  return (
-    left.apiUrl === right.apiUrl &&
-    left.projectId === right.projectId &&
-    left.threadId === right.threadId
-  );
-}
-
-function scopeOwnsOutcome(
-  current: ChatRouteScope,
-  source: ChatRouteScope,
-  createdThreadId: string | null,
-): boolean {
-  return (
-    current.apiUrl === source.apiUrl &&
-    current.projectId === source.projectId &&
-    (current.threadId === source.threadId ||
-      (createdThreadId !== null && current.threadId === createdThreadId))
-  );
-}
 
 function isDefinitivePreAdmissionRejection(error: unknown): boolean {
   return (
@@ -153,7 +131,7 @@ export function useChatActions({
 }: UseChatActionsOptions): ChatActions {
   const queryClient = useQueryClient();
   const navigation = useWorkspaceNavigation();
-  const routeScope: ChatRouteScope = { apiUrl, projectId, threadId };
+  const routeScope: VisibleWorkspaceScope = { apiUrl, projectId, threadId };
   const routeScopeRef = useLatestRef(routeScope);
   const pendingCommandRef = useRef<PendingCommand | null>(null);
   const [pendingCommand, setPendingCommand] = useState<PendingCommand | null>(
@@ -176,7 +154,7 @@ export function useChatActions({
   const isRunning = live?.activity === "running";
   const pendingCommandIsCurrent = Boolean(
     pendingCommand &&
-    scopeOwnsOutcome(
+    visibleWorkspaceScopeBelongsToCommand(
       routeScope,
       pendingCommand.sourceScope,
       pendingCommand.createdThreadId,
@@ -187,16 +165,17 @@ export function useChatActions({
   );
   const regeneration = live?.regeneration ?? UNAVAILABLE_REGENERATION;
   const visibleCommandError =
-    scopedCommandError && sameScope(scopedCommandError.scope, routeScope)
+    scopedCommandError &&
+    sameVisibleWorkspaceScope(scopedCommandError.scope, routeScope)
       ? scopedCommandError.error
       : null;
 
   const beginCommand = useCallback(
-    (sourceScope: ChatRouteScope): PendingCommand | null => {
+    (sourceScope: VisibleWorkspaceScope): PendingCommand | null => {
       const current = pendingCommandRef.current;
       if (
         current &&
-        scopeOwnsOutcome(
+        visibleWorkspaceScopeBelongsToCommand(
           sourceScope,
           current.sourceScope,
           current.createdThreadId,
@@ -238,12 +217,16 @@ export function useChatActions({
   const publishCommandError = useCallback(
     (
       error: Error,
-      sourceScope: ChatRouteScope,
+      sourceScope: VisibleWorkspaceScope,
       createdThreadId: string | null = null,
     ) => {
       logApiError("Chat command failed", error);
       if (
-        scopeOwnsOutcome(routeScopeRef.current, sourceScope, createdThreadId)
+        visibleWorkspaceScopeBelongsToCommand(
+          routeScopeRef.current,
+          sourceScope,
+          createdThreadId,
+        )
       ) {
         setScopedCommandError({
           error,
@@ -255,7 +238,7 @@ export function useChatActions({
   );
 
   const refreshProjectThreads = useCallback(
-    (scope: Pick<ChatRouteScope, "apiUrl" | "projectId">) => {
+    (scope: Pick<VisibleWorkspaceScope, "apiUrl" | "projectId">) => {
       void invalidateProjectThreads(queryClient, scope).catch((error) => {
         logApiError("Failed to refresh chat threads", error);
       });
@@ -265,7 +248,7 @@ export function useChatActions({
 
   const reconcileAmbiguousSubmit = useCallback(
     async (
-      scope: ChatRouteScope & { threadId: string },
+      scope: VisibleWorkspaceScope & { threadId: string },
       humanMessageId: string,
     ): Promise<boolean> => {
       try {
@@ -327,7 +310,7 @@ export function useChatActions({
       }
 
       try {
-        let commandScope: ChatRouteScope & { threadId: string };
+        let commandScope: VisibleWorkspaceScope & { threadId: string };
         if (sourceScope.threadId) {
           commandScope = {
             ...sourceScope,
@@ -362,7 +345,7 @@ export function useChatActions({
               refetchType: "all",
             });
             refreshProjectThreads(sourceScope);
-            if (sameScope(routeScopeRef.current, sourceScope)) {
+            if (sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
               void navigation.selectCreatedChatThread(
                 sourceScope.projectId,
                 createdThread.id,
@@ -558,7 +541,7 @@ export function useChatActions({
         );
         upsertProjectThread(queryClient, scope, forkedThread);
         refreshProjectThreads(scope);
-        if (sameScope(routeScopeRef.current, scope)) {
+        if (sameVisibleWorkspaceScope(routeScopeRef.current, scope)) {
           await navigation.selectCreatedChatThread(
             scope.projectId,
             forkedThread.id,

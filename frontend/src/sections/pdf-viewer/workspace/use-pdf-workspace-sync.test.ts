@@ -15,11 +15,11 @@ import {
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
-import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
 import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration-failure-context";
 import { PdfWorkspaceHydrationFailureSurface } from "./pdf-workspace-hydration-failure-surface";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";

@@ -55,7 +55,6 @@ function ProjectMutationsProbe({
   onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
 }) {
   const mutations = useProjectMutations({
-    activeProjectId,
     apiUrl,
   });
   const isDeletingProject = mutations.isDeletingProject(activeProjectId);
@@ -1063,45 +1062,6 @@ test("stale create callback remains scoped to its captured API", async () => {
     );
   } finally {
     globalThis.fetch = originalFetch;
-    harness.unmount();
-  }
-});
-
-test("refreshProjectDocuments invalidates exact project document queries", async (t) => {
-  const apiUrl = "http://api.test";
-  const harness = renderProjectMutationsHarness({
-    activeProjectId: "project-1",
-    apiUrl,
-  });
-  const invalidations: unknown[] = [];
-  t.mock.method(
-    harness.queryClient,
-    "invalidateQueries",
-    (filters: unknown) => {
-      invalidations.push(filters);
-      return Promise.resolve();
-    },
-  );
-
-  try {
-    await waitFor(() => {
-      assert.ok(harness.controls);
-    });
-
-    harness.controls.refreshProjectDocuments();
-    harness.controls.refreshProjectDocuments("project-override");
-
-    assert.deepEqual(invalidations, [
-      {
-        exact: true,
-        queryKey: queryKeys.projectDocuments(apiUrl, "project-1"),
-      },
-      {
-        exact: true,
-        queryKey: queryKeys.projectDocuments(apiUrl, "project-override"),
-      },
-    ]);
-  } finally {
     harness.unmount();
   }
 });

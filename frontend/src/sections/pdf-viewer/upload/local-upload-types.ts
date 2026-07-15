@@ -23,11 +23,9 @@ export interface UploadDocumentMutationVariables {
   requestId: string;
 }
 
-export interface LocalUploadListState {
-  canRetry: boolean;
-  errorMessage?: string;
+export type LocalUploadListState = Readonly<{
   status: "opening" | "uploading" | "error" | "synced";
-}
+}>;
 
 export type LocalUploadListStateByTempId = Record<string, LocalUploadListState>;
 

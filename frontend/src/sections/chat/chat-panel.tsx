@@ -16,6 +16,10 @@ import {
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat/scope";
+import {
+  sameVisibleWorkspaceScope,
+  visibleWorkspaceScopeBelongsToCommand,
+} from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import { ChatHeader } from "@/sections/chat/chat-header";
@@ -168,9 +172,7 @@ export function ChatPanel() {
           : null;
       const initialWorkspaceState =
         workspaceHandoff &&
-        workspaceHandoff.scope.apiUrl === sourceScope.apiUrl &&
-        workspaceHandoff.scope.projectId === sourceScope.projectId &&
-        workspaceHandoff.scope.threadId === null &&
+        sameVisibleWorkspaceScope(workspaceHandoff.scope, sourceScope) &&
         workspaceHandoff.payload
           ? workspaceHandoff.payload
           : undefined;
@@ -185,12 +187,11 @@ export function ChatPanel() {
           threadId: intentThreadId,
         });
         const currentScope = routeScopeRef.current;
-        const ownsCurrentScope =
-          currentScope.apiUrl === outcome.sourceScope.apiUrl &&
-          currentScope.projectId === outcome.sourceScope.projectId &&
-          (currentScope.threadId === outcome.sourceScope.threadId ||
-            (outcome.createdThreadId !== null &&
-              currentScope.threadId === outcome.createdThreadId));
+        const ownsCurrentScope = visibleWorkspaceScopeBelongsToCommand(
+          currentScope,
+          outcome.sourceScope,
+          outcome.createdThreadId,
+        );
 
         if (outcome.kind === "definitive-rejection") {
           if (

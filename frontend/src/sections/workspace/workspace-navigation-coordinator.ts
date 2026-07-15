@@ -1,4 +1,8 @@
 import type { ProjectRead } from "@/lib/api/backend";
+import {
+  sameVisibleWorkspaceScope,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
 import type {
   ProjectScopedRouteState,
   WorkspaceRouteValues,
@@ -67,12 +71,6 @@ export function transitionNavigationPresentation(
 }
 
 export type NavigationCommandOutcome = RouteCommitOutcome | "failed";
-
-export interface VisibleWorkspaceScope {
-  apiUrl: string;
-  projectId: string;
-  threadId: string | null;
-}
 
 interface NavigationCurrentness {
   current(): boolean;
@@ -188,7 +186,7 @@ export class WorkspaceNavigationCoordinator {
         isCurrent: command.currentness.current,
         update: (currentRoute) =>
           (command.sourceScope &&
-            !routeMatchesVisibleScope(currentRoute, command.sourceScope)) ||
+            !sameVisibleWorkspaceScope(currentRoute, command.sourceScope)) ||
           (command.guard && !command.guard(currentRoute))
             ? null
             : command.routeState,
@@ -401,7 +399,12 @@ export class WorkspaceNavigationCoordinator {
     documentIds: string[];
     visibleScope: VisibleWorkspaceScope;
   }): Promise<NavigationCommandOutcome> {
-    if (!sameVisibleScope(this.#ports.readLatestRoute(), input.visibleScope)) {
+    if (
+      !sameVisibleWorkspaceScope(
+        this.#ports.readLatestRoute(),
+        input.visibleScope,
+      )
+    ) {
       return Promise.resolve("rejected");
     }
     return this.#commit({
@@ -506,7 +509,9 @@ export class WorkspaceNavigationCoordinator {
     if (latestRoute.apiUrl !== capture.scope.apiUrl) {
       return "stale";
     }
-    return sameVisibleScope(latestRoute, capture.scope) ? null : "rejected";
+    return sameVisibleWorkspaceScope(latestRoute, capture.scope)
+      ? null
+      : "rejected";
   }
 
   showProjectThreadHistory(): void {
@@ -523,26 +528,4 @@ export class WorkspaceNavigationCoordinator {
     this.#beginIntent();
     this.#ports.transitionPresentation({ type: "return-to-projects" });
   }
-}
-
-function sameVisibleScope(
-  left: VisibleWorkspaceScope,
-  right: VisibleWorkspaceScope,
-): boolean {
-  return (
-    left.apiUrl === right.apiUrl &&
-    left.projectId === right.projectId &&
-    left.threadId === right.threadId
-  );
-}
-
-function routeMatchesVisibleScope(
-  route: WorkspaceRouteValues,
-  scope: VisibleWorkspaceScope,
-): boolean {
-  return (
-    route.apiUrl === scope.apiUrl &&
-    route.projectId === scope.projectId &&
-    (route.threadId ?? null) === scope.threadId
-  );
 }

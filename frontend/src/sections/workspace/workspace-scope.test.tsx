@@ -31,6 +31,7 @@ import {
 } from "@/lib/pdf/viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,
@@ -41,7 +42,6 @@ import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
 import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
-  type VisibleWorkspaceScope,
 } from "./workspace-navigation";
 
 type NuqsAdapterProps = Omit<

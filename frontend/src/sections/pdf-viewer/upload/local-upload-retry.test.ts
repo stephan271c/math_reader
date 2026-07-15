@@ -17,7 +17,6 @@ function assertSyncedRetryUpload(
   harness: ReturnType<typeof renderRetryUploadHarness>,
 ): void {
   assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-    canRetry: false,
     status: "synced",
   });
 }
@@ -120,7 +119,6 @@ test("local upload retry ignores later clicks while an upload is active", async 
   await waitFor(() => assert.equal(uploadResponses.length, 1));
   await waitFor(() =>
     assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-      canRetry: false,
       status: "uploading",
     }),
   );
@@ -160,7 +158,6 @@ test("same-turn retry clicks start only one canonical pending upload", async (t)
   await waitFor(() => assert.equal(uploadResponses.length, 1));
   await waitFor(() =>
     assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-      canRetry: false,
       status: "uploading",
     }),
   );
@@ -241,8 +238,6 @@ test("local upload retry failure leaves the draft retryable", async (t) => {
     "Retry intentionally retains the browser File outside Query cache.",
   );
   assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-    canRetry: true,
-    errorMessage: RETRY_UPLOAD_FAILURE_MESSAGE,
     status: "error",
   });
   assert.equal(harness.projectDocumentsInvalidated(), false);

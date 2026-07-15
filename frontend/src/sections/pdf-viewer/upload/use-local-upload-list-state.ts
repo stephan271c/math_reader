@@ -8,24 +8,21 @@ import type {
   LocalUploadListStateByTempId,
 } from "./local-upload-types";
 import { isUploadDocumentMutationVariables } from "./local-upload-types";
-import { uploadErrorMessage } from "./upload-document-messages";
 
 export interface LocalUploadMutationDisplayInputs {
   pendingUploadTempIds: ReadonlySet<string>;
-  uploadErrorByTempId: ReadonlyMap<string, Error | null | undefined>;
+  uploadErrorTempIds: ReadonlySet<string>;
 }
 
 type UploadMutationAttemptStatus = "idle" | "pending" | "success" | "error";
 
 interface UploadMutationAttempt {
-  error: Error | null | undefined;
   status: UploadMutationAttemptStatus;
   submittedAt: number;
   tempId: string;
 }
 
 interface UploadMutationStateSnapshot {
-  error: unknown;
   status: UploadMutationAttemptStatus;
   submittedAt: number;
   variables: unknown;
@@ -39,7 +36,6 @@ function uploadMutationAttemptFromState(
     : null;
   if (!variables) return null;
   return {
-    error: mutationErrorSnapshot(state.error),
     status: state.status,
     submittedAt: state.submittedAt,
     tempId: variables.tempId,
@@ -67,7 +63,7 @@ function latestLocalUploadMutationDisplayInputs(
   });
 
   const pendingUploadTempIds = new Set<string>();
-  const uploadErrorByTempId = new Map<string, Error | null | undefined>();
+  const uploadErrorTempIds = new Set<string>();
 
   for (const { attempt } of latestAttemptByTempId.values()) {
     if (attempt.status === "pending") {
@@ -75,11 +71,11 @@ function latestLocalUploadMutationDisplayInputs(
       continue;
     }
     if (attempt.status === "error") {
-      uploadErrorByTempId.set(attempt.tempId, attempt.error);
+      uploadErrorTempIds.add(attempt.tempId);
     }
   }
 
-  return { pendingUploadTempIds, uploadErrorByTempId };
+  return { pendingUploadTempIds, uploadErrorTempIds };
 }
 
 export function localUploadMutationDisplayInputsFromMutationStates(
@@ -95,7 +91,7 @@ export function localUploadMutationDisplayInputsFromMutationStates(
 export function deriveLocalUploadListStateByTempId(options: {
   localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   pendingUploadTempIds: ReadonlySet<string>;
-  uploadErrorByTempId: ReadonlyMap<string, Error | null | undefined>;
+  uploadErrorTempIds: ReadonlySet<string>;
   viewerState: ViewerState;
 }): LocalUploadListStateByTempId {
   const result: LocalUploadListStateByTempId = {};
@@ -109,7 +105,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (document.status === "loading") {
       result[viewerDocumentId] = {
-        canRetry: false,
         status: "opening",
       };
       continue;
@@ -117,17 +112,13 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (options.pendingUploadTempIds.has(viewerDocumentId)) {
       result[viewerDocumentId] = {
-        canRetry: false,
         status: "uploading",
       };
       continue;
     }
 
-    if (options.uploadErrorByTempId.has(viewerDocumentId) && draft?.file) {
-      const error = options.uploadErrorByTempId.get(viewerDocumentId);
+    if (options.uploadErrorTempIds.has(viewerDocumentId) && draft?.file) {
       result[viewerDocumentId] = {
-        canRetry: true,
-        errorMessage: error ? uploadErrorMessage(error) : "Upload failed.",
         status: "error",
       };
       continue;
@@ -135,7 +126,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (backendDocumentId) {
       result[viewerDocumentId] = {
-        canRetry: false,
         status: "synced",
       };
       continue;
@@ -145,21 +135,12 @@ export function deriveLocalUploadListStateByTempId(options: {
   return result;
 }
 
-function mutationErrorSnapshot(error: unknown): Error | null | undefined {
-  return error === null || error === undefined
-    ? error
-    : error instanceof Error
-      ? error
-      : undefined;
-}
-
 export function useLocalUploadMutationDisplayInputs(
   apiUrl: string,
 ): LocalUploadMutationDisplayInputs {
   const states = useMutationState<UploadMutationStateSnapshot>({
     filters: { mutationKey: mutationKeys.uploadDocument(apiUrl) },
     select: (mutation) => ({
-      error: mutation.state.error,
       status: mutation.state.status,
       submittedAt: mutation.state.submittedAt,
       variables: mutation.state.variables,
@@ -177,7 +158,7 @@ export function useLocalUploadListState(options: {
   localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   viewerState: ViewerState;
 }): LocalUploadListStateByTempId {
-  const { pendingUploadTempIds, uploadErrorByTempId } =
+  const { pendingUploadTempIds, uploadErrorTempIds } =
     useLocalUploadMutationDisplayInputs(options.apiUrl);
 
   return useMemo(
@@ -185,12 +166,12 @@ export function useLocalUploadListState(options: {
       deriveLocalUploadListStateByTempId({
         localUploadDraftsByTempId: options.localUploadDraftsByTempId,
         pendingUploadTempIds,
-        uploadErrorByTempId,
+        uploadErrorTempIds,
         viewerState: options.viewerState,
       }),
     [
       pendingUploadTempIds,
-      uploadErrorByTempId,
+      uploadErrorTempIds,
       options.localUploadDraftsByTempId,
       options.viewerState,
     ],

@@ -56,12 +56,10 @@ export interface ProjectMutations {
   isCreatingProject: boolean;
   isDeletingProject: (projectId: string) => boolean;
   isRenamingProject: (projectId: string) => boolean;
-  refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
 }
 
 interface UseProjectMutationsOptions {
-  activeProjectId: string;
   apiUrl: string;
   completeProjectDelete?: (input: {
     capture: ProjectDeleteCapture;
@@ -117,7 +115,6 @@ function removeProjectFromList(
 }
 
 export function useProjectMutations({
-  activeProjectId,
   apiUrl,
   completeProjectDelete,
   completeProjectSelection,
@@ -336,18 +333,6 @@ export function useProjectMutations({
     [admitRequest, apiUrl, mutateDeleteProject],
   );
 
-  const refreshProjectDocuments = useCallback(
-    (projectIdOverride?: string) => {
-      const targetProjectId = projectIdOverride ?? activeProjectId;
-      if (!targetProjectId) return;
-      void queryClient.invalidateQueries({
-        exact: true,
-        queryKey: queryKeys.projectDocuments(apiUrl, targetProjectId),
-      });
-    },
-    [activeProjectId, apiUrl, queryClient],
-  );
-
   const pendingCreateVariables =
     useMutationState<ProjectCreateMutationVariables | null>({
       filters: {
@@ -423,7 +408,6 @@ export function useProjectMutations({
       isCreatingProject: pendingCreateKinds.some((kind) => kind !== null),
       isDeletingProject,
       isRenamingProject,
-      refreshProjectDocuments,
       renameProject,
     }),
     [
@@ -433,7 +417,6 @@ export function useProjectMutations({
       isDeletingProject,
       isRenamingProject,
       pendingCreateKinds,
-      refreshProjectDocuments,
       renameProject,
     ],
   );
