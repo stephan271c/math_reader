@@ -12,11 +12,7 @@ import {
 } from "./pdf-viewer-adapter-events";
 import { useEmbedPdfAdapter } from "./use-embedpdf-adapter";
 
-export function PdfViewerAdapterRuntime({
-  children,
-}: {
-  children: ReactNode;
-}) {
+export function PdfViewerAdapterRuntime({ children }: { children: ReactNode }) {
   const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
   const eventBridgeRuntime = usePdfAdapterEventBridgeRuntime();
   const pdfAdapter = useEmbedPdfAdapter({
@@ -39,10 +35,7 @@ export function PdfViewerAdapterRuntime({
   return (
     <PdfAdapterEventBridgeProvider value={eventBridge}>
       <PdfViewerAdapterProvider value={pdfAdapter}>
-        <EmbedPdfViewerMountProvider
-          controls={pdfAdapter.viewerMount}
-          projectId={projectId}
-        >
+        <EmbedPdfViewerMountProvider controls={pdfAdapter.viewerMount}>
           {children}
         </EmbedPdfViewerMountProvider>
       </PdfViewerAdapterProvider>

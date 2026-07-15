@@ -7,16 +7,13 @@ import type { PluginRegistry } from "./embedpdf-capabilities";
 
 export type EmbedPdfViewerMountControls = {
   enabled: boolean;
+  mountKey: string;
   onViewerReady: (registry: PluginRegistry) => void;
   viewerRef: RefObject<PDFViewerRef | null>;
 };
 
-export type EmbedPdfViewerMountContextValue = EmbedPdfViewerMountControls & {
-  mountKey: string;
-};
-
 export const EmbedPdfViewerMountContext = createContext<
-  EmbedPdfViewerMountContextValue | undefined
+  EmbedPdfViewerMountControls | undefined
 >(undefined);
 
 export function useEmbedPdfViewerMount() {
