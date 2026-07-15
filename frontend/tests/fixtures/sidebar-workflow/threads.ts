@@ -6,10 +6,7 @@ import {
 } from "../api-core";
 import { threadFixture, type SidebarWorkflowState } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
-import type {
-  ChatThreadWorkspaceStateRead,
-  ChatThreadWorkspaceStateUpdate,
-} from "../../../src/lib/api-client/types.gen";
+import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
 
 export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
@@ -91,46 +88,6 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
         await fulfillJson(route, thread);
-        return true;
-      }
-
-      const updateWorkspaceMatch = matchApiRoute(
-        context,
-        apiRoutes.updateChatThreadWorkspaceState,
-      );
-      if (updateWorkspaceMatch) {
-        const body = (request.postDataJSON() ?? undefined) as
-          | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
-          | undefined;
-        state.log.workspacePatchBodies.push({
-          body,
-          threadId: updateWorkspaceMatch.threadId,
-        });
-        for (const projectThreads of Object.values(state.threadsByProject)) {
-          const threadIndex = (projectThreads ?? []).findIndex(
-            (thread) => thread.id === updateWorkspaceMatch.threadId,
-          );
-          if (!projectThreads || threadIndex < 0) {
-            continue;
-          }
-          const workspaceState: ChatThreadWorkspaceStateRead = {
-            activeDocumentId: body?.activeDocumentId ?? null,
-            openDocumentIds: body?.openDocumentIds ?? [],
-            pageByDocumentId: body?.pageByDocumentId ?? {},
-            schemaVersion: 1,
-          };
-          projectThreads[threadIndex] = {
-            ...projectThreads[threadIndex],
-            workspaceState,
-          };
-          await fulfillJson(route, workspaceState);
-          return true;
-        }
-        await fulfillJson(
-          route,
-          errorResponse("thread_not_found", "Thread not found."),
-          404,
-        );
         return true;
       }
 

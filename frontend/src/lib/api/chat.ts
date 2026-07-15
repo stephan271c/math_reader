@@ -11,7 +11,6 @@ import {
   startChatRun,
   stopCurrentChatRun,
   updateChatThread,
-  updateChatThreadWorkspaceState,
 } from "@/lib/api-client/sdk.gen";
 import { createClient } from "@/lib/api-client/client";
 import type {
@@ -32,7 +31,6 @@ import type {
   ListProjectChatThreadsData,
   ObserveChatThreadEventsResponse,
   UpdateChatThreadData,
-  UpdateChatThreadWorkspaceStateData,
 } from "@/lib/api-client/types.gen";
 import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat/scope";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
@@ -44,10 +42,6 @@ import {
 } from "@/lib/chat/metadata";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
-export type ChatThreadWorkspaceStateUpdateForApi =
-  ChatThreadWorkspaceStateUpdate;
-export type UpdateChatThreadWorkspaceStateResponseForApi =
-  ChatThreadWorkspaceStateRead;
 
 const CHAT_THREAD_TITLE_MAX_LENGTH = 255;
 
@@ -212,31 +206,6 @@ export async function ensureProjectChatThreadForApi(
     return normalizeChatThread(thread);
   } catch (error) {
     throw toApiError(error, "Failed to ensure thread");
-  }
-}
-
-export async function updateChatThreadWorkspaceStateForApi(
-  apiUrl: string,
-  threadId: string,
-  workspaceState: ChatThreadWorkspaceStateUpdateForApi,
-  signal?: AbortSignal,
-): Promise<UpdateChatThreadWorkspaceStateResponseForApi> {
-  const client = createClient({ baseUrl: apiUrl });
-  client.interceptors.error.use((error, response) =>
-    toApiErrorWithStatus(error, "Failed to update thread workspace", response),
-  );
-  try {
-    return await updateChatThreadWorkspaceState({
-      body: workspaceState,
-      client,
-      path: {
-        thread_id: threadId,
-      } satisfies UpdateChatThreadWorkspaceStateData["path"],
-      signal,
-      throwOnError: true,
-    });
-  } catch (error) {
-    throw toApiError(error, "Failed to update thread workspace");
   }
 }
 

@@ -79,6 +79,9 @@ export function derivePdfWorkspaceHydrationDesiredState({
     ? (workspace.openDocumentIds.at(-1) ?? null)
     : workspace.activeDocumentId;
   const closeExtraViewerDocuments = reconcileOpenDocuments ?? threadId !== null;
+  // Reconciliation is an admission policy for a semantic hydration target, not
+  // part of its identity. Viewer changes after hydration must not re-admit the
+  // same thread snapshot and reconcile the live working set back to it.
   const targetKey = JSON.stringify({
     apiUrl,
     projectId,
@@ -91,7 +94,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
       documentId: document.id,
       options,
     })),
-    closeExtraViewerDocuments,
   });
 
   return {

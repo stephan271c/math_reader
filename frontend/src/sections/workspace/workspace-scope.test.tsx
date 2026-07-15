@@ -1129,11 +1129,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
   const openedDocumentIds: string[] = [];
   const snapshots: ScopeSnapshot[] = [];
   const urlUpdates: string[] = [];
-  const workspacePatchRequests: Array<{
-    body: string;
-    method: string;
-    pathname: string;
-  }> = [];
   const restoreFetch = installFetchMock(async (request) => {
     const url = new URL(request.url);
     if (
@@ -1141,22 +1136,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
       url.pathname === "/api/v1/chat/threads/thread-cross"
     ) {
       return new Response("Server failed", { status: 500 });
-    }
-    if (
-      request.method === "PATCH" &&
-      url.pathname === "/api/v1/chat/threads/thread-cross/workspace-state"
-    ) {
-      workspacePatchRequests.push({
-        body: await request.text(),
-        method: request.method,
-        pathname: url.pathname,
-      });
-      return Response.json({
-        activeDocumentId: "backend-doc",
-        openDocumentIds: ["backend-doc"],
-        pageByDocumentId: { "backend-doc": 2 },
-        schemaVersion: 1,
-      });
     }
     return new Response("Unexpected request", { status: 500 });
   });
@@ -1203,12 +1182,9 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
     assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 600));
-
   assert.deepEqual(urlUpdates, []);
   assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocumentIds, []);
-  assert.deepEqual(workspacePatchRequests, []);
 });
 
 test("successful selected-thread fetch does not hydrate PDF workspace when project documents fail", async (t) => {
@@ -1224,11 +1200,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
   const closedDocumentIds: string[] = [];
   const openedDocumentIds: string[] = [];
   const snapshots: ScopeSnapshot[] = [];
-  const workspacePatchRequests: Array<{
-    body: string;
-    method: string;
-    pathname: string;
-  }> = [];
   const restoreFetch = installFetchMock(async (request) => {
     const url = new URL(request.url);
     if (
@@ -1242,22 +1213,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
       url.pathname === "/api/v1/projects/project-1/documents"
     ) {
       return new Response("Project documents failed", { status: 500 });
-    }
-    if (
-      request.method === "PATCH" &&
-      url.pathname === "/api/v1/chat/threads/thread-with-docs/workspace-state"
-    ) {
-      workspacePatchRequests.push({
-        body: await request.text(),
-        method: request.method,
-        pathname: url.pathname,
-      });
-      return Response.json({
-        activeDocumentId: null,
-        openDocumentIds: [],
-        pageByDocumentId: {},
-        schemaVersion: 1,
-      });
     }
     return new Response("Unexpected request", { status: 500 });
   });
@@ -1303,11 +1258,8 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 600));
-
   assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocumentIds, []);
-  assert.deepEqual(workspacePatchRequests, []);
 });
 
 test("project document failure preserves project workspace without a selected thread", async (t) => {

@@ -46,7 +46,6 @@ from app.chat.schemas import (
     ChatThreadRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
-    ChatThreadWorkspaceStateUpdate,
 )
 from app.chat.streaming.response import execute_chat_run, stream_headers
 from app.core.request_id import require_request_id
@@ -277,33 +276,6 @@ async def update_chat_thread(
             )
             await session.commit()
             return serialized_thread
-        except BaseException:
-            await session.rollback()
-            raise
-
-
-@router.patch(
-    "/chat/threads/{thread_id}/workspace-state",
-    response_model=ChatThreadWorkspaceStateRead,
-    operation_id="updateChatThreadWorkspaceState",
-)
-async def update_chat_thread_workspace_state(
-    thread_id: UUID,
-    payload: ChatThreadWorkspaceStateUpdate,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> ChatThreadWorkspaceStateRead:
-    async with get_thread_run_coordinator(request).local_chat_mutation():
-        try:
-            repository = ChatRepository(session)
-            workspace_state = await repository.update_thread_workspace_state(
-                thread_id,
-                open_document_ids=payload.open_document_ids,
-                active_document_id=payload.active_document_id,
-                page_by_document_id=payload.page_by_document_id,
-            )
-            await session.commit()
-            return _serialize_workspace_state(workspace_state)
         except BaseException:
             await session.rollback()
             raise

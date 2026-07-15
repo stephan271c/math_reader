@@ -95,15 +95,15 @@ async def test_caller_addressed_thread_create_replays_canonical_mutable_state(
         json={"title": "Canonical title"},
     )
     assert renamed.status_code == 200, renamed.text
-    cleared = await client.patch(
-        f"/api/v1/chat/threads/{thread_id}/workspace-state",
-        json={
-            "openDocumentIds": [],
-            "activeDocumentId": None,
-            "pageByDocumentId": {},
-        },
-    )
-    assert cleared.status_code == 200, cleared.text
+    async with session_factory() as session:
+        workspace_state = await ChatRepository(session).update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[],
+            active_document_id=None,
+            page_by_document_id={},
+        )
+        await session.commit()
+    assert workspace_state.open_document_ids == ()
 
     replayed = await client.put(
         f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",

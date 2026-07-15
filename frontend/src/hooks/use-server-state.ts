@@ -24,8 +24,6 @@ import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
-  updateChatThreadWorkspaceStateForApi,
-  type ChatThreadWorkspaceStateUpdateForApi,
 } from "@/lib/api/chat";
 import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
@@ -186,54 +184,6 @@ export function patchChatThreadWorkspaceStateInDetailCache(
   queryClient.setQueryData<ChatThread | undefined>(
     queryKeys.chatThread(apiUrl, threadId),
     (thread) => (thread ? { ...thread, workspaceState } : thread),
-  );
-}
-
-export function useUpdateChatThreadWorkspaceState() {
-  const queryClient = useQueryClient();
-  const updateThreadWorkspaceState = useCallback(
-    ({
-      apiUrl,
-      signal,
-      threadId,
-      workspaceState,
-    }: {
-      apiUrl: string;
-      signal?: AbortSignal;
-      threadId: string;
-      workspaceState: ChatThreadWorkspaceStateUpdateForApi;
-    }) =>
-      updateChatThreadWorkspaceStateForApi(
-        apiUrl,
-        threadId,
-        workspaceState,
-        signal,
-      ),
-    [],
-  );
-  const installThreadWorkspaceState = useCallback(
-    ({
-      apiUrl,
-      threadId,
-      workspaceState,
-    }: {
-      apiUrl: string;
-      threadId: string;
-      workspaceState: ChatThreadWorkspaceStateRead;
-    }) => {
-      patchChatThreadWorkspaceStateInDetailCache(
-        queryClient,
-        apiUrl,
-        threadId,
-        workspaceState,
-      );
-    },
-    [queryClient],
-  );
-
-  return useMemo(
-    () => ({ installThreadWorkspaceState, updateThreadWorkspaceState }),
-    [installThreadWorkspaceState, updateThreadWorkspaceState],
   );
 }
 

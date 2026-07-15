@@ -23,7 +23,6 @@ import {
   useProjectThreads,
   useProjectThreadsInfinite,
   useThreadMessages,
-  useUpdateChatThreadWorkspaceState,
 } from "./use-server-state";
 import {
   projectDocumentsQueryOptions,
@@ -101,22 +100,6 @@ function ChatThreadProbe({
   useEffect(() => {
     onThread(query.data);
   }, [onThread, query.data]);
-  return null;
-}
-
-type ThreadWorkspaceUpdater = ReturnType<
-  typeof useUpdateChatThreadWorkspaceState
->;
-
-function ThreadWorkspaceUpdaterProbe({
-  onUpdater,
-}: {
-  onUpdater: (updater: ThreadWorkspaceUpdater) => void;
-}) {
-  const updater = useUpdateChatThreadWorkspaceState();
-  useEffect(() => {
-    onUpdater(updater);
-  }, [onUpdater, updater]);
   return null;
 }
 
@@ -215,83 +198,6 @@ test("selected-thread query authority requires a non-placeholder update after mo
       isPlaceholderData: false,
     }),
     true,
-  );
-});
-
-test("thread workspace update forwards its signal and installs cache only when explicitly requested", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const queryClient = createTestQueryClient();
-  const controller = new AbortController();
-  const captured: { request: Request | null } = { request: null };
-  let updater: ThreadWorkspaceUpdater | null = null;
-  const staleWorkspace = {
-    activeDocumentId: null,
-    openDocumentIds: [],
-    pageByDocumentId: {},
-    schemaVersion: 1 as const,
-  };
-  const updatedWorkspace = {
-    activeDocumentId: "doc-1",
-    openDocumentIds: ["doc-1"],
-    pageByDocumentId: { "doc-1": 4 },
-    schemaVersion: 1 as const,
-  };
-  queryClient.setQueryData(
-    queryKeys.chatThread("http://api.test", "thread-1"),
-    { ...threadFixture(1), workspaceState: staleWorkspace },
-  );
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    captured.request =
-      input instanceof Request ? input : new Request(input, init);
-    return Response.json(updatedWorkspace);
-  };
-
-  render(
-    createElement(
-      QueryHarness,
-      { queryClient },
-      createElement(ThreadWorkspaceUpdaterProbe, {
-        onUpdater: (value) => {
-          updater = value;
-        },
-      }),
-    ),
-  );
-  await waitFor(() => assert.notEqual(updater, null));
-  const workspaceState = await updater!.updateThreadWorkspaceState({
-    apiUrl: "http://api.test",
-    signal: controller.signal,
-    threadId: "thread-1",
-    workspaceState: {
-      activeDocumentId: "doc-1",
-      openDocumentIds: ["doc-1"],
-      pageByDocumentId: { "doc-1": 4 },
-    },
-  });
-
-  assert.equal(captured.request?.signal.aborted, false);
-  controller.abort();
-  assert.equal(captured.request?.signal.aborted, true);
-  assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread("http://api.test", "thread-1"),
-    )?.workspaceState,
-    staleWorkspace,
-  );
-
-  updater!.installThreadWorkspaceState({
-    apiUrl: "http://api.test",
-    threadId: "thread-1",
-    workspaceState,
-  });
-  assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread("http://api.test", "thread-1"),
-    )?.workspaceState,
-    updatedWorkspace,
   );
 });
 

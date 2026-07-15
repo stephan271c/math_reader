@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import Request
 from langchain_core.messages import AIMessage, AIMessageChunk
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -385,7 +386,10 @@ async def test_submit_identity_reuse_returns_scoped_errors_instead_of_500(
 
 
 async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
-    client, app, app_factory
+    client,
+    app,
+    app_factory,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     agent = _SnapshotGateAgent()
     app.state.pdf_chat_agent = agent
@@ -400,7 +404,6 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
     )
     thread = await _create_chat_thread(client, str(project_id))
     before_document_id = str(before_id)
-    after_document_id = str(after_id)
 
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
@@ -418,15 +421,14 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
         "schemaVersion": 1
     }
 
-    workspace_update = await client.patch(
-        f"/api/v1/chat/threads/{thread['id']}/workspace-state",
-        json={
-            "openDocumentIds": [after_document_id],
-            "activeDocumentId": after_document_id,
-            "pageByDocumentId": {after_document_id: 9},
-        },
-    )
-    assert workspace_update.status_code == 200
+    async with session_factory() as session:
+        await ChatRepository(session).update_thread_workspace_state(
+            UUID(thread["id"]),
+            open_document_ids=[after_id],
+            active_document_id=after_id,
+            page_by_document_id={after_id: 9},
+        )
+        await session.commit()
     agent.release.set()
     await _wait_for_run(app, thread["id"])
 

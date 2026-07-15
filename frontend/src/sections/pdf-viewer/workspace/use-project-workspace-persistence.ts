@@ -1,0 +1,56 @@
+import { useEffect } from "react";
+
+import type { DocumentRead } from "@/lib/api/backend";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
+
+interface UseProjectWorkspacePersistenceOptions {
+  currentPageByDocument: Readonly<Record<string, number>>;
+  isWorkspaceHydrated: boolean;
+  projectDocuments: DocumentRead[];
+  projectId: string;
+  viewerIdentity: Pick<
+    ViewerDocumentIdentityResolver,
+    "backendDocumentIdForViewerId"
+  >;
+  viewerState: ViewerState;
+}
+
+export function useProjectWorkspacePersistence({
+  currentPageByDocument,
+  isWorkspaceHydrated,
+  projectDocuments,
+  projectId,
+  viewerIdentity,
+  viewerState,
+}: UseProjectWorkspacePersistenceOptions) {
+  const syncProjectWorkspacePreferences = useWorkspaceStateStore(
+    (state) => state.syncProjectWorkspacePreferences,
+  );
+
+  useEffect(() => {
+    if (!projectId || !isWorkspaceHydrated) {
+      return;
+    }
+
+    syncProjectWorkspacePreferences(
+      projectId,
+      createThreadWorkspacePayloadFromViewerState({
+        currentPageByDocument,
+        projectDocuments,
+        viewerIdentity,
+        viewerState,
+      }),
+    );
+  }, [
+    currentPageByDocument,
+    isWorkspaceHydrated,
+    projectDocuments,
+    projectId,
+    syncProjectWorkspacePreferences,
+    viewerIdentity,
+    viewerState,
+  ]);
+}

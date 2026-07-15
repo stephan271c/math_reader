@@ -144,10 +144,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "deleteProjectChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
-        (
-            "patch",
-            "/api/v1/chat/threads/{thread_id}/workspace-state",
-        ): "updateChatThreadWorkspaceState",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
         ("post", "/api/v1/chat/threads/{thread_id}/runs"): "startChatRun",
         (
@@ -183,7 +179,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 38
+    assert len(actual) == 37
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:

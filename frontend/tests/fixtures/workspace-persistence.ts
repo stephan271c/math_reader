@@ -5,7 +5,6 @@ import type {
   ChatMessageRead,
   ChatRunRequest,
   ChatThreadRead,
-  ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
 } from "../../src/lib/api-client/types.gen";
 import {
@@ -51,10 +50,6 @@ export type WorkspacePersistenceRequestLog = {
     limit: number;
     offset: number;
     projectId: string;
-  }>;
-  workspacePatchBodies: Array<{
-    body: unknown;
-    threadId: string;
   }>;
 };
 
@@ -204,7 +199,6 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
       startBodies: [],
       threadCreateBodies: [],
       threadListRequests: [],
-      workspacePatchBodies: [],
     },
     messagesByThread: {},
     pdfBuffer: twoPagePdfBuffer(),
@@ -430,68 +424,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       await fulfillJson(
         route,
         state.messagesByThread[messagesMatch.threadId] ?? [],
-      );
-      return true;
-    },
-    async (context) => {
-      const { route } = context;
-      const workspaceMatch = matchApiRoute(
-        context,
-        apiRoutes.updateChatThreadWorkspaceState,
-      );
-      if (!workspaceMatch) {
-        return false;
-      }
-      const body = (context.request.postDataJSON() ?? undefined) as
-        | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
-        | undefined;
-      state.log.workspacePatchBodies.push({
-        body,
-        threadId: workspaceMatch.threadId,
-      });
-      for (const [projectId, threads] of Object.entries(state.threads)) {
-        const threadIndex = (threads ?? []).findIndex(
-          (thread) => thread.id === workspaceMatch.threadId,
-        );
-        if (threadIndex < 0 || !threads) {
-          continue;
-        }
-        const projectDocumentIds = new Set(
-          (state.documents[projectId] ?? []).map((document) => document.id),
-        );
-        const openDocumentIds = body?.openDocumentIds ?? [];
-        if (
-          openDocumentIds.some(
-            (documentId) => !projectDocumentIds.has(documentId),
-          )
-        ) {
-          await fulfillJson(
-            route,
-            errorResponse(
-              "chat_workspace_state_invalid",
-              "Workspace contains invalid document IDs.",
-            ),
-            422,
-          );
-          return true;
-        }
-        const workspaceState: ChatThreadWorkspaceStateRead = {
-          activeDocumentId: body?.activeDocumentId ?? null,
-          openDocumentIds,
-          pageByDocumentId: body?.pageByDocumentId ?? {},
-          schemaVersion: 1,
-        };
-        threads[threadIndex] = {
-          ...threads[threadIndex],
-          workspaceState,
-        };
-        await fulfillJson(route, workspaceState);
-        return true;
-      }
-      await fulfillJson(
-        route,
-        errorResponse("thread_not_found", "Thread not found."),
-        404,
       );
       return true;
     },

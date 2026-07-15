@@ -26,7 +26,6 @@ import type {
   SaveAnnotatedDocumentPdfData,
   StartChatRunData,
   StopCurrentChatRunData,
-  UpdateChatThreadWorkspaceStateData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -227,10 +226,6 @@ export const apiRoutes = {
     "POST",
     "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
   )({ thread_id: "threadId", assistant_message_id: "assistantMessageId" }),
-  updateChatThreadWorkspaceState: route<UpdateChatThreadWorkspaceStateData>(
-    "PATCH",
-    "/api/v1/chat/threads/{thread_id}/workspace-state",
-  )({ thread_id: "threadId" }),
   updateProject: route<UpdateProjectData>(
     "PATCH",
     projectUrl,

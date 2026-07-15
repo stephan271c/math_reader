@@ -190,6 +190,7 @@ async def test_fork_creates_named_thread_with_history_through_target(
     client,
     app,
     app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Forks"})).json()
     document_id = await app_factory.create_document(title="Live fork paper")
@@ -200,12 +201,14 @@ async def test_fork_creates_named_thread_with_history_through_target(
     source_messages = await _messages(client, source["id"])
 
     source_workspace = _workspace_state(str(document_id), page_number=2)
-    assert (
-        await client.patch(
-            f"/api/v1/chat/threads/{source['id']}/workspace-state",
-            json=source_workspace,
+    async with session_factory() as session:
+        await ChatRepository(session).update_thread_workspace_state(
+            UUID(source["id"]),
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 2},
         )
-    ).status_code == 200
+        await session.commit()
     fork_workspace = _workspace_state(str(document_id), page_number=9)
 
     first_fork = await _fork(

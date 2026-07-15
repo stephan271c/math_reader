@@ -6,7 +6,6 @@ import { createElement, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/api/backend";
 import {
@@ -236,109 +235,7 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
   };
 }
 
-function rejectedDocumentRecoveryViewerState(): ViewerState {
-  return {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc", "other-backend-doc", "local-viewer-doc"],
-    documents: {
-      "backend-doc": createProjectViewerDocumentSnapshot({
-        error: null,
-        id: "backend-doc",
-        name: "Backend.pdf",
-        status: "loaded",
-      }),
-      "other-backend-doc": createProjectViewerDocumentSnapshot({
-        error: null,
-        id: "other-backend-doc",
-        name: "Other.pdf",
-        status: "loaded",
-      }),
-      "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
-        error: null,
-        name: "Local.pdf",
-        status: "loaded",
-        viewerId: "local-viewer-doc",
-      }),
-    },
-  };
-}
-
-function rejectedDocumentRecoveryWorkspaceState(
-  page: number,
-): ChatThreadWorkspaceStateForApi {
-  return {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc", "other-backend-doc"],
-    pageByDocumentId: {
-      "backend-doc": page,
-      "other-backend-doc": 6,
-    },
-    schemaVersion: 1,
-  };
-}
-
-function workspacePatchErrorResponse({
-  code,
-  details = {},
-  status,
-}: {
-  code: string;
-  details?: Record<string, unknown>;
-  status: number;
-}): Response {
-  return Response.json(
-    {
-      error: {
-        code,
-        details,
-        message: "Workspace patch rejected.",
-        request_id: `req-${status}`,
-      },
-    },
-    { status },
-  );
-}
-
-function recoveryHarnessElement({
-  onCloseDocument,
-  onOpenDocument = () => undefined,
-  page,
-  queryClient,
-  viewerState,
-}: {
-  onCloseDocument: (documentId: string) => Promise<void> | void;
-  onOpenDocument?: (documentId: string) => unknown;
-  page: number;
-  queryClient: QueryClient;
-  viewerState: ViewerState;
-}) {
-  return createElement(
-    SearchParamsContext.Provider,
-    { value: new URLSearchParams() },
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(SyncHarness, {
-        currentPageByDocument: {
-          "backend-doc": page,
-          "local-viewer-doc": 10,
-          "other-backend-doc": 6,
-        },
-        initialViewerState: viewerState,
-        onCloseDocument,
-        onOpenDocument,
-        projectDocuments: [
-          documentFixture("backend-doc"),
-          documentFixture("other-backend-doc"),
-        ],
-        threadWorkspace: rejectedDocumentRecoveryWorkspaceState(page),
-        viewerStateOverride: viewerState,
-      }),
-    ),
-  );
-}
-
-test("matching thread detail workspace marks the new thread scope hydrated and seeds persistence", async (t) => {
+test("matching thread detail workspace hydrates without a thread mutation request", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
   const closedDocumentIds: string[] = [];
@@ -381,7 +278,7 @@ test("matching thread detail workspace marks the new thread scope hydrated and s
     ),
   );
 
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await new Promise<void>((resolve) => setImmediate(resolve));
 
   assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocuments, []);
@@ -456,9 +353,73 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
       { documentId: "backend-doc", initialPageNumber: 2 },
     ]);
   });
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await new Promise<void>((resolve) => setImmediate(resolve));
 
   assert.deepEqual(requests, []);
+});
+
+test("viewer changes after thread hydration are not reconciled back to the thread snapshot", async () => {
+  const queryClient = createQueryClient();
+  const projectDocuments = [
+    documentFixture("backend-doc"),
+    documentFixture("new-doc"),
+  ];
+  const closedDocumentIds: string[] = [];
+  const openedDocumentIds: string[] = [];
+  const initialViewerState: ViewerState = {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc"],
+    documents: {
+      "backend-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loaded",
+      }),
+    },
+  };
+  const changedViewerState: ViewerState = {
+    activeDocumentId: "new-doc",
+    openDocumentIds: ["backend-doc", "new-doc"],
+    documents: {
+      ...initialViewerState.documents,
+      "new-doc": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "new-doc",
+        name: "New.pdf",
+        status: "loaded",
+      }),
+    },
+  };
+  const renderHarness = (viewerStateOverride: ViewerState) =>
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          initialViewerState,
+          onCloseDocument: (documentId) => {
+            closedDocumentIds.push(documentId);
+          },
+          onOpenDocument: (documentId) => {
+            openedDocumentIds.push(documentId);
+          },
+          projectDocuments,
+          viewerStateOverride,
+        }),
+      ),
+    );
+
+  const view = render(renderHarness(initialViewerState));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  view.rerender(renderHarness(changedViewerState));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(closedDocumentIds, []);
+  assert.deepEqual(openedDocumentIds, []);
 });
 
 test(
@@ -851,211 +812,4 @@ test("selected document route sync stays gated until retry reaches hydrated", as
       },
     });
   });
-});
-
-test("explicit rejected document IDs close only matching backend-linked PDFs", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const queryClient = createQueryClient();
-  const requests: string[] = [];
-  const closedDocumentIds: string[] = [];
-  const openedDocumentIds: string[] = [];
-  const viewerState = rejectedDocumentRecoveryViewerState();
-  const toastMessage = t.mock.method(toast, "message", () => "toast-id");
-  t.mock.method(console, "error", () => undefined);
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(request.url);
-    return workspacePatchErrorResponse({
-      code: "chat_workspace_state_invalid",
-      details: {
-        document_ids: ["backend-doc", "not-open-document"],
-      },
-      status: 422,
-    });
-  };
-
-  const renderHarness = (page: number) =>
-    recoveryHarnessElement({
-      onCloseDocument: (documentId) => {
-        closedDocumentIds.push(documentId);
-      },
-      onOpenDocument: (documentId) => {
-        openedDocumentIds.push(documentId);
-      },
-      page,
-      queryClient,
-      viewerState,
-    });
-  const view = render(renderHarness(1));
-  assert.deepEqual(requests, []);
-
-  view.rerender(renderHarness(2));
-  await waitFor(
-    () => {
-      assert.equal(requests.length, 1);
-      assert.deepEqual(closedDocumentIds, ["backend-doc"]);
-      assert.equal(toastMessage.mock.callCount(), 1);
-    },
-    { timeout: 1500 },
-  );
-
-  assert.deepEqual(openedDocumentIds, []);
-  assert.equal(closedDocumentIds.includes("other-backend-doc"), false);
-  assert.equal(closedDocumentIds.includes("local-viewer-doc"), false);
-});
-
-test("explicit rejected IDs with no open match leave the viewer unchanged", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const queryClient = createQueryClient();
-  const requests: string[] = [];
-  const closedDocumentIds: string[] = [];
-  const viewerState = rejectedDocumentRecoveryViewerState();
-  const toastMessage = t.mock.method(toast, "message", () => "toast-id");
-  const consoleError = t.mock.method(console, "error", () => undefined);
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(request.url);
-    return workspacePatchErrorResponse({
-      code: "chat_workspace_state_invalid",
-      details: { document_ids: ["not-open-document"] },
-      status: 422,
-    });
-  };
-
-  const renderHarness = (page: number) =>
-    recoveryHarnessElement({
-      onCloseDocument: (documentId) => {
-        closedDocumentIds.push(documentId);
-      },
-      page,
-      queryClient,
-      viewerState,
-    });
-  const view = render(renderHarness(1));
-  view.rerender(renderHarness(2));
-
-  await waitFor(
-    () => {
-      assert.equal(requests.length, 1);
-      assert.equal(consoleError.mock.callCount(), 1);
-    },
-    { timeout: 1500 },
-  );
-  assert.deepEqual(closedDocumentIds, []);
-  assert.equal(toastMessage.mock.callCount(), 0);
-});
-
-for (const scenario of [
-  {
-    name: "a generic 422 follows ordinary failure handling without closing PDFs",
-    code: "validation_error",
-    details: { document_ids: ["backend-doc"] },
-  },
-  {
-    name: "workspace invalid without usable document IDs follows ordinary failure handling",
-    code: "chat_workspace_state_invalid",
-    details: {
-      documentIds: ["backend-doc"],
-      document_ids: ["", 42],
-    },
-  },
-] as const) {
-  test(scenario.name, async (t) => {
-    const originalFetch = globalThis.fetch;
-    const queryClient = createQueryClient();
-    const requests: string[] = [];
-    const closedDocumentIds: string[] = [];
-    const viewerState = rejectedDocumentRecoveryViewerState();
-    const toastMessage = t.mock.method(toast, "message", () => "toast-id");
-    const consoleError = t.mock.method(console, "error", () => undefined);
-    t.after(() => {
-      globalThis.fetch = originalFetch;
-    });
-    globalThis.fetch = async (input, init) => {
-      const request =
-        input instanceof Request ? input : new Request(input, init);
-      requests.push(request.url);
-      return workspacePatchErrorResponse({
-        code: scenario.code,
-        details: scenario.details,
-        status: 422,
-      });
-    };
-
-    const renderHarness = (page: number) =>
-      recoveryHarnessElement({
-        onCloseDocument: (documentId) => {
-          closedDocumentIds.push(documentId);
-        },
-        page,
-        queryClient,
-        viewerState,
-      });
-    const view = render(renderHarness(1));
-    view.rerender(renderHarness(2));
-
-    await waitFor(
-      () => {
-        assert.equal(requests.length, 1);
-        assert.equal(consoleError.mock.callCount(), 1);
-      },
-      { timeout: 1500 },
-    );
-    assert.deepEqual(closedDocumentIds, []);
-    assert.equal(toastMessage.mock.callCount(), 0);
-  });
-}
-
-test("a thread workspace 404 disables PATCH work without rejected-document recovery", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const queryClient = createQueryClient();
-  const requests: string[] = [];
-  const closedDocumentIds: string[] = [];
-  const viewerState = rejectedDocumentRecoveryViewerState();
-  const toastMessage = t.mock.method(toast, "message", () => "toast-id");
-  const consoleError = t.mock.method(console, "error", () => undefined);
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(request.url);
-    return workspacePatchErrorResponse({
-      code: "chat_thread_not_found",
-      details: { document_ids: ["backend-doc"] },
-      status: 404,
-    });
-  };
-
-  const renderHarness = (page: number) =>
-    recoveryHarnessElement({
-      onCloseDocument: (documentId) => {
-        closedDocumentIds.push(documentId);
-      },
-      page,
-      queryClient,
-      viewerState,
-    });
-  const view = render(renderHarness(1));
-  view.rerender(renderHarness(2));
-
-  await waitFor(
-    () => {
-      assert.equal(requests.length, 1);
-      assert.equal(consoleError.mock.callCount(), 1);
-    },
-    { timeout: 1500 },
-  );
-  assert.deepEqual(closedDocumentIds, []);
-  assert.equal(toastMessage.mock.callCount(), 0);
-
-  view.rerender(renderHarness(3));
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  assert.equal(requests.length, 1);
 });

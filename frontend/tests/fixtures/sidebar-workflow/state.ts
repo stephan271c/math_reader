@@ -53,10 +53,6 @@ export type SidebarWorkflowRequestLog = {
     projectId: string;
   }>;
   uploadedFiles: string[];
-  workspacePatchBodies: Array<{
-    body: unknown;
-    threadId: string;
-  }>;
 };
 
 export type SidebarWorkflowState = {
@@ -150,7 +146,6 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       threadCreateBodies: [],
       threadListRequests: [],
       uploadedFiles: [],
-      workspacePatchBodies: [],
     },
     messagesByThread: {},
     projects: [

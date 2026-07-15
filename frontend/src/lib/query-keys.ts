@@ -47,13 +47,4 @@ export const mutationKeys = {
     ["backend", apiUrl, "documents", "processing-retry"] as const,
   uploadDocument: (apiUrl: string) =>
     ["backend", apiUrl, "projects", "documents", "upload"] as const,
-  updateChatThreadWorkspaceState: (apiUrl: string, threadId: string) =>
-    [
-      "backend",
-      apiUrl,
-      "threads",
-      threadId,
-      "workspace-state",
-      "update",
-    ] as const,
 };
