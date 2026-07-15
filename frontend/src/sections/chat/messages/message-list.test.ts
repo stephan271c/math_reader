@@ -5,6 +5,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import type { Message } from "@/lib/chat/types";
 import {
@@ -290,6 +291,43 @@ test("keeps the busy presentation gate for an exact backend target", async () =>
     view.queryByRole("button", { name: "Regenerate response" }),
     null,
   );
+  view.unmount();
+});
+
+test("offers edit only on the tail human and submits its identity", async () => {
+  const user = userEvent.setup();
+  let submittedEdit: { content: string; messageId: string } | null = null;
+  const view = renderList({
+    canonicalMessages: [
+      human("human-older", "Older question"),
+      human("human-tail", "Latest question"),
+    ],
+    onSubmitEdit: (messageId, content) => {
+      submittedEdit = { content, messageId };
+    },
+  });
+
+  const editButtons = view.getAllByRole("button", { name: "Edit" });
+  assert.equal(editButtons.length, 1);
+  const tailMessage = view.getByText("Latest question").closest(".group");
+  assert.ok(tailMessage instanceof HTMLElement);
+  assert.equal(
+    within(tailMessage).getByRole("button", { name: "Edit" }),
+    editButtons[0],
+  );
+
+  await user.click(editButtons[0]);
+  const textbox = within(tailMessage).getByRole("textbox");
+  await user.clear(textbox);
+  await user.type(textbox, "Updated question");
+  await user.click(
+    within(tailMessage).getByRole("button", { name: "Submit edit" }),
+  );
+
+  assert.deepEqual(submittedEdit, {
+    content: "Updated question",
+    messageId: "human-tail",
+  });
   view.unmount();
 });
 

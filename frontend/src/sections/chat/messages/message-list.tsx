@@ -96,6 +96,7 @@ export function MessageList(props: MessageListProps) {
     )
       ? (props.liveAssistant as AssistantChatMessage)
       : null;
+  const onFork = props.isBusy ? undefined : props.onFork;
 
   return (
     <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
@@ -111,55 +112,46 @@ export function MessageList(props: MessageListProps) {
               switch (message.role) {
                 case "user": {
                   const messageId = requireRenderableMessageId(message);
-                  const canEdit = !props.isBusy && messageId === tail.human?.id;
-                  const canRegenerate =
+                  const onSubmitEdit =
+                    !props.isBusy && messageId === tail.human?.id
+                      ? props.onSubmitEdit
+                      : undefined;
+                  const regenerateTarget =
                     !props.isBusy &&
                     eligibleTarget?.expectedAssistantMessageId === null &&
-                    eligibleTarget.humanMessageId === messageId;
+                    eligibleTarget.humanMessageId === messageId
+                      ? eligibleTarget
+                      : undefined;
                   return (
                     <HumanMessage
                       key={messageId}
                       messageId={messageId}
                       message={message}
                       isLoading={props.isBusy}
-                      canEdit={canEdit}
-                      canRegenerate={canRegenerate}
                       projectDocuments={props.projectDocuments}
-                      onSubmitEdit={canEdit ? props.onSubmitEdit : undefined}
-                      onRegenerate={
-                        canRegenerate ? props.onRegenerate : undefined
-                      }
-                      regenerateTarget={
-                        canRegenerate && eligibleTarget
-                          ? eligibleTarget
-                          : undefined
-                      }
+                      onSubmitEdit={onSubmitEdit}
+                      onRegenerate={props.onRegenerate}
+                      regenerateTarget={regenerateTarget}
                     />
                   );
                 }
 
                 case "assistant": {
                   const messageId = requireRenderableMessageId(message);
-                  const canRegenerate =
+                  const regenerateTarget =
                     !props.isBusy &&
-                    eligibleTarget?.expectedAssistantMessageId === messageId;
+                    eligibleTarget?.expectedAssistantMessageId === messageId
+                      ? eligibleTarget
+                      : undefined;
                   return (
                     <AssistantMessage
                       key={messageId}
                       messageId={messageId}
                       message={message}
                       isLoading={props.isBusy}
-                      canFork={!props.isBusy}
-                      canRegenerate={canRegenerate}
-                      onFork={props.isBusy ? undefined : props.onFork}
-                      onRegenerate={
-                        canRegenerate ? props.onRegenerate : undefined
-                      }
-                      regenerateTarget={
-                        canRegenerate && eligibleTarget
-                          ? eligibleTarget
-                          : undefined
-                      }
+                      onFork={onFork}
+                      onRegenerate={props.onRegenerate}
+                      regenerateTarget={regenerateTarget}
                       hideToolCalls={props.hideToolCalls}
                       showReasoning={props.showReasoning}
                       statementCitationTargetsByDocument={
@@ -179,6 +171,7 @@ export function MessageList(props: MessageListProps) {
                 messageId={requireRenderableMessageId(liveAssistant)}
                 message={liveAssistant}
                 isLoading
+                onRegenerate={props.onRegenerate}
                 hideToolCalls={props.hideToolCalls}
                 showReasoning={props.showReasoning}
                 statementCitationTargetsByDocument={

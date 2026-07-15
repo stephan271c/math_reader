@@ -21,10 +21,8 @@ interface AssistantMessageProps {
   messageId: string;
   message: AssistantChatMessage;
   isLoading: boolean;
-  canRegenerate?: boolean;
-  canFork?: boolean;
   onFork?: (assistantMessageId: string) => void;
-  onRegenerate?: (target: RegenerateResponseTarget) => void;
+  onRegenerate: (target: RegenerateResponseTarget) => void;
   regenerateTarget?: RegenerateResponseTarget;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
@@ -36,8 +34,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   messageId,
   message,
   isLoading,
-  canRegenerate,
-  canFork,
   onFork,
   onRegenerate,
   regenerateTarget,
@@ -47,11 +43,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   hydrateCitationTarget,
 }: AssistantMessageProps) {
   const handleFork = onFork ? () => onFork(messageId) : undefined;
-  const handleRegenerate =
-    onRegenerate && regenerateTarget
-      ? () => onRegenerate(regenerateTarget)
-      : undefined;
+  const handleRegenerate = regenerateTarget
+    ? () => onRegenerate(regenerateTarget)
+    : undefined;
   const contentString = contentToString(message);
+  const showActions =
+    !isLoading &&
+    Boolean(handleFork || (contentString.length > 0 && handleRegenerate));
   const {
     clearDocumentHighlights,
     highlightBackendDocumentRegions,
@@ -160,18 +158,16 @@ export const AssistantMessage = memo(function AssistantMessage({
             })}
           </div>
         )}
-        {(contentString.length > 0 || canFork) &&
-          (canRegenerate || canFork) &&
-          !isLoading && (
-            <div className="opacity-0 transition-opacity group-hover:opacity-100">
-              <AssistantActionRow
-                content={contentString}
-                isLoading={isLoading}
-                handleFork={handleFork}
-                handleRegenerate={handleRegenerate}
-              />
-            </div>
-          )}
+        {showActions ? (
+          <div className="opacity-0 transition-opacity group-hover:opacity-100">
+            <AssistantActionRow
+              content={contentString}
+              isLoading={isLoading}
+              handleFork={handleFork}
+              handleRegenerate={handleRegenerate}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

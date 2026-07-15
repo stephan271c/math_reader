@@ -19,9 +19,7 @@ interface HumanMessageProps {
   messageId: string;
   message: HumanChatMessage;
   isLoading: boolean;
-  canEdit?: boolean;
-  canRegenerate?: boolean;
-  onRegenerate?: (target: RegenerateResponseTarget) => void;
+  onRegenerate: (target: RegenerateResponseTarget) => void;
   onSubmitEdit?: (messageId: string, content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
   regenerateTarget?: RegenerateResponseTarget;
@@ -31,8 +29,6 @@ export const HumanMessage = memo(function HumanMessage({
   messageId,
   message,
   isLoading,
-  canEdit,
-  canRegenerate,
   onRegenerate,
   onSubmitEdit,
   projectDocuments = emptyProjectDocuments,
@@ -142,22 +138,20 @@ export const HumanMessage = memo(function HumanMessage({
             </div>
           </div>
         )}
-        {!isEditing && (canEdit || canRegenerate) && (
+        {!isEditing && (onSubmitEdit || regenerateTarget) ? (
           <div className="ml-auto opacity-0 transition-opacity group-hover:opacity-100">
-            {canRegenerate && (
+            {regenerateTarget ? (
               <TooltipIconButton
                 variant="ghost"
                 className="size-8"
                 disabled={isLoading}
                 tooltip="Regenerate response"
-                onClick={() => {
-                  if (regenerateTarget) onRegenerate?.(regenerateTarget);
-                }}
+                onClick={() => onRegenerate(regenerateTarget)}
               >
                 <RotateCcw className="size-4" />
               </TooltipIconButton>
-            )}
-            {canEdit && (
+            ) : null}
+            {onSubmitEdit ? (
               <TooltipIconButton
                 variant="ghost"
                 className="size-8"
@@ -170,9 +164,9 @@ export const HumanMessage = memo(function HumanMessage({
               >
                 <Pencil className="size-4" />
               </TooltipIconButton>
-            )}
+            ) : null}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

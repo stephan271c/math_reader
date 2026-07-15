@@ -90,6 +90,7 @@ test("older citation hydration cannot focus after a newer click", async () => {
         messageId: message.id,
         message,
         isLoading: false,
+        onRegenerate: () => undefined,
         hydrateCitationTarget: async (target) =>
           target.id === citationA.id ? await hydratedA.promise : target,
       }),
@@ -170,12 +171,14 @@ test("citation intent is shared across distinct assistant messages", async () =>
         messageId: messageA.id,
         message: messageA,
         isLoading: false,
+        onRegenerate: () => undefined,
         hydrateCitationTarget: async () => await hydratedA.promise,
       }),
       createElement(AssistantMessage, {
         messageId: messageB.id,
         message: messageB,
         isLoading: false,
+        onRegenerate: () => undefined,
         hydrateCitationTarget: async (target) => target,
       }),
     ),
