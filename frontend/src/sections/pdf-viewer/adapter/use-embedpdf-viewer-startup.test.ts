@@ -9,31 +9,11 @@ import type {
   DocumentManagerCapability,
   PluginRegistry,
 } from "./embedpdf-capabilities";
+import {
+  createDocumentManager,
+  createViewerRegistry,
+} from "./use-embedpdf-adapter-test-utils";
 import { useEmbedPdfViewerStartup } from "./use-embedpdf-viewer-startup";
-
-function createDocumentManager(): DocumentManagerCapability {
-  return {
-    closeDocument: () => ({ toPromise: async () => undefined }),
-    getActiveDocumentId: () => null,
-    getDocumentOrder: () => [],
-    getOpenDocuments: () => [],
-    isDocumentOpen: () => false,
-    onActiveDocumentChanged: () => () => {},
-    onDocumentClosed: () => () => {},
-    onDocumentError: () => () => {},
-    onDocumentOpened: () => () => {},
-    onDocumentOrderChanged: () => () => {},
-    openDocumentBuffer: () => ({ toPromise: async () => undefined }),
-    setActiveDocument: () => {},
-  };
-}
-
-function registryFor(docManager: DocumentManagerCapability): PluginRegistry {
-  return {
-    getPlugin: (name) =>
-      name === "document-manager" ? { provides: () => docManager } : null,
-  };
-}
 
 function renderStartupHarness(projectId = "project-a") {
   const apiUrl = "http://api.test";
@@ -99,7 +79,7 @@ test("viewer startup stays dormant and shares one first-readiness handoff", asyn
 
   await act(async () => {
     harness.hook.result.current.viewerMount.onViewerReady(
-      registryFor(docManager),
+      createViewerRegistry({ docManager }),
     );
     assert.equal(await firstReady, docManager);
   });
@@ -139,14 +119,16 @@ test("an abandoned scope ready callback cannot install or satisfy the replacemen
     harness.hook.result.current.viewerMount.onViewerReady;
 
   await act(async () => {
-    abandonedCallback(registryFor(abandonedManager));
+    abandonedCallback(createViewerRegistry({ docManager: abandonedManager }));
     await Promise.resolve();
   });
   assert.equal(harness.installedRegistries.length, 0);
   assert.equal(replacementSettled, false);
 
   await act(async () => {
-    replacementCallback(registryFor(replacementManager));
+    replacementCallback(
+      createViewerRegistry({ docManager: replacementManager }),
+    );
     assert.equal(await replacementReady, replacementManager);
   });
   assert.equal(harness.installedRegistries.length, 1);
@@ -180,14 +162,16 @@ test("an A to B to A late callback cannot satisfy the replacement A request", as
     harness.hook.result.current.viewerMount.onViewerReady;
 
   await act(async () => {
-    originalCallback(registryFor(originalManager));
+    originalCallback(createViewerRegistry({ docManager: originalManager }));
     await Promise.resolve();
   });
   assert.equal(harness.installedRegistries.length, 0);
   assert.equal(replacementSettled, false);
 
   await act(async () => {
-    replacementCallback(registryFor(replacementManager));
+    replacementCallback(
+      createViewerRegistry({ docManager: replacementManager }),
+    );
     assert.equal(await replacementReady, replacementManager);
   });
   assert.equal(harness.installedRegistries.length, 1);
