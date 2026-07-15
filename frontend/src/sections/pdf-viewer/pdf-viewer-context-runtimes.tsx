@@ -8,13 +8,13 @@ import {
   usePdfAdapterGeometry,
 } from "./adapter/pdf-viewer-adapter-context";
 import {
-  PdfCurrentProvider,
+  PdfCurrentContext,
   type PdfCurrentContextValue,
 } from "./pdf-current-context";
-import { usePdfViewerDocumentFacadeRuntime } from "./pdf-viewer-document-runtime";
+import { usePdfViewerDocument } from "./pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "./pdf-viewer-identity-runtime";
 import {
-  PdfViewerGeometryProvider,
+  PdfViewerGeometryContext,
   type PdfViewerGeometryContextValue,
 } from "./pdf-viewer-geometry-context";
 
@@ -24,14 +24,13 @@ export function PdfViewerGeometryRuntime({
   children: ReactNode;
 }) {
   const pdfAdapter = usePdfAdapterGeometry();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
+  const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const geometryFacade = useMemo<PdfViewerGeometryContextValue>(
     () => ({
       ...pdfAdapter.geometry,
       activeViewerDocumentId: documentFacade.viewerState.activeDocumentId,
-      backendDocumentIdForViewerId:
-        viewerIdentity.backendDocumentIdForViewerId,
+      backendDocumentIdForViewerId: viewerIdentity.backendDocumentIdForViewerId,
     }),
     [
       documentFacade.viewerState.activeDocumentId,
@@ -41,9 +40,9 @@ export function PdfViewerGeometryRuntime({
   );
 
   return (
-    <PdfViewerGeometryProvider value={geometryFacade}>
+    <PdfViewerGeometryContext.Provider value={geometryFacade}>
       {children}
-    </PdfViewerGeometryProvider>
+    </PdfViewerGeometryContext.Provider>
   );
 }
 
@@ -82,8 +81,8 @@ export function PdfCurrentRuntime({ children }: { children: ReactNode }) {
   );
 
   return (
-    <PdfCurrentProvider value={currentPdfFacade}>
+    <PdfCurrentContext.Provider value={currentPdfFacade}>
       {children}
-    </PdfCurrentProvider>
+    </PdfCurrentContext.Provider>
   );
 }

@@ -99,13 +99,6 @@ export interface LocalBufferOpenInput {
   tempId: string;
 }
 
-export interface PdfAdapterState {
-  readonly openDocuments: ViewerState["documents"];
-  readonly activeViewerDocumentId: string | null;
-  readonly openViewerDocumentIds: ViewerState["openDocumentIds"];
-  readonly pageByViewerDocumentId: Readonly<Record<string, number>>;
-}
-
 export interface PdfAdapterActions {
   activateDocument: (viewerDocumentId: string) => void;
   closeDocument: (viewerDocumentId: string) => Promise<void>;
@@ -149,7 +142,7 @@ export interface PdfAdapterGeometry {
 
 export interface PdfAdapterDocumentSlice {
   actions: PdfAdapterActions;
-  state: PdfAdapterState;
+  snapshot: PdfViewerRuntimeSnapshot;
 }
 
 export interface PdfAdapterGeometrySlice {
@@ -159,11 +152,6 @@ export interface PdfAdapterGeometrySlice {
 export type PdfAdapterCurrentSlice = Pick<
   PdfAdapterSelectors,
   "getCurrentPageByDocument" | "getViewerSnapshot" | "getViewerState"
->;
-
-export type PdfAdapterViewerStateSlice = Pick<
-  PdfAdapterSelectors,
-  "getViewerState"
 >;
 
 export interface PdfAdapterAnnotationSlice {
@@ -179,4 +167,5 @@ export interface PdfAdapterHighlightSlice {
 export interface PdfAdapterUploadSlice {
   getViewerState: PdfAdapterSelectors["getViewerState"];
   openLocalBuffer: PdfAdapterActions["openLocalBuffer"];
+  viewerState: ViewerState;
 }

@@ -2,11 +2,16 @@
 
 import { createContext, use, useMemo, type ReactNode } from "react";
 
-import { usePdfAdapterViewerState } from "./adapter/pdf-viewer-adapter-context";
-import { PdfViewerDocumentProvider } from "./pdf-viewer-document-context";
+import {
+  usePdfAdapterCurrent,
+  usePdfAdapterDocument,
+} from "./adapter/pdf-viewer-adapter-context";
+import {
+  PdfViewerDocumentContext,
+  type PdfViewerDocumentContextValue,
+} from "./pdf-viewer-document-context";
 import { useViewerDocumentIdentityController } from "./pdf-viewer-document-identity";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
-import { usePdfViewerDocumentFacadeRuntime } from "./pdf-viewer-document-runtime";
 import { usePdfViewerUploadRuntime } from "./upload/pdf-viewer-upload-runtime";
 
 const PdfViewerIdentityContext = createContext<
@@ -18,11 +23,11 @@ export function PdfViewerIdentityRuntime({
 }: {
   children: ReactNode;
 }) {
-  const pdfAdapter = usePdfAdapterViewerState();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
+  const pdfAdapter = usePdfAdapterDocument();
+  const pdfAdapterCurrent = usePdfAdapterCurrent();
   const uploadRuntime = usePdfViewerUploadRuntime();
   const viewerIdentity = useViewerDocumentIdentityController({
-    getViewerState: pdfAdapter.getViewerState,
+    getViewerState: pdfAdapterCurrent.getViewerState,
     localUploadBackendDocumentIds: uploadRuntime.localUploadBackendDocumentIds,
   });
   const publicViewerIdentity = useMemo(
@@ -33,19 +38,36 @@ export function PdfViewerIdentityRuntime({
     }),
     [viewerIdentity],
   );
-  const documentContextValue = useMemo(
+  const documentContextValue = useMemo<PdfViewerDocumentContextValue>(
     () => ({
-      ...documentFacade,
+      activateDocument: pdfAdapter.actions.activateDocument,
+      closeDocument: pdfAdapter.actions.closeDocument,
+      currentPageByDocument: pdfAdapter.snapshot.currentPageByDocument,
+      getViewerSnapshot: pdfAdapterCurrent.getViewerSnapshot,
+      isDocumentOpen: pdfAdapter.actions.isDocumentOpen,
+      openDocument: pdfAdapter.actions.openDocument,
+      openDocumentForHydration: pdfAdapter.actions.openBackendDocument,
       viewerIdentity: publicViewerIdentity,
+      viewerState: pdfAdapter.snapshot.viewerState,
     }),
-    [documentFacade, publicViewerIdentity],
+    [
+      pdfAdapter.actions.activateDocument,
+      pdfAdapter.actions.closeDocument,
+      pdfAdapter.actions.isDocumentOpen,
+      pdfAdapter.actions.openBackendDocument,
+      pdfAdapter.actions.openDocument,
+      pdfAdapter.snapshot.currentPageByDocument,
+      pdfAdapter.snapshot.viewerState,
+      pdfAdapterCurrent.getViewerSnapshot,
+      publicViewerIdentity,
+    ],
   );
 
   return (
     <PdfViewerIdentityContext.Provider value={viewerIdentity}>
-      <PdfViewerDocumentProvider value={documentContextValue}>
+      <PdfViewerDocumentContext.Provider value={documentContextValue}>
         {children}
-      </PdfViewerDocumentProvider>
+      </PdfViewerDocumentContext.Provider>
     </PdfViewerIdentityContext.Provider>
   );
 }

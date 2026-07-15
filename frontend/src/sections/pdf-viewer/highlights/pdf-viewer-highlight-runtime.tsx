@@ -11,10 +11,10 @@ import {
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
-import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
+import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import {
-  PdfViewerHighlightProvider,
+  PdfViewerHighlightContext,
   type PdfViewerHighlightContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
@@ -42,7 +42,7 @@ export function PdfViewerHighlightRuntime({
 }) {
   const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterHighlight();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
+  const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = useMemo(
@@ -94,9 +94,9 @@ export function PdfViewerHighlightRuntime({
 
   return (
     <PdfViewerHighlightRuntimeContext.Provider value={highlightController}>
-      <PdfViewerHighlightProvider value={highlightController.facade}>
+      <PdfViewerHighlightContext.Provider value={highlightController.facade}>
         {children}
-      </PdfViewerHighlightProvider>
+      </PdfViewerHighlightContext.Provider>
     </PdfViewerHighlightRuntimeContext.Provider>
   );
 }

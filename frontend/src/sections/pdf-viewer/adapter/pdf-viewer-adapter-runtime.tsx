@@ -3,10 +3,10 @@
 import { useMemo, type ReactNode } from "react";
 
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import { EmbedPdfViewerMountProvider } from "./embedpdf-viewer-mount";
+import { EmbedPdfViewerMountContext } from "./embedpdf-viewer-mount-context";
 import { PdfViewerAdapterProvider } from "./pdf-viewer-adapter-context";
 import {
-  PdfAdapterEventBridgeProvider,
+  PdfAdapterEventBridgeContext,
   usePdfAdapterEventBridgeRuntime,
   type PdfAdapterEventBridge,
 } from "./pdf-viewer-adapter-events";
@@ -33,12 +33,12 @@ export function PdfViewerAdapterRuntime({ children }: { children: ReactNode }) {
   );
 
   return (
-    <PdfAdapterEventBridgeProvider value={eventBridge}>
+    <PdfAdapterEventBridgeContext.Provider value={eventBridge}>
       <PdfViewerAdapterProvider value={pdfAdapter}>
-        <EmbedPdfViewerMountProvider controls={pdfAdapter.viewerMount}>
+        <EmbedPdfViewerMountContext.Provider value={pdfAdapter.viewerMount}>
           {children}
-        </EmbedPdfViewerMountProvider>
+        </EmbedPdfViewerMountContext.Provider>
       </PdfViewerAdapterProvider>
-    </PdfAdapterEventBridgeProvider>
+    </PdfAdapterEventBridgeContext.Provider>
   );
 }

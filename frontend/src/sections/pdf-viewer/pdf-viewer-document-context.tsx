@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, use, type ReactNode } from "react";
+import { createContext, use } from "react";
 
 import type { DocumentRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
@@ -13,7 +13,7 @@ export type PdfViewerPublicIdentity = Pick<
   "backendDocumentIdForViewerId" | "openViewerDocumentIdForBackendId"
 >;
 
-export interface PdfViewerDocumentFacadeValue {
+export interface PdfViewerDocumentContextValue {
   viewerState: ViewerState;
   currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
@@ -28,29 +28,12 @@ export interface PdfViewerDocumentFacadeValue {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
-}
-
-export interface PdfViewerDocumentContextValue extends PdfViewerDocumentFacadeValue {
   viewerIdentity: PdfViewerPublicIdentity;
 }
 
 export const PdfViewerDocumentContext = createContext<
   PdfViewerDocumentContextValue | undefined
 >(undefined);
-
-export function PdfViewerDocumentProvider({
-  children,
-  value,
-}: {
-  children: ReactNode;
-  value: PdfViewerDocumentContextValue;
-}) {
-  return (
-    <PdfViewerDocumentContext.Provider value={value}>
-      {children}
-    </PdfViewerDocumentContext.Provider>
-  );
-}
 
 export function usePdfViewerDocument() {
   const context = use(PdfViewerDocumentContext);

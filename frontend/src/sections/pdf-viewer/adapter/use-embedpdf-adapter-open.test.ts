@@ -78,13 +78,16 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
     },
   ]);
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       "backend-doc",
       "viewer-temp",
     ]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, "viewer-temp");
     assert.equal(
-      harness.adapter.state.openDocuments["viewer-temp"].status,
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "viewer-temp",
+    );
+    assert.equal(
+      harness.adapter.snapshot.viewerState.documents["viewer-temp"].status,
       "loaded",
     );
   });
@@ -264,7 +267,7 @@ test("PDF adapter abandons a reset backend open without visible errors and keeps
     await cancelledOpen;
   });
   assert.equal(toast.getToasts().length, toastCount);
-  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, []);
 
   await act(async () => {
     pdfResponses[1].resolve(

@@ -62,14 +62,18 @@ function threadFixture(projectId: string, index: number): ChatThread {
   };
 }
 
-function documentFixture(id: string, title: string): DocumentRead {
+function documentFixture(
+  id: string,
+  title: string,
+  projectIds = ["project-1"],
+): DocumentRead {
   return {
     checksum_sha256: `${id}-checksum`,
     created_at: now,
     file_size: 1,
     id,
     original_filename: title,
-    project_ids: ["project-1"],
+    project_ids: projectIds,
     status: "indexed",
     title,
     updated_at: now,
@@ -221,6 +225,7 @@ function SidebarHarness({
 }
 
 function installSidebarFetchMock({
+  documentsByProject = {},
   projects,
   threadsByProject,
   onCreateProject,
@@ -228,6 +233,7 @@ function installSidebarFetchMock({
   onRenameProject,
   onThreadRequest,
 }: {
+  documentsByProject?: Record<string, DocumentRead[]>;
   projects: ProjectRead[];
   threadsByProject: Record<string, ChatThread[]>;
   onCreateProject?: (name: string) => ProjectRead | void;
@@ -282,7 +288,8 @@ function installSidebarFetchMock({
       request.method === "GET" &&
       url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
     ) {
-      return Response.json([]);
+      const projectId = url.pathname.split("/").at(-2) ?? "";
+      return Response.json(documentsByProject[projectId] ?? []);
     }
 
     const threadPathMatch = url.pathname.match(
@@ -488,7 +495,14 @@ test("cross-project thread click writes project and thread together and opens Ch
     { id: "project-1", name: "Project 1" },
     { id: "project-2", name: "Project 2" },
   ];
-  const data = initialData({ projects, threads: undefined });
+  const selectedDocuments = [
+    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
+  ];
+  const data = initialData({
+    projectDocuments: selectedDocuments,
+    projects,
+    threads: undefined,
+  });
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
     assistantId: data.assistantId,
@@ -496,6 +510,7 @@ test("cross-project thread click writes project and thread together and opens Ch
     projectId: "project-1",
   });
   const restoreFetch = installSidebarFetchMock({
+    documentsByProject: { "project-2": selectedDocuments },
     projects,
     threadsByProject: {
       "project-1": [threadFixture("project-1", 0)],
@@ -537,7 +552,12 @@ test("cross-project thread click writes project and thread together and opens Ch
 
 test("project plus retires same-project pending new-thread submission and preserves documents", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
-  const data = initialData();
+  const data = initialData({
+    projectDocuments: [
+      documentFixture("doc-a", "Document A.pdf"),
+      documentFixture("doc-b", "Document B.pdf"),
+    ],
+  });
   let newChatCommandCount = 0;
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
@@ -596,7 +616,10 @@ test("project plus retires same-project pending new-thread submission and preser
 test("documents toggle renders upload and selected project document rows", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData({
-    projectDocuments: [documentFixture("doc-1", "Project Document.pdf")],
+    projectDocuments: [
+      documentFixture("doc-a", "Document A.pdf"),
+      documentFixture("doc-1", "Project Document.pdf"),
+    ],
   });
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
@@ -730,7 +753,15 @@ test("cross-project project plus writes the target new-thread route atomically",
     { id: "project-1", name: "Project 1" },
     { id: "project-2", name: "Project 2" },
   ];
-  const data = initialData({ projects, threads: undefined });
+  const selectedDocuments = [
+    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
+    documentFixture("doc-b", "Document B.pdf", ["project-1", "project-2"]),
+  ];
+  const data = initialData({
+    projectDocuments: selectedDocuments,
+    projects,
+    threads: undefined,
+  });
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
     assistantId: data.assistantId,
@@ -741,6 +772,7 @@ test("cross-project project plus writes the target new-thread route atomically",
   const urlUpdates: URLSearchParams[] = [];
   let newChatCommandCount = 0;
   const restoreFetch = installSidebarFetchMock({
+    documentsByProject: { "project-2": selectedDocuments },
     projects,
     threadsByProject: {
       "project-1": [threadFixture("project-1", 1)],
@@ -800,7 +832,14 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     { id: "project-1", name: "Project 1" },
     { id: "project-2", name: "Project 2" },
   ];
-  const data = initialData({ projects, threads: undefined });
+  const selectedDocuments = [
+    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
+  ];
+  const data = initialData({
+    projectDocuments: selectedDocuments,
+    projects,
+    threads: undefined,
+  });
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
     assistantId: data.assistantId,
@@ -810,6 +849,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
   });
   let newChatCommandCount = 0;
   const restoreFetch = installSidebarFetchMock({
+    documentsByProject: { "project-2": selectedDocuments },
     projects,
     threadsByProject: {
       "project-1": [threadFixture("project-1", 1)],

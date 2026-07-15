@@ -77,12 +77,15 @@ test("PDF adapter restored backend page ignores immediate stale page-one reports
   );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       "backend-doc",
     ]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, "backend-doc");
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "backend-doc",
+    );
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       4,
     );
   });
@@ -94,7 +97,7 @@ test("PDF adapter restored backend page ignores immediate stale page-one reports
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       4,
     );
   });
@@ -103,7 +106,7 @@ test("PDF adapter restored backend page ignores immediate stale page-one reports
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       2,
     );
   });
@@ -128,7 +131,7 @@ test("PDF adapter accepts page one reports after the stale restore guard expires
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       4,
     );
   });
@@ -137,7 +140,7 @@ test("PDF adapter accepts page one reports after the stale restore guard expires
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       4,
     );
   });
@@ -147,7 +150,7 @@ test("PDF adapter accepts page one reports after the stale restore guard expires
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       1,
     );
   });
@@ -169,7 +172,7 @@ test("PDF adapter layout-ready restore keeps the requested target page", async (
   );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       "backend-doc",
     ]);
   });
@@ -178,7 +181,7 @@ test("PDF adapter layout-ready restore keeps the requested target page", async (
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       5,
     );
   });
@@ -206,12 +209,15 @@ test("PDF adapter ignores late page reports for closed backend documents", async
   );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       "backend-doc",
     ]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, "backend-doc");
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "backend-doc",
+    );
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       4,
     );
   });
@@ -223,12 +229,17 @@ test("PDF adapter ignores late page reports for closed backend documents", async
 
   await waitFor(() => {
     assert.equal(
-      harness.adapter.state.openViewerDocumentIds.includes("backend-doc"),
+      harness.adapter.snapshot.viewerState.openDocumentIds.includes(
+        "backend-doc",
+      ),
       false,
     );
-    assert.equal(harness.adapter.state.openDocuments["backend-doc"], undefined);
     assert.equal(
-      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      harness.adapter.snapshot.viewerState.documents["backend-doc"],
+      undefined,
+    );
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
       undefined,
     );
   });

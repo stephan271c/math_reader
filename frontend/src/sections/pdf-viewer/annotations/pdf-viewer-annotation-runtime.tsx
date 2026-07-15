@@ -16,7 +16,7 @@ import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfAdapterAnnotation } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfAdapterEventBridge } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfAdapterAnnotationHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
-import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
+import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import {
@@ -46,7 +46,7 @@ export function PdfViewerAnnotationRuntime() {
   const { apiUrl } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterAnnotation();
   const eventBridge = usePdfAdapterEventBridge();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
+  const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const highlightController = usePdfViewerHighlightRuntime();
   const coordinatorRef = useRef<AnnotationAutosaveCoordinator | null>(null);

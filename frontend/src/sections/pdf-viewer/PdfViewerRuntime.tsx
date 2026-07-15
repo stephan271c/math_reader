@@ -8,7 +8,6 @@ import {
   PdfCurrentRuntime,
   PdfViewerGeometryRuntime,
 } from "./pdf-viewer-context-runtimes";
-import { PdfViewerDocumentFacadeRuntime } from "./pdf-viewer-document-runtime";
 import { PdfViewerIdentityRuntime } from "./pdf-viewer-identity-runtime";
 import { PdfViewerHighlightRuntime } from "./highlights/pdf-viewer-highlight-runtime";
 import { PdfViewerSelectionRuntime } from "./selection/pdf-viewer-selection-runtime";
@@ -18,21 +17,19 @@ import { PdfViewerWorkspaceRuntime } from "./workspace/pdf-viewer-workspace-runt
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
   return (
     <PdfViewerAdapterRuntime>
-      <PdfViewerDocumentFacadeRuntime>
-        <PdfViewerUploadRuntime>
-          <PdfViewerIdentityRuntime>
-            <PdfViewerHighlightRuntime>
-              <PdfViewerAnnotationRuntime />
-              <PdfViewerSelectionRuntime />
-              <PdfViewerWorkspaceRuntime>
-                <PdfViewerGeometryRuntime>
-                  <PdfCurrentRuntime>{children}</PdfCurrentRuntime>
-                </PdfViewerGeometryRuntime>
-              </PdfViewerWorkspaceRuntime>
-            </PdfViewerHighlightRuntime>
-          </PdfViewerIdentityRuntime>
-        </PdfViewerUploadRuntime>
-      </PdfViewerDocumentFacadeRuntime>
+      <PdfViewerUploadRuntime>
+        <PdfViewerIdentityRuntime>
+          <PdfViewerHighlightRuntime>
+            <PdfViewerAnnotationRuntime />
+            <PdfViewerSelectionRuntime />
+            <PdfViewerWorkspaceRuntime>
+              <PdfViewerGeometryRuntime>
+                <PdfCurrentRuntime>{children}</PdfCurrentRuntime>
+              </PdfViewerGeometryRuntime>
+            </PdfViewerWorkspaceRuntime>
+          </PdfViewerHighlightRuntime>
+        </PdfViewerIdentityRuntime>
+      </PdfViewerUploadRuntime>
     </PdfViewerAdapterRuntime>
   );
 }

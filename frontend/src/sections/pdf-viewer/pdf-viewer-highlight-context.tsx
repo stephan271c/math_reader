@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, use, type ReactNode } from "react";
+import { createContext, use } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import type { DocumentHighlightFocusReservation } from "./highlights/transient-highlight-controller";
@@ -22,20 +22,6 @@ export interface PdfViewerHighlightContextValue {
 export const PdfViewerHighlightContext = createContext<
   PdfViewerHighlightContextValue | undefined
 >(undefined);
-
-export function PdfViewerHighlightProvider({
-  children,
-  value,
-}: {
-  children: ReactNode;
-  value: PdfViewerHighlightContextValue;
-}) {
-  return (
-    <PdfViewerHighlightContext.Provider value={value}>
-      {children}
-    </PdfViewerHighlightContext.Provider>
-  );
-}
 
 export function usePdfViewerHighlights() {
   const context = use(PdfViewerHighlightContext);

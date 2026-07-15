@@ -6,9 +6,8 @@ import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfAdapterUpload } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
-import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import {
-  PdfViewerUploadProvider,
+  PdfViewerUploadContext,
   type PdfViewerUploadContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import {
@@ -27,13 +26,12 @@ const PdfViewerUploadRuntimeContext = createContext<
 export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
   const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterUpload();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const { ensureProjectByName } = useProjectActions();
   const { selectProject } = useWorkspaceNavigation();
   const uploadDrafts = useLocalUploadDraftRuntime({
     apiUrl,
     projectId,
-    viewerState: documentFacade.viewerState,
+    viewerState: pdfAdapter.viewerState,
   });
   const uploadActions = useLocalUploadActionsRuntime({
     apiUrl,
@@ -64,9 +62,9 @@ export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
           uploadDrafts.localUploadBackendDocumentIds,
       }}
     >
-      <PdfViewerUploadProvider value={uploadFacade}>
+      <PdfViewerUploadContext.Provider value={uploadFacade}>
         {children}
-      </PdfViewerUploadProvider>
+      </PdfViewerUploadContext.Provider>
     </PdfViewerUploadRuntimeContext.Provider>
   );
 }

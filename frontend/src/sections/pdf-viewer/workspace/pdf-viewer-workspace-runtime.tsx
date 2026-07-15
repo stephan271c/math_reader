@@ -2,7 +2,7 @@
 
 import { type ReactNode } from "react";
 
-import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
+import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -26,7 +26,7 @@ export function PdfViewerWorkspaceRuntime({
   } = useWorkspaceScope();
   const { setSelectedDocumentIds: setRouteDocumentIds } =
     useWorkspaceNavigation();
-  const documentFacade = usePdfViewerDocumentFacadeRuntime();
+  const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const hydrationFailure = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,

@@ -20,11 +20,11 @@ import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { PdfViewerCenter } from "@/sections/pdf-viewer/pdf-viewer-center";
 import { EmbedPdfViewerMountContext } from "@/sections/pdf-viewer/adapter/embedpdf-viewer-mount-context";
 import {
-  PdfViewerDocumentProvider,
+  PdfViewerDocumentContext,
   type PdfViewerDocumentContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { PdfViewerGeometryProvider } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
-import { PdfViewerUploadProvider } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import { PdfViewerGeometryContext } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
+import { PdfViewerUploadContext } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import {
   PdfWorkspaceHydrationFailureContext,
   type PdfWorkspaceHydrationFailureView,
@@ -114,15 +114,15 @@ function CenterHarness({
         <SearchParamsContext.Provider value={searchParams}>
           <WorkspaceScopeProvider>
             <WorkspaceNavigationProvider>
-              <PdfViewerDocumentProvider value={documentValue}>
-                <PdfViewerUploadProvider
+              <PdfViewerDocumentContext.Provider value={documentValue}>
+                <PdfViewerUploadContext.Provider
                   value={{
                     localUploadRowStateByViewerId: {},
                     openLocalDocument: async () => undefined,
                     retryUpload: () => undefined,
                   }}
                 >
-                  <PdfViewerGeometryProvider
+                  <PdfViewerGeometryContext.Provider
                     value={{
                       activeViewerDocumentId: viewerState.activeDocumentId,
                       backendDocumentIdForViewerId: (documentId) => documentId,
@@ -148,9 +148,9 @@ function CenterHarness({
                         <PdfViewerCenter />
                       </PdfWorkspaceHydrationFailureContext.Provider>
                     </EmbedPdfViewerMountContext.Provider>
-                  </PdfViewerGeometryProvider>
-                </PdfViewerUploadProvider>
-              </PdfViewerDocumentProvider>
+                  </PdfViewerGeometryContext.Provider>
+                </PdfViewerUploadContext.Provider>
+              </PdfViewerDocumentContext.Provider>
             </WorkspaceNavigationProvider>
           </WorkspaceScopeProvider>
         </SearchParamsContext.Provider>

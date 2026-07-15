@@ -20,7 +20,7 @@ export function useEmbedPdfViewerMount() {
   const context = use(EmbedPdfViewerMountContext);
   if (!context) {
     throw new Error(
-      "useEmbedPdfViewerMount must be used within an EmbedPdfViewerMountProvider",
+      "useEmbedPdfViewerMount must be used within a PdfViewerAdapterRuntime",
     );
   }
   return context;

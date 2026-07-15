@@ -37,7 +37,7 @@ test("the first backend open starts the dormant viewer and the viewer stays star
     await firstOpen;
   });
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       "backend-doc",
     ]);
     assert.equal(harness.adapter.viewerMount.enabled, true);
@@ -47,7 +47,7 @@ test("the first backend open starts the dormant viewer and the viewer stays star
     await harness.adapter.actions.closeDocument("backend-doc");
   });
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, []);
     assert.equal(harness.adapter.viewerMount.enabled, true);
   });
 });
@@ -96,10 +96,13 @@ test("a retained no-project local open requests the resolved project viewer", as
   });
 
   assert.equal(docManager.isDocumentOpen("local-preview"), true);
-  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
     "local-preview",
   ]);
-  assert.equal(harness.adapter.state.activeViewerDocumentId, "local-preview");
+  assert.equal(
+    harness.adapter.snapshot.viewerState.activeDocumentId,
+    "local-preview",
+  );
 });
 
 test("cached project hydration survives the started-project scope transition", async (t) => {
@@ -147,7 +150,7 @@ test("cached project hydration survives the started-project scope transition", a
     projectBManager.isDocumentOpen("project-b-persisted-document"),
     true,
   );
-  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
     "project-b-persisted-document",
   ]);
 });

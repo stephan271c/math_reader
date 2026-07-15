@@ -7,7 +7,7 @@ import { act, render } from "@testing-library/react";
 
 import type { PdfAnnotationEvent, PdfSelectionChange } from "./types";
 import {
-  PdfAdapterEventBridgeProvider,
+  PdfAdapterEventBridgeContext,
   usePdfAdapterEventBridge,
   usePdfAdapterEventBridgeRuntime,
   type PdfAdapterEventBridge,
@@ -53,7 +53,7 @@ function RuntimeProvider({
   };
 
   return createElement(
-    PdfAdapterEventBridgeProvider,
+    PdfAdapterEventBridgeContext.Provider,
     providerProps,
     render(runtime),
   );

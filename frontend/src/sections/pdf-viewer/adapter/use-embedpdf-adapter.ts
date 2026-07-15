@@ -46,7 +46,6 @@ import type {
   LocalBufferOpenInput,
   PdfAdapterActions,
   PdfAnnotationEvent,
-  PdfAdapterState,
   PdfSelectionChange,
   TransientAnnotationAdapterPort,
 } from "./types";
@@ -459,16 +458,6 @@ export function useEmbedPdfAdapter({
     [clearSubscriptions],
   );
 
-  const adapterState = useMemo<PdfAdapterState>(
-    () => ({
-      activeViewerDocumentId: viewerSnapshot.viewerState.activeDocumentId,
-      openDocuments: viewerSnapshot.viewerState.documents,
-      openViewerDocumentIds: viewerSnapshot.viewerState.openDocumentIds,
-      pageByViewerDocumentId: viewerSnapshot.currentPageByDocument,
-    }),
-    [viewerSnapshot],
-  );
-
   const adapterActions = useMemo<PdfAdapterActions>(
     () => ({
       activateDocument,
@@ -626,12 +615,12 @@ export function useEmbedPdfAdapter({
     actions: adapterActions,
     citationHighlightPort,
     geometry,
+    snapshot: viewerSnapshot,
     selectors: {
       getCurrentPageByDocument,
       getViewerSnapshot,
       getViewerState,
     },
-    state: adapterState,
     transientAnnotationPort,
     viewerMount,
   };

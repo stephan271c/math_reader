@@ -10,7 +10,6 @@ import type {
   PdfAdapterGeometrySlice,
   PdfAdapterHighlightSlice,
   PdfAdapterUploadSlice,
-  PdfAdapterViewerStateSlice,
 } from "./types";
 
 export type PdfViewerAdapterRuntimeValue = ReturnType<
@@ -25,9 +24,6 @@ const PdfAdapterGeometryContext = createContext<
 >(undefined);
 const PdfAdapterCurrentContext = createContext<
   PdfAdapterCurrentSlice | undefined
->(undefined);
-const PdfAdapterViewerStateContext = createContext<
-  PdfAdapterViewerStateSlice | undefined
 >(undefined);
 const PdfAdapterAnnotationContext = createContext<
   PdfAdapterAnnotationSlice | undefined
@@ -49,9 +45,9 @@ export function PdfViewerAdapterProvider({
   const documentValue = useMemo<PdfAdapterDocumentSlice>(
     () => ({
       actions: value.actions,
-      state: value.state,
+      snapshot: value.snapshot,
     }),
-    [value.actions, value.state],
+    [value.actions, value.snapshot],
   );
   const geometryValue = useMemo<PdfAdapterGeometrySlice>(
     () => ({ geometry: value.geometry }),
@@ -68,12 +64,6 @@ export function PdfViewerAdapterProvider({
       value.selectors.getViewerSnapshot,
       value.selectors.getViewerState,
     ],
-  );
-  const viewerStateValue = useMemo<PdfAdapterViewerStateSlice>(
-    () => ({
-      getViewerState: value.selectors.getViewerState,
-    }),
-    [value.selectors.getViewerState],
   );
   const annotationValue = useMemo<PdfAdapterAnnotationSlice>(
     () => ({
@@ -97,23 +87,26 @@ export function PdfViewerAdapterProvider({
     () => ({
       getViewerState: value.selectors.getViewerState,
       openLocalBuffer: value.actions.openLocalBuffer,
+      viewerState: value.snapshot.viewerState,
     }),
-    [value.actions.openLocalBuffer, value.selectors.getViewerState],
+    [
+      value.actions.openLocalBuffer,
+      value.selectors.getViewerState,
+      value.snapshot.viewerState,
+    ],
   );
 
   return (
     <PdfAdapterDocumentContext.Provider value={documentValue}>
       <PdfAdapterGeometryContext.Provider value={geometryValue}>
         <PdfAdapterCurrentContext.Provider value={currentValue}>
-          <PdfAdapterViewerStateContext.Provider value={viewerStateValue}>
-            <PdfAdapterAnnotationContext.Provider value={annotationValue}>
-              <PdfAdapterHighlightContext.Provider value={highlightValue}>
-                <PdfAdapterUploadContext.Provider value={uploadValue}>
-                  {children}
-                </PdfAdapterUploadContext.Provider>
-              </PdfAdapterHighlightContext.Provider>
-            </PdfAdapterAnnotationContext.Provider>
-          </PdfAdapterViewerStateContext.Provider>
+          <PdfAdapterAnnotationContext.Provider value={annotationValue}>
+            <PdfAdapterHighlightContext.Provider value={highlightValue}>
+              <PdfAdapterUploadContext.Provider value={uploadValue}>
+                {children}
+              </PdfAdapterUploadContext.Provider>
+            </PdfAdapterHighlightContext.Provider>
+          </PdfAdapterAnnotationContext.Provider>
         </PdfAdapterCurrentContext.Provider>
       </PdfAdapterGeometryContext.Provider>
     </PdfAdapterDocumentContext.Provider>
@@ -150,13 +143,6 @@ export function usePdfAdapterCurrent() {
   return useRequiredAdapterSlice(
     use(PdfAdapterCurrentContext),
     "usePdfAdapterCurrent",
-  );
-}
-
-export function usePdfAdapterViewerState() {
-  return useRequiredAdapterSlice(
-    use(PdfAdapterViewerStateContext),
-    "usePdfAdapterViewerState",
   );
 }
 

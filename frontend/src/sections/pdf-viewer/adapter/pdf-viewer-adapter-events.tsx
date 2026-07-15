@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  createContext,
-  use,
-  useCallback,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { createContext, use, useCallback, useMemo, useRef } from "react";
 
 import type { PdfAnnotationEvent, PdfSelectionChange } from "./types";
 
@@ -34,20 +27,16 @@ export type PdfAdapterEventBridgeRuntime = PdfAdapterEventBridge & {
 const noopAnnotationHandler = () => undefined;
 const noopSelectionHandler = async () => undefined;
 
-const PdfAdapterEventBridgeContext = createContext<
+export const PdfAdapterEventBridgeContext = createContext<
   PdfAdapterEventBridge | undefined
 >(undefined);
 
 export function usePdfAdapterEventBridgeRuntime(): PdfAdapterEventBridgeRuntime {
   const annotationHandlerRef = useRef<
-    (
-      event: PdfAnnotationEvent,
-      fallbackDocumentId?: string | null,
-    ) => void
+    (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => void
   >(noopAnnotationHandler);
-  const selectionHandlerRef = useRef<
-    (change: PdfSelectionChange) => Promise<void>
-  >(noopSelectionHandler);
+  const selectionHandlerRef =
+    useRef<(change: PdfSelectionChange) => Promise<void>>(noopSelectionHandler);
 
   const registerAnnotationHandler = useCallback<
     PdfAdapterEventBridge["registerAnnotationHandler"]
@@ -96,20 +85,6 @@ export function usePdfAdapterEventBridgeRuntime(): PdfAdapterEventBridgeRuntime 
       registerSelectionHandler,
       syncPendingSelection,
     ],
-  );
-}
-
-export function PdfAdapterEventBridgeProvider({
-  children,
-  value,
-}: {
-  children: ReactNode;
-  value: PdfAdapterEventBridge;
-}) {
-  return (
-    <PdfAdapterEventBridgeContext.Provider value={value}>
-      {children}
-    </PdfAdapterEventBridgeContext.Provider>
   );
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, use, type ReactNode } from "react";
+import { createContext, use } from "react";
 
 import type {
   LocalUploadListState,
@@ -20,20 +20,6 @@ export interface PdfViewerUploadContextValue {
 export const PdfViewerUploadContext = createContext<
   PdfViewerUploadContextValue | undefined
 >(undefined);
-
-export function PdfViewerUploadProvider({
-  children,
-  value,
-}: {
-  children: ReactNode;
-  value: PdfViewerUploadContextValue;
-}) {
-  return (
-    <PdfViewerUploadContext.Provider value={value}>
-      {children}
-    </PdfViewerUploadContext.Provider>
-  );
-}
 
 export function usePdfViewerUpload() {
   const context = use(PdfViewerUploadContext);

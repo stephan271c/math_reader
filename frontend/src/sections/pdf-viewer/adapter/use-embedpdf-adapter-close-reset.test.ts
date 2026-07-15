@@ -9,7 +9,7 @@ import {
   documentFixture,
   waitFor,
 } from "@/sections/pdf-viewer/test-utils";
-import type { PdfAdapterState } from "./types";
+import type { PdfViewerRuntimeSnapshot } from "./pdf-viewer-runtime-store";
 import {
   createDocumentManager,
   fileBackedBy,
@@ -65,11 +65,14 @@ test("PDF adapter close removes only the closed backend document from public sta
   );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       documentId,
       otherDocumentId,
     ]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, documentId);
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      documentId,
+    );
     assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
   });
 
@@ -78,21 +81,30 @@ test("PDF adapter close removes only the closed backend document from public sta
   });
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
       otherDocumentId,
     ]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, otherDocumentId);
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      otherDocumentId,
+    );
     assert.equal(harness.adapter.actions.isDocumentOpen(documentId), false);
     assert.equal(harness.adapter.actions.isDocumentOpen(otherDocumentId), true);
-    assert.equal(harness.adapter.state.openDocuments[documentId], undefined);
-    assert.deepEqual(harness.adapter.state.openDocuments[otherDocumentId], {
-      id: otherDocumentId,
-      name: "Other.pdf",
-      status: "loaded",
-      error: null,
-      source: "project",
-      backendDocumentId: otherDocumentId,
-    });
+    assert.equal(
+      harness.adapter.snapshot.viewerState.documents[documentId],
+      undefined,
+    );
+    assert.deepEqual(
+      harness.adapter.snapshot.viewerState.documents[otherDocumentId],
+      {
+        id: otherDocumentId,
+        name: "Other.pdf",
+        status: "loaded",
+        error: null,
+        source: "project",
+        backendDocumentId: otherDocumentId,
+      },
+    );
   });
 });
 
@@ -134,8 +146,13 @@ test("PDF adapter close stays UI-safe when post-close manager sync throws", asyn
   );
 
   await waitFor(() => {
-    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [documentId]);
-    assert.equal(harness.adapter.state.activeViewerDocumentId, documentId);
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+      documentId,
+    ]);
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      documentId,
+    );
     assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
   });
 
@@ -149,9 +166,12 @@ test("PDF adapter close stays UI-safe when post-close manager sync throws", asyn
   assert.deepEqual(consoleError.mock.calls[0]?.arguments.slice(0, 1), [
     "Failed to sync PDF viewer state",
   ]);
-  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
-  assert.equal(harness.adapter.state.activeViewerDocumentId, null);
-  assert.equal(harness.adapter.state.openDocuments[documentId], undefined);
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, []);
+  assert.equal(harness.adapter.snapshot.viewerState.activeDocumentId, null);
+  assert.equal(
+    harness.adapter.snapshot.viewerState.documents[documentId],
+    undefined,
+  );
   assert.equal(harness.adapter.actions.isDocumentOpen(documentId), false);
 });
 
@@ -181,7 +201,9 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
   });
   await waitFor(() =>
     assert.equal(
-      harness.adapter.state.openViewerDocumentIds.includes("viewer-temp"),
+      harness.adapter.snapshot.viewerState.openDocumentIds.includes(
+        "viewer-temp",
+      ),
       true,
     ),
   );
@@ -192,7 +214,7 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
     await assert.doesNotReject(() => openResult);
   });
 
-  assertNoViewerDocument(harness.adapter.state, "viewer-temp");
+  assertNoViewerDocument(harness.adapter.snapshot, "viewer-temp");
 });
 
 test("PDF adapter removes visible preview when reset after viewer open starts", async () => {
@@ -235,7 +257,7 @@ test("PDF adapter removes visible preview when reset after viewer open starts", 
     await assert.doesNotReject(() => openResult);
   });
 
-  assertNoViewerDocument(harness.adapter.state, "viewer-temp");
+  assertNoViewerDocument(harness.adapter.snapshot, "viewer-temp");
 });
 
 test("PDF adapter removes local preview artifacts after a failed viewer open", async () => {
@@ -260,16 +282,16 @@ test("PDF adapter removes local preview artifacts after a failed viewer open", a
     { message: "Viewer rejected local PDF" },
   );
 
-  assertNoViewerDocument(harness.adapter.state, "viewer-temp");
+  assertNoViewerDocument(harness.adapter.snapshot, "viewer-temp");
 });
 
 function assertNoViewerDocument(
-  viewerState: PdfAdapterState,
+  snapshot: PdfViewerRuntimeSnapshot,
   viewerDocumentId: string,
 ): void {
   assert.equal(
-    viewerState.openViewerDocumentIds.includes(viewerDocumentId),
+    snapshot.viewerState.openDocumentIds.includes(viewerDocumentId),
     false,
   );
-  assert.equal(viewerState.openDocuments[viewerDocumentId], undefined);
+  assert.equal(snapshot.viewerState.documents[viewerDocumentId], undefined);
 }

@@ -3,10 +3,7 @@ import type {
   ViewerState,
 } from "@/lib/pdf/viewer-state";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
-import type {
-  PdfAdapterSelectors,
-  PdfAdapterState,
-} from "@/sections/pdf-viewer/adapter/types";
+import type { PdfAdapterSelectors } from "@/sections/pdf-viewer/adapter/types";
 
 const uploadLifecycleRejected = {
   id: "viewer-temp",
@@ -55,7 +52,6 @@ void annotationSaveStateRejected;
 
 function assertReadonlyViewerContracts(
   runtimeSnapshot: PdfViewerRuntimeSnapshot,
-  adapterState: PdfAdapterState,
   selectors: PdfAdapterSelectors,
   viewerState: ViewerState,
 ) {
@@ -81,12 +77,6 @@ function assertReadonlyViewerContracts(
 
   // @ts-expect-error published page maps cannot be assigned through an index.
   runtimeSnapshot.currentPageByDocument["document-1"] = 2;
-  // @ts-expect-error adapter state exposes the canonical readonly document order.
-  adapterState.openViewerDocumentIds.splice(0, 1);
-  // @ts-expect-error adapter state exposes the canonical readonly document map.
-  delete adapterState.openDocuments["document-1"];
-  // @ts-expect-error adapter state exposes the readonly page map.
-  adapterState.pageByViewerDocumentId["document-1"] = 3;
   // @ts-expect-error selector viewer-state document maps use the canonical readonly shape.
   selectors.getViewerState().documents["document-1"] = document;
   // @ts-expect-error selector viewer state uses the canonical readonly shape.
