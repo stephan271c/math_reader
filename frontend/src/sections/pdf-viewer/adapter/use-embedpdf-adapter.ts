@@ -271,7 +271,6 @@ export function useEmbedPdfAdapter({
   const exportRef = useRef<ExportCapability | null>(null);
   const runTokenRef = useRef(0);
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const [isReady, setIsReady] = useState(false);
   const [viewerStore] = useState(createPdfViewerRuntimeStore);
   const viewerSnapshot = useSyncExternalStore(
     viewerStore.subscribe,
@@ -387,7 +386,6 @@ export function useEmbedPdfAdapter({
     scrollRef,
     seedDocumentCurrentPage,
     handleDocumentPageChange,
-    setIsReady,
     syncPendingSelection,
     removeClosedViewerDocument,
     getViewerState,
@@ -523,7 +521,6 @@ export function useEmbedPdfAdapter({
     exportRef.current = null;
     scrollRef.current = null;
     viewportRef.current = null;
-    setIsReady(false);
     annotationRef.current = null;
     bufferCacheRef.current.clear();
     resetViewerDocuments();
@@ -537,7 +534,6 @@ export function useEmbedPdfAdapter({
     exportRef,
     resetViewerDocuments,
     scrollRef,
-    setIsReady,
     viewportRef,
   ]);
 
@@ -559,12 +555,11 @@ export function useEmbedPdfAdapter({
   const adapterState = useMemo<PdfAdapterState>(
     () => ({
       activeViewerDocumentId: viewerSnapshot.viewerState.activeDocumentId,
-      isReady,
       openDocuments: viewerSnapshot.viewerState.documents,
       openViewerDocumentIds: viewerSnapshot.viewerState.openDocumentIds,
       pageByViewerDocumentId: viewerSnapshot.currentPageByDocument,
     }),
-    [isReady, viewerSnapshot],
+    [viewerSnapshot],
   );
 
   const adapterActions = useMemo<PdfAdapterActions>(

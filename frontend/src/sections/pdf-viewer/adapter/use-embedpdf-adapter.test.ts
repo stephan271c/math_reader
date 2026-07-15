@@ -303,7 +303,6 @@ test("the first backend open starts the dormant viewer and the viewer stays star
   });
 
   assert.equal(harness.adapter.viewerMount.enabled, false);
-  assert.equal(harness.adapter.state.isReady, false);
 
   let firstOpen!: Promise<void>;
   act(() => {
@@ -313,7 +312,6 @@ test("the first backend open starts the dormant viewer and the viewer stays star
   });
   await waitFor(() => {
     assert.equal(harness.adapter.viewerMount.enabled, true);
-    assert.equal(harness.adapter.state.isReady, false);
   });
 
   await act(async () => {
@@ -321,7 +319,6 @@ test("the first backend open starts the dormant viewer and the viewer stays star
     await firstOpen;
   });
   await waitFor(() => {
-    assert.equal(harness.adapter.state.isReady, true);
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
       "backend-doc",
     ]);
@@ -334,7 +331,6 @@ test("the first backend open starts the dormant viewer and the viewer stays star
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
     assert.equal(harness.adapter.viewerMount.enabled, true);
-    assert.equal(harness.adapter.state.isReady, true);
   });
 });
 
@@ -380,7 +376,6 @@ test("PDF adapter stays dormant when an empty workspace changes projects", () =>
   assert.equal(harness.adapter.viewerMount.enabled, false);
   harness.rerender({ projectId: "project-2" });
   assert.equal(harness.adapter.viewerMount.enabled, false);
-  assert.equal(harness.adapter.state.isReady, false);
 });
 
 test("a retained no-project local open requests the resolved project viewer", async () => {
@@ -471,7 +466,6 @@ test("a late ready callback from an abandoned project cannot install capabilitie
   });
   await Promise.resolve();
   assert.equal(projectAOpenedSubscriptions, projectASubscriptionBaseline);
-  assert.equal(harness.adapter.state.isReady, false);
   assert.equal(projectBOpenSettled, false);
 
   await act(async () => {
@@ -536,7 +530,6 @@ test("a late ready callback cannot satisfy a replacement request for the same pr
   });
   await Promise.resolve();
   assert.equal(originalAOpenedSubscriptions, 0);
-  assert.equal(harness.adapter.state.isReady, false);
   assert.equal(replacementOpenSettled, false);
 
   await act(async () => {
@@ -587,7 +580,6 @@ test("cached project hydration survives the started-project scope transition", a
   await waitFor(() => {
     assert.ok(hydrationOpen);
     assert.equal(harness.adapter.viewerMount.enabled, true);
-    assert.equal(harness.adapter.state.isReady, false);
   });
 
   await act(async () => {

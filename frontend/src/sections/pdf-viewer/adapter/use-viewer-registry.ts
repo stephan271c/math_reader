@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useRef,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import { toast } from "sonner";
@@ -44,7 +38,6 @@ interface UseViewerRegistryOptions {
   restorePendingDocumentPage: (documentId: string) => boolean;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
-  setIsReady: Dispatch<SetStateAction<boolean>>;
   syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
   syncAdapterManagerSnapshot: (snapshot: PdfViewerManagerSnapshot) => void;
   upsertAdapterLoadSnapshot: (document: ViewerDocumentLoadSnapshot) => void;
@@ -74,7 +67,6 @@ export function useViewerRegistry({
   restorePendingDocumentPage,
   scrollRef,
   seedDocumentCurrentPage,
-  setIsReady,
   syncAdapterManagerSnapshot,
   syncPendingSelection,
   upsertAdapterLoadSnapshot,
@@ -164,7 +156,6 @@ export function useViewerRegistry({
       const { capabilities } = viewerCapabilities;
       const docManager = capabilities.documentManager;
       docManagerRef.current = docManager;
-      setIsReady(true);
 
       const selectionCapability = capabilities.selection;
       annotationRef.current = capabilities.annotation;
@@ -260,7 +251,6 @@ export function useViewerRegistry({
       restorePendingDocumentPage,
       scrollRef,
       seedDocumentCurrentPage,
-      setIsReady,
       syncFromManager,
       syncPendingSelection,
       viewportRef,

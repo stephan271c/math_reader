@@ -120,7 +120,6 @@ function RouteBackedPdfViewerStateProvider({
         viewerState,
         currentPageByDocument: {},
       }),
-      isReady: true,
       isDocumentOpen: () => false,
       openDocument: async () => {},
       openDocumentForHydration: async () => {},

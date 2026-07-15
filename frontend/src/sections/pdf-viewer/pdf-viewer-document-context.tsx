@@ -17,7 +17,6 @@ export interface PdfViewerDocumentFacadeValue {
   viewerState: ViewerState;
   currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
-  isReady: boolean;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,

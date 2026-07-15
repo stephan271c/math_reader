@@ -98,7 +98,6 @@ function CenterHarness({
     getViewerSnapshot: () => ({ currentPageByDocument: {}, viewerState }),
     isDocumentOpen: (documentId) =>
       viewerState.openDocumentIds.includes(documentId),
-    isReady: viewerState.openDocumentIds.length > 0,
     openDocument: async () => undefined,
     openDocumentForHydration: async () => undefined,
     viewerIdentity: {

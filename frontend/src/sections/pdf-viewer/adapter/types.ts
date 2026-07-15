@@ -100,7 +100,6 @@ export interface LocalBufferOpenInput {
 }
 
 export interface PdfAdapterState {
-  readonly isReady: boolean;
   readonly openDocuments: ViewerState["documents"];
   readonly activeViewerDocumentId: string | null;
   readonly openViewerDocumentIds: ViewerState["openDocumentIds"];

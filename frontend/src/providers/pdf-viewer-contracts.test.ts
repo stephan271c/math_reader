@@ -44,7 +44,6 @@ function documentContextValueFixture(
       viewerState,
       currentPageByDocument,
     }),
-    isReady: stateVersion > 0,
     isDocumentOpen: () => false,
     openDocument: async () => {},
     openDocumentForHydration: async () => {},
