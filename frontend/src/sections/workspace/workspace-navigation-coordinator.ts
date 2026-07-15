@@ -248,7 +248,11 @@ export class WorkspaceNavigationCoordinator {
       {
         currentness: this.#beginIntent(),
         errorMessage: "Failed to start project thread",
-        routeState: { projectId: projectId || null, threadId: null },
+        routeState: {
+          documentIds: null,
+          projectId: projectId || null,
+          threadId: null,
+        },
       },
       () => {
         this.#ports.resetChatSurface();

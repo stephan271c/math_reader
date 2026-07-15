@@ -75,6 +75,33 @@ test("workspace preferences persist only backend project documents", () => {
     "doc-1": 6,
     "doc-2": 9,
   });
+
+  const closedLocalPreviewState: ViewerState = {
+    activeDocumentId: "doc-2",
+    openDocumentIds: ["doc-2"],
+    documents: {
+      "doc-2": viewerState.documents["doc-2"],
+    },
+  };
+  assert.deepEqual(
+    createThreadWorkspacePayloadFromViewerState({
+      currentPageByDocument: { "doc-2": 9 },
+      projectDocuments: [
+        documentFixture("doc-1", "One.pdf"),
+        documentFixture("doc-2", "Two.pdf"),
+      ],
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+        getViewerState: () => closedLocalPreviewState,
+      }),
+      viewerState: closedLocalPreviewState,
+    }),
+    {
+      activeDocumentId: "doc-2",
+      openDocumentIds: ["doc-2"],
+      pageByDocumentId: { "doc-2": 9 },
+    },
+  );
 });
 
 test("workspace preferences fall back active document when resolved active is invalid", () => {

@@ -2,12 +2,17 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
+  ChatForkRequest,
   ChatMessageRead,
+  ChatRegenerateRequest,
   ChatRunRequest,
+  ChatThreadCreate,
   ChatThreadRead,
+  ChatThreadRunStatusEventRead,
   ChatThreadWorkspaceStateUpdate,
 } from "../../src/lib/api-client/types.gen";
 import {
+  API_ORIGIN,
   corsHeaders,
   errorResponse,
   fulfillJson,
@@ -32,17 +37,35 @@ export const PROJECT_MISSING_ID = "11111111-1111-4111-8111-111111111199";
 export const DOC_ALPHA_FIRST_ID = "22222222-2222-4222-8222-222222222221";
 export const DOC_ALPHA_SECOND_ID = "22222222-2222-4222-8222-222222222222";
 export const DOC_BETA_ONLY_ID = "22222222-2222-4222-8222-222222222223";
+export const DOC_ALPHA_THIRD_ID = "22222222-2222-4222-8222-222222222224";
 export const DOC_MISSING_ID = "22222222-2222-4222-8222-222222222299";
 export const LOCAL_ONLY_DOCUMENT_ID = "local-temp-id";
 export const THREAD_ALPHA_EMPTY_ID = "33333333-3333-4333-8333-333333333332";
 export const THREAD_ALPHA_SAVED_ID = "33333333-3333-4333-8333-333333333331";
 export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
+export const THREAD_ALPHA_FORK_ID = "33333333-3333-4333-8333-333333333335";
+
+export const EARLY_HUMAN_MESSAGE_ID = "workspace-human-early";
+export const EARLY_ASSISTANT_MESSAGE_ID = "workspace-assistant-early";
+export const LATE_HUMAN_MESSAGE_ID = "workspace-human-late";
+export const LATE_ASSISTANT_MESSAGE_ID = "workspace-assistant-late";
+export const EARLY_HUMAN_MESSAGE = "Earlier reader question";
+export const EARLY_ASSISTANT_MESSAGE = "Earlier reader answer";
+export const LATE_HUMAN_MESSAGE = "Later reader question";
+export const LATE_ASSISTANT_MESSAGE = "Later reader answer";
 
 export type WorkspacePersistenceRequestLog = {
   documentPdfRequests: string[];
-  startBodies: unknown[];
+  forkBodies: Array<{
+    assistantMessageId: string;
+    body: ChatForkRequest;
+    forkedThreadId: string;
+    sourceThreadId: string;
+  }>;
+  regenerateBodies: ChatRegenerateRequest[];
+  startBodies: ChatRunRequest[];
   threadCreateBodies: Array<{
-    body: unknown;
+    body: ChatThreadCreate;
     projectId: string;
     threadId: string;
   }>;
@@ -50,6 +73,10 @@ export type WorkspacePersistenceRequestLog = {
     limit: number;
     offset: number;
     projectId: string;
+  }>;
+  unhandledRequests: Array<{
+    method: string;
+    path: string;
   }>;
 };
 
@@ -120,6 +147,11 @@ function documentsByProject(): Partial<Record<string, DocumentRead[]>> {
         "Alpha Second Paper",
         PROJECT_ALPHA_ID,
       ),
+      documentFixture(
+        DOC_ALPHA_THIRD_ID,
+        "Alpha Third Paper",
+        PROJECT_ALPHA_ID,
+      ),
     ],
     [PROJECT_BETA_ID]: [
       documentFixture(DOC_BETA_ONLY_ID, "Beta Only Paper", PROJECT_BETA_ID),
@@ -169,9 +201,9 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
       {
         ...alphaSavedThread,
         workspaceState: {
-          activeDocumentId: DOC_ALPHA_SECOND_ID,
-          openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
-          pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
+          activeDocumentId: DOC_ALPHA_THIRD_ID,
+          openDocumentIds: [DOC_ALPHA_SECOND_ID, DOC_ALPHA_THIRD_ID],
+          pageByDocumentId: { [DOC_ALPHA_THIRD_ID]: 2 },
           schemaVersion: 1,
         },
       },
@@ -192,15 +224,59 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     [PROJECT_BETA_ID]: [],
   };
 
+  const savedThreadMessages: ChatMessageRead[] = [
+    {
+      content: EARLY_HUMAN_MESSAGE,
+      created_at: now,
+      id: EARLY_HUMAN_MESSAGE_ID,
+      metadata_json: null,
+      role: "human",
+      thread_id: THREAD_ALPHA_SAVED_ID,
+      updated_at: now,
+    },
+    {
+      content: EARLY_ASSISTANT_MESSAGE,
+      created_at: now,
+      id: EARLY_ASSISTANT_MESSAGE_ID,
+      metadata_json: null,
+      role: "ai",
+      thread_id: THREAD_ALPHA_SAVED_ID,
+      updated_at: now,
+    },
+    {
+      content: LATE_HUMAN_MESSAGE,
+      created_at: now,
+      id: LATE_HUMAN_MESSAGE_ID,
+      metadata_json: null,
+      role: "human",
+      thread_id: THREAD_ALPHA_SAVED_ID,
+      updated_at: now,
+    },
+    {
+      content: LATE_ASSISTANT_MESSAGE,
+      created_at: now,
+      id: LATE_ASSISTANT_MESSAGE_ID,
+      metadata_json: null,
+      role: "ai",
+      thread_id: THREAD_ALPHA_SAVED_ID,
+      updated_at: now,
+    },
+  ];
+
   return {
     documents,
     log: {
       documentPdfRequests: [],
+      forkBodies: [],
+      regenerateBodies: [],
       startBodies: [],
       threadCreateBodies: [],
       threadListRequests: [],
+      unhandledRequests: [],
     },
-    messagesByThread: {},
+    messagesByThread: {
+      [THREAD_ALPHA_SAVED_ID]: savedThreadMessages,
+    },
     pdfBuffer: twoPagePdfBuffer(),
     threads,
     validDocumentIds: new Set(
@@ -211,16 +287,67 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   };
 }
 
-async function fulfillThreadEvents(route: Route, threadId: string) {
-  const status = {
+function allThreads(state: WorkspacePersistenceState): ChatThreadRead[] {
+  return Object.values(state.threads).flatMap((threads) => threads ?? []);
+}
+
+function findThread(
+  state: WorkspacePersistenceState,
+  threadId: string,
+): ChatThreadRead | undefined {
+  return allThreads(state).find((thread) => thread.id === threadId);
+}
+
+function workspaceStateRead(
+  workspaceState: ChatThreadWorkspaceStateUpdate,
+): ChatThreadRead["workspaceState"] {
+  return {
+    activeDocumentId: workspaceState.activeDocumentId,
+    openDocumentIds: [...workspaceState.openDocumentIds],
+    pageByDocumentId: { ...workspaceState.pageByDocumentId },
+    schemaVersion: 1,
+  };
+}
+
+function runStatus(
+  state: WorkspacePersistenceState,
+  threadId: string,
+): ChatThreadRunStatusEventRead {
+  const messages = state.messagesByThread[threadId] ?? [];
+  const human = [...messages]
+    .reverse()
+    .find((message) => message.role === "human");
+  const assistant = [...messages]
+    .reverse()
+    .find((message) => message.role === "ai");
+  return {
     activeRunId: null,
     activity: "idle",
     error: null,
-    regeneration: { availability: "ineligible" },
+    regeneration: human
+      ? {
+          availability: "eligible",
+          target: {
+            expectedAssistantMessageId: assistant?.id ?? null,
+            humanMessageId: human.id,
+          },
+        }
+      : { availability: "ineligible" },
     threadId,
   };
+}
+
+async function fulfillThreadEvents(
+  route: Route,
+  state: WorkspacePersistenceState,
+  threadId: string,
+) {
+  const status = runStatus(state, threadId);
   await route.fulfill({
-    body: `event: thread.run.status\ndata: ${JSON.stringify({ type: "thread.run.status", ...status })}\n\n`,
+    body: [
+      `event: thread.run.status\ndata: ${JSON.stringify({ type: "thread.run.status", ...status })}\n\n`,
+      `event: thread.messages.changed\ndata: ${JSON.stringify({ type: "thread.messages.changed", threadId })}\n\n`,
+    ].join(""),
     headers: {
       ...corsHeaders,
       "content-type": "text/event-stream",
@@ -343,10 +470,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      const body = request.postDataJSON() as {
-        title?: string;
-        workspaceState?: ChatThreadWorkspaceStateUpdate;
-      };
+      const body = request.postDataJSON() as ChatThreadCreate;
       state.log.threadCreateBodies.push({
         body,
         projectId: createThreadMatch.projectId,
@@ -359,7 +483,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         await fulfillJson(route, existing);
         return true;
       }
-      const title = body.title ?? "New chat";
+      const title = body.title;
       const baseThread = threadFixture(
         createThreadMatch.threadId,
         title,
@@ -387,9 +511,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       if (!threadMatch) {
         return false;
       }
-      const thread = Object.values(state.threads)
-        .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === threadMatch.threadId);
+      const thread = findThread(state, threadMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -410,9 +532,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       if (!messagesMatch) {
         return false;
       }
-      const thread = Object.values(state.threads)
-        .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === messagesMatch.threadId);
+      const thread = findThread(state, messagesMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -433,9 +553,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       if (!startMatch) {
         return false;
       }
-      const thread = Object.values(state.threads)
-        .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === startMatch.threadId);
+      const thread = findThread(state, startMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -446,9 +564,13 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       }
       const body = request.postDataJSON() as ChatRunRequest;
       state.log.startBodies.push(body);
+      thread.workspaceState = workspaceStateRead(body.workspaceState);
+      thread.preview = body.message;
+      thread.updated_at = now;
       const submittedMessage = body.message;
       const responseText = `Persisted answer for ${submittedMessage}`;
       state.messagesByThread[startMatch.threadId] = [
+        ...(state.messagesByThread[startMatch.threadId] ?? []),
         {
           content: submittedMessage,
           created_at: now,
@@ -461,7 +583,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         {
           content: responseText,
           created_at: now,
-          id: "workspace-assistant-message",
+          id: `workspace-assistant-message-${state.log.startBodies.length}`,
           metadata_json: null,
           role: "ai",
           thread_id: startMatch.threadId,
@@ -479,6 +601,107 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       return true;
     },
     async (context) => {
+      const { request, route } = context;
+      const regenerateMatch = matchApiRoute(
+        context,
+        apiRoutes.regenerateChatResponse,
+      );
+      if (!regenerateMatch) {
+        return false;
+      }
+      const thread = findThread(state, regenerateMatch.threadId);
+      const messages = state.messagesByThread[regenerateMatch.threadId] ?? [];
+      const humanIndex = messages.findIndex(
+        (message) =>
+          message.role === "human" &&
+          message.id === regenerateMatch.humanMessageId,
+      );
+      if (!thread || humanIndex < 0) {
+        await fulfillJson(
+          route,
+          errorResponse("message_not_found", "Message not found."),
+          404,
+        );
+        return true;
+      }
+      const body = request.postDataJSON() as ChatRegenerateRequest;
+      state.log.regenerateBodies.push(body);
+      state.messagesByThread[regenerateMatch.threadId] = [
+        ...messages.slice(0, humanIndex + 1),
+        {
+          content: "Regenerated workspace answer",
+          created_at: now,
+          id: `workspace-regenerated-assistant-${state.log.regenerateBodies.length}`,
+          metadata_json: null,
+          role: "ai",
+          thread_id: regenerateMatch.threadId,
+          updated_at: now,
+        },
+      ];
+      await fulfillJson(
+        route,
+        {
+          humanMessageId: regenerateMatch.humanMessageId,
+          threadId: regenerateMatch.threadId,
+        },
+        202,
+      );
+      return true;
+    },
+    async (context) => {
+      const { request, route } = context;
+      const forkMatch = matchApiRoute(
+        context,
+        apiRoutes.forkChatThreadAtMessage,
+      );
+      if (!forkMatch) {
+        return false;
+      }
+      const sourceThread = findThread(state, forkMatch.threadId);
+      const sourceMessages = state.messagesByThread[forkMatch.threadId] ?? [];
+      const assistantIndex = sourceMessages.findIndex(
+        (message) =>
+          message.role === "ai" && message.id === forkMatch.assistantMessageId,
+      );
+      if (!sourceThread || assistantIndex < 0) {
+        await fulfillJson(
+          route,
+          errorResponse("message_not_found", "Assistant message not found."),
+          404,
+        );
+        return true;
+      }
+      const body = request.postDataJSON() as ChatForkRequest;
+      const projectThreads = state.threads[sourceThread.project_id] ?? [];
+      const forkedThread = {
+        ...threadFixture(
+          THREAD_ALPHA_FORK_ID,
+          `Fork of ${sourceThread.title}`,
+          sourceMessages[assistantIndex]?.content ?? sourceThread.preview,
+          sourceThread.project_id,
+          now,
+        ),
+        workspaceState: workspaceStateRead(body.workspaceState),
+      };
+      projectThreads.unshift(forkedThread);
+      state.messagesByThread[THREAD_ALPHA_FORK_ID] = sourceMessages
+        .slice(0, assistantIndex + 1)
+        .map((message, index) => ({
+          ...message,
+          id: `${THREAD_ALPHA_FORK_ID}-message-${index + 1}`,
+          metadata_json: null,
+          thread_id: THREAD_ALPHA_FORK_ID,
+        }));
+      state.log.forkBodies.push({
+        assistantMessageId: forkMatch.assistantMessageId,
+        body,
+        forkedThreadId: THREAD_ALPHA_FORK_ID,
+        sourceThreadId: forkMatch.threadId,
+      });
+      await fulfillJson(route, forkedThread);
+      return true;
+    },
+    async (context) => {
       const { route } = context;
       const eventsMatch = matchApiRoute(
         context,
@@ -487,9 +710,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       if (!eventsMatch) {
         return false;
       }
-      const thread = Object.values(state.threads)
-        .flatMap((threads) => threads ?? [])
-        .find((item) => item.id === eventsMatch.threadId);
+      const thread = findThread(state, eventsMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -498,7 +719,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillThreadEvents(route, eventsMatch.threadId);
+      await fulfillThreadEvents(route, state, eventsMatch.threadId);
       return true;
     },
   ];
@@ -545,10 +766,52 @@ export async function setupWorkspacePersistenceMocks(
       ...threadHandlers(state),
       ...chatAnchorHandlers(state),
     ],
-    (context) => `Unhandled ${context.method} ${context.path}`,
+    (context) => {
+      state.log.unhandledRequests.push({
+        method: context.method,
+        path: context.path,
+      });
+      return `Unhandled ${context.method} ${context.path}`;
+    },
   );
 
   return state.log;
+}
+
+export async function readCanonicalThread(
+  page: Page,
+  threadId: string,
+): Promise<ChatThreadRead> {
+  return page.evaluate(
+    async ({ apiOrigin, requestedThreadId }) => {
+      const response = await fetch(
+        `${apiOrigin}/api/v1/chat/threads/${requestedThreadId}`,
+      );
+      if (!response.ok) {
+        throw new Error(`Thread request failed with ${response.status}.`);
+      }
+      return (await response.json()) as ChatThreadRead;
+    },
+    { apiOrigin: API_ORIGIN, requestedThreadId: threadId },
+  );
+}
+
+export async function readCanonicalThreadMessages(
+  page: Page,
+  threadId: string,
+): Promise<ChatMessageRead[]> {
+  return page.evaluate(
+    async ({ apiOrigin, requestedThreadId }) => {
+      const response = await fetch(
+        `${apiOrigin}/api/v1/chat/threads/${requestedThreadId}/messages`,
+      );
+      if (!response.ok) {
+        throw new Error(`Messages request failed with ${response.status}.`);
+      }
+      return (await response.json()) as ChatMessageRead[];
+    },
+    { apiOrigin: API_ORIGIN, requestedThreadId: threadId },
+  );
 }
 
 export async function seedWorkspaceState(page: Page, state: unknown) {

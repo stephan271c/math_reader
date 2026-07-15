@@ -200,7 +200,11 @@ const asyncCommandCases: AsyncCommandCase[] = [
     name: "startNewThreadInProject",
     start: (harness) =>
       harness.coordinator.startNewThreadInProject("project-2"),
-    expectedRoute: { projectId: "project-2", threadId: null },
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-2",
+      threadId: null,
+    },
     expectedPresentation: PROJECT_NEW_THREAD_PRESENTATION,
     expectedResetCount: 1,
   },

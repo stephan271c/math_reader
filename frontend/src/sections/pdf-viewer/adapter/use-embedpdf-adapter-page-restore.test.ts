@@ -240,6 +240,57 @@ test("PDF adapter restores an already-open backend document without activating i
   });
 });
 
+test("PDF adapter preserves the known page when reactivating an open document", async (t) => {
+  installPdfFetch(t);
+  let nowMs = 10_000;
+  t.mock.method(Date, "now", () => nowMs);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await runAfterViewerReady(harness, async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("background-doc"),
+      { initialPageNumber: 4 },
+    );
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("active-doc"),
+    );
+  });
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "active-doc",
+    );
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["background-doc"],
+      4,
+    );
+  });
+
+  nowMs += PAGE_RESTORE_STALE_EVENT_WINDOW_MS + 1;
+  act(() => {
+    harness.adapter.actions.activateDocument("background-doc");
+  });
+  scroll.triggerPageChange({
+    documentId: "background-doc",
+    pageNumber: 1,
+  });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.snapshot.viewerState.activeDocumentId,
+      "background-doc",
+    );
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["background-doc"],
+      4,
+    );
+  });
+});
+
 test("PDF adapter ignores late page reports for closed backend documents", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();

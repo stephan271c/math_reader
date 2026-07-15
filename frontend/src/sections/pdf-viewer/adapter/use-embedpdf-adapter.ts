@@ -416,8 +416,10 @@ export function useEmbedPdfAdapter({
       bufferCacheRef,
       closeViewerDocument,
       docManagerRef,
+      getCurrentPageByDocument,
       getViewerState,
       refreshViewerStateFromManager,
+      restoreDocumentPage,
       setAdapterActiveDocument,
     });
 
