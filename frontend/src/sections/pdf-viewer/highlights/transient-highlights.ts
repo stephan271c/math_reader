@@ -1,4 +1,5 @@
 import { PdfAnnotationSubtype } from "@embedpdf/models";
+import type { PdfAnnotationFlagName } from "@embedpdf/models";
 
 import {
   regionToHighlightRect,
@@ -10,6 +11,8 @@ import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-vie
 
 const TRANSIENT_HIGHLIGHT_ID_PREFIX = "math-reader-highlight-";
 const TRANSIENT_HIGHLIGHT_SOURCE = "math-reader-highlight";
+// EmbedPDF 2.14's React layer only treats "locked", not "readOnly", as non-interactive.
+const TRANSIENT_HIGHLIGHT_INERT_FLAG: PdfAnnotationFlagName = "locked";
 
 export const TRANSIENT_HIGHLIGHT_CONTENTS = {
   citation: "Math Reader highlight",
@@ -26,6 +29,7 @@ export interface TransientHighlightAnnotation {
   strokeColor: "#f59e0b";
   contents: string;
   author: "Math Reader";
+  flags: PdfAnnotationFlagName[];
   custom: {
     source: "math-reader-highlight";
     transient: true;
@@ -76,6 +80,7 @@ function buildTransientHighlightAnnotation({
     strokeColor: "#f59e0b",
     contents,
     author: "Math Reader",
+    flags: [TRANSIENT_HIGHLIGHT_INERT_FLAG],
     custom: {
       source: TRANSIENT_HIGHLIGHT_SOURCE,
       transient: true,
