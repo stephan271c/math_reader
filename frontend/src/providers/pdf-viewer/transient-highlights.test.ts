@@ -39,10 +39,9 @@ test("transient region highlights group by first-seen page order and build the f
   );
   const firstHighlight = highlights[0];
   assert.ok(firstHighlight);
-  const { flags, ...annotation } = firstHighlight.annotation;
-  assert.equal(flags.includes(inertFlag), true);
+  const { flags: _flags, ...firstAnnotation } = firstHighlight.annotation;
   assert.deepEqual(
-    { pageIndex: firstHighlight.pageIndex, annotation },
+    { pageIndex: firstHighlight.pageIndex, annotation: firstAnnotation },
     {
       pageIndex: 2,
       annotation: {
@@ -65,10 +64,13 @@ test("transient region highlights group by first-seen page order and build the f
       },
     },
   );
-  assert.deepEqual(highlights[1]?.annotation.custom, {
-    source: "math-reader-highlight",
-    transient: true,
-  });
+  for (const highlight of highlights) {
+    assert.equal(highlight.annotation.flags.includes(inertFlag), true);
+    assert.deepEqual(highlight.annotation.custom, {
+      source: "math-reader-highlight",
+      transient: true,
+    });
+  }
 });
 
 test("citation and expanded-selection highlights share the inert transient policy", () => {
