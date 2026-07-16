@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-refresh/only-export-components -- the runtime providers and consumer hook form one feature boundary. */
+
 import {
   createContext,
   use,
@@ -83,14 +85,43 @@ export function PdfViewerHighlightRuntime({
       transientHighlights.clearDocumentHighlights,
     ],
   );
-  const highlightController: PdfViewerHighlightRuntimeValue = {
-    clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
-    facade,
-    highlightOpenDocumentRegions:
-      transientHighlights.highlightOpenDocumentRegions,
-    withTransientHighlightsSuspended:
-      transientHighlights.withTransientHighlightsSuspended,
-  };
+  return (
+    <PdfViewerHighlightRuntimeProviders
+      clearDocumentHighlights={transientHighlights.clearDocumentHighlights}
+      facade={facade}
+      highlightOpenDocumentRegions={
+        transientHighlights.highlightOpenDocumentRegions
+      }
+      withTransientHighlightsSuspended={
+        transientHighlights.withTransientHighlightsSuspended
+      }
+    >
+      {children}
+    </PdfViewerHighlightRuntimeProviders>
+  );
+}
+
+export function PdfViewerHighlightRuntimeProviders({
+  children,
+  clearDocumentHighlights,
+  facade,
+  highlightOpenDocumentRegions,
+  withTransientHighlightsSuspended,
+}: PdfViewerHighlightRuntimeValue & { children?: ReactNode }) {
+  const highlightController = useMemo<PdfViewerHighlightRuntimeValue>(
+    () => ({
+      clearDocumentHighlights,
+      facade,
+      highlightOpenDocumentRegions,
+      withTransientHighlightsSuspended,
+    }),
+    [
+      clearDocumentHighlights,
+      facade,
+      highlightOpenDocumentRegions,
+      withTransientHighlightsSuspended,
+    ],
+  );
 
   return (
     <PdfViewerHighlightRuntimeContext.Provider value={highlightController}>

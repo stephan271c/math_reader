@@ -38,7 +38,8 @@ export function ChatAnchorOverlay() {
   const anchors = anchorsQuery.data ?? EMPTY_CHAT_ANCHORS;
 
   const { overlayRef, positions } = useChatAnchorPositions({
-    activeDocumentId,
+    activeBackendDocumentId: backendDocumentId,
+    activeViewerDocumentId: activeDocumentId,
     anchors,
     getPageContentBounds,
     getPageRectContentPosition,

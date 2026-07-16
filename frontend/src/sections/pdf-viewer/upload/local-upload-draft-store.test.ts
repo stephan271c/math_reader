@@ -7,6 +7,8 @@ import { renderToString } from "react-dom/server";
 import { act, render, waitFor } from "@testing-library/react";
 import { hydrateRoot } from "react-dom/client";
 
+import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
+import { useViewerDocumentIdentityController } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
   EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT,
   LocalUploadDraftStore,
@@ -211,6 +213,102 @@ test("the draft hook remains subscribed after Strict Mode lifecycle replay", asy
     store?.remember(draftFixture("strict-mode"));
   });
   await waitFor(() => assert.equal(view.container.textContent, "1"));
+  view.unmount();
+});
+
+test("draft-derived backend IDs preserve identity unless a mapping changes", () => {
+  const viewerState = {
+    activeDocumentId: "viewer-temp",
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        error: null,
+        name: "viewer-temp.pdf",
+        status: "loaded",
+        viewerId: "viewer-temp",
+      }),
+    },
+    openDocumentIds: ["viewer-temp"],
+  };
+  const getViewerState = () => viewerState;
+  let store: LocalUploadDraftStore | null = null;
+  let backendIds: Record<string, string> | null = null;
+  let viewerIdentity: ReturnType<
+    typeof useViewerDocumentIdentityController
+  > | null = null;
+  const getViewerIdentity = () => {
+    if (!viewerIdentity) throw new Error("Expected viewer identity");
+    return viewerIdentity;
+  };
+
+  function Harness() {
+    const drafts = useLocalUploadDrafts();
+    store = drafts.localUploadDraftStore;
+    backendIds = drafts.localUploadBackendDocumentIds;
+    viewerIdentity = useViewerDocumentIdentityController({
+      getViewerState,
+      localUploadBackendDocumentIds: backendIds,
+    });
+    return null;
+  }
+
+  const view = render(createElement(Harness));
+  assert.ok(store);
+  assert.ok(backendIds);
+  const emptyBackendIds = backendIds;
+  const emptyViewerIdentity = getViewerIdentity();
+  const draft = draftFixture("viewer-temp");
+
+  act(() => {
+    store?.remember(draft);
+  });
+  assert.equal(backendIds, emptyBackendIds);
+  assert.equal(viewerIdentity, emptyViewerIdentity);
+
+  act(() => {
+    store?.update("viewer-temp", {
+      fileName: "Renamed.pdf",
+      uploadRequestId: "request-1",
+    });
+  });
+  assert.equal(backendIds, emptyBackendIds);
+  assert.equal(viewerIdentity, emptyViewerIdentity);
+
+  act(() => {
+    store?.update("viewer-temp", { backendDocumentId: "backend-1" });
+  });
+  assert.deepEqual(backendIds, { "viewer-temp": "backend-1" });
+  assert.notEqual(backendIds, emptyBackendIds);
+  assert.notEqual(viewerIdentity, emptyViewerIdentity);
+  const firstMappedBackendIds = backendIds;
+  const firstMappedViewerIdentity = getViewerIdentity();
+  assert.equal(
+    getViewerIdentity().backendDocumentIdForViewerId("viewer-temp"),
+    "backend-1",
+  );
+
+  act(() => {
+    store?.update("viewer-temp", { backendDocumentId: "backend-2" });
+  });
+  assert.deepEqual(backendIds, { "viewer-temp": "backend-2" });
+  assert.notEqual(backendIds, firstMappedBackendIds);
+  assert.notEqual(viewerIdentity, firstMappedViewerIdentity);
+  assert.equal(
+    getViewerIdentity().backendDocumentIdForViewerId("viewer-temp"),
+    "backend-2",
+  );
+  const secondMappedBackendIds = backendIds;
+  const secondMappedViewerIdentity = getViewerIdentity();
+
+  act(() => {
+    store?.forget("viewer-temp");
+  });
+  assert.deepEqual(backendIds, {});
+  assert.notEqual(backendIds, secondMappedBackendIds);
+  assert.notEqual(viewerIdentity, secondMappedViewerIdentity);
+  assert.equal(
+    getViewerIdentity().backendDocumentIdForViewerId("viewer-temp"),
+    null,
+  );
   view.unmount();
 });
 

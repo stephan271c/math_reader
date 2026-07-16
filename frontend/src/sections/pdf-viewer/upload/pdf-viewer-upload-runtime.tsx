@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-refresh/only-export-components -- the runtime providers and consumer hook form one feature boundary. */
+
 import { createContext, use, useMemo, type ReactNode } from "react";
 
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -54,14 +56,32 @@ export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
       uploadDrafts.localUploadListStateByTempId,
     ],
   );
+  return (
+    <PdfViewerUploadRuntimeProviders
+      localUploadBackendDocumentIds={uploadDrafts.localUploadBackendDocumentIds}
+      uploadFacade={uploadFacade}
+    >
+      {children}
+    </PdfViewerUploadRuntimeProviders>
+  );
+}
+
+export function PdfViewerUploadRuntimeProviders({
+  children,
+  localUploadBackendDocumentIds,
+  uploadFacade,
+}: {
+  children?: ReactNode;
+  localUploadBackendDocumentIds: Record<string, string>;
+  uploadFacade: PdfViewerUploadContextValue;
+}) {
+  const uploadRuntime = useMemo<PdfViewerUploadRuntimeValue>(
+    () => ({ localUploadBackendDocumentIds }),
+    [localUploadBackendDocumentIds],
+  );
 
   return (
-    <PdfViewerUploadRuntimeContext.Provider
-      value={{
-        localUploadBackendDocumentIds:
-          uploadDrafts.localUploadBackendDocumentIds,
-      }}
-    >
+    <PdfViewerUploadRuntimeContext.Provider value={uploadRuntime}>
       <PdfViewerUploadContext.Provider value={uploadFacade}>
         {children}
       </PdfViewerUploadContext.Provider>

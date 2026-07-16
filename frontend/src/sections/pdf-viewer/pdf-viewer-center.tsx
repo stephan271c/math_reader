@@ -2,7 +2,6 @@
 
 import { useCallback } from "react";
 import { FileText, PanelsTopLeft } from "lucide-react";
-import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
 import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay";
@@ -28,13 +27,6 @@ export function PdfViewerCenter() {
       e.stopPropagation();
       const file = e.dataTransfer.files[0];
       if (!file) return;
-      if (
-        file.type !== "application/pdf" &&
-        !file.name.toLowerCase().endsWith(".pdf")
-      ) {
-        toast.error("Only PDF files are supported.");
-        return;
-      }
       void openLocalDocument(file);
     },
     [openLocalDocument],

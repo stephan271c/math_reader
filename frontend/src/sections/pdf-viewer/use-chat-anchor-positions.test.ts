@@ -174,23 +174,28 @@ function HookHarness({
 }
 
 function createHookOptions({
+  activeBackendDocumentId = "backend-doc-1",
+  activeViewerDocumentId = "viewer-doc-1",
   anchors = [anchorFixture()],
   events = [],
   layout,
   onPageRect,
   onSubscribe,
 }: {
+  activeBackendDocumentId?: string | null;
+  activeViewerDocumentId?: string | null;
   anchors?: DocumentChatAnchorRead[];
   events?: string[];
   layout: ReturnType<typeof createLayoutFixture>;
-  onPageRect?: () => void;
-  onSubscribe?: (listener: () => void) => void;
+  onPageRect?: (documentId: string) => void;
+  onSubscribe?: (documentId: string, listener: () => void) => void;
 }): UseChatAnchorPositionsOptions {
   return {
-    activeDocumentId: "viewer-doc-1",
+    activeBackendDocumentId,
+    activeViewerDocumentId,
     anchors,
-    getPageRectContentPosition: (_documentId, _pageIndex, _rect) => {
-      onPageRect?.();
+    getPageRectContentPosition: (documentId, _pageIndex, _rect) => {
+      onPageRect?.(documentId);
       return {
         origin: { x: 70, y: 60 },
         size: { width: 20, height: 20 },
@@ -199,9 +204,9 @@ function createHookOptions({
     getPageContentBounds: () => null,
     getViewerLayoutElements: layout.getViewerLayoutElements,
     getViewerLayoutMutationTarget: layout.getViewerLayoutMutationTarget,
-    subscribeToPdfViewportChanges: (_documentId, listener) => {
+    subscribeToPdfViewportChanges: (documentId, listener) => {
       events.push("subscribe");
-      onSubscribe?.(listener);
+      onSubscribe?.(documentId, listener);
       return () => {
         events.push("unsubscribe");
       };
@@ -217,6 +222,7 @@ async function waitForAnimationFrame() {
 
 test("hides anchors and warns once when viewer layout elements are missing", async () => {
   const layout = createLayoutFixture({ available: false });
+  const positionPublications: PositionedChatAnchor[][] = [];
   const warnMessages: unknown[][] = [];
   const originalWarn = console.warn;
   console.warn = (...message: unknown[]) => {
@@ -226,6 +232,9 @@ test("hides anchors and warns once when viewer layout elements are missing", asy
   try {
     const view = render(
       createElement(HookHarness, {
+        onPositions: (positions) => {
+          positionPublications.push(positions);
+        },
         options: createHookOptions({ layout }),
       }),
     );
@@ -248,9 +257,65 @@ test("hides anchors and warns once when viewer layout elements are missing", asy
 
     assert.equal(warnMessages.length, 1);
     assert.equal(view.queryAllByTestId("position").length, 0);
+    assert.equal(positionPublications.length, 1);
   } finally {
     console.warn = originalWarn;
   }
+});
+
+test("hides positions when backend scope changes under the same viewer document", async () => {
+  const layout = createLayoutFixture();
+  const positionedDocumentIds: string[] = [];
+  const subscribedDocumentIds: string[] = [];
+  const view = render(
+    createElement(HookHarness, {
+      options: createHookOptions({
+        activeBackendDocumentId: "backend-doc-1",
+        activeViewerDocumentId: "viewer-doc-1",
+        layout,
+        onPageRect: (documentId) => {
+          positionedDocumentIds.push(documentId);
+        },
+        onSubscribe: (documentId) => {
+          subscribedDocumentIds.push(documentId);
+        },
+      }),
+    }),
+  );
+  installElementBox(view.getByTestId("overlay"), {
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 200,
+  });
+
+  await waitFor(() => {
+    assert.equal(view.queryAllByTestId("position").length, 1);
+  });
+
+  view.rerender(
+    createElement(HookHarness, {
+      options: createHookOptions({
+        activeBackendDocumentId: "backend-doc-2",
+        activeViewerDocumentId: "viewer-doc-1",
+        anchors: [anchorFixture("anchor-2")],
+        layout,
+        onPageRect: (documentId) => {
+          positionedDocumentIds.push(documentId);
+        },
+        onSubscribe: (documentId) => {
+          subscribedDocumentIds.push(documentId);
+        },
+      }),
+    }),
+  );
+
+  assert.equal(view.queryAllByTestId("position").length, 0);
+  await waitFor(() => {
+    assert.equal(view.queryAllByTestId("position").length, 1);
+    assert.equal(positionedDocumentIds.at(-1), "viewer-doc-1");
+    assert.equal(subscribedDocumentIds.at(-1), "viewer-doc-1");
+  });
 });
 
 test("rescans layout after mutations and positions anchors once layout appears", async () => {
@@ -292,7 +357,7 @@ test("recomputes positions after resize and PDF viewport notifications", async (
     createElement(HookHarness, {
       options: createHookOptions({
         layout,
-        onSubscribe: (listener) => {
+        onSubscribe: (_documentId, listener) => {
           viewportListener = listener;
         },
       }),

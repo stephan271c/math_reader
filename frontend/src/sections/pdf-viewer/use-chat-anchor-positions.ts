@@ -14,7 +14,8 @@ import type {
 } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
 export interface UseChatAnchorPositionsOptions {
-  activeDocumentId: string | null;
+  activeBackendDocumentId: string | null;
+  activeViewerDocumentId: string | null;
   anchors: DocumentChatAnchorRead[];
   getPageRectContentPosition: (
     documentId: string,
@@ -35,8 +36,16 @@ export interface UseChatAnchorPositionsOptions {
   getViewerLayoutMutationTarget: () => Node | null;
 }
 
+type ScopedChatAnchorPositions = {
+  documentId: string | null;
+  positions: PositionedChatAnchor[];
+};
+
+const EMPTY_CHAT_ANCHOR_POSITIONS: PositionedChatAnchor[] = [];
+
 export function useChatAnchorPositions({
-  activeDocumentId,
+  activeBackendDocumentId,
+  activeViewerDocumentId,
   anchors,
   getPageRectContentPosition,
   getPageContentBounds,
@@ -47,12 +56,43 @@ export function useChatAnchorPositions({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const layoutElementsRef = useRef<PdfViewerLayoutElements | null>(null);
   const missingViewportWarnedRef = useRef(false);
-  const [positions, setPositions] = useState<PositionedChatAnchor[]>([]);
+  const [scopedPositions, setScopedPositions] =
+    useState<ScopedChatAnchorPositions>(() => ({
+      documentId: activeBackendDocumentId,
+      positions: EMPTY_CHAT_ANCHOR_POSITIONS,
+    }));
+
+  const publishPositions = useCallback(
+    (nextPositions: PositionedChatAnchor[]) => {
+      setScopedPositions((current) => {
+        if (
+          nextPositions.length === 0 &&
+          current.documentId === activeBackendDocumentId &&
+          current.positions.length === 0
+        ) {
+          return current;
+        }
+        return {
+          documentId: activeBackendDocumentId,
+          positions:
+            nextPositions.length === 0
+              ? EMPTY_CHAT_ANCHOR_POSITIONS
+              : nextPositions,
+        };
+      });
+    },
+    [activeBackendDocumentId],
+  );
 
   const recomputePositions = useCallback(() => {
     const overlayElement = overlayRef.current;
-    if (!activeDocumentId || !overlayElement || anchors.length === 0) {
-      setPositions([]);
+    if (
+      !activeBackendDocumentId ||
+      !activeViewerDocumentId ||
+      !overlayElement ||
+      anchors.length === 0
+    ) {
+      publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
       return;
     }
 
@@ -61,7 +101,7 @@ export function useChatAnchorPositions({
     });
     if (!layoutElements) {
       layoutElementsRef.current = null;
-      setPositions([]);
+      publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
       if (
         process.env.NODE_ENV !== "production" &&
         !missingViewportWarnedRef.current
@@ -96,23 +136,28 @@ export function useChatAnchorPositions({
       viewportBounds,
       contentOrigin,
       getPageRectContentPosition: (pageIndex, pageRect) =>
-        getPageRectContentPosition(activeDocumentId, pageIndex, pageRect),
+        getPageRectContentPosition(activeViewerDocumentId, pageIndex, pageRect),
       getPageContentBounds: (pageIndex) =>
-        getPageContentBounds(activeDocumentId, pageIndex),
+        getPageContentBounds(activeViewerDocumentId, pageIndex),
     });
 
-    setPositions(nextPositions);
+    publishPositions(nextPositions);
   }, [
-    activeDocumentId,
+    activeBackendDocumentId,
+    activeViewerDocumentId,
     anchors,
     getPageContentBounds,
     getPageRectContentPosition,
     getViewerLayoutElements,
+    publishPositions,
   ]);
 
   useEffect(() => {
-    if (!activeDocumentId) {
-      setPositions([]);
+    if (!activeViewerDocumentId) {
+      // Persist the empty scope so reopening the same document cannot revive
+      // positions calculated before the viewer was inactive.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
       return;
     }
 
@@ -186,7 +231,7 @@ export function useChatAnchorPositions({
     observeLayoutMutations();
     scheduleRecompute();
     const unsubscribe = subscribeToPdfViewportChanges(
-      activeDocumentId,
+      activeViewerDocumentId,
       scheduleRecompute,
     );
 
@@ -202,12 +247,18 @@ export function useChatAnchorPositions({
       unsubscribe();
     };
   }, [
-    activeDocumentId,
+    activeViewerDocumentId,
     getViewerLayoutElements,
     getViewerLayoutMutationTarget,
+    publishPositions,
     recomputePositions,
     subscribeToPdfViewportChanges,
   ]);
+
+  const positions =
+    scopedPositions.documentId === activeBackendDocumentId
+      ? scopedPositions.positions
+      : EMPTY_CHAT_ANCHOR_POSITIONS;
 
   return { overlayRef, positions };
 }

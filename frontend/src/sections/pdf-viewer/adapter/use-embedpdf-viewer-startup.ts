@@ -45,10 +45,7 @@ export function useEmbedPdfViewerStartup({
   projectId,
 }: UseEmbedPdfViewerStartupOptions) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
-  const scopeKey = useMemo(
-    () => JSON.stringify([apiUrl, projectId]),
-    [apiUrl, projectId],
-  );
+  const scopeKey = JSON.stringify([apiUrl, projectId]);
   const scopeKeyRef = useLatestRef(scopeKey);
   const [viewerRequest, setViewerRequest] = useState<ViewerRequest | null>(
     null,

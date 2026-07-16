@@ -601,7 +601,7 @@ export class TransientHighlightController {
     state: DocumentTransientHighlightState,
   ): PurgeResult {
     const currentInventory = cloneInventory(state.inventory);
-    let remainingRefs = currentInventory.appliedRefs;
+    const purgedRefIds = new Set<string>();
     let firstError: unknown = null;
     let hadError = false;
     let hadRejection = false;
@@ -617,9 +617,7 @@ export class TransientHighlightController {
           hadRejection = true;
           continue;
         }
-        remainingRefs = remainingRefs.filter(
-          (remainingRef) => remainingRef.id !== ref.id,
-        );
+        purgedRefIds.add(ref.id);
       } catch (error) {
         if (!hadError) {
           firstError = error;
@@ -627,6 +625,9 @@ export class TransientHighlightController {
         }
       }
     }
+    const remainingRefs = currentInventory.appliedRefs.filter(
+      (ref) => !purgedRefIds.has(ref.id),
+    );
 
     this.commitInventory(state, {
       desired: desiredHighlightsForRefs(

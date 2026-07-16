@@ -12,9 +12,10 @@ import {
 } from "react";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { toast, type ToastT } from "sonner";
 
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { PdfViewerCenter } from "@/sections/pdf-viewer/pdf-viewer-center";
@@ -24,7 +25,10 @@ import {
   type PdfViewerDocumentContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { PdfViewerGeometryContext } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
-import { PdfViewerUploadContext } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import {
+  PdfViewerUploadContext,
+  type PdfViewerUploadContextValue,
+} from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import {
   PdfWorkspaceHydrationFailureContext,
   type PdfWorkspaceHydrationFailureView,
@@ -67,9 +71,11 @@ const FAILURE: PdfWorkspaceHydrationFailureView = {
 
 function CenterHarness({
   failure,
+  openLocalDocument = async () => undefined,
   viewerState,
 }: {
   failure: PdfWorkspaceHydrationFailureView | null;
+  openLocalDocument?: PdfViewerUploadContextValue["openLocalDocument"];
   viewerState: PdfViewerDocumentContextValue["viewerState"];
 }) {
   const [queryClient] = useState(() => {
@@ -118,7 +124,7 @@ function CenterHarness({
                 <PdfViewerUploadContext.Provider
                   value={{
                     localUploadRowStateByViewerId: {},
-                    openLocalDocument: async () => undefined,
+                    openLocalDocument,
                     retryUpload: () => undefined,
                   }}
                 >
@@ -165,6 +171,13 @@ function requireInteractionLayer(container: HTMLElement): HTMLElement {
   );
   assert.ok(layer);
   return layer;
+}
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
 }
 
 test("the hydration recovery takes precedence over the empty state and isolates the viewer", () => {
@@ -237,6 +250,50 @@ test("the empty state hides and isolates EmbedPDF when hydration has not failed"
   assert.match(viewerLayer.className, /pointer-events-none/);
   assert.match(viewerLayer.className, /opacity-0/);
   assert.equal(view.queryByTestId("embedpdf-viewer-host"), null);
+});
+
+test("the empty-state drop target delegates validation to the upload action", () => {
+  const delegatedFiles: File[] = [];
+  const toastCount = toast.getToasts().length;
+  const openLocalDocument: PdfViewerUploadContextValue["openLocalDocument"] =
+    async (file) => {
+      delegatedFiles.push(file);
+      if (
+        file.type !== "application/pdf" &&
+        !file.name.toLowerCase().endsWith(".pdf")
+      ) {
+        toast.error("Only PDF files are supported.");
+      }
+    };
+  const view = render(
+    createElement(CenterHarness, {
+      failure: null,
+      openLocalDocument,
+      viewerState: EMPTY_VIEWER_STATE,
+    }),
+  );
+  const heading = view.getByRole("heading", {
+    name: "Open a paper to start reading",
+  });
+  const dropTarget = heading.parentElement?.parentElement;
+  assert.ok(dropTarget);
+  const invalidFile = new File(["notes"], "Notes.txt", {
+    type: "text/plain",
+  });
+  const mimePdf = new File(["pdf"], "download.bin", {
+    type: "application/pdf",
+  });
+  const extensionPdf = new File(["pdf"], "Paper.PDF", {
+    type: "application/octet-stream",
+  });
+
+  fireEvent.drop(dropTarget, { dataTransfer: { files: [invalidFile] } });
+  fireEvent.drop(dropTarget, { dataTransfer: { files: [mimePdf] } });
+  fireEvent.drop(dropTarget, { dataTransfer: { files: [extensionPdf] } });
+
+  assert.deepEqual(delegatedFiles, [invalidFile, mimePdf, extensionPdf]);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Only PDF files are supported.");
 });
 
 test("an open document reveals and enables EmbedPDF", () => {

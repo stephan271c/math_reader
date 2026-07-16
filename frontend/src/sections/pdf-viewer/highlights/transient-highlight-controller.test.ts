@@ -309,6 +309,122 @@ test("partial suspension purge rolls back only successfully removed refs", async
   );
 });
 
+test("mixed purge outcomes keep ordered failures and filter applied refs once", (t) => {
+  const documentId = "document-a";
+  const firstError = new Error("page two purge failed");
+  const laterError = new Error("page three purge failed");
+  let phase: "mixed" | "rejection-only" | "success" = "mixed";
+  const purgeAttempts: number[] = [];
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    purgeAnnotation: (_viewerDocumentId, pageIndex) => {
+      purgeAttempts.push(pageIndex);
+      if (phase === "success") return true;
+      if (pageIndex === 1) return false;
+      if (phase === "mixed" && pageIndex === 2) throw firstError;
+      if (phase === "mixed" && pageIndex === 3) throw laterError;
+      return true;
+    },
+  });
+  const viewerState = {
+    activeDocumentId: documentId,
+    openDocumentIds: [documentId],
+    documents: {
+      [documentId]: createProjectViewerDocumentSnapshot({
+        id: documentId,
+        name: "Document.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const controller = new TransientHighlightController({
+    annotationPort: visibleAnnotationAdapter.adapter,
+    initialOpenDocumentIds: [documentId],
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  assert.equal(
+    controller.highlightOpenDocumentRegions(
+      documentId,
+      [0, 1, 2, 3, 4].map((pageIndex) => ({
+        page_index: pageIndex,
+        bbox_2d: [pageIndex, 2, pageIndex + 1, 4],
+      })),
+    ),
+    true,
+  );
+
+  const originalFilter = Array.prototype.filter;
+  let appliedRefFilterCalls = 0;
+  t.after(() => {
+    Array.prototype.filter = originalFilter;
+  });
+  Array.prototype.filter = function filter<T>(
+    this: T[],
+    predicate: (value: T, index: number, array: T[]) => unknown,
+    thisArg?: unknown,
+  ): T[] {
+    if (
+      this.length > 0 &&
+      this.every(
+        (value) =>
+          typeof value === "object" &&
+          value !== null &&
+          "id" in value &&
+          "pageIndex" in value,
+      )
+    ) {
+      appliedRefFilterCalls += 1;
+    }
+    return originalFilter.call(this, predicate, thisArg);
+  } as typeof Array.prototype.filter;
+
+  assert.throws(
+    () =>
+      controller.clearDocumentHighlights({
+        type: "viewer",
+        viewerDocumentId: documentId,
+      }),
+    (error) => error === firstError,
+  );
+  assert.deepEqual(purgeAttempts, [0, 1, 2, 3, 4]);
+  assert.deepEqual(
+    controller
+      .getTransientHighlightRefs(documentId)
+      .map((ref) => ref.pageIndex),
+    [1, 2, 3],
+  );
+  assert.equal(appliedRefFilterCalls, 1);
+
+  phase = "rejection-only";
+  purgeAttempts.length = 0;
+  assert.equal(
+    controller.clearDocumentHighlights({
+      type: "viewer",
+      viewerDocumentId: documentId,
+    }),
+    false,
+  );
+  assert.deepEqual(purgeAttempts, [1, 2, 3]);
+  assert.deepEqual(
+    controller
+      .getTransientHighlightRefs(documentId)
+      .map((ref) => ref.pageIndex),
+    [1],
+  );
+
+  phase = "success";
+  assert.equal(
+    controller.clearDocumentHighlights({
+      type: "viewer",
+      viewerDocumentId: documentId,
+    }),
+    true,
+  );
+  assert.deepEqual(controller.getTransientHighlightRefs(documentId), []);
+});
+
 test("suspensions for different documents proceed independently", async () => {
   const { controller } = createController(["document-a", "document-b"]);
   seed(controller, "document-a");

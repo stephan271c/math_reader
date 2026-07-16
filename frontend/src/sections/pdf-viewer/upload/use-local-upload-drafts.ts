@@ -15,8 +15,37 @@ export function localUploadBackendDocumentIdsByTempId(
   return result;
 }
 
+function sameStringRecord(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every((key) => left[key] === right[key])
+  );
+}
+
+function createLocalUploadBackendDocumentIdSelector() {
+  let previous: Record<string, string> = {};
+  return (
+    localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>,
+  ) => {
+    const next = localUploadBackendDocumentIdsByTempId(
+      localUploadDraftsByTempId,
+    );
+    if (sameStringRecord(previous, next)) return previous;
+    previous = next;
+    return next;
+  };
+}
+
 export function useLocalUploadDrafts() {
   const [localUploadDraftStore] = useState(() => new LocalUploadDraftStore());
+  const [selectLocalUploadBackendDocumentIds] = useState(
+    createLocalUploadBackendDocumentIdSelector,
+  );
 
   useEffect(() => {
     localUploadDraftStore.activate();
@@ -30,8 +59,8 @@ export function useLocalUploadDrafts() {
   );
 
   const localUploadBackendDocumentIds = useMemo(
-    () => localUploadBackendDocumentIdsByTempId(localUploadDraftsByTempId),
-    [localUploadDraftsByTempId],
+    () => selectLocalUploadBackendDocumentIds(localUploadDraftsByTempId),
+    [localUploadDraftsByTempId, selectLocalUploadBackendDocumentIds],
   );
 
   return {
