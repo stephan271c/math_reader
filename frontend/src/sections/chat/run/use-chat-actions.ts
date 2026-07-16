@@ -459,14 +459,14 @@ export function useChatActions({
         }
 
         try {
-          await startChatRunForApi(
-            commandScope.apiUrl,
-            commandScope.threadId,
-            text,
-            intent.context,
-            intent.humanMessageId,
+          await startChatRunForApi({
+            apiUrl: commandScope.apiUrl,
+            context: intent.context,
+            humanMessageId: intent.humanMessageId,
+            message: text,
+            threadId: commandScope.threadId,
             workspaceState,
-          );
+          });
           invalidateThreadMessages(commandScope);
           refreshAcceptedThreadWorkspaceQueries(commandScope);
           return {
@@ -553,16 +553,15 @@ export function useChatActions({
         kind: "preserve",
       };
       try {
-        await editChatMessageForApi(
-          scope.apiUrl,
-          scope.threadId,
-          humanMessageId,
-          message.trim(),
+        await editChatMessageForApi({
+          apiUrl: scope.apiUrl,
           context,
-          workspaceState,
-          undefined,
+          humanMessageId,
+          message: message.trim(),
           selectionMutation,
-        );
+          threadId: scope.threadId,
+          workspaceState,
+        });
         refreshAcceptedThreadWorkspaceQueries({
           ...scope,
           threadId: scope.threadId,
@@ -603,13 +602,13 @@ export function useChatActions({
       const command = beginCommand(scope);
       if (!command) return false;
       try {
-        await regenerateChatResponseForApi(
-          scope.apiUrl,
-          scope.threadId,
-          target.humanMessageId,
-          target.expectedAssistantMessageId,
+        await regenerateChatResponseForApi({
+          apiUrl: scope.apiUrl,
+          expectedAssistantMessageId: target.expectedAssistantMessageId,
+          humanMessageId: target.humanMessageId,
           settings,
-        );
+          threadId: scope.threadId,
+        });
         return true;
       } catch (error) {
         const commandError =

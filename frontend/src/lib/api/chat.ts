@@ -376,15 +376,45 @@ function validateChatRunAdmissionIdentity(
   return admission;
 }
 
-export async function startChatRunForApi(
-  apiUrl: string,
-  threadId: string,
-  message: string,
-  context: ChatRunContext,
-  humanMessageId: string,
-  workspaceState: ChatThreadWorkspaceStateUpdate,
-  signal?: AbortSignal,
-): Promise<ChatRunAdmissionRead> {
+export type StartChatRunForApiOptions = {
+  apiUrl: string;
+  context: ChatRunContext;
+  humanMessageId: string;
+  message: string;
+  signal?: AbortSignal;
+  threadId: string;
+  workspaceState: ChatThreadWorkspaceStateUpdate;
+};
+
+export type RegenerateChatResponseForApiOptions = {
+  apiUrl: string;
+  expectedAssistantMessageId: string | null;
+  humanMessageId: string;
+  settings: AgentSettingsInput;
+  signal?: AbortSignal;
+  threadId: string;
+};
+
+export type EditChatMessageForApiOptions = {
+  apiUrl: string;
+  context: ChatRunContext;
+  humanMessageId: string;
+  message: string;
+  selectionMutation?: ChatEditSelectionMutation;
+  signal?: AbortSignal;
+  threadId: string;
+  workspaceState: ChatThreadWorkspaceStateUpdate;
+};
+
+export async function startChatRunForApi({
+  apiUrl,
+  context,
+  humanMessageId,
+  message,
+  signal,
+  threadId,
+  workspaceState,
+}: StartChatRunForApiOptions): Promise<ChatRunAdmissionRead> {
   const body: ChatRunRequest = {
     ...runContextBody(context),
     message,
@@ -410,14 +440,14 @@ export async function startChatRunForApi(
   }
 }
 
-export async function regenerateChatResponseForApi(
-  apiUrl: string,
-  threadId: string,
-  humanMessageId: string,
-  expectedAssistantMessageId: string | null,
-  settings: AgentSettingsInput,
-  signal?: AbortSignal,
-): Promise<ChatRunAdmissionRead> {
+export async function regenerateChatResponseForApi({
+  apiUrl,
+  expectedAssistantMessageId,
+  humanMessageId,
+  settings,
+  signal,
+  threadId,
+}: RegenerateChatResponseForApiOptions): Promise<ChatRunAdmissionRead> {
   const body: ChatRegenerateRequest = {
     ...agentSettingsBody(settings),
     expected_assistant_message_id: expectedAssistantMessageId,
@@ -443,16 +473,16 @@ export async function regenerateChatResponseForApi(
   }
 }
 
-export async function editChatMessageForApi(
-  apiUrl: string,
-  threadId: string,
-  humanMessageId: string,
-  message: string,
-  context: ChatRunContext,
-  workspaceState: ChatThreadWorkspaceStateUpdate,
-  signal?: AbortSignal,
-  selectionMutation: ChatEditSelectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
-): Promise<ChatRunAdmissionRead> {
+export async function editChatMessageForApi({
+  apiUrl,
+  context,
+  humanMessageId,
+  message,
+  selectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
+  signal,
+  threadId,
+  workspaceState,
+}: EditChatMessageForApiOptions): Promise<ChatRunAdmissionRead> {
   const body: ChatEditRequest = {
     ...runContextBody(context),
     message,

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
+import {
+  captureFetchRequest,
+  jsonResponse,
+  requestFromInput,
+  withMockFetch,
+} from "@/test/fetch";
 import {
   editChatMessageForApi,
   ensureProjectChatThreadForApi,
@@ -74,38 +79,41 @@ const workspaceState = {
 const admissionCommands = [
   {
     name: "start",
-    run: (threadId: string, humanMessageId: string) =>
-      startChatRunForApi(
+    run: (threadId: string, humanMessageId: string, signal?: AbortSignal) =>
+      startChatRunForApi({
         apiUrl,
-        threadId,
-        "Explain this",
         context,
         humanMessageId,
+        message: "Explain this",
+        signal,
+        threadId,
         workspaceState,
-      ),
+      }),
   },
   {
     name: "edit",
-    run: (threadId: string, humanMessageId: string) =>
-      editChatMessageForApi(
+    run: (threadId: string, humanMessageId: string, signal?: AbortSignal) =>
+      editChatMessageForApi({
         apiUrl,
-        threadId,
-        humanMessageId,
-        "Revised question",
         context,
+        humanMessageId,
+        message: "Revised question",
+        signal,
+        threadId,
         workspaceState,
-      ),
+      }),
   },
   {
     name: "regenerate",
-    run: (threadId: string, humanMessageId: string) =>
-      regenerateChatResponseForApi(
+    run: (threadId: string, humanMessageId: string, signal?: AbortSignal) =>
+      regenerateChatResponseForApi({
         apiUrl,
-        threadId,
+        expectedAssistantMessageId: "assistant-1",
         humanMessageId,
-        "assistant-1",
-        agentSettings,
-      ),
+        settings: agentSettings,
+        signal,
+        threadId,
+      }),
   },
 ] as const;
 
@@ -121,14 +129,14 @@ test("chat command adapters send one generated command with stable human identit
       );
     },
     async () => {
-      await startChatRunForApi(
+      await startChatRunForApi({
         apiUrl,
-        "thread-1",
-        "Explain this",
         context,
-        "human-1",
+        humanMessageId: "human-1",
+        message: "Explain this",
+        threadId: "thread-1",
         workspaceState,
-      );
+      });
     },
   );
 
@@ -234,6 +242,31 @@ for (const command of admissionCommands) {
       assert.equal(calls, 1);
     });
   }
+
+  test(`${command.name} forwards its abort signal to the generated command`, async () => {
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+
+    await withMockFetch(
+      async (input, init) => {
+        requestSignal = (await requestFromInput(input, init)).signal;
+        return jsonResponse(
+          {
+            humanMessageId: "human-requested",
+            threadId: "thread-requested",
+          },
+          { status: 202 },
+        );
+      },
+      () =>
+        command.run("thread-requested", "human-requested", controller.signal),
+    );
+
+    assert.ok(requestSignal);
+    assert.equal(requestSignal.aborted, false);
+    controller.abort();
+    assert.equal(requestSignal.aborted, true);
+  });
 }
 
 test("thread response normalization preserves valid workspace state and rejects nullish state", async () => {
@@ -352,43 +385,56 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
       );
     },
     async () => {
-      await editChatMessageForApi(
+      await editChatMessageForApi({
         apiUrl,
-        "thread-1",
-        "human-1",
-        "preserve",
         context,
+        humanMessageId: "human-1",
+        message: "preserve",
+        threadId: "thread-1",
         workspaceState,
-      );
-      await editChatMessageForApi(
+      });
+      await editChatMessageForApi({
         apiUrl,
-        "thread-1",
-        "human-1",
-        "replace",
         context,
+        humanMessageId: "human-1",
+        message: "replace",
+        selectionMutation: {
+          kind: "replace",
+          selection: context.selection!,
+        },
+        threadId: "thread-1",
         workspaceState,
-        undefined,
-        { kind: "replace", selection: context.selection! },
-      );
-      await editChatMessageForApi(
+      });
+      await editChatMessageForApi({
         apiUrl,
-        "thread-1",
-        "human-1",
-        "clear",
         context,
+        humanMessageId: "human-1",
+        message: "clear",
+        selectionMutation: { kind: "clear" },
+        threadId: "thread-1",
         workspaceState,
-        undefined,
-        { kind: "clear" },
-      );
+      });
     },
   );
 
   assert.equal(Object.hasOwn(bodies[0] as object, "selection"), false);
   assert.deepEqual(
+    (bodies[0] as { workspaceState: unknown }).workspaceState,
+    workspaceState,
+  );
+  assert.deepEqual(
     (bodies[1] as { selection: unknown }).selection,
     context.selection,
   );
+  assert.deepEqual(
+    (bodies[1] as { workspaceState: unknown }).workspaceState,
+    workspaceState,
+  );
   assert.equal((bodies[2] as { selection: unknown }).selection, null);
+  assert.deepEqual(
+    (bodies[2] as { workspaceState: unknown }).workspaceState,
+    workspaceState,
+  );
 });
 
 test("regenerate sends only settings and the backend-provided tail precondition", async () => {
@@ -402,19 +448,19 @@ test("regenerate sends only settings and the backend-provided tail precondition"
       );
     },
     async () => {
-      await regenerateChatResponseForApi(
+      await regenerateChatResponseForApi({
         apiUrl,
-        "thread-1",
-        "human-1",
-        "assistant-1",
-        {
+        expectedAssistantMessageId: "assistant-1",
+        humanMessageId: "human-1",
+        settings: {
           agentApiKey: context.agentApiKey,
           agentBaseUrl: context.agentBaseUrl,
           agentModel: context.agentModel,
           agentProvider: context.agentProvider,
           agentReasoningEffort: "high",
         },
-      );
+        threadId: "thread-1",
+      });
     },
   );
 
@@ -431,6 +477,33 @@ test("regenerate sends only settings and the backend-provided tail precondition"
     agentReasoningEffort: "high",
     expected_assistant_message_id: "assistant-1",
   });
+});
+
+test("regenerate preserves a null expected assistant precondition", async () => {
+  let body: unknown;
+  await withMockFetch(
+    async (input, init) => {
+      body = (await captureFetchRequest(input, init)).jsonBody;
+      return jsonResponse(
+        { humanMessageId: "human-1", threadId: "thread-1" },
+        { status: 202 },
+      );
+    },
+    () =>
+      regenerateChatResponseForApi({
+        apiUrl,
+        expectedAssistantMessageId: null,
+        humanMessageId: "human-1",
+        settings: agentSettings,
+        threadId: "thread-1",
+      }),
+  );
+
+  assert.equal(
+    (body as { expected_assistant_message_id: unknown })
+      .expected_assistant_message_id,
+    null,
+  );
 });
 
 test("stop uses the generated current-run command", async () => {
