@@ -1,15 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { PluginRegistry } from "@embedpdf/core";
 import {
   PdfAnnotationSubtype,
   type PdfHighlightAnnoObject,
-  type Rect,
 } from "@embedpdf/models";
 import type {
-  AnnotationCapability,
   AnnotationEvent,
+  AnnotationPlugin,
+  TrackedAnnotation,
 } from "@embedpdf/plugin-annotation";
-import type { ScrollCapability } from "@embedpdf/plugin-scroll";
-import type { SelectionCapability } from "@embedpdf/plugin-selection";
+import type { DocumentManagerPlugin } from "@embedpdf/plugin-document-manager";
+import type { ScrollPlugin } from "@embedpdf/plugin-scroll";
+import type { SelectionPlugin } from "@embedpdf/plugin-selection";
 
 import type {
   DocumentStatementDetailRead,
@@ -28,6 +30,7 @@ const SELECTABLE_TEXT = "Sample PDF text for pending selection";
 const SELECTABLE_TEXT_REGION = [72, 50, 480, 82] as const;
 
 type BrowserPoint = { x: number; y: number };
+type BrowserBounds = BrowserPoint & { height: number; width: number };
 
 type AnnotationMutationType = Extract<
   AnnotationEvent,
@@ -41,7 +44,11 @@ type HighlightProbe = {
   flags: string[];
   id: string;
   pageIndex: number;
-  segmentRect: Rect;
+};
+
+type SinglePageProbe = {
+  index: number;
+  scale: number;
 };
 
 type ViewerInteractionProbe = {
@@ -50,10 +57,11 @@ type ViewerInteractionProbe = {
   hasPendingAnnotationChanges: boolean;
   hasTextSelection: boolean;
   ordinaryHighlights: HighlightProbe[];
-  pageScale: number;
   selectedAnnotationCount: number;
   selectedAnnotationIdHistory: string[][];
   selectedAnnotationIds: string[];
+  selectedText: string[];
+  singlePage: SinglePageProbe;
   textSelectionRectCount: number;
   transient: HighlightProbe | null;
 };
@@ -66,15 +74,11 @@ type AnnotationLifecycleProbeRecord = {
 };
 
 type EmbedPdfViewerElement = HTMLElement & {
-  annotationLifecycleProbe?: AnnotationLifecycleProbeRecord;
-  registry: Promise<{
-    getPlugin: (
-      name: string,
-    ) => { provides?: () => unknown } | null | undefined;
-  }>;
+  __mathReaderTransientInteractionProbe?: AnnotationLifecycleProbeRecord;
+  registry: Promise<PluginRegistry>;
 };
 
-async function viewerInteractionProbe(
+async function readViewerInteractionSnapshot(
   page: Page,
   installLifecycleProbe = false,
 ): Promise<ViewerInteractionProbe> {
@@ -83,22 +87,23 @@ async function viewerInteractionProbe(
       const { highlightSubtype, installLifecycleProbe } = options;
       const viewer = container as EmbedPdfViewerElement;
       const registry = await viewer.registry;
-      const manager = registry.getPlugin("document-manager")?.provides?.() as
-        | { getActiveDocumentId: () => string | null }
-        | undefined;
-      const documentId = manager?.getActiveDocumentId();
+      const documentManager = registry
+        .getPlugin<DocumentManagerPlugin>("document-manager")
+        ?.provides();
       const annotationCapability = registry
-        .getPlugin("annotation")
-        ?.provides?.() as AnnotationCapability | undefined;
-      const scrollCapability = registry.getPlugin("scroll")?.provides?.() as
-        | ScrollCapability
-        | undefined;
+        .getPlugin<AnnotationPlugin>("annotation")
+        ?.provides();
+      const scrollCapability = registry
+        .getPlugin<ScrollPlugin>("scroll")
+        ?.provides();
       const selectionCapability = registry
-        .getPlugin("selection")
-        ?.provides?.() as SelectionCapability | undefined;
+        .getPlugin<SelectionPlugin>("selection")
+        ?.provides();
+      const documentId = documentManager?.getActiveDocumentId();
       const root = container.shadowRoot;
       if (
         !documentId ||
+        !documentManager ||
         !annotationCapability ||
         !scrollCapability ||
         !selectionCapability ||
@@ -108,8 +113,11 @@ async function viewerInteractionProbe(
       }
 
       const annotationScope = annotationCapability.forDocument(documentId);
+      const scrollScope = scrollCapability.forDocument(documentId);
+      const selectionScope = selectionCapability.forDocument(documentId);
       if (installLifecycleProbe) {
-        viewer.annotationLifecycleProbe?.unsubscribe();
+        viewer.__mathReaderTransientInteractionProbe?.unsubscribe();
+        delete viewer.__mathReaderTransientInteractionProbe;
         const record: AnnotationLifecycleProbeRecord = {
           documentId,
           mutationTypes: [],
@@ -135,93 +143,126 @@ async function viewerInteractionProbe(
           unsubscribeFromAnnotationEvents();
           unsubscribeFromState();
         };
-        viewer.annotationLifecycleProbe = record;
+        viewer.__mathReaderTransientInteractionProbe = record;
       }
 
-      const lifecycleRecord = viewer.annotationLifecycleProbe;
+      const lifecycleRecord = viewer.__mathReaderTransientInteractionProbe;
       if (!lifecycleRecord || lifecycleRecord.documentId !== documentId) {
         throw new Error(
-          "Annotation lifecycle probe is not installed for this document.",
+          "Transient interaction probe is not installed for this document.",
+        );
+      }
+
+      const activeDocument = documentManager.getActiveDocument();
+      if (
+        !activeDocument ||
+        activeDocument.id !== documentId ||
+        activeDocument.pages.length !== 1 ||
+        activeDocument.pages[0]?.index !== 0
+      ) {
+        throw new Error(
+          "Transient interaction fixture must expose exactly page index 0.",
         );
       }
 
       const annotations = annotationScope.getAnnotations();
+      const isHighlight = (
+        annotation: TrackedAnnotation,
+      ): annotation is TrackedAnnotation<PdfHighlightAnnoObject> =>
+        annotation.object.type === highlightSubtype;
       const transient = annotations.find(
         ({ object }) =>
           object.custom?.source === "math-reader-highlight" &&
           object.custom?.transient === true,
       );
+      if (transient && !isHighlight(transient)) {
+        throw new Error("Math Reader transient annotation is not a highlight.");
+      }
       const ordinaryHighlights = annotations.filter(
-        ({ object }) =>
-          object.type === highlightSubtype &&
+        (annotation): annotation is TrackedAnnotation<PdfHighlightAnnoObject> =>
+          isHighlight(annotation) &&
           !(
-            object.custom?.source === "math-reader-highlight" &&
-            object.custom?.transient === true
+            annotation.object.custom?.source === "math-reader-highlight" &&
+            annotation.object.custom?.transient === true
           ),
       );
-      const resolvedPages = scrollCapability
-        .forDocument(documentId)
-        .getSpreadPagesWithRotatedSize()
-        .flat();
-      const referencePageIndex =
-        transient?.object.pageIndex ??
-        ordinaryHighlights[0]?.object.pageIndex ??
-        resolvedPages[0]?.index;
-      const resolvedPage = resolvedPages.find(
-        (candidate) => candidate.index === referencePageIndex,
-      );
-      if (!resolvedPage) {
-        throw new Error("Resolved EmbedPDF page geometry is unavailable.");
+      const resolvedPages = scrollScope.getSpreadPagesWithRotatedSize().flat();
+      const resolvedPage = resolvedPages[0];
+      if (resolvedPages.length !== 1 || resolvedPage?.index !== 0) {
+        throw new Error(
+          "Transient interaction fixture must resolve only page index 0.",
+        );
       }
 
       const pageSize = resolvedPage.rotatedSize;
       const expectedRatio = pageSize.width / pageSize.height;
-      const visibleArea = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        const visibleWidth = Math.max(
-          0,
-          Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0),
-        );
-        const visibleHeight = Math.max(
-          0,
-          Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0),
-        );
-        return visibleWidth * visibleHeight;
-      };
-      const pageElement = [...root.querySelectorAll("*")]
-        .filter((candidate) => {
-          const rect = candidate.getBoundingClientRect();
-          return (
-            rect.width > 100 &&
-            rect.height > 100 &&
-            rect.right > 0 &&
-            rect.bottom > 0 &&
-            rect.left < window.innerWidth &&
-            rect.top < window.innerHeight &&
-            Math.abs(rect.width / rect.height - expectedRatio) < 0.02
-          );
-        })
-        .sort((left, right) => visibleArea(right) - visibleArea(left))[0];
-      if (!pageElement) {
-        throw new Error("Visible EmbedPDF page bounds were not found.");
+      const documentContent = root.getElementById("document-content");
+      if (!documentContent) {
+        throw new Error("EmbedPDF document content is unavailable.");
       }
 
-      const pageBounds = pageElement.getBoundingClientRect();
+      const visiblePageBounds = [
+        ...documentContent.querySelectorAll<HTMLElement>("*"),
+      ].flatMap((candidate): BrowserBounds[] => {
+        const rect = candidate.getBoundingClientRect();
+        if (
+          rect.width > 100 &&
+          rect.height > 100 &&
+          rect.right > 0 &&
+          rect.bottom > 0 &&
+          rect.left < window.innerWidth &&
+          rect.top < window.innerHeight &&
+          Math.abs(rect.width / rect.height - expectedRatio) < 0.02
+        ) {
+          return [
+            {
+              height: rect.height,
+              width: rect.width,
+              x: rect.x,
+              y: rect.y,
+            },
+          ];
+        }
+        return [];
+      });
+
+      const pageBounds = visiblePageBounds[0];
+      const sameBounds = (candidate: BrowserBounds) =>
+        !!pageBounds &&
+        Math.abs(candidate.x - pageBounds.x) <= 1 &&
+        Math.abs(candidate.y - pageBounds.y) <= 1 &&
+        Math.abs(candidate.width - pageBounds.width) <= 1 &&
+        Math.abs(candidate.height - pageBounds.height) <= 1;
+      if (!pageBounds || !visiblePageBounds.every(sameBounds)) {
+        throw new Error(
+          "Expected one unambiguous visible EmbedPDF page bound.",
+        );
+      }
       const scale = pageBounds.width / pageSize.width;
+      const verticalScale = pageBounds.height / pageSize.height;
+      if (
+        !Number.isFinite(scale) ||
+        scale <= 0 ||
+        Math.abs(scale - verticalScale) > 0.01
+      ) {
+        throw new Error("Single visible EmbedPDF page scale is inconsistent.");
+      }
       const browserPointFor = (point: { x: number; y: number }) => ({
         x: pageBounds.x + point.x * scale,
         y: pageBounds.y + point.y * scale,
       });
-      const probeFor = ({ object }: (typeof annotations)[number]) => {
-        const highlight = object as PdfHighlightAnnoObject;
-        if (
-          object.type !== highlightSubtype ||
-          !Array.isArray(highlight.segmentRects) ||
-          !highlight.segmentRects[0]
-        ) {
+      const probeFor = ({
+        object,
+      }: TrackedAnnotation<PdfHighlightAnnoObject>) => {
+        if (object.pageIndex !== 0) {
+          throw new Error(
+            `Expected highlight ${object.id} on page index 0, found ${object.pageIndex}.`,
+          );
+        }
+        const segmentRect = object.segmentRects[0];
+        if (!segmentRect) {
           throw new Error("Expected a highlight with segment geometry.");
         }
-        const segmentRect = highlight.segmentRects[0];
         const horizontalInset = Math.min(
           segmentRect.size.width / 4,
           Math.max(2, segmentRect.size.width * 0.08),
@@ -243,7 +284,6 @@ async function viewerInteractionProbe(
           flags: [...(object.flags ?? [])],
           id: object.id,
           pageIndex: object.pageIndex,
-          segmentRect,
         };
       };
       const transientProbe = transient ? probeFor(transient) : null;
@@ -253,9 +293,12 @@ async function viewerInteractionProbe(
             transientProbe.browserPoint.y,
           )
         : null;
-      const selectionScope = selectionCapability.forDocument(documentId);
       const selectionState = selectionScope.getState();
       const selectedAnnotationIds = annotationScope.getSelectedAnnotationIds();
+      const selectedText =
+        selectionState.selection === null
+          ? []
+          : await selectionScope.getSelectedText().toPromise();
 
       return {
         annotationMutationTypes: [...lifecycleRecord.mutationTypes],
@@ -266,7 +309,6 @@ async function viewerInteractionProbe(
           annotationScope.getState().hasPendingChanges,
         hasTextSelection: selectionState.selection !== null,
         ordinaryHighlights: ordinaryHighlights.map(probeFor),
-        pageScale: scale,
         selectedAnnotationCount:
           annotationScope.getSelectedAnnotations().length,
         selectedAnnotationIdHistory:
@@ -274,6 +316,11 @@ async function viewerInteractionProbe(
             (selectedAnnotationIds) => [...selectedAnnotationIds],
           ),
         selectedAnnotationIds,
+        selectedText: [...selectedText],
+        singlePage: {
+          index: resolvedPage.index,
+          scale,
+        },
         textSelectionRectCount: Object.values(selectionState.rects).reduce(
           (count, rects) => count + rects.length,
           0,
@@ -286,31 +333,6 @@ async function viewerInteractionProbe(
       installLifecycleProbe,
     },
   );
-}
-
-async function selectedTextAfterDrag(page: Page): Promise<string[]> {
-  return page.locator("embedpdf-container").evaluate(async (container) => {
-    const viewer = container as EmbedPdfViewerElement;
-    const registry = await viewer.registry;
-    const manager = registry.getPlugin("document-manager")?.provides?.() as
-      | { getActiveDocumentId: () => string | null }
-      | undefined;
-    const documentId = manager?.getActiveDocumentId();
-    const selectionCapability = registry
-      .getPlugin("selection")
-      ?.provides?.() as SelectionCapability | undefined;
-    if (!documentId || !selectionCapability) {
-      throw new Error("Required EmbedPDF selection capability is unavailable.");
-    }
-
-    const selectionScope = selectionCapability.forDocument(documentId);
-    if (selectionScope.getState().selection === null) {
-      throw new Error(
-        "Selected text was requested before a selection existed.",
-      );
-    }
-    return selectionScope.getSelectedText().toPromise();
-  });
 }
 
 async function setupInteractionMocks(page: Page) {
@@ -396,6 +418,17 @@ async function setupInteractionMocks(page: Page) {
   return { annotatedPdfUploads: () => annotatedPdfUploads };
 }
 
+test.afterEach(async ({ page }) => {
+  const viewerLocator = page.locator("embedpdf-container").first();
+  if ((await viewerLocator.count()) === 0) return;
+
+  await viewerLocator.evaluate((container) => {
+    const viewer = container as EmbedPdfViewerElement;
+    viewer.__mathReaderTransientInteractionProbe?.unsubscribe();
+    delete viewer.__mathReaderTransientInteractionProbe;
+  });
+});
+
 test("Math Reader transient highlights defer pointer interaction to the PDF text layer", async ({
   page,
 }) => {
@@ -432,11 +465,13 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     page.locator("embedpdf-container [data-no-interaction]").first(),
   ).toBeAttached({ timeout: 10_000 });
 
-  const initial = await viewerInteractionProbe(page, true);
-  expect(initial.pageScale).toBeGreaterThan(0);
+  const initial = await readViewerInteractionSnapshot(page, true);
+  expect(initial.singlePage.index).toBe(0);
+  expect(initial.singlePage.scale).toBeGreaterThan(0);
   expect(initial.transient).not.toBeNull();
   const transient = initial.transient;
   if (!transient) throw new Error("Transient highlight was not created.");
+  expect(transient.pageIndex).toBe(initial.singlePage.index);
   expect(transient.flags).toContain("locked");
   expect(initial.computedCursor).not.toBeNull();
   expect(initial.computedCursor).not.toBe("pointer");
@@ -453,7 +488,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   await page.mouse.move(transient.browserPoint.x, transient.browserPoint.y);
   await page.mouse.down();
   try {
-    const whilePointerDown = await viewerInteractionProbe(page);
+    const whilePointerDown = await readViewerInteractionSnapshot(page);
     expect(whilePointerDown.selectedAnnotationIds).not.toContain(transient.id);
     // EmbedPDF derives its annotation outline, handles, and selection menu from
     // this public selected-annotation state.
@@ -467,7 +502,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     await page.mouse.up();
   }
 
-  const afterCompletedClick = await viewerInteractionProbe(page);
+  const afterCompletedClick = await readViewerInteractionSnapshot(page);
   expect(afterCompletedClick.selectedAnnotationIds).not.toContain(transient.id);
   expect(afterCompletedClick.selectedAnnotationIds).toEqual([]);
   expect(afterCompletedClick.selectedAnnotationCount).toBe(0);
@@ -496,29 +531,38 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     await page.mouse.up();
   }
   await expect
-    .poll(async () => (await viewerInteractionProbe(page)).hasTextSelection)
+    .poll(
+      async () => (await readViewerInteractionSnapshot(page)).hasTextSelection,
+    )
     .toBe(true);
-  expect((await selectedTextAfterDrag(page)).join(" ")).toContain("PDF text");
+  expect(
+    (await readViewerInteractionSnapshot(page)).selectedText.join(" "),
+  ).toContain("PDF text");
 
   await page.waitForTimeout(1_100);
   expect(mocks.annotatedPdfUploads()).toBe(0);
 
   await page.getByRole("button", { name: "Highlight", exact: true }).click();
   await expect
-    .poll(async () => (await viewerInteractionProbe(page)).ordinaryHighlights)
+    .poll(
+      async () =>
+        (await readViewerInteractionSnapshot(page)).ordinaryHighlights,
+    )
     .toHaveLength(1);
   await expect
     .poll(() => mocks.annotatedPdfUploads(), { timeout: 10_000 })
     .toBeGreaterThan(0);
   const uploadsAfterCreate = mocks.annotatedPdfUploads();
 
-  const withOrdinaryHighlight = await viewerInteractionProbe(page);
+  const withOrdinaryHighlight = await readViewerInteractionSnapshot(page);
   const ordinary = withOrdinaryHighlight.ordinaryHighlights[0];
   if (!ordinary) throw new Error("Ordinary highlight was not created.");
+  expect(ordinary.pageIndex).toBe(withOrdinaryHighlight.singlePage.index);
   await page.mouse.click(ordinary.browserPoint.x, ordinary.browserPoint.y);
   await expect
     .poll(
-      async () => (await viewerInteractionProbe(page)).selectedAnnotationIds,
+      async () =>
+        (await readViewerInteractionSnapshot(page)).selectedAnnotationIds,
     )
     .toContain(ordinary.id);
 
@@ -528,7 +572,10 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   await expect(deleteAnnotation).toBeVisible();
   await deleteAnnotation.click();
   await expect
-    .poll(async () => (await viewerInteractionProbe(page)).ordinaryHighlights)
+    .poll(
+      async () =>
+        (await readViewerInteractionSnapshot(page)).ordinaryHighlights,
+    )
     .toHaveLength(0);
   await expect
     .poll(() => mocks.annotatedPdfUploads(), { timeout: 10_000 })
