@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { act } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
 import { documentFixture, waitFor } from "@/sections/pdf-viewer/test-utils";
@@ -13,13 +13,22 @@ import {
   renderLiveAdapterHarness,
   runAfterViewerReady,
 } from "./use-embedpdf-adapter-test-utils";
+import { usePageRestoreWorkaround } from "./use-page-restore-workaround";
 
 type PageEvent = { documentId: string; pageNumber: number };
+type ScrollOutcome = {
+  currentPage?: number;
+  emittedPage?: number;
+  error?: unknown;
+  onAttempt?: () => void;
+  physicalPage?: number;
+};
 
 function createScrollHarness(): {
   failNextScroll: (documentId: string, error: unknown) => void;
   getCurrentPage: (documentId: string) => number;
   getPhysicalPage: (documentId: string) => number;
+  queueScrollOutcome: (documentId: string, outcome: ScrollOutcome) => void;
   scroll: ScrollCapability;
   scrollCalls: Array<{ documentId: string; pageNumber: number }>;
   triggerLayoutReady: (event: PageEvent) => void;
@@ -31,53 +40,87 @@ function createScrollHarness(): {
   const layoutReadyListeners: Array<(event: PageEvent) => void> = [];
   const pageChangeListeners: Array<(event: PageEvent) => void> = [];
   const scrollCalls: Array<{ documentId: string; pageNumber: number }> = [];
-  const scrollFailures = new Map<string, unknown>();
+  const scrollOutcomes = new Map<string, ScrollOutcome[]>();
   const scroll = {
     forDocument: (documentId: string) => ({
       getCurrentPage: () => currentPages[documentId] ?? 1,
       scrollToPage: ({ pageNumber }: { pageNumber: number }) => {
-        if (scrollFailures.has(documentId)) {
-          const error = scrollFailures.get(documentId);
-          scrollFailures.delete(documentId);
-          throw error;
-        }
         scrollCalls.push({ documentId, pageNumber });
-        currentPages[documentId] = pageNumber;
+        const outcomes = scrollOutcomes.get(documentId);
+        const outcome = outcomes?.shift();
+        if (outcomes?.length === 0) {
+          scrollOutcomes.delete(documentId);
+        }
+
+        if (outcome) {
+          if (outcome.currentPage !== undefined) {
+            currentPages[documentId] = outcome.currentPage;
+          }
+          if (outcome.physicalPage !== undefined) {
+            physicalPages[documentId] = outcome.physicalPage;
+          }
+          const emittedPage = outcome.emittedPage;
+          if (emittedPage !== undefined) {
+            [...pageChangeListeners].forEach((listener) =>
+              listener({ documentId, pageNumber: emittedPage }),
+            );
+          }
+          outcome.onAttempt?.();
+          if ("error" in outcome) {
+            throw outcome.error;
+          }
+          return;
+        }
+
         if (layoutReadyDocuments.has(documentId)) {
+          currentPages[documentId] = pageNumber;
           physicalPages[documentId] = pageNumber;
         }
       },
     }),
     onLayoutReady: (listener: (event: PageEvent) => void) => {
       layoutReadyListeners.push(listener);
-      return () => {};
+      return () => {
+        const index = layoutReadyListeners.indexOf(listener);
+        if (index >= 0) layoutReadyListeners.splice(index, 1);
+      };
     },
     onPageChange: (listener: (event: PageEvent) => void) => {
       pageChangeListeners.push(listener);
-      return () => {};
+      return () => {
+        const index = pageChangeListeners.indexOf(listener);
+        if (index >= 0) pageChangeListeners.splice(index, 1);
+      };
     },
   } as unknown as ScrollCapability;
 
   return {
     failNextScroll: (documentId, error) => {
-      scrollFailures.set(documentId, error);
+      const outcomes = scrollOutcomes.get(documentId) ?? [];
+      outcomes.push({ error });
+      scrollOutcomes.set(documentId, outcomes);
     },
     getCurrentPage: (documentId) => currentPages[documentId] ?? 1,
     getPhysicalPage: (documentId) => physicalPages[documentId] ?? 1,
+    queueScrollOutcome: (documentId, outcome) => {
+      const outcomes = scrollOutcomes.get(documentId) ?? [];
+      outcomes.push(outcome);
+      scrollOutcomes.set(documentId, outcomes);
+    },
     scroll,
     scrollCalls,
     triggerLayoutReady: (event) => {
       act(() => {
         currentPages[event.documentId] = event.pageNumber;
         layoutReadyDocuments.add(event.documentId);
-        layoutReadyListeners.forEach((listener) => listener(event));
+        [...layoutReadyListeners].forEach((listener) => listener(event));
       });
     },
     triggerPageChange: (event) => {
       act(() => {
         currentPages[event.documentId] = event.pageNumber;
         physicalPages[event.documentId] = event.pageNumber;
-        pageChangeListeners.forEach((listener) => listener(event));
+        [...pageChangeListeners].forEach((listener) => listener(event));
       });
     },
   };
@@ -119,23 +162,24 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
     );
   });
   await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
-  act(() => harness.markViewerReady());
-
-  await waitFor(() => {
-    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
-      "backend-doc",
-    ]);
-    assert.equal(
-      harness.adapter.snapshot.viewerState.activeDocumentId,
-      "backend-doc",
-    );
-    assert.equal(
-      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
-      undefined,
-    );
-    assert.equal(scroll.getCurrentPage("backend-doc"), 4);
-    assert.equal(scroll.getPhysicalPage("backend-doc"), 1);
-    assert.equal(scroll.scrollCalls.length > 0, true);
+  await act(async () => {
+    harness.markViewerReady();
+    await waitFor(() => {
+      assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+        "backend-doc",
+      ]);
+      assert.equal(
+        harness.adapter.snapshot.viewerState.activeDocumentId,
+        "backend-doc",
+      );
+      assert.equal(
+        harness.adapter.snapshot.currentPageByDocument["backend-doc"],
+        undefined,
+      );
+      assert.equal(scroll.getCurrentPage("backend-doc"), 1);
+      assert.equal(scroll.getPhysicalPage("backend-doc"), 1);
+      assert.equal(scroll.scrollCalls.length > 0, true);
+    });
   });
 
   scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
@@ -145,7 +189,7 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
   );
 
   const preLayoutScrollCount = scroll.scrollCalls.length;
-  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 4 });
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
   assert.equal(scroll.scrollCalls.length > preLayoutScrollCount, true);
   assert.equal(scroll.getPhysicalPage("backend-doc"), 4);
   await act(async () => open);
@@ -168,6 +212,347 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
   );
 });
 
+test("PDF adapter rejects a layout-ready restore that returns without changing viewer truth", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+  );
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  scroll.queueScrollOutcome("backend-doc", {});
+
+  let restore!: Promise<void>;
+  act(() => {
+    restore = harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 4 },
+    );
+  });
+  await act(async () => {
+    await assert.rejects(
+      restore,
+      /PDF viewer did not restore document backend-doc to page 4\./,
+    );
+  });
+
+  assert.equal(
+    harness.adapter.snapshot.currentPageByDocument["backend-doc"],
+    1,
+  );
+  assert.equal(scroll.getCurrentPage("backend-doc"), 1);
+  assert.equal(scroll.getPhysicalPage("backend-doc"), 1);
+});
+
+test("settled ineffective adapter restore reaches the coordinator failure surface", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+  );
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  scroll.queueScrollOutcome("backend-doc", {});
+
+  const failures: Array<{
+    error: unknown;
+    type: string;
+    viewerDocumentId?: string;
+  }> = [];
+  const coordinator = new PdfWorkspaceHydrationCoordinator({
+    activateDocument: harness.adapter.actions.activateDocument,
+    getViewerSnapshot: harness.adapter.selectors.getViewerSnapshot,
+    openDocument: harness.adapter.actions.openBackendDocument,
+    openViewerDocumentIdForBackendId: (backendDocumentId) =>
+      harness.adapter.snapshot.viewerState.openDocumentIds.find(
+        (documentId) => documentId === backendDocumentId,
+      ) ?? null,
+    reportFailure: (failure) => failures.push(failure),
+  });
+
+  act(() => {
+    coordinator.offerDesiredState({
+      kind: "target",
+      targetKey: "ineffective-restore",
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+      hydrationScopeKey: "scope-1",
+      source: "thread-workspace",
+      documents: [
+        {
+          document: documentFixture("backend-doc"),
+          options: { initialPageNumber: 4 },
+        },
+      ],
+      desiredActiveDocumentId: "backend-doc",
+    });
+  });
+
+  await waitFor(() => assert.equal(coordinator.getSnapshot().status, "failed"));
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0]?.type, "page-failed");
+  assert.equal(failures[0]?.viewerDocumentId, "backend-doc");
+  assert.match(String(failures[0]?.error), /did not restore document/);
+  assert.equal(
+    harness.adapter.snapshot.currentPageByDocument["backend-doc"],
+    1,
+  );
+  assert.equal(scroll.getCurrentPage("backend-doc"), 1);
+  assert.equal(scroll.getPhysicalPage("backend-doc"), 1);
+});
+
+test("PDF adapter accepts a layout-ready scroll that changes scoped truth and then throws", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+  );
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  scroll.queueScrollOutcome("backend-doc", {
+    currentPage: 4,
+    error: new Error("late scroll error"),
+    physicalPage: 4,
+  });
+
+  await act(async () => {
+    await assert.doesNotReject(() =>
+      harness.adapter.actions.openBackendDocument(
+        documentFixture("backend-doc"),
+        { initialPageNumber: 4 },
+      ),
+    );
+  });
+
+  assert.equal(
+    harness.adapter.snapshot.currentPageByDocument["backend-doc"],
+    4,
+  );
+  assert.equal(scroll.getCurrentPage("backend-doc"), 4);
+  assert.equal(scroll.getPhysicalPage("backend-doc"), 4);
+});
+
+test("PDF adapter preserves the command error when a thrown layout-ready scroll has no effect", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    scroll: scroll.scroll,
+  });
+  const commandError = new Error("scroll command failed");
+
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+  );
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  scroll.queueScrollOutcome("backend-doc", { error: commandError });
+
+  let restore!: Promise<void>;
+  act(() => {
+    restore = harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 4 },
+    );
+  });
+  await act(async () => {
+    await assert.rejects(restore, (error) => error === commandError);
+  });
+
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 3 });
+  await waitFor(() =>
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["backend-doc"],
+      3,
+    ),
+  );
+});
+
+test("page restore preserves thrown null and undefined across post-attempt truth failures", async () => {
+  const noReadError = Symbol("no current-page error");
+  const cases: Array<{
+    commandError: null | undefined;
+    currentPageError: Error | typeof noReadError;
+  }> = [
+    { commandError: null, currentPageError: noReadError },
+    { commandError: undefined, currentPageError: noReadError },
+    {
+      commandError: null,
+      currentPageError: new Error("current-page read failed"),
+    },
+    {
+      commandError: undefined,
+      currentPageError: new Error("current-page read failed"),
+    },
+  ];
+
+  for (const { commandError, currentPageError } of cases) {
+    const scroll = {
+      forDocument: () => ({
+        getCurrentPage: () => {
+          if (currentPageError !== noReadError) {
+            throw currentPageError;
+          }
+          return 1;
+        },
+        scrollToPage: () => {
+          throw commandError;
+        },
+      }),
+    } as unknown as ScrollCapability;
+    const hook = renderHook(() =>
+      usePageRestoreWorkaround({
+        isDocumentOpen: () => true,
+        scrollRef: { current: scroll },
+        setDocumentCurrentPage: () => {},
+      }),
+    );
+
+    act(() => {
+      hook.result.current.handleDocumentLayoutReady("backend-doc", 1);
+    });
+    let restore!: Promise<void>;
+    act(() => {
+      restore = hook.result.current.restoreDocumentPage("backend-doc", 4);
+    });
+    let rejection: unknown = Symbol("restore did not reject");
+    await act(async () => {
+      await restore.then(
+        () => {},
+        (error: unknown) => {
+          rejection = error;
+        },
+      );
+    });
+
+    assert.equal(rejection, commandError);
+    hook.unmount();
+  }
+});
+
+test("synchronous confirming events publish once whether the scroll returns or throws", async (t) => {
+  const scroll = createScrollHarness();
+  const publishedPages: number[] = [];
+  const scrollRef = { current: scroll.scroll };
+  const hook = renderHook(() =>
+    usePageRestoreWorkaround({
+      isDocumentOpen: () => true,
+      scrollRef,
+      setDocumentCurrentPage: (_documentId, pageNumber) => {
+        publishedPages.push(pageNumber);
+      },
+    }),
+  );
+  const unsubscribe = scroll.scroll.onPageChange((event) => {
+    hook.result.current.handleDocumentPageChange(
+      event.documentId,
+      event.pageNumber,
+    );
+  });
+  t.after(unsubscribe);
+
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  act(() => {
+    hook.result.current.handleDocumentLayoutReady("backend-doc", 1);
+  });
+  publishedPages.length = 0;
+
+  scroll.queueScrollOutcome("backend-doc", {
+    currentPage: 4,
+    emittedPage: 4,
+    physicalPage: 4,
+  });
+
+  let returningRestore!: Promise<void>;
+  act(() => {
+    returningRestore = hook.result.current.restoreDocumentPage(
+      "backend-doc",
+      4,
+    );
+  });
+  await act(async () => {
+    await returningRestore;
+  });
+  assert.deepEqual(publishedPages, [4]);
+
+  scroll.queueScrollOutcome("backend-doc", {
+    currentPage: 7,
+    emittedPage: 7,
+    error: new Error("error after page event"),
+    physicalPage: 7,
+  });
+
+  let throwingRestore!: Promise<void>;
+  act(() => {
+    throwingRestore = hook.result.current.restoreDocumentPage("backend-doc", 7);
+  });
+  await act(async () => {
+    await assert.doesNotReject(throwingRestore);
+  });
+
+  assert.deepEqual(publishedPages, [4, 7]);
+  assert.equal(scroll.getCurrentPage("backend-doc"), 7);
+  assert.equal(scroll.getPhysicalPage("backend-doc"), 7);
+});
+
+test("an older same-document attempt cannot settle its replacement target", async () => {
+  const scroll = createScrollHarness();
+  const publishedPages: number[] = [];
+  const scrollRef = { current: scroll.scroll };
+  const hook = renderHook(() =>
+    usePageRestoreWorkaround({
+      isDocumentOpen: () => true,
+      scrollRef,
+      setDocumentCurrentPage: (_documentId, pageNumber) => {
+        publishedPages.push(pageNumber);
+      },
+    }),
+  );
+  let replacementRestore!: Promise<void>;
+
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+  act(() => {
+    hook.result.current.handleDocumentLayoutReady("backend-doc", 1);
+  });
+  scroll.queueScrollOutcome("backend-doc", {
+    currentPage: 4,
+    error: new Error("obsolete attempt failed"),
+    onAttempt: () => {
+      replacementRestore = hook.result.current.restoreDocumentPage(
+        "backend-doc",
+        9,
+      );
+    },
+    physicalPage: 4,
+  });
+
+  let obsoleteRestore!: Promise<void>;
+  act(() => {
+    obsoleteRestore = hook.result.current.restoreDocumentPage("backend-doc", 4);
+  });
+  await waitFor(() => assert.ok(replacementRestore));
+  await act(async () => {
+    await obsoleteRestore;
+    await replacementRestore;
+  });
+
+  assert.deepEqual(publishedPages, [1, 9]);
+  assert.equal(scroll.getCurrentPage("backend-doc"), 9);
+  assert.equal(scroll.getPhysicalPage("backend-doc"), 9);
+});
+
 test("PDF adapter replaces a cold pending restore with the newest page", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();
@@ -184,12 +569,13 @@ test("PDF adapter replaces a cold pending restore with the newest page", async (
     );
   });
   await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
-  act(() => harness.markViewerReady());
-
-  await waitFor(() => {
-    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
-      "backend-doc",
-    ]);
+  await act(async () => {
+    harness.markViewerReady();
+    await waitFor(() => {
+      assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+        "backend-doc",
+      ]);
+    });
   });
 
   let replacementOpen!: Promise<void>;
@@ -218,6 +604,90 @@ test("PDF adapter replaces a cold pending restore with the newest page", async (
     ),
     true,
   );
+});
+
+test("API and project reset makes an outstanding restore inert and permits replacement convergence", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const initialManager = createStatefulDocumentManager();
+  const replacementManager = createStatefulDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager: initialManager,
+    scroll: scroll.scroll,
+  });
+
+  let obsoleteOpen!: Promise<void>;
+  act(() => {
+    obsoleteOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("obsolete-doc"),
+      { initialPageNumber: 5 },
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  await act(async () => {
+    harness.markViewerReady();
+    await waitFor(() => {
+      assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+        "obsolete-doc",
+      ]);
+      assert.equal(
+        harness.adapter.snapshot.currentPageByDocument["obsolete-doc"],
+        undefined,
+      );
+      assert.equal(scroll.scrollCalls.length > 0, true);
+    });
+  });
+
+  harness.rerender({
+    apiUrl: "http://replacement-api.test",
+    projectId: "project-2",
+  });
+  await act(async () => obsoleteOpen);
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, []);
+    assert.equal(
+      harness.adapter.snapshot.currentPageByDocument["obsolete-doc"],
+      undefined,
+    );
+  });
+
+  let replacementOpen!: Promise<void>;
+  act(() => {
+    replacementOpen = harness.adapter.actions.openBackendDocument(
+      documentFixture("replacement-doc"),
+      { initialPageNumber: 8 },
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  await act(async () => {
+    harness.markViewerReady(replacementManager);
+    await waitFor(() => {
+      assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+        "replacement-doc",
+      ]);
+      assert.equal(
+        harness.adapter.snapshot.currentPageByDocument["replacement-doc"],
+        undefined,
+      );
+      assert.equal(scroll.getPhysicalPage("replacement-doc"), 1);
+    });
+  });
+
+  scroll.triggerLayoutReady({
+    documentId: "replacement-doc",
+    pageNumber: 1,
+  });
+  await act(async () => replacementOpen);
+
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+    "replacement-doc",
+  ]);
+  assert.equal(
+    harness.adapter.snapshot.currentPageByDocument["replacement-doc"],
+    8,
+  );
+  assert.equal(scroll.getCurrentPage("replacement-doc"), 8);
+  assert.equal(scroll.getPhysicalPage("replacement-doc"), 8);
 });
 
 test("empty-viewer hydration opens and focuses the active PDF without background layout", async (t) => {
@@ -249,51 +719,54 @@ test("empty-viewer hydration opens and focuses the active PDF without background
     },
     reportFailure: (failure) => failures.push(failure),
   });
-  coordinator.offerDesiredState({
-    kind: "target",
-    targetKey: "cold-thread",
-    apiUrl: "http://api.test",
-    projectId: "project-1",
-    threadId: "thread-1",
-    hydrationScopeKey: "scope-1",
-    source: "thread-workspace",
-    documents: [
-      {
-        document: backgroundDocument,
-        options: { autoActivate: false, initialPageNumber: 6 },
-      },
-      {
-        document: activeDocument,
-        options: { autoActivate: false, initialPageNumber: 73 },
-      },
-    ],
-    desiredActiveDocumentId: activeDocument.id,
+  act(() => {
+    coordinator.offerDesiredState({
+      kind: "target",
+      targetKey: "cold-thread",
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+      hydrationScopeKey: "scope-1",
+      source: "thread-workspace",
+      documents: [
+        {
+          document: backgroundDocument,
+          options: { autoActivate: false, initialPageNumber: 6 },
+        },
+        {
+          document: activeDocument,
+          options: { autoActivate: false, initialPageNumber: 73 },
+        },
+      ],
+      desiredActiveDocumentId: activeDocument.id,
+    });
   });
   await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
-  act(() => harness.markViewerReady());
-
-  await waitFor(() => {
-    assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
-      "saved-background",
-      "saved-active",
-    ]);
-    assert.equal(
-      harness.adapter.snapshot.viewerState.activeDocumentId,
-      "saved-active",
-    );
-    assert.equal(coordinator.getSnapshot().status, "reconciling");
-    assert.equal(
-      harness.adapter.snapshot.currentPageByDocument["saved-active"],
-      undefined,
-    );
-    assert.equal(scroll.getCurrentPage("saved-active"), 73);
-    assert.equal(scroll.getPhysicalPage("saved-active"), 1);
+  await act(async () => {
+    harness.markViewerReady();
+    await waitFor(() => {
+      assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+        "saved-background",
+        "saved-active",
+      ]);
+      assert.equal(
+        harness.adapter.snapshot.viewerState.activeDocumentId,
+        "saved-active",
+      );
+      assert.equal(coordinator.getSnapshot().status, "reconciling");
+      assert.equal(
+        harness.adapter.snapshot.currentPageByDocument["saved-active"],
+        undefined,
+      );
+      assert.equal(scroll.getCurrentPage("saved-active"), 1);
+      assert.equal(scroll.getPhysicalPage("saved-active"), 1);
+    });
   });
 
   const preLayoutScrollCount = scroll.scrollCalls.length;
   scroll.triggerLayoutReady({
     documentId: "saved-active",
-    pageNumber: 73,
+    pageNumber: 1,
   });
   assert.equal(scroll.scrollCalls.length > preLayoutScrollCount, true);
   assert.equal(scroll.getPhysicalPage("saved-active"), 73);

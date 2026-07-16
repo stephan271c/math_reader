@@ -46,6 +46,15 @@ function createPageRestoreConfirmation(): PageRestoreConfirmation {
   return { promise, reject, resolve };
 }
 
+function ineffectivePageRestoreError(
+  documentId: string,
+  pageNumber: number,
+): Error {
+  return new Error(
+    `PDF viewer did not restore document ${documentId} to page ${pageNumber}.`,
+  );
+}
+
 export function usePageRestoreWorkaround({
   isDocumentOpen,
   scrollRef,
@@ -113,28 +122,56 @@ export function usePageRestoreWorkaround({
         return false;
       }
 
+      let documentScroll: ReturnType<ScrollCapability["forDocument"]> | null =
+        null;
+      let commandThrew = false;
+      let commandError: unknown;
       try {
-        const documentScroll = scroll.forDocument(documentId);
+        documentScroll = scroll.forDocument(documentId);
         documentScroll.scrollToPage({
           pageNumber: pendingRestore.pageNumber,
           behavior: "auto",
           alignX: 50,
           alignY: 0,
         });
-        if (
-          record.layoutReady &&
-          record.pendingRestore === pendingRestore &&
-          documentScroll.getCurrentPage() === pendingRestore.pageNumber
-        ) {
-          confirmPendingRestore(documentId, record, pendingRestore);
-        }
-        return true;
       } catch (error) {
-        if (record.layoutReady) {
-          failPendingRestore(record, pendingRestore, error);
-        }
+        commandThrew = true;
+        commandError = error;
+      }
+
+      if (record.pendingRestore !== pendingRestore) {
+        return true;
+      }
+      if (!record.layoutReady) {
+        return !commandThrew;
+      }
+
+      let currentPage: number;
+      try {
+        documentScroll ??= scroll.forDocument(documentId);
+        currentPage = documentScroll.getCurrentPage();
+      } catch (error) {
+        failPendingRestore(
+          record,
+          pendingRestore,
+          commandThrew ? commandError : error,
+        );
         return false;
       }
+
+      if (currentPage === pendingRestore.pageNumber) {
+        confirmPendingRestore(documentId, record, pendingRestore);
+        return true;
+      }
+
+      failPendingRestore(
+        record,
+        pendingRestore,
+        commandThrew
+          ? commandError
+          : ineffectivePageRestoreError(documentId, pendingRestore.pageNumber),
+      );
+      return false;
     },
     [confirmPendingRestore, failPendingRestore, scrollRef],
   );
