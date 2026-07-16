@@ -137,14 +137,12 @@ function SidebarHarness({
   initialSearchParams,
   onNewChatCommand,
   onUrlUpdate,
-  routeBackedNewChatCommand: _routeBackedNewChatCommand = false,
   withOverlayPortalContainer = false,
 }: {
   initialData: NavigationInitialData;
   initialSearchParams: string;
   onNewChatCommand?: () => void;
   onUrlUpdate: (event: UrlUpdateEvent) => void;
-  routeBackedNewChatCommand?: boolean;
   withOverlayPortalContainer?: boolean;
 }) {
   const [queryClient] = useState(() => {
@@ -566,7 +564,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   assert.equal(latestSearchParams.get("threadId"), "project-2-thread-1");
 });
 
-test("project plus retires same-project pending new-thread submission and preserves documents", async (t) => {
+test("project plus retires same-project pending new-thread submission and clears documents", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData({
     projectDocuments: [
@@ -581,6 +579,7 @@ test("project plus retires same-project pending new-thread submission and preser
     documentIds: "doc-a,doc-b",
     projectId: "project-1",
   });
+  const urlUpdates: URLSearchParams[] = [];
   const restoreFetch = installSidebarFetchMock({
     projects: data.projects,
     threadsByProject: { "project-1": data.threads ?? [] },
@@ -597,6 +596,7 @@ test("project plus retires same-project pending new-thread submission and preser
       },
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
+        urlUpdates.push(latestSearchParams);
       },
     }),
   );
@@ -607,7 +607,15 @@ test("project plus retires same-project pending new-thread submission and preser
   assert.equal(newChatCommandCount, 1);
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), null);
-  assert.equal(latestSearchParams.get("documentIds"), "doc-a,doc-b");
+  assert.equal(latestSearchParams.get("documentIds"), null);
+  assert.deepEqual(
+    urlUpdates.map((params) => ({
+      documentIds: params.get("documentIds"),
+      projectId: params.get("projectId"),
+      threadId: params.get("threadId"),
+    })),
+    [{ documentIds: null, projectId: "project-1", threadId: null }],
+  );
   assert.equal(
     view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
     "false",
@@ -671,9 +679,10 @@ test("documents toggle renders upload and selected project document rows", async
     "true",
   );
   assert.ok(view.getByRole("button", { name: "Upload PDF" }));
+  assert.ok(await view.findByText("Document A.pdf"));
   assert.ok(await view.findByText("Project Document.pdf"));
   assert.equal(latestSearchParams.get("threadId"), null);
-  assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+  assert.equal(latestSearchParams.get("documentIds"), null);
 });
 
 test("selected project history fetches fifty then appends ten near the bottom", async (t) => {
@@ -809,7 +818,6 @@ test("cross-project project plus writes the target new-thread route atomically",
         latestSearchParams = new URLSearchParams(event.searchParams);
         urlUpdates.push(latestSearchParams);
       },
-      routeBackedNewChatCommand: true,
     }),
   );
 
@@ -817,19 +825,19 @@ test("cross-project project plus writes the target new-thread route atomically",
 
   await view.findByLabelText("Back to projects");
   await waitFor(() => {
-    assert.equal(latestSearchParams.get("projectId"), "project-2");
-    assert.equal(latestSearchParams.get("threadId"), null);
-    assert.equal(latestSearchParams.get("documentIds"), "doc-a,doc-b");
+    assert.deepEqual(
+      urlUpdates.map((params) => ({
+        documentIds: params.get("documentIds"),
+        projectId: params.get("projectId"),
+        threadId: params.get("threadId"),
+      })),
+      [{ documentIds: null, projectId: "project-2", threadId: null }],
+    );
   });
   assert.equal(newChatCommandCount, 1);
-  assert.equal(
-    urlUpdates.some(
-      (params) =>
-        params.get("projectId") === "project-1" &&
-        params.get("threadId") === null,
-    ),
-    false,
-  );
+  assert.equal(latestSearchParams.get("projectId"), "project-2");
+  assert.equal(latestSearchParams.get("threadId"), null);
+  assert.equal(latestSearchParams.get("documentIds"), null);
   assert.equal(
     view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
     "false",
@@ -900,7 +908,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
   await waitFor(() => {
     assert.equal(latestSearchParams.get("projectId"), "project-1");
     assert.equal(latestSearchParams.get("threadId"), null);
-    assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+    assert.equal(latestSearchParams.get("documentIds"), null);
   });
   assert.equal(
     view.getByRole("heading", { name: "Project 1" }).textContent,
