@@ -15,7 +15,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { toast, type ToastT } from "sonner";
 
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { PdfViewerCenter } from "@/sections/pdf-viewer/pdf-viewer-center";
@@ -173,13 +172,6 @@ function requireInteractionLayer(container: HTMLElement): HTMLElement {
   return layer;
 }
 
-function lastToast(): ToastT {
-  const toastEntry = toast.getToasts().at(-1);
-  assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
-  return toastEntry;
-}
-
 test("the hydration recovery takes precedence over the empty state and isolates the viewer", () => {
   const view = render(
     createElement(CenterHarness, {
@@ -254,16 +246,9 @@ test("the empty state hides and isolates EmbedPDF when hydration has not failed"
 
 test("the empty-state drop target delegates validation to the upload action", () => {
   const delegatedFiles: File[] = [];
-  const toastCount = toast.getToasts().length;
   const openLocalDocument: PdfViewerUploadContextValue["openLocalDocument"] =
     async (file) => {
       delegatedFiles.push(file);
-      if (
-        file.type !== "application/pdf" &&
-        !file.name.toLowerCase().endsWith(".pdf")
-      ) {
-        toast.error("Only PDF files are supported.");
-      }
     };
   const view = render(
     createElement(CenterHarness, {
@@ -280,20 +265,11 @@ test("the empty-state drop target delegates validation to the upload action", ()
   const invalidFile = new File(["notes"], "Notes.txt", {
     type: "text/plain",
   });
-  const mimePdf = new File(["pdf"], "download.bin", {
-    type: "application/pdf",
-  });
-  const extensionPdf = new File(["pdf"], "Paper.PDF", {
-    type: "application/octet-stream",
-  });
 
   fireEvent.drop(dropTarget, { dataTransfer: { files: [invalidFile] } });
-  fireEvent.drop(dropTarget, { dataTransfer: { files: [mimePdf] } });
-  fireEvent.drop(dropTarget, { dataTransfer: { files: [extensionPdf] } });
 
-  assert.deepEqual(delegatedFiles, [invalidFile, mimePdf, extensionPdf]);
-  assert.equal(toast.getToasts().length, toastCount + 1);
-  assert.equal(lastToast().title, "Only PDF files are supported.");
+  assert.equal(delegatedFiles.length, 1);
+  assert.equal(delegatedFiles[0], invalidFile);
 });
 
 test("an open document reveals and enables EmbedPDF", () => {

@@ -263,6 +263,7 @@ export function renderLocalUploadActionsHarness(options: {
       localUploadDraftStore.dispose();
     },
     forgetLocalUploadDraft: localUploadDraftStore.forget,
+    getLocalUploadDraftSnapshot: localUploadDraftStore.getSnapshot,
     getLocalUploadListState,
     getPreviewState: () => previewState,
     reconcileProjectScope: (projectId: string) => {

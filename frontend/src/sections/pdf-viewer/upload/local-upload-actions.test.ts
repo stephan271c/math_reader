@@ -28,6 +28,16 @@ function lastToast(): ToastT {
   return toastEntry;
 }
 
+function pdfValidationToastCount(): number {
+  return toast
+    .getToasts()
+    .filter(
+      (toastEntry) =>
+        !("dismiss" in toastEntry) &&
+        toastEntry.title === "Only PDF files are supported.",
+    ).length;
+}
+
 function requirePreviewId(
   harness: ReturnType<typeof renderLocalUploadActionsHarness>,
   fileName: string,
@@ -82,69 +92,98 @@ function assertQueriesNotInvalidated(
   }
 }
 
-test("openLocalDocument uses the upload target project for preview and upload state", async () => {
-  const uploadRequests: RecordedFetchRequest[] = [];
-  const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => "project-resolved",
-    initialProjectId: "",
-  });
-  harness.seedProjectDocuments("project-resolved");
-  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
-    harness.queryClient,
-    "project-resolved",
-  );
-  const file = new File(["pdf"], "Resolved Upload.pdf", {
+for (const acceptedPdf of [
+  {
+    backendDocumentId: "backend-mime-only",
+    fileName: "Resolved Upload",
+    label: "a MIME-only PDF",
     type: "application/pdf",
+  },
+  {
+    backendDocumentId: "backend-extension-only",
+    fileName: "Paper.PDF",
+    label: "an extension-only PDF with an uppercase extension",
+    type: "application/octet-stream",
+  },
+] as const) {
+  test(`openLocalDocument admits ${acceptedPdf.label} into the upload operation`, async () => {
+    const uploadRequests: RecordedFetchRequest[] = [];
+    let projectResolutionCalls = 0;
+    const validationToastCount = pdfValidationToastCount();
+    const harness = renderLocalUploadActionsHarness({
+      getUploadProjectId: async () => {
+        projectResolutionCalls += 1;
+        return "project-resolved";
+      },
+      initialProjectId: "",
+    });
+    harness.seedProjectDocuments("project-resolved");
+    const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+      harness.queryClient,
+      "project-resolved",
+    );
+    const file = new File(["pdf"], acceptedPdf.fileName, {
+      type: acceptedPdf.type,
+    });
+
+    await withMockFetch(
+      async (input, init) => {
+        const request = await captureFetchRequest(input, init);
+        const path = new URL(request.url).pathname;
+        if (
+          request.method === "POST" &&
+          path === "/api/v1/projects/project-resolved/documents/upload"
+        ) {
+          uploadRequests.push(request);
+          return jsonResponse(documentFixture(acceptedPdf.backendDocumentId));
+        }
+        throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+      },
+      async () => {
+        const openPromise = harness.controls.openLocalDocument(file);
+        assert.equal(projectResolutionCalls, 1);
+        assert.equal(uploadRequests.length, 0);
+
+        const result = await openPromise;
+        assert.equal(result, undefined);
+        await waitFor(() => {
+          const previewId = requirePreviewId(harness, acceptedPdf.fileName);
+          assertSyncedLocalUpload(harness, previewId);
+        });
+      },
+    );
+
+    const previewId = requirePreviewId(harness, acceptedPdf.fileName);
+    assert.equal(harness.getPreviewState().activePreviewId, previewId);
+    assert.equal(harness.getPreviewState().previewsById[previewId]?.file, file);
+    assertSyncedLocalUpload(harness, previewId);
+    assert.equal(uploadRequests.length, 1);
+    assert.equal(
+      new URL(uploadRequests[0].url).pathname,
+      "/api/v1/projects/project-resolved/documents/upload",
+    );
+    assert.equal(
+      uploadRequests[0].formData?.get("title"),
+      acceptedPdf.fileName,
+    );
+    const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+      queryKeys.projectDocuments("http://api.test", "project-resolved"),
+    );
+    assert.deepEqual(
+      cachedDocuments?.map((document) => document.id),
+      [acceptedPdf.backendDocumentId],
+    );
+    assert.equal(harness.projectDocumentsInvalidated("project-resolved"), true);
+    assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
+    assert.equal(pdfValidationToastCount(), validationToastCount);
   });
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (
-        request.method === "POST" &&
-        path === "/api/v1/projects/project-resolved/documents/upload"
-      ) {
-        uploadRequests.push(request);
-        return jsonResponse(documentFixture("backend-resolved"));
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      const result = await harness.controls.openLocalDocument(file);
-      assert.equal(result, undefined);
-      await waitFor(() => {
-        const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
-        assertSyncedLocalUpload(harness, previewId);
-      });
-    },
-  );
-
-  const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
-  assert.equal(harness.getPreviewState().activePreviewId, previewId);
-  assert.equal(harness.getPreviewState().previewsById[previewId]?.file, file);
-  assertSyncedLocalUpload(harness, previewId);
-  assert.equal(uploadRequests.length, 1);
-  assert.equal(
-    new URL(uploadRequests[0].url).pathname,
-    "/api/v1/projects/project-resolved/documents/upload",
-  );
-  assert.equal(uploadRequests[0].formData?.get("title"), "Resolved Upload.pdf");
-  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
-    queryKeys.projectDocuments("http://api.test", "project-resolved"),
-  );
-  assert.deepEqual(
-    cachedDocuments?.map((document) => document.id),
-    ["backend-resolved"],
-  );
-  assert.equal(harness.projectDocumentsInvalidated("project-resolved"), true);
-  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
-});
+}
 
 test("openLocalDocument rejects direct non-PDF files before upload work", async () => {
   let fetchCalls = 0;
   let projectResolutionCalls = 0;
   const toastCount = toast.getToasts().length;
+  const validationToastCount = pdfValidationToastCount();
   const harness = renderLocalUploadActionsHarness({
     getUploadProjectId: async () => {
       projectResolutionCalls += 1;
@@ -152,6 +191,11 @@ test("openLocalDocument rejects direct non-PDF files before upload work", async 
     },
     initialProjectId: "project-active",
   });
+  harness.seedProjectDocuments("project-active");
+  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+    harness.queryClient,
+    "project-active",
+  );
   const file = new File(["notes"], "Notes.txt", { type: "text/plain" });
 
   await withMockFetch(
@@ -167,8 +211,12 @@ test("openLocalDocument rejects direct non-PDF files before upload work", async 
   assert.equal(projectResolutionCalls, 0);
   assert.equal(fetchCalls, 0);
   assertNoLocalUploadPreview(harness);
+  assert.deepEqual(harness.getLocalUploadDraftSnapshot(), {});
   assert.deepEqual(harness.getLocalUploadListState(), {});
+  assert.equal(harness.projectDocumentsInvalidated("project-active"), false);
+  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
   assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(pdfValidationToastCount(), validationToastCount + 1);
   assert.equal(lastToast().title, "Only PDF files are supported.");
 });
 
