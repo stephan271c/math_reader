@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PdfAnnotationSubtype } from "@embedpdf/models";
+import type {
+  AnnotationCapability,
+  AnnotationEvent,
+} from "@embedpdf/plugin-annotation";
 
 import { API_ORIGIN, corsHeaders } from "./fixtures/api-core";
 import { linkNavigationPdfBuffer } from "./fixtures/api-factories";
@@ -13,6 +16,34 @@ import {
 const PDF_WIDTH = 612;
 const PDF_HEIGHT = 792;
 const LINK_CENTER = { x: 180, y: 117 };
+const COMMENT_POINT = { x: 360, y: 650 };
+
+type AnnotationMutationType = Extract<
+  AnnotationEvent,
+  { type: "create" | "delete" | "update" }
+>["type"];
+
+type AnnotationProbeSnapshot = {
+  activeToolId: string | null;
+  hasPendingChanges: boolean;
+  mutationTypes: AnnotationMutationType[];
+  selectedAnnotationCount: number;
+};
+
+type AnnotationProbeRecord = {
+  documentId: string;
+  mutationTypes: AnnotationMutationType[];
+  unsubscribe: () => void;
+};
+
+type EmbedPdfViewerElement = HTMLElement & {
+  annotationProbe?: AnnotationProbeRecord;
+  registry: Promise<{
+    getPlugin: (
+      name: string,
+    ) => { provides?: () => unknown } | null | undefined;
+  }>;
+};
 
 async function firstVisiblePdfPageBounds(page: Page) {
   return page.locator("embedpdf-container *").evaluateAll(
@@ -54,103 +85,69 @@ async function firstVisiblePdfPageBounds(page: Page) {
   );
 }
 
-async function selectedAnnotationCount(page: Page): Promise<number> {
-  return page.locator("embedpdf-container").evaluate(async (container) => {
-    const viewer = container as HTMLElement & {
-      registry: Promise<{
-        getPlugin: (name: string) => {
-          provides?: () => {
-            forDocument: (documentId: string) => {
-              getSelectedAnnotations: () => unknown[];
-            };
-            getActiveDocumentId?: () => string | null;
-          };
-        } | null;
-      }>;
-    };
-    const registry = await viewer.registry;
-    const manager = registry.getPlugin("document-manager")?.provides?.() as
-      | { getActiveDocumentId: () => string | null }
-      | undefined;
-    const documentId = manager?.getActiveDocumentId();
-    const annotations = registry.getPlugin("annotation")?.provides?.();
-    if (!documentId || !annotations) return -1;
-    return annotations.forDocument(documentId).getSelectedAnnotations().length;
-  });
+async function clickPdfPoint(
+  page: Page,
+  point: { x: number; y: number },
+): Promise<void> {
+  const bounds = await firstVisiblePdfPageBounds(page);
+  await page.mouse.click(
+    bounds.x + (point.x / PDF_WIDTH) * bounds.width,
+    bounds.y + (point.y / PDF_HEIGHT) * bounds.height,
+  );
 }
 
-async function activeAnnotationToolId(page: Page): Promise<string | null> {
-  return page.locator("embedpdf-container").evaluate(async (container) => {
-    const viewer = container as HTMLElement & {
-      registry: Promise<{
-        getPlugin: (name: string) => {
-          provides?: () => {
-            forDocument: (documentId: string) => {
-              getActiveTool: () => { id: string } | null;
-            };
-          };
-        } | null;
-      }>;
-    };
-    const registry = await viewer.registry;
-    const manager = registry.getPlugin("document-manager")?.provides?.() as
-      | { getActiveDocumentId: () => string | null }
-      | undefined;
-    const documentId = manager?.getActiveDocumentId();
-    const annotations = registry.getPlugin("annotation")?.provides?.();
-    if (!documentId || !annotations) return null;
-    return annotations.forDocument(documentId).getActiveTool()?.id ?? null;
-  });
-}
-
-async function createAndSelectTextComment(page: Page): Promise<void> {
-  await page
+async function annotationProbe(
+  page: Page,
+  install = false,
+): Promise<AnnotationProbeSnapshot> {
+  return page
     .locator("embedpdf-container")
-    .evaluate(async (container, annotationType) => {
-      const viewer = container as HTMLElement & {
-        registry: Promise<{
-          getPlugin: (name: string) => {
-            provides?: () => {
-              forDocument: (documentId: string) => {
-                createAnnotation: (
-                  pageIndex: number,
-                  annotation: unknown,
-                ) => void;
-                selectAnnotation: (
-                  pageIndex: number,
-                  annotationId: string,
-                ) => void;
-              };
-            };
-          } | null;
-        }>;
-      };
+    .evaluate(async (container, installProbe) => {
+      const viewer = container as EmbedPdfViewerElement;
       const registry = await viewer.registry;
       const manager = registry.getPlugin("document-manager")?.provides?.() as
         | { getActiveDocumentId: () => string | null }
         | undefined;
       const documentId = manager?.getActiveDocumentId();
-      const annotations = registry.getPlugin("annotation")?.provides?.();
+      const annotations = registry.getPlugin("annotation")?.provides?.() as
+        | AnnotationCapability
+        | undefined;
       if (!documentId || !annotations) {
         throw new Error("Annotation capability is unavailable.");
       }
 
       const scope = annotations.forDocument(documentId);
-      scope.createAnnotation(1, {
-        author: "Math Reader",
-        contents: "Editable ordinary comment",
-        id: "ordinary-comment",
-        opacity: 1,
-        pageIndex: 1,
-        rect: {
-          origin: { x: 250, y: 300 },
-          size: { height: 24, width: 24 },
-        },
-        strokeColor: "#FFCD45",
-        type: annotationType,
-      });
-      scope.selectAnnotation(1, "ordinary-comment");
-    }, PdfAnnotationSubtype.TEXT);
+      if (installProbe) {
+        viewer.annotationProbe?.unsubscribe();
+        const record: AnnotationProbeRecord = {
+          documentId,
+          mutationTypes: [],
+          unsubscribe: () => undefined,
+        };
+        record.unsubscribe = scope.onAnnotationEvent((event) => {
+          if (
+            event.type === "create" ||
+            event.type === "update" ||
+            event.type === "delete"
+          ) {
+            record.mutationTypes.push(event.type);
+          }
+        });
+        viewer.annotationProbe = record;
+      }
+
+      const record = viewer.annotationProbe;
+      if (!record || record.documentId !== documentId) {
+        throw new Error("Annotation probe is not installed for this document.");
+      }
+
+      return {
+        activeToolId: scope.getActiveTool()?.id ?? null,
+        hasPendingChanges: scope.getState().hasPendingChanges,
+        mutationTypes: [...record.mutationTypes],
+        selectedAnnotationCount: scope.getSelectedAnnotations().length,
+      };
+    }, install);
 }
 
 test("existing PDF links navigate in one click without becoming editable", async ({
@@ -194,12 +191,9 @@ test("existing PDF links navigate in one click without becoming editable", async
   await expect(
     page.locator("embedpdf-container [data-no-interaction]").first(),
   ).toBeAttached({ timeout: 10_000 });
+  await annotationProbe(page, true);
 
-  const bounds = await firstVisiblePdfPageBounds(page);
-  await page.mouse.click(
-    bounds.x + (LINK_CENTER.x / PDF_WIDTH) * bounds.width,
-    bounds.y + (LINK_CENTER.y / PDF_HEIGHT) * bounds.height,
-  );
+  await clickPdfPoint(page, LINK_CENTER);
 
   await expect
     .poll(
@@ -211,19 +205,32 @@ test("existing PDF links navigate in one click without becoming editable", async
   await expect(
     page.getByRole("button", { name: /delete (?:selected )?annotation/i }),
   ).toHaveCount(0);
-  await expect.poll(() => selectedAnnotationCount(page)).toBe(0);
-
-  await page.waitForTimeout(1_100);
+  const linkSnapshot = await annotationProbe(page);
+  expect(linkSnapshot.mutationTypes).toEqual([]);
+  expect(linkSnapshot.hasPendingChanges).toBe(false);
+  expect(linkSnapshot.selectedAnnotationCount).toBe(0);
   expect(annotatedPdfUploads).toBe(0);
 
   await page.getByRole("button", { name: "View", exact: true }).click();
   await page.getByRole("menuitem", { name: "Annotate", exact: true }).click();
   await page.getByRole("button", { name: "More Tools", exact: true }).click();
+  await expect(
+    page.getByRole("menuitem", { name: /^(add link|link)$/i }),
+  ).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Comment", exact: true }).click();
-  await expect.poll(() => activeAnnotationToolId(page)).toBe("textComment");
-  await createAndSelectTextComment(page);
+  await expect
+    .poll(async () => (await annotationProbe(page)).activeToolId)
+    .toBe("textComment");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("menuitem", { name: "Comment", exact: true }),
+  ).toHaveCount(0);
 
-  await expect.poll(() => selectedAnnotationCount(page)).toBe(1);
+  await clickPdfPoint(page, COMMENT_POINT);
+
+  await expect
+    .poll(async () => (await annotationProbe(page)).selectedAnnotationCount)
+    .toBe(1);
   const deleteAnnotation = page.getByRole("button", {
     name: /delete (?:selected )?annotation/i,
   });
@@ -232,7 +239,12 @@ test("existing PDF links navigate in one click without becoming editable", async
     page.getByRole("button", { name: /^(add link|link)$/i }),
   ).toHaveCount(0);
   await deleteAnnotation.click();
-  await expect.poll(() => selectedAnnotationCount(page)).toBe(0);
+  await expect
+    .poll(async () => (await annotationProbe(page)).selectedAnnotationCount)
+    .toBe(0);
+  await expect
+    .poll(async () => (await annotationProbe(page)).mutationTypes)
+    .toEqual(expect.arrayContaining(["create", "delete"]));
   await expect
     .poll(() => annotatedPdfUploads, { timeout: 10_000 })
     .toBeGreaterThan(0);

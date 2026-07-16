@@ -91,6 +91,26 @@ export function samplePdfBuffer(): Buffer {
   return Buffer.from(samplePdfBase64, "base64");
 }
 
+function pdfBufferFromObjects(objects: readonly string[]): Buffer {
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(pdf, "ascii"));
+    pdf += object;
+  }
+
+  const xrefStart = Buffer.byteLength(pdf, "ascii");
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\n`;
+  pdf += `startxref\n${xrefStart}\n%%EOF\n`;
+
+  return Buffer.from(pdf, "ascii");
+}
+
 export function twoPagePdfBuffer(): Buffer {
   const pageOneStream = "BT /F1 24 Tf 72 720 Td (Alpha page 1) Tj ET\n";
   const pageTwoStream = "BT /F1 24 Tf 72 720 Td (Alpha page 2) Tj ET\n";
@@ -103,24 +123,7 @@ export function twoPagePdfBuffer(): Buffer {
     `6 0 obj\n<< /Length ${Buffer.byteLength(pageTwoStream, "ascii")} >>\nstream\n${pageTwoStream}endstream\nendobj\n`,
     "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
   ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  for (const object of objects) {
-    offsets.push(Buffer.byteLength(pdf, "ascii"));
-    pdf += object;
-  }
-
-  const xrefStart = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += "0000000000 65535 f \n";
-  for (const offset of offsets.slice(1)) {
-    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\n`;
-  pdf += `startxref\n${xrefStart}\n%%EOF\n`;
-
-  return Buffer.from(pdf, "ascii");
+  return pdfBufferFromObjects(objects);
 }
 
 export function linkNavigationPdfBuffer(): Buffer {
@@ -141,22 +144,5 @@ export function linkNavigationPdfBuffer(): Buffer {
     "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     "8 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 650 288 700] /Border [0 0 0] /Dest [5 0 R /XYZ 72 720 0] /NM (fixture-internal-link) >>\nendobj\n",
   ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  for (const object of objects) {
-    offsets.push(Buffer.byteLength(pdf, "ascii"));
-    pdf += object;
-  }
-
-  const xrefStart = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += "0000000000 65535 f \n";
-  for (const offset of offsets.slice(1)) {
-    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\n`;
-  pdf += `startxref\n${xrefStart}\n%%EOF\n`;
-
-  return Buffer.from(pdf, "ascii");
+  return pdfBufferFromObjects(objects);
 }
