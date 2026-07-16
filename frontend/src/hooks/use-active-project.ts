@@ -13,12 +13,10 @@ export interface ActiveProjectIdentity {
 }
 
 export interface ActiveProjectState extends ActiveProjectIdentity {
-  activeProject: ProjectRead | null;
   apiUrl: string;
-  hasProjectIdQuery: boolean;
   loading: boolean;
   projects: ProjectRead[];
-  projectsQuery: ReturnType<typeof useProjects>;
+  projectsLoaded: boolean;
   requestedProjectId: string;
 }
 
@@ -51,21 +49,14 @@ export function useActiveProject(
       }),
     [hasProjectIdQuery, persistedProjectId, projects, requestedProjectId],
   );
-  const activeProject = useMemo(
-    () => projects.find((project) => project.id === activeProjectId) ?? null,
-    [activeProjectId, projects],
-  );
-
   return {
-    activeProject,
     activeProjectId,
     apiUrl,
-    hasProjectIdQuery,
     loading:
       projectsQuery.isLoading ||
       (projectsQuery.isFetching && projects.length === 0),
     projects,
-    projectsQuery,
+    projectsLoaded: projectsQuery.data !== undefined,
     requestedProjectId,
   };
 }

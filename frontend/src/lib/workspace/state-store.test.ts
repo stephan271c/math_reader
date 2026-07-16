@@ -112,10 +112,6 @@ test("scoped workspace mutators reject blank project IDs", () => {
       /Project workspace ID is required/,
     );
     assert.throws(
-      () => useWorkspaceStateStore.getState().clearProjectWorkspace(projectId),
-      /Project workspace ID is required/,
-    );
-    assert.throws(
       () =>
         useWorkspaceStateStore
           .getState()
@@ -178,6 +174,57 @@ test("scoped workspace mutators trim valid project IDs", () => {
 
   assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
   assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-1");
+});
+
+test("project workspace removal deletes only the requested entry", () => {
+  const otherWorkspace = {
+    ...PROJECT_WORKSPACE,
+    activeDocumentId: "doc-2",
+    openDocumentIds: ["doc-2"],
+    pageByDocumentId: { "doc-2": 8 },
+  };
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-1",
+    projects: {
+      "project-1": PROJECT_WORKSPACE,
+      "project-2": otherWorkspace,
+    },
+  });
+
+  useWorkspaceStateStore.getState().removeProjectWorkspace("project-1");
+
+  const state = useWorkspaceStateStore.getState();
+  assert.equal(state.activeProjectId, "project-1");
+  assert.deepEqual(state.projects, { "project-2": otherWorkspace });
+  assert.equal(state.projects["project-2"], otherWorkspace);
+});
+
+test("missing project workspace removal preserves identity and publishes no update", () => {
+  seedProjectWorkspace("project-1", PROJECT_WORKSPACE);
+  const stateBeforeRemoval = useWorkspaceStateStore.getState();
+  const projectsBeforeRemoval = stateBeforeRemoval.projects;
+  let updateCount = 0;
+  const unsubscribe = useWorkspaceStateStore.subscribe(() => {
+    updateCount += 1;
+  });
+
+  try {
+    stateBeforeRemoval.removeProjectWorkspace("project-missing");
+  } finally {
+    unsubscribe();
+  }
+
+  const stateAfterRemoval = useWorkspaceStateStore.getState();
+  assert.equal(stateAfterRemoval, stateBeforeRemoval);
+  assert.equal(stateAfterRemoval.projects, projectsBeforeRemoval);
+  assert.equal(updateCount, 0);
+});
+
+test("workspace store exposes one project removal action", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  assert.equal(typeof store.removeProjectWorkspace, "function");
+  assert.equal("clearProjectWorkspace" in store, false);
 });
 
 test("project workspace preference sync normalizes candidates and avoids timestamp churn", () => {
@@ -504,11 +551,6 @@ test("empty workspace updates do not create persisted project entries", () => {
     activeDocumentId: null,
     pageByDocumentId: {},
   });
-
-  assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
-
-  store.syncProjectWorkspacePreferences("project-1", PROJECT_WORKSPACE);
-  store.clearProjectWorkspace("project-1");
 
   assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
 });

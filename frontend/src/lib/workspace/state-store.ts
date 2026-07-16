@@ -51,7 +51,6 @@ export interface WorkspaceActions {
   ) => void;
   removeProjectWorkspace: (projectId: string) => void;
   pruneProjects: (validProjectIds: string[]) => void;
-  clearProjectWorkspace: (projectId: string) => void;
   setProjectOpenDocumentIds: (
     projectId: string,
     documentIds: readonly unknown[],
@@ -137,23 +136,15 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
       removeProjectWorkspace: (projectId) => {
         const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          const projects = { ...state.projects };
-          delete projects[trimmedProjectId];
+          const projects = withoutProject(state.projects, trimmedProjectId);
+          if (projects === state.projects) {
+            return state;
+          }
           return { projects };
         });
       },
       pruneProjects: (validProjectIds) =>
         set((state) => pruneWorkspaceProjectsState(state, validProjectIds)),
-      clearProjectWorkspace: (projectId) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        set((state) => {
-          const projects = { ...state.projects };
-          delete projects[trimmedProjectId];
-          return {
-            projects,
-          };
-        });
-      },
       setProjectOpenDocumentIds: (projectId, documentIds) => {
         const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {

@@ -366,12 +366,8 @@ export function useProjectMutations({
         return isProjectDeleteMutationVariables(variables) ? variables : null;
       },
     });
-  const pendingCreateKinds = useMemo(
-    () =>
-      pendingCreateVariables.flatMap((variables) =>
-        variables?.apiUrl === apiUrl ? [variables.kind] : [],
-      ),
-    [apiUrl, pendingCreateVariables],
+  const isCreatingProject = pendingCreateVariables.some(
+    (variables) => variables?.apiUrl === apiUrl,
   );
   const renamingProjectIds = useMemo(
     () =>
@@ -405,7 +401,7 @@ export function useProjectMutations({
       createProject,
       deleteProject,
       ensureProjectByName,
-      isCreatingProject: pendingCreateKinds.some((kind) => kind !== null),
+      isCreatingProject,
       isDeletingProject,
       isRenamingProject,
       renameProject,
@@ -415,8 +411,8 @@ export function useProjectMutations({
       deleteProject,
       ensureProjectByName,
       isDeletingProject,
+      isCreatingProject,
       isRenamingProject,
-      pendingCreateKinds,
       renameProject,
     ],
   );

@@ -15,7 +15,6 @@ import {
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
 import type { ChatThread } from "@/lib/chat/types";
-type ActiveProjectState = ReturnType<typeof useActiveProject>;
 
 export type WorkspaceScopeThreadWorkspace =
   | {
@@ -28,24 +27,19 @@ export type WorkspaceScopeThreadWorkspace =
     };
 
 export interface WorkspaceScope {
-  activeProject: ProjectRead | null;
   activeProjectId: string;
   apiUrl: string;
   documentIds: string[];
   hasDocumentIdsQuery: boolean;
-  hasProjectIdQuery: boolean;
   loading: boolean;
   projectDocuments: DocumentRead[];
-  projectDocumentsError: Error | null;
-  projectDocumentsLoaded: boolean;
   projectDocumentsReadyForWorkspaceSync: boolean;
   projects: ProjectRead[];
-  projectsQuery: ActiveProjectState["projectsQuery"];
+  projectsLoaded: boolean;
   requestedProjectId: string;
   selectedThread: ChatThread | null;
   selectedThreadAuthoritative: boolean;
   selectedThreadError: unknown;
-  selectedThreadLoaded: boolean;
   selectedThreadWorkspace: WorkspaceScopeThreadWorkspace;
   threadId: string | null;
 }
@@ -65,13 +59,11 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
 function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
   const routeState = useWorkspaceRouteState();
   const {
-    activeProject,
     activeProjectId,
     apiUrl,
-    hasProjectIdQuery,
     loading,
     projects,
-    projectsQuery,
+    projectsLoaded,
     requestedProjectId,
   } = useActiveProject(routeState);
   const { documentIds, hasDocumentIdsQuery, threadId } = routeState;
@@ -84,10 +76,6 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     () => projectDocumentsQuery.data ?? [],
     [projectDocumentsQuery.data],
   );
-  const projectDocumentsLoaded =
-    !activeProjectId ||
-    projectDocumentsQuery.isSuccess ||
-    projectDocumentsQuery.isError;
   const projectDocumentsReadyForWorkspaceSync =
     !activeProjectId || projectDocumentsQuery.isSuccess;
   const selectedThreadAuthoritative =
@@ -117,50 +105,38 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     }
     return { loaded: false, workspaceState: null };
   }, [activeProjectId, selectedThread, threadId]);
-  const selectedThreadLoaded = selectedThreadWorkspace.loaded;
-
   const value = useMemo<WorkspaceScope>(
     () => ({
-      activeProject,
       activeProjectId,
       apiUrl,
       documentIds,
       hasDocumentIdsQuery,
-      hasProjectIdQuery,
       loading,
       projectDocuments,
-      projectDocumentsError: projectDocumentsQuery.error ?? null,
-      projectDocumentsLoaded,
       projectDocumentsReadyForWorkspaceSync,
       projects,
-      projectsQuery,
+      projectsLoaded,
       requestedProjectId,
       selectedThread,
       selectedThreadAuthoritative,
       selectedThreadError,
-      selectedThreadLoaded,
       selectedThreadWorkspace,
       threadId: threadId ?? null,
     }),
     [
-      activeProject,
       activeProjectId,
       apiUrl,
       documentIds,
       hasDocumentIdsQuery,
-      hasProjectIdQuery,
       loading,
       projectDocuments,
-      projectDocumentsLoaded,
       projectDocumentsReadyForWorkspaceSync,
-      projectDocumentsQuery.error,
       projects,
-      projectsQuery,
+      projectsLoaded,
       requestedProjectId,
       selectedThread,
       selectedThreadAuthoritative,
       selectedThreadError,
-      selectedThreadLoaded,
       selectedThreadWorkspace,
       threadId,
     ],

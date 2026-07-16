@@ -125,7 +125,7 @@ export function WorkspaceNavigationProvider({
     activeProjectId,
     apiUrl,
     projects,
-    projectsQuery,
+    projectsLoaded,
     requestedProjectId,
     selectedThread,
     selectedThreadAuthoritative,
@@ -264,16 +264,16 @@ export function WorkspaceNavigationProvider({
   );
 
   useEffect(() => {
-    if (projectsQuery.data === undefined) {
+    if (!projectsLoaded) {
       return;
     }
     const validProjectIds = projects.map((project) => project.id);
     pruneWorkspaceProjects(validProjectIds);
-  }, [projects, projectsQuery.data, pruneWorkspaceProjects]);
+  }, [projects, projectsLoaded, pruneWorkspaceProjects]);
 
   useEffect(() => {
     if (
-      projectsQuery.data === undefined ||
+      !projectsLoaded ||
       settledProjectId !== requestedProjectId ||
       requestedProjectId !== activeProjectId
     ) {
@@ -283,24 +283,21 @@ export function WorkspaceNavigationProvider({
     setWorkspaceActiveProjectId(requestedProjectId || null);
   }, [
     activeProjectId,
-    projectsQuery.data,
+    projectsLoaded,
     requestedProjectId,
     settledProjectId,
     setWorkspaceActiveProjectId,
   ]);
 
   useEffect(() => {
-    if (
-      projectsQuery.data === undefined ||
-      requestedProjectId === activeProjectId
-    ) {
+    if (!projectsLoaded || requestedProjectId === activeProjectId) {
       return;
     }
     void coordinator.normalizeActiveProjectRoute({
       activeProjectId,
       requestedProjectId,
     });
-  }, [activeProjectId, coordinator, projectsQuery.data, requestedProjectId]);
+  }, [activeProjectId, coordinator, projectsLoaded, requestedProjectId]);
 
   useEffect(() => {
     if (!threadId || !selectedThreadAuthoritative) {

@@ -59,17 +59,18 @@ const now = "2026-07-04T12:00:00.000Z";
 
 type ScopeSnapshot = {
   activeProjectId: string;
+  apiUrl: string;
   documentIds: string[];
   hasDocumentIdsQuery: boolean;
   loading: boolean;
   projectDocumentIds: string[];
-  projectDocumentsLoaded: boolean;
   projectDocumentsReadyForWorkspaceSync: boolean;
   projectIds: string[];
+  projectsLoaded: boolean;
+  requestedProjectId: string;
   selectedThreadAuthoritative: boolean;
   selectedThreadErrorCode: string | null;
   selectedThreadId: string | null;
-  selectedThreadLoaded: boolean;
   selectedThreadProjectId: string | null;
   selectedThreadWorkspaceLoaded: boolean;
   selectedThreadWorkspaceOpenDocumentIds: string[] | null;
@@ -115,14 +116,16 @@ function threadFixture(
   };
 }
 
-function createQueryClient(initialData: WorkspaceQueryFixture): QueryClient {
+function createQueryClient(initialData?: WorkspaceQueryFixture): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  installWorkspaceQueryFixture(queryClient, initialData);
+  if (initialData) {
+    installWorkspaceQueryFixture(queryClient, initialData);
+  }
   return queryClient;
 }
 
@@ -210,18 +213,19 @@ function ScopeProbe({
         : null;
     onSnapshot({
       activeProjectId: scope.activeProjectId,
+      apiUrl: scope.apiUrl,
       documentIds: scope.documentIds,
       hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
       loading: scope.loading,
       projectDocumentIds: scope.projectDocuments.map((document) => document.id),
-      projectDocumentsLoaded: scope.projectDocumentsLoaded,
       projectDocumentsReadyForWorkspaceSync:
         scope.projectDocumentsReadyForWorkspaceSync,
       projectIds: scope.projects.map((project) => project.id),
+      projectsLoaded: scope.projectsLoaded,
+      requestedProjectId: scope.requestedProjectId,
       selectedThreadAuthoritative: scope.selectedThreadAuthoritative,
       selectedThreadErrorCode,
       selectedThreadId: scope.selectedThread?.id ?? null,
-      selectedThreadLoaded: scope.selectedThreadLoaded,
       selectedThreadProjectId: scope.selectedThread?.project_id ?? null,
       selectedThreadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
       selectedThreadWorkspaceOpenDocumentIds:
@@ -660,19 +664,204 @@ test("workspace scope exposes project, document, and selected-thread load state"
   await waitFor(() => {
     const snapshot = snapshots.at(-1);
     assert.ok(snapshot);
+    assert.equal(snapshot.apiUrl, API_URL);
     assert.deepEqual(snapshot.projectIds, ["project-1", "project-2"]);
+    assert.equal(snapshot.projectsLoaded, true);
+    assert.equal(snapshot.requestedProjectId, "project-1");
     assert.equal(snapshot.loading, false);
     assert.deepEqual(snapshot.projectDocumentIds, ["doc-active"]);
-    assert.equal(snapshot.projectDocumentsLoaded, true);
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
     assert.deepEqual(snapshot.documentIds, ["doc-active"]);
     assert.equal(snapshot.hasDocumentIdsQuery, true);
     assert.equal(snapshot.threadId, null);
-    assert.equal(snapshot.selectedThreadLoaded, true);
     assert.equal(snapshot.selectedThreadAuthoritative, true);
     assert.equal(snapshot.selectedThreadErrorCode, null);
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, true);
     assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
+  });
+});
+
+test("project readiness stays false until an empty project result is authoritative", async (t) => {
+  const queryClient = createQueryClient();
+  const snapshots: ScopeSnapshot[] = [];
+  let resolveProjects: (response: Response) => void = () => undefined;
+  const projectsResponse = new Promise<Response>((resolve) => {
+    resolveProjects = resolve;
+  });
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return projectsResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+        }).toString(),
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.projectsLoaded, false);
+    assert.deepEqual(snapshot.projectIds, []);
+  });
+
+  resolveProjects(Response.json([]));
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.projectsLoaded, true);
+    assert.deepEqual(snapshot.projectIds, []);
+  });
+});
+
+test("project pruning and preference persistence wait for authoritative projects", async (t) => {
+  const projectWorkspace = {
+    activeDocumentId: "doc-active",
+    openDocumentIds: ["doc-active"],
+    pageByDocumentId: { "doc-active": 1 },
+    updatedAt: now,
+  };
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-2",
+    projects: {
+      "project-1": projectWorkspace,
+      "project-stale": projectWorkspace,
+    },
+  });
+  const stateBeforeProjectsLoad = useWorkspaceStateStore.getState();
+  const queryClient = createQueryClient();
+  const snapshots: ScopeSnapshot[] = [];
+  let resolveProjects: (response: Response) => void = () => undefined;
+  const projectsResponse = new Promise<Response>((resolve) => {
+    resolveProjects = resolve;
+  });
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return projectsResponse;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      return Response.json([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(() => {
+    restoreFetch();
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.equal(snapshots.at(-1)?.projectsLoaded, false);
+  });
+  assert.equal(useWorkspaceStateStore.getState(), stateBeforeProjectsLoad);
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-2");
+  assert.deepEqual(Object.keys(useWorkspaceStateStore.getState().projects), [
+    "project-1",
+    "project-stale",
+  ]);
+
+  resolveProjects(Response.json([projectFixture("project-1")]));
+
+  await waitFor(() => {
+    assert.equal(snapshots.at(-1)?.projectsLoaded, true);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-1",
+    );
+    assert.deepEqual(Object.keys(useWorkspaceStateStore.getState().projects), [
+      "project-1",
+    ]);
+  });
+});
+
+test("project route normalization waits for authoritative projects", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const queryClient = createQueryClient();
+  const urlUpdates: string[] = [];
+  let projectsRequestCount = 0;
+  let resolveProjects: (response: Response) => void = () => undefined;
+  const projectsResponse = new Promise<Response>((resolve) => {
+    resolveProjects = resolve;
+  });
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      projectsRequestCount += 1;
+      return projectsResponse;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      return Response.json([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(() => {
+    restoreFetch();
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+
+  render(
+    createElement(WorkspaceScopeHarness, {
+      initialSearchParams: new URLSearchParams({
+        apiUrl: API_URL,
+        assistantId: "assistant",
+        projectId: "project-missing",
+      }).toString(),
+      onUrlUpdate: (event) => urlUpdates.push(event.queryString),
+      queryClient,
+    }),
+  );
+
+  await waitFor(() => {
+    assert.equal(projectsRequestCount, 1);
+  });
+  assert.deepEqual(urlUpdates, []);
+
+  resolveProjects(Response.json([projectFixture("project-1")]));
+
+  await waitFor(() => {
+    assert.equal(
+      new URLSearchParams(urlUpdates.at(-1)).get("projectId"),
+      "project-1",
+    );
   });
 });
 
@@ -1100,7 +1289,6 @@ test("cached cross-project selected-thread data does not normalize route after s
     assert.equal(snapshot.selectedThreadId, null);
     assert.equal(snapshot.selectedThreadProjectId, null);
     assert.equal(snapshot.selectedThreadAuthoritative, true);
-    assert.equal(snapshot.selectedThreadLoaded, false);
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
     assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
   });
@@ -1169,7 +1357,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
     assert.equal(snapshot.selectedThreadId, null);
     assert.equal(snapshot.selectedThreadProjectId, null);
     assert.equal(snapshot.selectedThreadAuthoritative, true);
-    assert.equal(snapshot.selectedThreadLoaded, false);
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
     assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
   });
@@ -1238,12 +1425,10 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     assert.ok(snapshot);
     assert.equal(snapshot.threadId, "thread-with-docs");
     assert.equal(snapshot.selectedThreadId, "thread-with-docs");
-    assert.equal(snapshot.selectedThreadLoaded, true);
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, true);
     assert.deepEqual(snapshot.selectedThreadWorkspaceOpenDocumentIds, [
       "backend-doc",
     ]);
-    assert.equal(snapshot.projectDocumentsLoaded, true);
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
   });
 
@@ -1308,7 +1493,6 @@ test("project document failure preserves project workspace without a selected th
     const snapshot = snapshots.at(-1);
     assert.ok(snapshot);
     assert.equal(snapshot.threadId, null);
-    assert.equal(snapshot.projectDocumentsLoaded, true);
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
   });
 
@@ -1367,7 +1551,6 @@ test("cross-project selected-thread workspace stays unloaded until project route
         snapshot.selectedThreadId === "thread-cross" &&
         snapshot.selectedThreadProjectId === "project-2" &&
         snapshot.selectedThreadAuthoritative &&
-        !snapshot.selectedThreadLoaded &&
         !snapshot.selectedThreadWorkspaceLoaded,
     );
     assert.ok(gatedSnapshot);
@@ -1458,7 +1641,6 @@ test("workspace scope keeps thread route on transient selected-thread errors", a
     assert.ok(snapshot);
     assert.equal(snapshot.threadId, "server-error-thread");
     assert.equal(snapshot.selectedThreadAuthoritative, true);
-    assert.equal(snapshot.selectedThreadLoaded, false);
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
   });
   assert.deepEqual(urlUpdates, []);
