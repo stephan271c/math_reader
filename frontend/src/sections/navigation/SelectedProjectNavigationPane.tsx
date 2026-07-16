@@ -6,6 +6,7 @@ import {
   FileText,
   Folder,
   MessageSquareText,
+  PanelLeftClose,
   Plus,
 } from "lucide-react";
 
@@ -30,6 +31,7 @@ import {
 interface SelectedProjectNavigationPaneProps {
   presentation: Extract<NavigationPresentation, { view: "project" }>;
   onBack: () => void;
+  onCollapse: () => void;
 }
 
 function DetailTabButton({
@@ -61,6 +63,7 @@ function DetailTabButton({
 export function SelectedProjectNavigationPane({
   presentation,
   onBack,
+  onCollapse,
 }: SelectedProjectNavigationPaneProps) {
   const { apiUrl, loading, projects, requestedProjectId, threadId } =
     useWorkspaceScope();
@@ -128,7 +131,7 @@ export function SelectedProjectNavigationPane({
 
   return (
     <>
-      <div className="border-b border-slate-200 px-3 py-4 pr-12">
+      <div className="border-b border-slate-200 px-3 py-4">
         <div className="flex min-h-10 items-center gap-2">
           <Button
             type="button"
@@ -178,6 +181,17 @@ export function SelectedProjectNavigationPane({
                 onRename={() => renameAction.startRename(selectedProject)}
               />
             )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              title="Collapse navigation panel"
+              aria-label="Collapse navigation panel"
+              onClick={onCollapse}
+            >
+              <PanelLeftClose className="size-4" />
+            </Button>
           </div>
         </div>
       </div>

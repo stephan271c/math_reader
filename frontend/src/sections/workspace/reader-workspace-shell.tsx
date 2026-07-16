@@ -5,7 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftOpen } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ResizeHandle } from "@/sections/workspace/resize-handle";
@@ -23,7 +23,6 @@ interface ReaderWorkspaceShellProps {
   resizingTarget: WorkspaceResizeTarget | null;
   onAdjustLeftPanelWidth: (delta: number) => void;
   onAdjustRightPanelWidth: (delta: number) => void;
-  onCollapseNavigation: () => void;
   onExpandNavigation: () => void;
   onStartResize: (
     target: WorkspaceResizeTarget,
@@ -67,7 +66,6 @@ export function ReaderWorkspaceShell({
   resizingTarget,
   onAdjustLeftPanelWidth,
   onAdjustRightPanelWidth,
-  onCollapseNavigation,
   onExpandNavigation,
   onStartResize,
 }: ReaderWorkspaceShellProps) {
@@ -94,19 +92,6 @@ export function ReaderWorkspaceShell({
         <div className={cn("min-h-0 flex-1", leftPanelCollapsed && "hidden")}>
           {navigation}
         </div>
-
-        {!leftPanelCollapsed && (
-          <Button
-            variant="ghost"
-            size="icon"
-            title="Collapse navigation panel"
-            aria-label="Collapse navigation panel"
-            onClick={onCollapseNavigation}
-            className="absolute right-2 top-3 z-30 flex size-8 bg-white/85 shadow-sm hover:bg-white"
-          >
-            <PanelLeftClose className="size-4" />
-          </Button>
-        )}
       </aside>
 
       <div className="relative z-10 flex min-w-0 flex-col overflow-hidden">

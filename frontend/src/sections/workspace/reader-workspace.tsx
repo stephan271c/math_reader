@@ -71,11 +71,12 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
           center={center}
           chat={<ChatPanel />}
           leftPanelCollapsed={leftPanelCollapsed}
-          navigation={<NavigationSidebar />}
+          navigation={
+            <NavigationSidebar onCollapse={() => setLeftPanelCollapsed(true)} />
+          }
           resizingTarget={resizingTarget}
           onAdjustLeftPanelWidth={adjustLeftPanelWidth}
           onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
           onExpandNavigation={() => setLeftPanelCollapsed(false)}
           onStartResize={startResize}
         />

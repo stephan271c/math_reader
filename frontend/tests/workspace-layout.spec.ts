@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { setupSidebarWorkflowMocks } from "./fixtures/sidebar-workflow";
 
@@ -6,6 +6,12 @@ async function workspaceGridColumns(page: Page) {
   return page.getByTestId("reader-workspace").evaluate((element) => {
     return window.getComputedStyle(element).gridTemplateColumns;
   });
+}
+
+async function requiredBoundingBox(locator: Locator) {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  return box!;
 }
 
 async function expectWorkspaceFullscreen(page: Page, fullscreen: boolean) {
@@ -30,6 +36,21 @@ test("workspace layout controls resize, collapse, and fullscreen", async ({
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await expect(page.getByTestId("reader-workspace")).toBeVisible();
+
+  const headerActionBoxes = await Promise.all([
+    requiredBoundingBox(page.getByTitle("Settings")),
+    requiredBoundingBox(page.getByRole("button", { name: "New project" })),
+    requiredBoundingBox(
+      page.getByRole("button", { name: "Collapse navigation panel" }),
+    ),
+  ]);
+  expect(headerActionBoxes.map((box) => box.width)).toEqual([36, 36, 36]);
+  const headerActionCenters = headerActionBoxes.map(
+    (box) => box.y + box.height / 2,
+  );
+  expect(
+    Math.max(...headerActionCenters) - Math.min(...headerActionCenters),
+  ).toBeLessThanOrEqual(1);
 
   const initialColumns = await workspaceGridColumns(page);
   const navigationResizeHandle = page.getByRole("separator", {
@@ -67,9 +88,7 @@ test("workspace layout controls resize, collapse, and fullscreen", async ({
     .poll(() => workspaceGridColumns(page))
     .not.toBe(beforeChatResizeColumns);
 
-  await page
-    .getByRole("button", { name: "Collapse navigation panel" })
-    .click();
+  await page.getByRole("button", { name: "Collapse navigation panel" }).click();
   await expect(
     page.getByRole("button", { name: "Open navigation panel" }),
   ).toBeVisible();

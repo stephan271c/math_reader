@@ -32,11 +32,21 @@ function ReaderWorkspaceShellHarness({
       center={center ?? <div data-testid="center-owner">PDF center</div>}
       chat={chat ?? <ChatOwner onMount={onChatMount} />}
       leftPanelCollapsed={leftPanelCollapsed}
-      navigation={navigation ?? <NavigationOwner onMount={onNavigationMount} />}
+      navigation={
+        navigation ?? (
+          <>
+            <NavigationOwner onMount={onNavigationMount} />
+            <button
+              type="button"
+              aria-label="Collapse navigation panel"
+              onClick={() => setLeftPanelCollapsed(true)}
+            />
+          </>
+        )
+      }
       resizingTarget={null}
       onAdjustLeftPanelWidth={onAdjustLeftPanelWidth}
       onAdjustRightPanelWidth={onAdjustRightPanelWidth}
-      onCollapseNavigation={() => setLeftPanelCollapsed(true)}
       onExpandNavigation={() => setLeftPanelCollapsed(false)}
       onStartResize={() => {}}
     />

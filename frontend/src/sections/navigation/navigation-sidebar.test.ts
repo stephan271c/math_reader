@@ -187,7 +187,7 @@ function SidebarHarness({
             PdfViewerProvider,
             null,
             createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
-            createElement(NavigationSidebar),
+            createElement(NavigationSidebar, { onCollapse: () => {} }),
           ),
         ),
       ),

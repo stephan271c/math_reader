@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { FolderPlus } from "lucide-react";
+import { FolderPlus, PanelLeftClose } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,7 +22,11 @@ import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thr
 const DEFAULT_VISIBLE_THREAD_COUNT =
   PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.pagination.initialVisibleCount;
 
-export function ProjectFolderSidebar() {
+export function ProjectFolderSidebar({
+  onCollapse,
+}: {
+  onCollapse: () => void;
+}) {
   const { activeProjectId, apiUrl, loading, projects, threadId } =
     useWorkspaceScope();
   const { selectProjectThread, startNewThreadInProject } =
@@ -119,7 +123,7 @@ export function ProjectFolderSidebar() {
 
   return (
     <>
-      <div className="border-b border-slate-200 px-3 py-4 pr-12">
+      <div className="border-b border-slate-200 px-3 py-4">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold uppercase tracking-wider text-slate-500">
@@ -141,6 +145,16 @@ export function ProjectFolderSidebar() {
               onClick={createDraft.openDraft}
             >
               <FolderPlus className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              title="Collapse navigation panel"
+              aria-label="Collapse navigation panel"
+              onClick={onCollapse}
+            >
+              <PanelLeftClose className="size-4" />
             </Button>
           </div>
         </div>
