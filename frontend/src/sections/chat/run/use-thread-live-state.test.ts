@@ -154,7 +154,7 @@ function installReconnectResourceTracker() {
   const reconnectHandlers = new Set<EventListenerOrEventListenerObject>();
   const reconnectTimerIds = new Set<number>();
   const pendingTimers = new Map<number, () => void>();
-  const clearedTimerIds: number[] = [];
+  const cancelledTimerIds: number[] = [];
 
   window.setTimeout = ((
     handler: TimerHandler,
@@ -176,8 +176,9 @@ function installReconnectResourceTracker() {
   }) as typeof window.setTimeout;
   window.clearTimeout = ((timerId: number | undefined) => {
     if (timerId !== undefined && reconnectTimerIds.has(timerId)) {
-      clearedTimerIds.push(timerId);
-      pendingTimers.delete(timerId);
+      if (pendingTimers.delete(timerId)) {
+        cancelledTimerIds.push(timerId);
+      }
       return;
     }
     originalClearTimeout(timerId);
@@ -208,17 +209,17 @@ function installReconnectResourceTracker() {
 
   return {
     activeListenerCount: () => activeListeners.size,
-    clearedTimerIds,
-    listenerSignals,
-    pendingTimerIds: () => [...pendingTimers.keys()],
-    reconnectCallbacks,
-    releaseNext() {
+    cancelledTimerIds,
+    fireNext() {
       const nextTimer = pendingTimers.entries().next().value;
       assert.ok(nextTimer);
       const [timerId, callback] = nextTimer;
       pendingTimers.delete(timerId);
       callback();
     },
+    listenerSignals,
+    pendingTimerIds: () => [...pendingTimers.keys()],
+    reconnectCallbacks,
     restore() {
       window.setTimeout = originalSetTimeout;
       window.clearTimeout = originalClearTimeout;
@@ -257,15 +258,19 @@ test("timer-completed reconnect waits release their abort listeners", async () =
         assert.equal(resources.activeListenerCount(), 1);
       });
 
-      act(() => resources.releaseNext());
+      act(() => resources.fireNext());
+      assert.equal(resources.pendingTimerIds().length, 0);
       assert.equal(resources.activeListenerCount(), 0);
       await waitFor(() => assert.equal(connectionCount, index + 2));
+      assert.equal(connectionCount, index + 2);
     }
 
     assert.equal(resources.listenerSignals.length, 3);
     assert.equal(new Set(resources.listenerSignals).size, 1);
-    assert.equal(resources.clearedTimerIds.length, 3);
+    assert.deepEqual(resources.cancelledTimerIds, []);
     view.unmount();
+    assert.equal(resources.pendingTimerIds().length, 0);
+    assert.equal(resources.activeListenerCount(), 0);
   } finally {
     resources.restore();
     globalThis.fetch = originalFetch;
@@ -302,12 +307,12 @@ test("abort-completed reconnect wait cancels its timer and completes once", asyn
       assert.equal(resources.pendingTimerIds().length, 0);
       assert.equal(resources.activeListenerCount(), 0);
     });
-    assert.deepEqual(resources.clearedTimerIds, [timerId]);
+    assert.deepEqual(resources.cancelledTimerIds, [timerId]);
 
     act(() => timerCallback());
     await Promise.resolve();
     assert.equal(connectionCount, 1);
-    assert.deepEqual(resources.clearedTimerIds, [timerId]);
+    assert.deepEqual(resources.cancelledTimerIds, [timerId]);
   } finally {
     resources.restore();
     globalThis.fetch = originalFetch;

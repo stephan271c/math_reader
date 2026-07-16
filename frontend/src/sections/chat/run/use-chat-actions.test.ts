@@ -17,6 +17,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import { jsonResponse } from "@/test/fetch";
+import { ApiError } from "@/lib/api/errors";
 import { queryKeys } from "@/lib/query-keys";
 import type { ChatRunContext } from "@/lib/chat/scope";
 import type { ChatThread, Message } from "@/lib/chat/types";
@@ -1470,6 +1471,182 @@ test("definitive pre-admission rejection is classified without reconciliation", 
     });
     assert.equal(outcome.kind, "definitive-rejection");
     assert.equal(messageReads, 0);
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("rejected edit releases pending state without changing canonical or accepted-edit caches", async (t) => {
+  const live = liveEventStream(runEvent("idle"));
+  const originalFetch = globalThis.fetch;
+  const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
+  const newAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-new");
+  const originalSelection = contextWithSelection("document-old").selection!;
+  const replacementSelection = contextWithSelection("document-new").selection!;
+  let editCalls = 0;
+  let resolveEdit!: (response: Response) => void;
+  const editResponse = new Promise<Response>((resolve) => {
+    resolveEdit = resolve;
+  });
+  const captured: { editBody?: Record<string, unknown> } = {};
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return live.response;
+    if (request.method === "POST" && url.pathname.endsWith("/edit")) {
+      editCalls += 1;
+      captured.editBody = (await request.clone().json()) as Record<
+        string,
+        unknown
+      >;
+      return editResponse;
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([
+        {
+          content: "Question",
+          created_at: now,
+          id: "human-1",
+          metadata_json: { selection: originalSelection },
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+        {
+          content: "Answer",
+          created_at: now,
+          id: "assistant-1",
+          metadata_json: null,
+          role: "ai",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const existingHuman: Message = {
+    ...human("human-1", "Question"),
+    metadata: {
+      selection: originalSelection,
+    },
+  };
+  const initialMessages = [existingHuman, assistant("assistant-1", "Answer")];
+  const harness = createHarness(initialMessages);
+  const invalidations = recordQueryInvalidations(t, harness.queryClient);
+  const oldAnchors = [{ marker: "old-anchor" }];
+  const newAnchors = [{ marker: "new-anchor" }];
+  harness.queryClient.setQueryData(oldAnchorKey, oldAnchors);
+  harness.queryClient.setQueryData(newAnchorKey, newAnchors);
+  t.mock.method(console, "error", () => undefined);
+
+  try {
+    await waitFor(() => {
+      assert.equal(harness.actions.isBusy, false);
+      assert.equal(
+        harness.queryClient.getQueryState(
+          queryKeys.threadMessages(apiUrl, threadId),
+        )?.fetchStatus,
+        "idle",
+      );
+      assert.equal(
+        harness.actions.canonicalMessages[0]?.metadata?.backend_message_id,
+        "human-1",
+      );
+    });
+    const expectedCanonical = structuredClone(
+      harness.actions.canonicalMessages,
+    );
+    let edit!: Promise<boolean>;
+    act(() => {
+      edit = harness.actions.edit(
+        "human-1",
+        "Edited question",
+        context,
+        workspaceCapture(),
+        {
+          selectionMutation: {
+            kind: "replace",
+            selection: replacementSelection,
+          },
+        },
+      );
+    });
+    await waitFor(() => assert.equal(harness.actions.isBusy, true));
+
+    await act(async () => {
+      resolveEdit(
+        jsonResponse(
+          {
+            error: {
+              code: "chat_edit_rejected",
+              message: "The edited message cannot be accepted.",
+              request_id: "req_edit_rejected",
+            },
+          },
+          { status: 422 },
+        ),
+      );
+      assert.equal(await edit, false);
+    });
+
+    assert.equal(editCalls, 1);
+    assert.deepEqual(captured.editBody?.selection, replacementSelection);
+    assert.equal(harness.actions.isBusy, false);
+    const commandError = harness.actions.commandError;
+    assert.ok(commandError instanceof ApiError);
+    assert.equal(
+      commandError.message,
+      "The edited message cannot be accepted.",
+    );
+    assert.equal(commandError.code, "chat_edit_rejected");
+    assert.equal(commandError.status, 422);
+    assert.deepEqual(harness.actions.canonicalMessages, expectedCanonical);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(
+        queryKeys.threadMessages(apiUrl, threadId),
+      ),
+      expectedCanonical,
+    );
+    assert.equal(
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.chatThread(apiUrl, threadId),
+      ),
+      undefined,
+    );
+    assert.equal(
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.projectThreadsRoot(apiUrl, "project-1"),
+      ),
+      undefined,
+    );
+    assert.equal(
+      invalidationForQueryKey(
+        invalidations,
+        queryKeys.documentChatAnchorsRoot(apiUrl),
+      ),
+      undefined,
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(oldAnchorKey),
+      oldAnchors,
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(newAnchorKey),
+      newAnchors,
+    );
+    assert.equal(
+      harness.queryClient.getQueryState(oldAnchorKey)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      harness.queryClient.getQueryState(newAnchorKey)?.isInvalidated,
+      false,
+    );
   } finally {
     harness.unmount();
     globalThis.fetch = originalFetch;
