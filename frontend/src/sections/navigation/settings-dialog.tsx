@@ -1,7 +1,10 @@
 "use client";
 
-import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat/scope";
-import type { AgentProvider, AgentReasoningEffort } from "@/lib/chat/scope";
+import {
+  LITELLM_CHAT_PROVIDERS,
+  type AgentProvider,
+  type AgentReasoningEffort,
+} from "@/lib/chat/scope";
 import {
   DEFAULT_EXTRACTION_CHUNK_LIMIT,
   useSettingsStore,
@@ -20,49 +23,30 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Settings } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  parseSettingsProviderValue,
+  parseSettingsReasoningEffortValue,
+  SETTINGS_REASONING_EFFORT_VALUES,
+} from "@/sections/navigation/settings-values";
 
 const SELECT_CLASS_NAME =
   "h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
-const PROVIDER_VALUES = new Set<string>(["", ...LITELLM_CHAT_PROVIDERS]);
+const REASONING_LABELS: Record<AgentReasoningEffort, string> = {
+  "": "Backend default",
+  default: "Provider default",
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+};
 
-const REASONING_OPTIONS: readonly {
-  value: AgentReasoningEffort;
-  label: string;
-}[] = [
-  { value: "", label: "Backend default" },
-  { value: "default", label: "Provider default" },
-  { value: "none", label: "None" },
-  { value: "minimal", label: "Minimal" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "Extra high" },
-];
-
-const REASONING_VALUES = new Set<string>(
-  REASONING_OPTIONS.map((option) => option.value),
-);
-
-export function parseSettingsProviderValue(
-  value: string,
-): AgentProvider | null {
-  if (!PROVIDER_VALUES.has(value)) {
-    return null;
-  }
-
-  return value as AgentProvider;
-}
-
-export function parseSettingsReasoningEffortValue(
-  value: string,
-): AgentReasoningEffort | null {
-  if (!REASONING_VALUES.has(value)) {
-    return null;
-  }
-
-  return value as AgentReasoningEffort;
-}
+const REASONING_OPTIONS = SETTINGS_REASONING_EFFORT_VALUES.map((value) => ({
+  value,
+  label: REASONING_LABELS[value],
+}));
 
 function ProviderField({
   id,
@@ -81,7 +65,9 @@ function ProviderField({
         className={SELECT_CLASS_NAME}
         value={value}
         onChange={(event) => {
-          const provider = parseSettingsProviderValue(event.currentTarget.value);
+          const provider = parseSettingsProviderValue(
+            event.currentTarget.value,
+          );
           if (provider === null) {
             return;
           }
@@ -137,7 +123,10 @@ function ReasoningSettingsSection({
           }}
         >
           {REASONING_OPTIONS.map((option) => (
-            <option key={option.value || "backend-default"} value={option.value}>
+            <option
+              key={option.value || "backend-default"}
+              value={option.value}
+            >
               {option.label}
             </option>
           ))}

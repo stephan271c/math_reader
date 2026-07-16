@@ -13,20 +13,24 @@ export interface ThreadListItem {
   title: string;
 }
 
+interface ThreadListRename {
+  name: string;
+  pending: boolean;
+  renamingThreadId: string | null;
+  onCancel: () => void;
+  onNameChange: (name: string) => void;
+  onStart: (thread: ThreadListItem) => void;
+  onSubmit: (thread: ThreadListItem) => void;
+}
+
 interface ThreadListProps {
   activeThreadId: string | null;
   deletingThreadId: string | null;
   loading: boolean;
-  renameName: string;
-  renamePending: boolean;
-  renamingThreadId: string | null;
+  rename: ThreadListRename;
   threads: ThreadListItem[];
   onDeleteThread: (thread: ThreadListItem) => void;
-  onRenameCancel: () => void;
-  onRenameNameChange: (name: string) => void;
-  onRenameSubmit: (thread: ThreadListItem) => void;
   onSelectThread: (threadId: string) => void;
-  onStartRename: (thread: ThreadListItem) => void;
 }
 
 export function ThreadList(props: ThreadListProps) {
@@ -53,16 +57,15 @@ export function ThreadList(props: ThreadListProps) {
               : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50",
           )}
         >
-          {props.renamingThreadId === thread.id ? (
+          {props.rename.renamingThreadId === thread.id ? (
             <RenameProjectInlineForm
               ariaLabel={`Rename thread ${thread.title}`}
-              disabled={props.renamePending}
               inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
-              name={props.renameName}
-              saving={props.renamePending}
-              onCancel={props.onRenameCancel}
-              onNameChange={props.onRenameNameChange}
-              onSubmit={() => props.onRenameSubmit(thread)}
+              name={props.rename.name}
+              pending={props.rename.pending}
+              onCancel={props.rename.onCancel}
+              onNameChange={props.rename.onNameChange}
+              onSubmit={() => props.rename.onSubmit(thread)}
             />
           ) : (
             <>
@@ -93,8 +96,8 @@ export function ThreadList(props: ThreadListProps) {
                 className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 title="Rename thread"
                 aria-label={`Rename thread ${thread.preview}`}
-                disabled={props.renamePending}
-                onClick={() => props.onStartRename(thread)}
+                disabled={props.rename.pending}
+                onClick={() => props.rename.onStart(thread)}
               >
                 <Pencil className="size-4" />
               </Button>
@@ -106,7 +109,7 @@ export function ThreadList(props: ThreadListProps) {
                 title="Delete thread"
                 aria-label={`Delete thread ${thread.preview}`}
                 disabled={
-                  props.renamePending || props.deletingThreadId === thread.id
+                  props.rename.pending || props.deletingThreadId === thread.id
                 }
                 onClick={() => props.onDeleteThread(thread)}
               >

@@ -27,11 +27,10 @@ import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-po
 export type ProjectNavigationProject = Pick<ProjectRead, "id" | "name">;
 
 interface CreateProjectInlineFormProps {
-  disabled: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   name: string;
+  pending: boolean;
   required: boolean;
-  saving: boolean;
   onCancel: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   onNameChange: (name: string) => void;
@@ -39,11 +38,10 @@ interface CreateProjectInlineFormProps {
 }
 
 export function CreateProjectInlineForm({
-  disabled,
   inputRef,
   name,
+  pending,
   required,
-  saving,
   onCancel,
   onKeyDown,
   onNameChange,
@@ -55,9 +53,9 @@ export function CreateProjectInlineForm({
         id="projectName"
         ref={inputRef}
         value={name}
-        maxLength={255}
+        maxLength={PROJECT_NAME_MAX_LENGTH}
         placeholder="Project name"
-        disabled={disabled}
+        disabled={pending}
         onChange={(event) => onNameChange(event.target.value)}
         onKeyDown={onKeyDown}
         className="h-11 rounded-xl bg-white"
@@ -66,10 +64,10 @@ export function CreateProjectInlineForm({
         type="submit"
         size="icon"
         className="h-11 w-11 shrink-0 bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
-        disabled={!name.trim() || disabled}
+        disabled={!name.trim() || pending}
         title="Create project"
       >
-        {saving ? (
+        {pending ? (
           <Loader2 className="size-4 animate-spin" />
         ) : (
           <Check className="size-4" />
@@ -81,7 +79,7 @@ export function CreateProjectInlineForm({
           variant="ghost"
           size="icon"
           className="h-11 w-11 shrink-0"
-          disabled={disabled}
+          disabled={pending}
           onClick={onCancel}
           title="Cancel"
         >
@@ -94,10 +92,9 @@ export function CreateProjectInlineForm({
 
 interface RenameProjectInlineFormProps {
   ariaLabel: string;
-  disabled: boolean;
   inputClassName: string;
   name: string;
-  saving: boolean;
+  pending: boolean;
   onCancel: () => void;
   onNameChange: (name: string) => void;
   onSubmit: () => void;
@@ -105,10 +102,9 @@ interface RenameProjectInlineFormProps {
 
 export function RenameProjectInlineForm({
   ariaLabel,
-  disabled,
   inputClassName,
   name,
-  saving,
+  pending,
   onCancel,
   onNameChange,
   onSubmit,
@@ -124,7 +120,7 @@ export function RenameProjectInlineForm({
   }, []);
 
   const submitOrCancel = () => {
-    if (disabled) {
+    if (pending) {
       return;
     }
     onSubmit();
@@ -160,13 +156,13 @@ export function RenameProjectInlineForm({
         ref={inputRef}
         value={name}
         maxLength={PROJECT_NAME_MAX_LENGTH}
-        disabled={disabled}
+        disabled={pending}
         aria-label={ariaLabel}
         className={inputClassName}
         onChange={(event) => onNameChange(event.target.value)}
         onKeyDown={handleKeyDown}
       />
-      {saving && (
+      {pending && (
         <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
       )}
     </form>

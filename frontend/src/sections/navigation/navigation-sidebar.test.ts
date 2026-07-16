@@ -34,6 +34,7 @@ import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
 import type { ChatThread } from "@/lib/chat/types";
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
 
 const now = "2026-06-22T12:00:00.000Z";
 type NuqsAdapterProps = Omit<
@@ -85,6 +86,14 @@ function lastToast(): ToastT {
   assert.ok(toastEntry);
   assert.equal("dismiss" in toastEntry, false);
   return toastEntry as ToastT;
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 interface InitialDataOptions {
@@ -399,7 +408,14 @@ test("empty project folder sidebar can create and select a project", async (t) =
   await view.findByRole("heading", { name: "Projects" });
   assert.equal(view.queryAllByText("No projects yet.").length, 0);
 
-  await user.type(view.getByPlaceholderText("Project name"), "Created Project");
+  const projectNameInput = view.getByPlaceholderText(
+    "Project name",
+  ) as HTMLInputElement;
+  assert.equal(projectNameInput.maxLength, PROJECT_NAME_MAX_LENGTH);
+  await user.type(projectNameInput, "x".repeat(PROJECT_NAME_MAX_LENGTH + 1));
+  assert.equal(projectNameInput.value.length, PROJECT_NAME_MAX_LENGTH);
+  await user.clear(projectNameInput);
+  await user.type(projectNameInput, "Created Project");
   await user.click(view.getByTitle("Create project"));
 
   await view.findByRole("button", { name: "Created Project" });
@@ -1073,6 +1089,69 @@ test("selected project header rename targets the selected project", async (t) =>
   assert.ok(view.getByRole("heading", { name: "Project 1 Renamed" }));
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), null);
+});
+
+test("pending project rename shows a spinner and rejects duplicate submission", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [{ id: "project-1", name: "Project 1" }];
+  const data = initialData({ projects, threads: undefined });
+  const renameCompletion = createDeferred<ProjectRead>();
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: { "project-1": [] },
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+      return renameCompletion.promise;
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText(
+    "Rename project Project 1",
+  ) as HTMLInputElement;
+  await user.clear(renameInput);
+  await user.type(renameInput, "Pending project{Enter}");
+
+  await waitFor(() => {
+    assert.deepEqual(renameCalls, [
+      { projectId: "project-1", name: "Pending project" },
+    ]);
+    assert.equal(renameInput.disabled, true);
+  });
+  const form = renameInput.closest("form");
+  assert.ok(form);
+  assert.ok(form.querySelector(".animate-spin"));
+
+  fireEvent.submit(form);
+  fireEvent.blur(form, { relatedTarget: null });
+  assert.deepEqual(renameCalls, [
+    { projectId: "project-1", name: "Pending project" },
+  ]);
+
+  act(() => {
+    renameCompletion.resolve({ id: "project-1", name: "Pending project" });
+  });
+  await waitFor(() => {
+    assert.equal(
+      view.queryAllByLabelText("Rename project Project 1").length,
+      0,
+    );
+  });
 });
 
 test("selected project header rename no-op closes without mutating", async (t) => {

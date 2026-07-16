@@ -176,11 +176,10 @@ export function ProjectFolderSidebar({
                 New project
               </label>
               <CreateProjectInlineForm
-                disabled={projectActions.isCreatingProject}
                 inputRef={createDraft.inputRef}
                 name={createDraft.name}
+                pending={projectActions.isCreatingProject}
                 required={requiresProject}
-                saving={projectActions.isCreatingProject}
                 onCancel={createDraft.closeDraft}
                 onKeyDown={createDraft.handleKeyDown}
                 onNameChange={createDraft.setName}

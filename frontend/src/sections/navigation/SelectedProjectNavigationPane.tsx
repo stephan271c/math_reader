@@ -146,10 +146,9 @@ export function SelectedProjectNavigationPane({
           {renamingSelectedProject && selectedProject ? (
             <RenameProjectInlineForm
               ariaLabel={`Rename project ${selectedProject.name}`}
-              disabled={renameAction.renamePending}
               inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
               name={renameAction.renameName}
-              saving={renameAction.renamePending}
+              pending={renameAction.renamePending}
               onCancel={renameAction.cancelRename}
               onNameChange={renameAction.setRenameName}
               onSubmit={() => renameAction.submitRename(selectedProject)}

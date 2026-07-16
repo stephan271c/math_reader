@@ -72,10 +72,9 @@ export function ProjectFolderRow({
         {rename.renaming ? (
           <RenameProjectInlineForm
             ariaLabel={`Rename project ${project.name}`}
-            disabled={rename.pending}
             inputClassName="h-8 rounded-lg bg-white pr-9 text-sm"
             name={rename.name}
-            saving={rename.pending}
+            pending={rename.pending}
             onCancel={rename.onCancel}
             onNameChange={rename.onNameChange}
             onSubmit={() => rename.onSubmit(project)}

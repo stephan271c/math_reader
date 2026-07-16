@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat/scope";
 import {
   parseSettingsProviderValue,
   parseSettingsReasoningEffortValue,
-} from "./settings-dialog";
+} from "./settings-values";
 
 test("settings parsers accept supported values", () => {
-  for (const value of ["", "openai", "openrouter"] as const) {
+  for (const value of ["", ...LITELLM_CHAT_PROVIDERS] as const) {
     assert.equal(parseSettingsProviderValue(value), value);
   }
 

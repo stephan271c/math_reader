@@ -116,9 +116,15 @@ export function ProjectThreadHistory({
           activeThreadId={activeThreadId}
           deletingThreadId={deletingThreadId}
           loading={isLoadingInitial}
-          renameName={rename.renameName}
-          renamePending={rename.renamePending}
-          renamingThreadId={rename.renamingThreadId}
+          rename={{
+            name: rename.renameName,
+            pending: rename.renamePending,
+            renamingThreadId: rename.renamingThreadId,
+            onCancel: rename.cancelRename,
+            onNameChange: rename.setRenameName,
+            onStart: rename.startRename,
+            onSubmit: rename.submitRename,
+          }}
           threads={threadItems}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
@@ -130,13 +136,9 @@ export function ProjectThreadHistory({
               thread,
             })
           }
-          onRenameCancel={rename.cancelRename}
-          onRenameNameChange={rename.setRenameName}
-          onRenameSubmit={rename.submitRename}
           onSelectThread={(nextThreadId) => {
             void onSelectThread(nextThreadId);
           }}
-          onStartRename={rename.startRename}
         />
         <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />
       </div>
