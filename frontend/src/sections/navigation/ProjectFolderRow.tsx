@@ -10,25 +10,28 @@ import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
 import { ProjectFolderThreadList } from "@/sections/navigation/ProjectFolderThreadList";
 import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
 
+interface ProjectFolderRowRename {
+  name: string;
+  pending: boolean;
+  renaming: boolean;
+  onCancel: () => void;
+  onNameChange: (name: string) => void;
+  onStart: (project: ProjectRead) => void;
+  onSubmit: (project: ProjectRead) => void;
+}
+
 interface ProjectFolderRowProps {
   active: boolean;
   activeThreadId: string | null;
   apiUrl: string;
   expanded: boolean;
-  newThreadDisabled: boolean;
   project: ProjectRead;
-  renamePending: boolean;
-  renaming: boolean;
-  renameName: string;
+  rename: ProjectFolderRowRename;
   visibleThreadCount: number;
   onBeginProjectAction: () => void;
   onDeleteProject: (project: ProjectRead) => void;
   onNewThread: (project: ProjectRead) => void;
-  onRenameCancel: () => void;
-  onRenameNameChange: (name: string) => void;
-  onRenameSubmit: (project: ProjectRead) => void;
   onSelectThread: (project: ProjectRead, threadId: string) => void;
-  onStartRename: (project: ProjectRead) => void;
   onToggleExpanded: (projectId: string) => void;
   onVisibleThreadCountChange: (
     projectId: string,
@@ -45,20 +48,13 @@ export function ProjectFolderRow({
   activeThreadId,
   apiUrl,
   expanded,
-  newThreadDisabled,
   project,
-  renamePending,
-  renaming,
-  renameName,
+  rename,
   visibleThreadCount,
   onBeginProjectAction,
   onDeleteProject,
   onNewThread,
-  onRenameCancel,
-  onRenameNameChange,
-  onRenameSubmit,
   onSelectThread,
-  onStartRename,
   onToggleExpanded,
   onVisibleThreadCountChange,
 }: ProjectFolderRowProps) {
@@ -70,19 +66,19 @@ export function ProjectFolderRow({
           active
             ? "border-[#2F6868]/40 bg-[#2F6868]/8"
             : "border-transparent hover:border-slate-200 hover:bg-slate-50",
-          renaming && "border-slate-300 bg-white",
+          rename.renaming && "border-slate-300 bg-white",
         )}
       >
-        {renaming ? (
+        {rename.renaming ? (
           <RenameProjectInlineForm
             ariaLabel={`Rename project ${project.name}`}
-            disabled={renamePending}
+            disabled={rename.pending}
             inputClassName="h-8 rounded-lg bg-white pr-9 text-sm"
-            name={renameName}
-            saving={renamePending}
-            onCancel={onRenameCancel}
-            onNameChange={onRenameNameChange}
-            onSubmit={() => onRenameSubmit(project)}
+            name={rename.name}
+            saving={rename.pending}
+            onCancel={rename.onCancel}
+            onNameChange={rename.onNameChange}
+            onSubmit={() => rename.onSubmit(project)}
           />
         ) : (
           <button
@@ -100,7 +96,7 @@ export function ProjectFolderRow({
           </button>
         )}
 
-        {!renaming && (
+        {!rename.renaming && (
           <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             <Button
               type="button"
@@ -109,7 +105,6 @@ export function ProjectFolderRow({
               className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               title={`New thread in ${project.name}`}
               aria-label={`New thread in ${project.name}`}
-              disabled={newThreadDisabled}
               onClick={(event) => {
                 stopRowClick(event);
                 onNewThread(project);
@@ -118,11 +113,11 @@ export function ProjectFolderRow({
               <Plus className="size-4" />
             </Button>
             <ProjectActionMenu
-              disabled={renamePending}
+              disabled={rename.pending}
               projectName={project.name}
               onBeginProjectAction={onBeginProjectAction}
               onDelete={() => onDeleteProject(project)}
-              onRename={() => onStartRename(project)}
+              onRename={() => rename.onStart(project)}
             />
           </div>
         )}

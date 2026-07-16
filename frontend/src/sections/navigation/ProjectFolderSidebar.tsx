@@ -196,11 +196,16 @@ export function ProjectFolderSidebar({
               activeThreadId={threadId}
               apiUrl={apiUrl}
               expanded={expandedProjectIds.has(project.id)}
-              newThreadDisabled={false}
               project={project}
-              renamePending={renameAction.isRenamePending(project.id)}
-              renaming={renameAction.renamingProjectId === project.id}
-              renameName={renameAction.renameName}
+              rename={{
+                name: renameAction.renameName,
+                pending: renameAction.isRenamePending(project.id),
+                renaming: renameAction.renamingProjectId === project.id,
+                onCancel: renameAction.cancelRename,
+                onNameChange: renameAction.setRenameName,
+                onStart: renameAction.startRename,
+                onSubmit: renameAction.submitRename,
+              }}
               visibleThreadCount={
                 visibleThreadCountByProject[project.id] ??
                 DEFAULT_VISIBLE_THREAD_COUNT
@@ -208,11 +213,7 @@ export function ProjectFolderSidebar({
               onDeleteProject={requestDelete}
               onBeginProjectAction={beginProjectAction}
               onNewThread={startNewThread}
-              onRenameCancel={renameAction.cancelRename}
-              onRenameNameChange={renameAction.setRenameName}
-              onRenameSubmit={renameAction.submitRename}
               onSelectThread={selectThread}
-              onStartRename={renameAction.startRename}
               onToggleExpanded={toggleProjectExpanded}
               onVisibleThreadCountChange={setProjectVisibleThreadCount}
             />
