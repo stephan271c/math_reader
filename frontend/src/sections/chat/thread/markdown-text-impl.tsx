@@ -6,13 +6,14 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
-import { lazy, Suspense, useMemo, useState, type FC } from "react";
+import { lazy, Suspense, useMemo, type ComponentProps, type FC } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import { citationUrlTransform } from "@/sections/chat/citations/markdown";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
+import { useCopyFeedback } from "@/sections/chat/thread/use-copy-feedback";
 import { cn } from "@/lib/utils";
 
 import "katex/dist/katex.min.css";
@@ -34,30 +35,19 @@ const LazySyntaxHighlighter = lazy(async () => {
   return { default: SyntaxHighlighter };
 });
 
-const useCopyToClipboard = ({
-  copiedDuration = 3000,
-}: {
-  copiedDuration?: number;
-} = {}) => {
-  const [isCopied, setIsCopied] = useState<boolean>(false);
-
-  const copyToClipboard = (value: string) => {
-    if (!value) return;
-
-    navigator.clipboard.writeText(value).then(() => {
-      setIsCopied(true);
-      setTimeout(() => setIsCopied(false), copiedDuration);
-    });
-  };
-
-  return { isCopied, copyToClipboard };
-};
+const EMPTY_CITATION_TARGETS: CitationTarget[] = [];
+const REMARK_PLUGINS = [remarkGfm, remarkMath] satisfies NonNullable<
+  ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+>;
+const REHYPE_PLUGINS = [rehypeKatex] satisfies NonNullable<
+  ComponentProps<typeof ReactMarkdown>["rehypePlugins"]
+>;
 
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
-  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const { copy, isCopied } = useCopyFeedback(3000);
   const onCopy = () => {
     if (!code || isCopied) return;
-    copyToClipboard(code);
+    void copy(code);
   };
 
   return (
@@ -198,7 +188,10 @@ const defaultComponents = {
     />
   ),
   h6: ({ className, node: _node, ...props }) => (
-    <h6 className={cn("my-4 font-semibold first:mt-0 last:mb-0", className)} {...props} />
+    <h6
+      className={cn("my-4 font-semibold first:mt-0 last:mb-0", className)}
+      {...props}
+    />
   ),
   p: ({ className, node: _node, ...props }) => (
     <p
@@ -284,7 +277,7 @@ const defaultComponents = {
 export function MarkdownTextImpl({
   children,
   className,
-  citationTargets = [],
+  citationTargets = EMPTY_CITATION_TARGETS,
   suppressLinksAndImages = false,
   selectedCitationId,
   onCitationClick,
@@ -357,8 +350,8 @@ export function MarkdownTextImpl({
   return (
     <div className={cn("markdown-content min-w-0 max-w-full", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={components}
         urlTransform={citationUrlTransform}
       >

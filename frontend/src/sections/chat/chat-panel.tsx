@@ -288,6 +288,17 @@ export function ChatPanel() {
       <ChatHeader onNewThread={startNewChatFromHeader} />
 
       <MessageList
+        actions={{
+          onFork: handleFork,
+          onRegenerate: handleRegenerate,
+          onSubmitEdit: handleSubmitEdit,
+        }}
+        assistantRendering={{
+          hideToolCalls: hideToolCalls ?? false,
+          hydrateCitationTarget: hydrateStatementCitationTarget,
+          showReasoning: showReasoning ?? false,
+          statementCitationTargetsByDocument,
+        }}
         canonicalMessages={chatActions.canonicalMessages}
         chatStarted={chatStarted}
         footer={
@@ -330,21 +341,16 @@ export function ChatPanel() {
             />
           </div>
         }
-        generationError={chatActions.generationError}
-        hideToolCalls={hideToolCalls ?? false}
-        hydrateCitationTarget={hydrateStatementCitationTarget}
-        isBusy={chatActions.isBusy}
-        isRunning={chatActions.isRunning}
-        liveAssistant={chatActions.liveAssistant}
+        presentation={{
+          generationError: chatActions.generationError,
+          isBusy: chatActions.isBusy,
+          isRunning: chatActions.isRunning,
+          liveAssistant: chatActions.liveAssistant,
+          regeneration: chatActions.regeneration,
+          showBackgroundGeneration: chatActions.isBackgroundGeneration,
+          showLoadingAssistantMessage,
+        }}
         projectDocuments={projectDocuments}
-        regeneration={chatActions.regeneration}
-        showBackgroundGeneration={chatActions.isBackgroundGeneration}
-        showLoadingAssistantMessage={showLoadingAssistantMessage}
-        showReasoning={showReasoning ?? false}
-        statementCitationTargetsByDocument={statementCitationTargetsByDocument}
-        onFork={handleFork}
-        onRegenerate={handleRegenerate}
-        onSubmitEdit={handleSubmitEdit}
       />
     </div>
   );

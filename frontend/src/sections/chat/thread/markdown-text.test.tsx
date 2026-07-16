@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { render } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ComponentType } from "react";
@@ -18,6 +18,24 @@ export async function load(url, context, nextLoad) {
       source: "export default {};"
     };
   }
+  if (url.endsWith("/sections/chat/thread/syntax-highlighter.tsx")) {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: \`import { createElement } from "react";
+        export function SyntaxHighlighter({ children, className, language }) {
+          return createElement(
+            "code",
+            {
+              className,
+              "data-language": language,
+              "data-syntax-highlighter": "loaded"
+            },
+            children
+          );
+        }\`
+    };
+  }
 
   return nextLoad(url, context);
 }
@@ -30,6 +48,7 @@ register(
 
 type MarkdownTextComponent = ComponentType<{
   children: string;
+  className?: string;
   citationTargets?: CitationTarget[];
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
@@ -120,4 +139,75 @@ test("MarkdownText suppresses links and images when requested", async () => {
   assert.equal(queryAllByRole("img").length, 0);
   assert.ok(getByText("paper"));
   assert.ok(getByText("Diagram"));
+});
+
+test("citation-free Markdown keeps its link renderer stable across unrelated rerenders", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const markdown = "Read [paper](https://example.test/paper).";
+  const view = render(
+    <MarkdownText className="before-rerender">{markdown}</MarkdownText>,
+  );
+  const initialLink = await view.findByRole("link", { name: "paper" });
+
+  view.rerender(
+    <MarkdownText className="after-rerender">{markdown}</MarkdownText>,
+  );
+
+  assert.equal(await view.findByRole("link", { name: "paper" }), initialLink);
+});
+
+test("MarkdownText preserves GFM, math, KaTeX, and lazy code highlighting", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+  const writes: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (value: string) => {
+        writes.push(value);
+      },
+    },
+  });
+
+  try {
+    const view = render(
+      <MarkdownText>{`~~outdated~~
+
+| Name | Value |
+| --- | --- |
+| answer | 42 |
+
+Inline math: $x^2$.
+
+\`\`\`js
+const answer = 42;
+\`\`\``}</MarkdownText>,
+    );
+
+    await view.findByText("outdated");
+    assert.ok(view.container.querySelector("del"));
+    assert.ok(view.container.querySelector("table"));
+    assert.ok(view.container.querySelector(".katex"));
+    await waitFor(() => {
+      assert.ok(
+        view.container.querySelector(
+          'code[data-syntax-highlighter="loaded"][data-language="js"]',
+        ),
+      );
+    });
+
+    await userEvent.click(view.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      assert.deepEqual(writes, ["const answer = 42;"]);
+    });
+  } finally {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: Clipboard }).clipboard;
+    }
+  }
 });

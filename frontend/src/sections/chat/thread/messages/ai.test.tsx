@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import {
@@ -14,6 +14,7 @@ import {
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { AssistantMessage } from "./ai";
+import { AssistantActionRow } from "./shared";
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
@@ -40,6 +41,57 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+test("assistant copy feedback follows clipboard success without bubbling", async () => {
+  const user = userEvent.setup();
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+  const writes: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (value: string) => {
+        writes.push(value);
+      },
+    },
+  });
+  let parentClicks = 0;
+
+  try {
+    const view = render(
+      <div
+        onClick={() => {
+          parentClicks += 1;
+        }}
+      >
+        <AssistantActionRow content="Copied answer" isLoading={false} />
+      </div>,
+    );
+    const copyButton = view.getByRole("button", { name: "Copy content" });
+
+    await user.click(copyButton);
+    await waitFor(() => {
+      assert.deepEqual(writes, ["Copied answer"]);
+      assert.ok(view.container.querySelector(".text-green-500"));
+    });
+    assert.equal(parentClicks, 0);
+
+    fireEvent.blur(copyButton);
+    fireEvent.focus(copyButton);
+    const tooltip = await view.findByRole("tooltip");
+    assert.equal(tooltip.textContent, "Copy content");
+    assert.equal(copyButton.getAttribute("aria-describedby"), tooltip.id);
+    view.unmount();
+  } finally {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: Clipboard }).clipboard;
+    }
+  }
+});
 
 test("older citation hydration cannot focus after a newer click", async () => {
   const citationA = chunkCitationTarget({

@@ -61,42 +61,54 @@ export function ScrollToBottom(props: { className?: string }) {
   );
 }
 
-interface MessageListProps {
-  canonicalMessages: Message[];
-  chatStarted: boolean;
-  footer: ReactNode;
+type MessageListPresentation = Readonly<{
   generationError: string | null;
-  hideToolCalls: boolean;
-  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   isBusy: boolean;
   isRunning: boolean;
   liveAssistant: Message | null;
-  projectDocuments: DocumentRead[];
   regeneration: ThreadRegenerationState;
   showBackgroundGeneration: boolean;
   showLoadingAssistantMessage: boolean;
+}>;
+
+type AssistantRendering = Readonly<{
+  hideToolCalls: boolean;
+  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   showReasoning: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
+}>;
+
+type MessageActions = Readonly<{
   onFork: (assistantMessageId: string) => void;
   onRegenerate: (target: RegenerateResponseTarget) => void;
   onSubmitEdit: (messageId: string, content: string) => Promise<boolean>;
+}>;
+
+interface MessageListProps {
+  actions: MessageActions;
+  assistantRendering: AssistantRendering;
+  canonicalMessages: Message[];
+  chatStarted: boolean;
+  footer: ReactNode;
+  presentation: MessageListPresentation;
+  projectDocuments: DocumentRead[];
 }
 
 export function MessageList(props: MessageListProps) {
   const tail = chatMessageTail(props.canonicalMessages);
   const eligibleTarget =
-    props.regeneration.availability === "eligible"
-      ? props.regeneration.target
+    props.presentation.regeneration.availability === "eligible"
+      ? props.presentation.regeneration.target
       : null;
   const liveAssistant =
-    props.isRunning &&
-    props.liveAssistant?.role === "assistant" &&
+    props.presentation.isRunning &&
+    props.presentation.liveAssistant?.role === "assistant" &&
     !props.canonicalMessages.some(
-      (message) => message.id === props.liveAssistant?.id,
+      (message) => message.id === props.presentation.liveAssistant?.id,
     )
-      ? (props.liveAssistant as AssistantChatMessage)
+      ? (props.presentation.liveAssistant as AssistantChatMessage)
       : null;
-  const onFork = props.isBusy ? undefined : props.onFork;
+  const onFork = props.presentation.isBusy ? undefined : props.actions.onFork;
 
   return (
     <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
@@ -113,11 +125,11 @@ export function MessageList(props: MessageListProps) {
                 case "user": {
                   const messageId = requireRenderableMessageId(message);
                   const onSubmitEdit =
-                    !props.isBusy && messageId === tail.human?.id
-                      ? props.onSubmitEdit
+                    !props.presentation.isBusy && messageId === tail.human?.id
+                      ? props.actions.onSubmitEdit
                       : undefined;
                   const regenerateTarget =
-                    !props.isBusy &&
+                    !props.presentation.isBusy &&
                     eligibleTarget?.expectedAssistantMessageId === null &&
                     eligibleTarget.humanMessageId === messageId
                       ? eligibleTarget
@@ -127,10 +139,10 @@ export function MessageList(props: MessageListProps) {
                       key={messageId}
                       messageId={messageId}
                       message={message}
-                      isLoading={props.isBusy}
+                      isLoading={props.presentation.isBusy}
                       projectDocuments={props.projectDocuments}
                       onSubmitEdit={onSubmitEdit}
-                      onRegenerate={props.onRegenerate}
+                      onRegenerate={props.actions.onRegenerate}
                       regenerateTarget={regenerateTarget}
                     />
                   );
@@ -139,7 +151,7 @@ export function MessageList(props: MessageListProps) {
                 case "assistant": {
                   const messageId = requireRenderableMessageId(message);
                   const regenerateTarget =
-                    !props.isBusy &&
+                    !props.presentation.isBusy &&
                     eligibleTarget?.expectedAssistantMessageId === messageId
                       ? eligibleTarget
                       : undefined;
@@ -148,16 +160,19 @@ export function MessageList(props: MessageListProps) {
                       key={messageId}
                       messageId={messageId}
                       message={message}
-                      isLoading={props.isBusy}
+                      isLoading={props.presentation.isBusy}
                       onFork={onFork}
-                      onRegenerate={props.onRegenerate}
+                      onRegenerate={props.actions.onRegenerate}
                       regenerateTarget={regenerateTarget}
-                      hideToolCalls={props.hideToolCalls}
-                      showReasoning={props.showReasoning}
+                      hideToolCalls={props.assistantRendering.hideToolCalls}
+                      showReasoning={props.assistantRendering.showReasoning}
                       statementCitationTargetsByDocument={
-                        props.statementCitationTargetsByDocument
+                        props.assistantRendering
+                          .statementCitationTargetsByDocument
                       }
-                      hydrateCitationTarget={props.hydrateCitationTarget}
+                      hydrateCitationTarget={
+                        props.assistantRendering.hydrateCitationTarget
+                      }
                     />
                   );
                 }
@@ -171,26 +186,28 @@ export function MessageList(props: MessageListProps) {
                 messageId={requireRenderableMessageId(liveAssistant)}
                 message={liveAssistant}
                 isLoading
-                onRegenerate={props.onRegenerate}
-                hideToolCalls={props.hideToolCalls}
-                showReasoning={props.showReasoning}
+                onRegenerate={props.actions.onRegenerate}
+                hideToolCalls={props.assistantRendering.hideToolCalls}
+                showReasoning={props.assistantRendering.showReasoning}
                 statementCitationTargetsByDocument={
-                  props.statementCitationTargetsByDocument
+                  props.assistantRendering.statementCitationTargetsByDocument
                 }
-                hydrateCitationTarget={props.hydrateCitationTarget}
+                hydrateCitationTarget={
+                  props.assistantRendering.hydrateCitationTarget
+                }
               />
             ) : null}
-            {props.generationError ? (
+            {props.presentation.generationError ? (
               <p className="text-sm text-amber-800" role="status">
-                {props.generationError}
+                {props.presentation.generationError}
               </p>
             ) : null}
-            {props.showBackgroundGeneration ? (
+            {props.presentation.showBackgroundGeneration ? (
               <p className="text-sm text-muted-foreground" role="status">
                 Generating in background...
               </p>
             ) : null}
-            {props.showLoadingAssistantMessage ? (
+            {props.presentation.showLoadingAssistantMessage ? (
               <AssistantMessageLoading />
             ) : null}
           </>

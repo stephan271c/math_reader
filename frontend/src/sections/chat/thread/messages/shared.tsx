@@ -1,6 +1,7 @@
+import { useCopyFeedback } from "@/sections/chat/thread/use-copy-feedback";
 import { RefreshCcw, Copy, CopyCheck, GitFork } from "lucide-react";
+
 import { TooltipIconButton } from "../tooltip-icon-button";
-import { useState } from "react";
 
 function ContentCopyable({
   content,
@@ -9,13 +10,11 @@ function ContentCopyable({
   content: string;
   disabled: boolean;
 }) {
-  const [copied, setCopied] = useState(false);
+  const { copy, isCopied } = useCopyFeedback(2000);
 
   const handleCopy = (e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void copy(content);
   };
 
   return (
@@ -25,7 +24,7 @@ function ContentCopyable({
       tooltip="Copy content"
       disabled={disabled}
     >
-      {copied ? (
+      {isCopied ? (
         <CopyCheck className="text-green-500 transition-colors duration-150" />
       ) : (
         <Copy className="transition-colors duration-150" />

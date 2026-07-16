@@ -142,6 +142,179 @@ function renderLiveState(
   );
 }
 
+function installReconnectResourceTracker() {
+  const originalSetTimeout = window.setTimeout;
+  const originalClearTimeout = window.clearTimeout;
+  const originalAddEventListener = AbortSignal.prototype.addEventListener;
+  const originalRemoveEventListener = AbortSignal.prototype.removeEventListener;
+  let nextTimerId = 9000;
+  const activeListeners = new Set<EventListenerOrEventListenerObject>();
+  const listenerSignals: AbortSignal[] = [];
+  const reconnectCallbacks: Array<() => void> = [];
+  const reconnectHandlers = new Set<EventListenerOrEventListenerObject>();
+  const reconnectTimerIds = new Set<number>();
+  const pendingTimers = new Map<number, () => void>();
+  const clearedTimerIds: number[] = [];
+
+  window.setTimeout = ((
+    handler: TimerHandler,
+    timeout?: number,
+    ...args: unknown[]
+  ) => {
+    if (timeout !== 500 || typeof handler !== "function") {
+      return originalSetTimeout(handler, timeout, ...args);
+    }
+    const reconnectHandler = handler as (...handlerArgs: unknown[]) => void;
+    const timerId = nextTimerId;
+    nextTimerId += 1;
+    const callback = () => reconnectHandler(...args);
+    reconnectCallbacks.push(callback);
+    reconnectHandlers.add(reconnectHandler as EventListener);
+    reconnectTimerIds.add(timerId);
+    pendingTimers.set(timerId, callback);
+    return timerId;
+  }) as typeof window.setTimeout;
+  window.clearTimeout = ((timerId: number | undefined) => {
+    if (timerId !== undefined && reconnectTimerIds.has(timerId)) {
+      clearedTimerIds.push(timerId);
+      pendingTimers.delete(timerId);
+      return;
+    }
+    originalClearTimeout(timerId);
+  }) as typeof window.clearTimeout;
+  AbortSignal.prototype.addEventListener = function (
+    this: AbortSignal,
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    if (type === "abort" && reconnectHandlers.has(listener)) {
+      activeListeners.add(listener);
+      listenerSignals.push(this);
+    }
+    Reflect.apply(originalAddEventListener, this, [type, listener, options]);
+  } as typeof AbortSignal.prototype.addEventListener;
+  AbortSignal.prototype.removeEventListener = function (
+    this: AbortSignal,
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) {
+    if (type === "abort" && reconnectHandlers.has(listener)) {
+      activeListeners.delete(listener);
+    }
+    Reflect.apply(originalRemoveEventListener, this, [type, listener, options]);
+  } as typeof AbortSignal.prototype.removeEventListener;
+
+  return {
+    activeListenerCount: () => activeListeners.size,
+    clearedTimerIds,
+    listenerSignals,
+    pendingTimerIds: () => [...pendingTimers.keys()],
+    reconnectCallbacks,
+    releaseNext() {
+      const nextTimer = pendingTimers.entries().next().value;
+      assert.ok(nextTimer);
+      const [timerId, callback] = nextTimer;
+      pendingTimers.delete(timerId);
+      callback();
+    },
+    restore() {
+      window.setTimeout = originalSetTimeout;
+      window.clearTimeout = originalClearTimeout;
+      AbortSignal.prototype.addEventListener = originalAddEventListener;
+      AbortSignal.prototype.removeEventListener = originalRemoveEventListener;
+    },
+  };
+}
+
+test("timer-completed reconnect waits release their abort listeners", async () => {
+  const queryClient = new QueryClient();
+  const streams = [
+    controlledSse(),
+    controlledSse(),
+    controlledSse(),
+    controlledSse(),
+  ];
+  let connectionCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    const stream = streams[connectionCount];
+    assert.ok(stream);
+    connectionCount += 1;
+    return stream.response;
+  };
+  const resources = installReconnectResourceTracker();
+
+  try {
+    const view = renderLiveState(queryClient, () => undefined);
+    await waitFor(() => assert.equal(connectionCount, 1));
+
+    for (let index = 0; index < 3; index += 1) {
+      act(() => streams[index]?.close());
+      await waitFor(() => {
+        assert.equal(resources.pendingTimerIds().length, 1);
+        assert.equal(resources.activeListenerCount(), 1);
+      });
+
+      act(() => resources.releaseNext());
+      assert.equal(resources.activeListenerCount(), 0);
+      await waitFor(() => assert.equal(connectionCount, index + 2));
+    }
+
+    assert.equal(resources.listenerSignals.length, 3);
+    assert.equal(new Set(resources.listenerSignals).size, 1);
+    assert.equal(resources.clearedTimerIds.length, 3);
+    view.unmount();
+  } finally {
+    resources.restore();
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("abort-completed reconnect wait cancels its timer and completes once", async () => {
+  const queryClient = new QueryClient();
+  const stream = controlledSse();
+  let connectionCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    connectionCount += 1;
+    return stream.response;
+  };
+  const resources = installReconnectResourceTracker();
+
+  try {
+    const view = renderLiveState(queryClient, () => undefined);
+    await waitFor(() => assert.equal(connectionCount, 1));
+    act(() => stream.close());
+    await waitFor(() => {
+      assert.equal(resources.pendingTimerIds().length, 1);
+      assert.equal(resources.activeListenerCount(), 1);
+    });
+    const timerId = resources.pendingTimerIds()[0];
+    const timerCallback = resources.reconnectCallbacks[0];
+    assert.ok(timerId);
+    assert.ok(timerCallback);
+
+    view.unmount();
+    await waitFor(() => {
+      assert.equal(resources.pendingTimerIds().length, 0);
+      assert.equal(resources.activeListenerCount(), 0);
+    });
+    assert.deepEqual(resources.clearedTimerIds, [timerId]);
+
+    act(() => timerCallback());
+    await Promise.resolve();
+    assert.equal(connectionCount, 1);
+    assert.deepEqual(resources.clearedTimerIds, [timerId]);
+  } finally {
+    resources.restore();
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
 test("observed-start chunks render ephemerally and canonical change clears them", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },

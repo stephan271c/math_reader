@@ -97,15 +97,22 @@ function waitForReconnect(signal: AbortSignal): Promise<void> {
       resolve();
       return;
     }
-    const timeout = window.setTimeout(resolve, RECONNECT_DELAY_MS);
-    signal.addEventListener(
-      "abort",
-      () => {
+
+    let completed = false;
+    let timeout: number | null = null;
+    const complete = () => {
+      if (completed) return;
+      completed = true;
+      if (timeout !== null) {
         window.clearTimeout(timeout);
-        resolve();
-      },
-      { once: true },
-    );
+        timeout = null;
+      }
+      signal.removeEventListener("abort", complete);
+      resolve();
+    };
+
+    timeout = window.setTimeout(complete, RECONNECT_DELAY_MS);
+    signal.addEventListener("abort", complete, { once: true });
   });
 }
 

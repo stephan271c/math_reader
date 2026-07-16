@@ -46,30 +46,70 @@ function assistant(id: string, text: string): Message {
   };
 }
 
-function renderList(
-  overrides: Partial<Parameters<typeof MessageList>[0]> = {},
-) {
-  const props: Parameters<typeof MessageList>[0] = {
-    canonicalMessages: [],
-    chatStarted: true,
-    footer: null,
-    generationError: null,
-    hideToolCalls: false,
-    hydrateCitationTarget: async (target) => target,
-    isBusy: false,
-    isRunning: false,
-    liveAssistant: null,
-    onFork: () => undefined,
-    onRegenerate: () => undefined,
-    onSubmitEdit: async () => true,
-    projectDocuments: [],
-    regeneration: { availability: "ineligible" },
-    showBackgroundGeneration: false,
-    showLoadingAssistantMessage: false,
-    showReasoning: false,
-    statementCitationTargetsByDocument: {},
-    ...overrides,
+type RenderListOptions = Readonly<{
+  canonicalMessages?: Parameters<typeof MessageList>[0]["canonicalMessages"];
+  chatStarted?: boolean;
+  footer?: Parameters<typeof MessageList>[0]["footer"];
+  generationError?: string | null;
+  hideToolCalls?: boolean;
+  hydrateCitationTarget?: Parameters<
+    typeof MessageList
+  >[0]["assistantRendering"]["hydrateCitationTarget"];
+  isBusy?: boolean;
+  isRunning?: boolean;
+  liveAssistant?: Parameters<
+    typeof MessageList
+  >[0]["presentation"]["liveAssistant"];
+  onFork?: Parameters<typeof MessageList>[0]["actions"]["onFork"];
+  onRegenerate?: Parameters<typeof MessageList>[0]["actions"]["onRegenerate"];
+  onSubmitEdit?: Parameters<typeof MessageList>[0]["actions"]["onSubmitEdit"];
+  projectDocuments?: Parameters<typeof MessageList>[0]["projectDocuments"];
+  regeneration?: Parameters<
+    typeof MessageList
+  >[0]["presentation"]["regeneration"];
+  showBackgroundGeneration?: boolean;
+  showLoadingAssistantMessage?: boolean;
+  showReasoning?: boolean;
+  statementCitationTargetsByDocument?: Parameters<
+    typeof MessageList
+  >[0]["assistantRendering"]["statementCitationTargetsByDocument"];
+}>;
+
+function listProps(
+  options: RenderListOptions = {},
+): Parameters<typeof MessageList>[0] {
+  return {
+    actions: {
+      onFork: options.onFork ?? (() => undefined),
+      onRegenerate: options.onRegenerate ?? (() => undefined),
+      onSubmitEdit: options.onSubmitEdit ?? (async () => true),
+    },
+    assistantRendering: {
+      hideToolCalls: options.hideToolCalls ?? false,
+      hydrateCitationTarget:
+        options.hydrateCitationTarget ?? (async (target) => target),
+      showReasoning: options.showReasoning ?? false,
+      statementCitationTargetsByDocument:
+        options.statementCitationTargetsByDocument ?? {},
+    },
+    canonicalMessages: options.canonicalMessages ?? [],
+    chatStarted: options.chatStarted ?? true,
+    footer: options.footer ?? null,
+    presentation: {
+      generationError: options.generationError ?? null,
+      isBusy: options.isBusy ?? false,
+      isRunning: options.isRunning ?? false,
+      liveAssistant: options.liveAssistant ?? null,
+      regeneration: options.regeneration ?? { availability: "ineligible" },
+      showBackgroundGeneration: options.showBackgroundGeneration ?? false,
+      showLoadingAssistantMessage: options.showLoadingAssistantMessage ?? false,
+    },
+    projectDocuments: options.projectDocuments ?? [],
   };
+}
+
+function renderList(options: RenderListOptions = {}) {
+  const props = listProps(options);
   return render(
     createElement(
       PdfViewerHighlightContext.Provider,
@@ -110,28 +150,15 @@ test("renders canonical history plus one distinct running assistant overlay", as
       createElement(
         PdfViewerHighlightContext.Provider,
         { value: highlights },
-        createElement(MessageList, {
-          ...({
+        createElement(
+          MessageList,
+          listProps({
             canonicalMessages: canonical,
-            chatStarted: true,
-            footer: null,
-            generationError: null,
-            hideToolCalls: false,
-            hydrateCitationTarget: async (target) => target,
             isBusy: true,
             isRunning: true,
             liveAssistant: assistant("ai-1", "Duplicate"),
-            onFork: () => undefined,
-            onRegenerate: () => undefined,
-            onSubmitEdit: async () => true,
-            projectDocuments: [],
-            regeneration: { availability: "ineligible" },
-            showBackgroundGeneration: false,
-            showLoadingAssistantMessage: false,
-            showReasoning: false,
-            statementCitationTargetsByDocument: {},
-          } satisfies Parameters<typeof MessageList>[0]),
-        }),
+          }),
+        ),
       ),
     );
   });
@@ -270,13 +297,26 @@ test("renders no regenerate action when the exact canonical anchor is absent", a
   unansweredView.unmount();
 });
 
-test("keeps the busy presentation gate for an exact backend target", async () => {
+test("busy state gates edit, fork, and regeneration actions", async () => {
+  let editCalls = 0;
+  let forkCalls = 0;
+  let regenerateCalls = 0;
   const view = renderList({
     canonicalMessages: [
       human("human-1", "Question"),
       assistant("ai-1", "Answer"),
     ],
     isBusy: true,
+    onSubmitEdit: async () => {
+      editCalls += 1;
+      return true;
+    },
+    onFork: () => {
+      forkCalls += 1;
+    },
+    onRegenerate: () => {
+      regenerateCalls += 1;
+    },
     regeneration: {
       availability: "eligible",
       target: {
@@ -291,6 +331,11 @@ test("keeps the busy presentation gate for an exact backend target", async () =>
     view.queryByRole("button", { name: "Regenerate response" }),
     null,
   );
+  assert.equal(view.queryByRole("button", { name: "Edit" }), null);
+  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
+  assert.equal(editCalls, 0);
+  assert.equal(forkCalls, 0);
+  assert.equal(regenerateCalls, 0);
   view.unmount();
 });
 
