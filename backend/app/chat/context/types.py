@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInputs
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -60,7 +60,7 @@ class PdfChatContextBaseline:
 
 class PdfChatContext(TypedDict):
     project_id: str
-    selection: SelectionInput | None
+    selections: SelectionInputs
     currentPdfName: str | None
     currentPdfDocumentId: str | None
     currentPdfPage: CurrentPdfPageContext | None

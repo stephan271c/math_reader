@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.service as chat_run_service_module
 import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
+    ChatSelectionContextInvalidError,
     InvalidChatRegenerationError,
 )
+from app.documents.models import DocumentChatAnchor
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -167,6 +172,11 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     project_id, original_document_id = await app_factory.create_project_with_document(
         title="original.pdf"
     )
+    second_document_id = await app_factory.add_project_document(
+        project_id,
+        title="second.pdf",
+        with_ocr=False,
+    )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     checkpoint_history = _FakeCheckpointHistory()
     original_document_id_string = str(original_document_id)
@@ -180,6 +190,17 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             }
         ],
         "text": "Frozen selected theorem text",
+    }
+    second_frozen_selection = {
+        "document_id": str(second_document_id),
+        "document_title": "second.pdf",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+        "text": "Second frozen excerpt",
     }
     frozen_statement = {
         "document_id": original_document_id_string,
@@ -210,17 +231,26 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             metadata_json={"mentioned_statements": [frozen_statement]},
         ),
         GeneratedContextMessageDraft(
-            event="active_selection",
+            event="active_selections",
             content=(
-                "<active_selection>\n"
-                f"Document id: {original_document_id_string}\n"
-                "Document title: original.pdf\n"
-                "Pages: 2\n"
-                "Text:\n"
-                "  Frozen selected theorem text\n"
-                "</active_selection>"
+                '<active_selections count="2">\n'
+                '  <selection index="0">\n'
+                f"    Document id: {original_document_id_string}\n"
+                "    Document title: original.pdf\n"
+                "    Pages: 2\n"
+                "    Text:\n"
+                "      Frozen selected theorem text\n"
+                "  </selection>\n"
+                '  <selection index="1">\n'
+                f"    Document id: {second_document_id}\n"
+                "    Document title: second.pdf\n"
+                "    Pages: 1\n"
+                "    Text:\n"
+                "      Second frozen excerpt\n"
+                "  </selection>\n"
+                "</active_selections>"
             ),
-            metadata_json={"selection": frozen_selection},
+            metadata_json={"selections": [frozen_selection, second_frozen_selection]},
         ),
     )
 
@@ -243,7 +273,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
                     "page_index": 1,
                     "page_number": 2,
                 },
-                selection=frozen_selection,
+                selections=[frozen_selection, second_frozen_selection],
                 agentModel="admitted-model",
             ),
             answer=True,
@@ -310,7 +340,10 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         "confidence": "unavailable",
     }
     assert regenerated.context["currentPdfPage"] == frozen_page_context
-    assert regenerated.context["selection"] == frozen_selection
+    assert regenerated.context["selections"] == [
+        frozen_selection,
+        second_frozen_selection,
+    ]
     assert regenerated.context["agentModel"] == "current-model"
     assert (
         regenerated.context["contextBaseline"]["initialCurrentPdfPage"]
@@ -319,7 +352,10 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     baseline_items = regenerated.context["contextBaseline"]["projectDocuments"]["items"]
     assert [
         (item["id"], item["title"], item["is_current"]) for item in baseline_items
-    ] == [(original_document_id_string, "original.pdf", True)]
+    ] == [
+        (original_document_id_string, "original.pdf", True),
+        (str(second_document_id), "second.pdf", False),
+    ]
 
     messages = regenerated.agent_input["messages"]
     assert len(messages) == 2
@@ -334,6 +370,109 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     assert isinstance(human_message, HumanMessage)
     assert human_message.id == str(admitted.prepared.human_message_id)
     assert human_message.content == "Explain this page"
+
+
+@pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])
+async def test_regeneration_rejects_invalid_later_selection_without_side_effects(
+    invalid_later_kind: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    if invalid_later_kind == "foreign":
+        _, invalid_document_id = await app_factory.create_project_with_document()
+    else:
+        invalid_document_id = uuid4()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    selections = [
+        {
+            "document_id": str(document_id),
+            "text": "valid first",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "debug_metrics": {"selected_line_count": 1},
+        },
+        {
+            "document_id": str(invalid_document_id),
+            "text": "invalid second",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "debug_metrics": {"selected_line_count": 2},
+        },
+    ]
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={0: {"selections": selections}},
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 3},
+        )
+        await session.commit()
+    checkpoint_history = _FakeCheckpointHistory()
+
+    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+        async with session_factory() as session:
+            with pytest.raises(ChatSelectionContextInvalidError):
+                await ChatRunService(
+                    session,
+                    checkpoint_history_dependency(
+                        checkpoint_history=checkpoint_history
+                    ),
+                ).prepare_regeneration(
+                    thread_id=thread_id,
+                    human_message_id=human_id,
+                    payload=ChatRegenerateRequest(
+                        expected_assistant_message_id=assistant_id
+                    ),
+                )
+
+    assert checkpoint_history.before_turn_calls == []
+    assert not any(
+        record.message == "selection_debug_metrics" for record in caplog.records
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_state = await repository.read_thread_workspace_state(thread)
+        messages = await repository.list_messages(thread_id)
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id
+                    )
+                )
+            ).all()
+        )
+
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 3}
+    assert [(message.id, message.role, message.content) for message in messages] == [
+        (human_id, ChatMessageRole.human, "question"),
+        (assistant_id, ChatMessageRole.ai, "answer"),
+    ]
+    assert messages[0].metadata_json == {"selections": selections}
+    assert anchors == []
 
 
 async def test_regeneration_rejects_stale_nonlatest_and_state_mismatched_targets(

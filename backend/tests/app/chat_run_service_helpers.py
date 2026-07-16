@@ -91,9 +91,9 @@ async def _fail_list_messages(
     raise AssertionError("list_messages should not be used")
 
 
-def _selection() -> dict:
+def _selection(document_id: UUID | None = None) -> dict:
     return {
-        "document_id": str(uuid4()),
+        "document_id": str(document_id or uuid4()),
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }

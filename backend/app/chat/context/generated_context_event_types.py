@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 ContextEvent = Literal[
-    "active_selection",
+    "active_selections",
     "reading_position",
     "project_document_added",
     "project_document_changed",

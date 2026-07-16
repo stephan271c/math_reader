@@ -17,7 +17,7 @@ from app.chat.runs.coordinator import (
     ThreadRunCoordinator,
 )
 from app.chat.runs.events import MAX_PENDING_EVENTS
-from app.chat.runs.message_metadata import EditSelectionKind
+from app.chat.runs.message_metadata import EditSelectionCollectionKind
 from app.chat.runs.regeneration import (
     EligibleRegeneration,
     IneligibleRegeneration,
@@ -153,7 +153,7 @@ async def test_admission_rejects_replacement_kind_under_wrong_command(
                 content="Edited",
                 metadata_json=None,
             ),
-            selection_kind=EditSelectionKind.OMITTED,
+            selection_collection_kind=EditSelectionCollectionKind.OMITTED,
         ),
     )
 

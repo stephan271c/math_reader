@@ -104,7 +104,7 @@ class ChatThreadForkClone:
 
 _CHAT_METADATA_KEYS = frozenset(
     (
-        "selection",
+        "selections",
         "ui_parts",
         "empty_response",
         "citation_context",

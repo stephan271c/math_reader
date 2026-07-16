@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -38,7 +38,7 @@ _REPLAY_SELECTION = {
     "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
 }
 _EXPECTED_REPLAY_SELECTION = _expected_selection(_REPLAY_SELECTION)
-_VALID_SELECTION_METADATA = {"selection": _REPLAY_SELECTION}
+_VALID_SELECTION_METADATA = {"selections": [_REPLAY_SELECTION]}
 
 
 @dataclass(frozen=True)
@@ -46,9 +46,9 @@ class _SelectionReplayScenario:
     id: str
     original_metadata: dict
     edit_payload: ChatEditRequest
-    expected_context_selection: dict | None
+    expected_context_selections: list[dict]
     expected_generated_context_events: tuple[str, ...]
-    expected_active_selection_prompt: bool
+    expected_active_selections_prompt: bool
     expected_agent_message_types: tuple[type, ...]
     expected_human_metadata: dict
 
@@ -58,9 +58,9 @@ _SELECTION_REPLAY_SCENARIOS = (
         id="preserve-omitted",
         original_metadata=_VALID_SELECTION_METADATA,
         edit_payload=chat_edit_request(message="new question"),
-        expected_context_selection=_EXPECTED_REPLAY_SELECTION,
-        expected_generated_context_events=("active_selection",),
-        expected_active_selection_prompt=True,
+        expected_context_selections=[_EXPECTED_REPLAY_SELECTION],
+        expected_generated_context_events=("active_selections",),
+        expected_active_selections_prompt=True,
         expected_agent_message_types=(SystemMessage, HumanMessage),
         expected_human_metadata=_VALID_SELECTION_METADATA,
     ),
@@ -337,8 +337,39 @@ async def test_prepare_edit_selection_contract(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Document A"
+    )
+    document_b_id = await app_factory.add_project_document(
+        project_id,
+        title="Document B",
+        with_ocr=False,
+    )
     original_metadata = deepcopy(scenario.original_metadata)
-    _, thread_id = await app_factory.create_thread()
+    original_metadata["selections"][0]["document_id"] = str(document_id)
+    second_selection = {
+        **deepcopy(original_metadata["selections"][0]),
+        "document_id": str(document_b_id),
+        "text": "second selected text",
+    }
+    original_metadata["selections"].append(second_selection)
+    scenario = replace(
+        scenario,
+        expected_context_selections=[
+            {
+                **scenario.expected_context_selections[0],
+                "document_id": str(document_id),
+                "document_title": "Document A",
+            },
+            {
+                **_expected_selection(second_selection),
+                "document_title": "Document B",
+                "text": "second selected text",
+            },
+        ],
+        expected_human_metadata=deepcopy(original_metadata),
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
@@ -358,6 +389,10 @@ async def test_prepare_edit_selection_contract(
         )
 
     _assert_selection_contract(prepared, scenario)
+    assert [selection["text"] for selection in prepared.context["selections"]] == [
+        "selected text",
+        "second selected text",
+    ]
     await _assert_original_messages(
         session_factory,
         thread_id=thread_id,
@@ -554,7 +589,7 @@ def _assert_selection_contract(
     prepared: PreparedChatRun,
     scenario: _SelectionReplayScenario,
 ) -> None:
-    assert prepared.context["selection"] == scenario.expected_context_selection
+    assert prepared.context["selections"] == scenario.expected_context_selections
     assert prepared.replacement_plan is not None
     assert (
         tuple(
@@ -571,10 +606,10 @@ def _assert_selection_contract(
         strict=True,
     ):
         assert isinstance(message, expected_type)
-    if scenario.expected_active_selection_prompt:
-        assert "<active_selection>" in prepared.agent_input["messages"][0].content
+    if scenario.expected_active_selections_prompt:
+        assert "<active_selections" in prepared.agent_input["messages"][0].content
     else:
-        assert "<active_selection>" not in prepared.agent_input["messages"][0].content
+        assert "<active_selections" not in prepared.agent_input["messages"][0].content
 
 
 async def _assert_thread_messages(

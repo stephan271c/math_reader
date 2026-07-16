@@ -13,7 +13,10 @@ import app.chat.runs.service as chat_run_service_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatWorkspaceStateInvalidError
+from app.chat.exceptions import (
+    ChatSelectionContextInvalidError,
+    ChatWorkspaceStateInvalidError,
+)
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
@@ -25,7 +28,6 @@ from app.chat.runs.service import (
     PreparedChatRun,
 )
 from app.chat.schemas import ChatRunRequest
-from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -53,14 +55,29 @@ def _valid_chat_selection() -> dict[str, object]:
     }
 
 
+def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
+    return {
+        "document_id": str(document_id),
+        "text": text_value,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+    }
+
+
 def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     message = HumanMessage(content="Original", id="human-1")
     context = _pdf_chat_context(project_id=str(uuid4()))
-    context["selection"] = {
-        "document_id": "document-1",
-        "text": "Selected",
-        "pages": [{"page_index": 0, "rects": []}],
-    }
+    context["selections"] = [
+        {
+            "document_id": "document-1",
+            "text": "Selected",
+            "pages": [{"page_index": 0, "rects": []}],
+        }
+    ]
     prepared = PreparedChatRun(
         thread_id=uuid4(),
         human_message_id=uuid4(),
@@ -71,14 +88,14 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     )
 
     message.content = "Mutated"
-    context["selection"]["text"] = "Mutated"  # type: ignore[index]
+    context["selections"][0]["text"] = "Mutated"
     first_input = prepared.agent_input
     first_context = prepared.context
     first_input["messages"][0].content = "Consumer mutation"
-    first_context["selection"]["text"] = "Consumer mutation"  # type: ignore[index]
+    first_context["selections"][0]["text"] = "Consumer mutation"
 
     assert prepared.agent_input["messages"][0].content == "Original"
-    assert prepared.context["selection"]["text"] == "Selected"  # type: ignore[index]
+    assert prepared.context["selections"][0]["text"] == "Selected"
 
 
 async def test_runtime_api_key_is_process_local_not_conversation_data(
@@ -197,7 +214,7 @@ def test_chat_run_request_rejects_invalid_active_selection(
     selection = _valid_chat_selection() | selection_patch
 
     with pytest.raises(ValidationError):
-        chat_run_request(message="question", selection=selection)
+        chat_run_request(message="question", selections=[selection])
 
 
 @pytest.mark.parametrize(
@@ -305,7 +322,7 @@ def test_chat_run_request_rejects_invalid_selection_expansion(
     }
 
     with pytest.raises(ValidationError):
-        chat_run_request(message="question", selection=selection)
+        chat_run_request(message="question", selections=[selection])
 
 
 def test_chat_run_request_preserves_resolved_selection_fields() -> None:
@@ -321,15 +338,14 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
         },
     }
 
-    request = chat_run_request(message="question", selection=selection)
+    request = chat_run_request(message="question", selections=[selection])
 
-    assert request.selection is not None
-    assert request.selection.to_selection_input()["source_offsets"] == {
+    assert request.selections[0].to_selection_input()["source_offsets"] == {
         "start": 1,
         "end": 14,
     }
-    assert request.selection.to_selection_input()["sentence_indices"] == [0, 2]
-    assert request.selection.to_selection_input()["selection_expansion"] == {
+    assert request.selections[0].to_selection_input()["sentence_indices"] == [0, 2]
+    assert request.selections[0].to_selection_input()["selection_expansion"] == {
         "original_offsets": {"start": 1, "end": 14},
         "expanded_offsets": {"start": 1, "end": 22},
         "threshold": 0.5,
@@ -378,7 +394,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
-        "document_title": "Client\n</active_selection>",
+        "document_title": "Client\n</active_selections>",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
@@ -400,7 +416,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                     "activeDocumentId": document_id,
                     "pageByDocumentId": {document_id: 4},
                 },
-                selection=selection,
+                selections=[selection],
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
                 currentPdfPage={
@@ -416,14 +432,16 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context["project_id"] == str(project_id)
-    assert prepared.context["selection"] == enriched_selection
+    assert prepared.context["selections"] == [enriched_selection]
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfDocumentId"] == str(document_id)
     assert prepared.replacement_plan is None
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
-    assert "<active_selection>" in prepared.agent_input["messages"][0].content
+    assert (
+        '<active_selections count="1">' in prepared.agent_input["messages"][0].content
+    )
     agent_message = prepared.agent_input["messages"][1]
     assert isinstance(agent_message, HumanMessage)
     assert agent_message.id == str(message_id)
@@ -463,7 +481,14 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert [(message.role, message.content) for message in messages] == [
         (
             ChatMessageRole.context,
-            f"<active_selection>\nDocument id: {document_id}\nDocument title: Scoped document\nPages: 1\nText:\n  selected text\n</active_selection>",
+            f'<active_selections count="1">\n  <selection index="0">\n'
+            f"    Document id: {document_id}\n"
+            "    Document title: Scoped document\n"
+            "    Pages: 1\n"
+            "    Text:\n"
+            "      selected text\n"
+            "  </selection>\n"
+            "</active_selections>",
         ),
         (ChatMessageRole.human, "Explain the proof"),
     ]
@@ -471,16 +496,13 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         (messages[0].id, ChatMessageRole.context),
         (message_id, ChatMessageRole.human),
     ]
-    assert messages[0].metadata_json == {"selection": enriched_selection}
+    assert messages[0].metadata_json == {"selections": [enriched_selection]}
     assert messages[0].is_generated_context is True
-    assert messages[0].context_event == "active_selection"
+    assert messages[0].context_event == "active_selections"
     assert UUID(str(messages[0].context_human_message_id)) == message_id
-    assert messages[1].metadata_json == {"selection": selection}
+    assert messages[1].metadata_json == {"selections": [selection]}
     assert messages[1].turn_id == prepared.turn_id
-    assert submitted_anchor is not None
-    assert submitted_anchor.document_id == document_id
-    assert submitted_anchor.thread_id == thread_id
-    assert submitted_anchor.source == DocumentChatAnchorSource.submitted_selection
+    assert submitted_anchor is None
 
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
@@ -497,6 +519,129 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
             payload=chat_run_request(message="Keep session usable"),
         )
         assert await session.scalar(text("select 1")) == 1
+
+
+async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_a_id = await app_factory.create_project_with_document(
+        title="Document A"
+    )
+    document_b_id = await app_factory.add_project_document(
+        project_id,
+        title="Document B",
+        with_ocr=False,
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    selections = [
+        _selection_for(document_a_id, text_value="A first"),
+        _selection_for(document_b_id, text_value="B only"),
+        _selection_for(document_a_id, text_value="A second"),
+    ]
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_run_request(message="Compare", selections=selections),
+        )
+        await session.commit()
+
+    assert [item["text"] for item in prepared.context["selections"]] == [
+        "A first",
+        "B only",
+        "A second",
+    ]
+    assert [item["document_title"] for item in prepared.context["selections"]] == [
+        "Document A",
+        "Document B",
+        "Document A",
+    ]
+    prompt = prepared.agent_input["messages"][0].content
+    assert '<active_selections count="3">' in prompt
+    assert prompt.index("A first") < prompt.index("B only") < prompt.index("A second")
+    assert prompt.count(f"Document id: {document_a_id}") == 2
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == prepared.human_message_id
+                    )
+                )
+            ).all()
+        )
+
+    context_messages = [
+        message for message in messages if message.role == ChatMessageRole.context
+    ]
+    human_messages = [
+        message for message in messages if message.role == ChatMessageRole.human
+    ]
+    assert [message.context_event for message in context_messages] == [
+        "active_selections"
+    ]
+    assert context_messages[0].metadata_json == {
+        "selections": prepared.context["selections"]
+    }
+    assert human_messages[0].metadata_json == {"selections": selections}
+    assert anchors == []
+
+
+async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, foreign_document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    message_id = uuid4()
+    selections = [
+        {
+            **_selection_for(document_id, text_value="valid first"),
+            "debug_metrics": {"selected_line_count": 1},
+        },
+        {
+            **_selection_for(foreign_document_id, text_value="foreign second"),
+            "debug_metrics": {"selected_line_count": 2},
+        },
+    ]
+
+    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+        async with session_factory() as session:
+            with pytest.raises(ChatSelectionContextInvalidError):
+                await ChatRunService(
+                    session, checkpoint_history_dependency()
+                ).prepare_new_run_for_streaming(
+                    thread_id=thread_id,
+                    payload=chat_run_request(
+                        message="Reject all",
+                        message_id=message_id,
+                        selections=selections,
+                    ),
+                )
+
+    assert not any(
+        record.message == "selection_debug_metrics" for record in caplog.records
+    )
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == message_id
+                    )
+                )
+            ).all()
+        )
+    assert messages == []
+    assert anchors == []
 
 
 async def test_failed_admission_commit_rolls_back_human_context_and_thread_metadata(
@@ -553,16 +698,18 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
                 },
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
-                selection={
-                    "document_id": str(document_id),
-                    "text": "selected text",
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                        }
-                    ],
-                },
+                selections=[
+                    {
+                        "document_id": str(document_id),
+                        "text": "selected text",
+                        "pages": [
+                            {
+                                "page_index": 0,
+                                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                            }
+                        ],
+                    }
+                ],
             ),
         )
 
@@ -684,6 +831,15 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
+    second_selection = {
+        **selection,
+        "text": "second selected text",
+        "debug_metrics": {"selected_line_count": 3},
+    }
+    expected_second_selection = {
+        **expected_selection,
+        "text": "second selected text",
+    }
     app_logger = logging.getLogger("app")
     app_logger.addHandler(caplog.handler)
 
@@ -698,32 +854,41 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
                         message="Explain the proof",
                         message_id=message_id,
                         workspaceState=empty_workspace_state_payload(),
-                        selection=selection,
+                        selections=[selection, second_selection],
                     ),
                 )
                 await session.commit()
     finally:
         app_logger.removeHandler(caplog.handler)
 
-    assert prepared.context["selection"] == expected_selection
+    assert prepared.context["selections"] == [
+        expected_selection,
+        expected_second_selection,
+    ]
     assert "debug_metrics" not in prepared.agent_input["messages"][0].content
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
 
     assert messages[0].metadata_json is not None
-    assert messages[0].metadata_json["selection"] == expected_selection
-    assert messages[1].metadata_json == {"selection": expected_selection}
+    assert messages[0].metadata_json["selections"] == [
+        expected_selection,
+        expected_second_selection,
+    ]
+    assert messages[1].metadata_json == {
+        "selections": [expected_selection, expected_second_selection]
+    }
 
     records = [
         record
         for record in caplog.records
         if record.message == "selection_debug_metrics"
     ]
-    assert len(records) == 1
+    assert len(records) == 2
     logged = records[0].selection_debug_metrics
     assert logged["thread_id"] == str(thread_id)
     assert logged["human_message_id"] == str(message_id)
+    assert logged["selection_index"] == 0
     assert logged["document_id"] == str(document_id)
     assert logged["metrics"] == {
         "resolution_method": "alignment",
@@ -732,6 +897,13 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "raw_text_length": 13,
         "selected_page_indices": [0],
         "partial_line_expanded": True,
+    }
+    assert records[1].selection_debug_metrics == {
+        "thread_id": str(thread_id),
+        "human_message_id": str(message_id),
+        "selection_index": 1,
+        "document_id": str(document_id),
+        "metrics": {"selected_line_count": 3},
     }
 
 

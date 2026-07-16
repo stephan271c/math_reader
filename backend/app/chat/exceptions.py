@@ -79,3 +79,10 @@ class ChatWorkspaceStateInvalidError(UnprocessableEntityError):
 
     code = "chat_workspace_state_invalid"
     message = "Thread workspace state is invalid."
+
+
+class ChatSelectionContextInvalidError(UnprocessableEntityError):
+    """Raised when any selected excerpt falls outside the thread project."""
+
+    code = "chat_selection_context_invalid"
+    message = "Chat selection context is invalid."

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.chat.agent.project_scope import ProjectScope
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInputs
 from app.chat.context.types import (
     CurrentPdfPageContext,
     PdfChatContext,
@@ -34,7 +34,7 @@ _DEFAULT_OBSERVABILITY_UUID = object()
 def _pdf_chat_context(
     *,
     project_id: str,
-    selection: SelectionInput | None = None,
+    selections: SelectionInputs | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
@@ -47,7 +47,7 @@ def _pdf_chat_context(
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
-        "selection": selection,
+        "selections": [] if selections is None else selections,
         "currentPdfName": current_pdf_name,
         "currentPdfDocumentId": current_pdf_document_id,
         "currentPdfPage": current_pdf_page,
@@ -122,7 +122,7 @@ def _pdf_chat_context_baseline(
 def _pdf_chat_model_call_context(
     *,
     project_id: str,
-    selection: SelectionInput | None = None,
+    selections: SelectionInputs | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
@@ -140,7 +140,7 @@ def _pdf_chat_model_call_context(
     context: PdfChatModelCallContext = {
         **_pdf_chat_context(
             project_id=project_id,
-            selection=selection,
+            selections=selections,
             agent_model=agent_model,
             agent_api_key=agent_api_key,
             agent_provider=agent_provider,

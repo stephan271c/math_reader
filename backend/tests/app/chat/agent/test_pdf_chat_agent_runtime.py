@@ -212,7 +212,7 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
             "messages": [
                 SystemMessage(content="<reading_position>Page 3</reading_position>"),
                 SystemMessage(
-                    content="<active_selection>Theorem text</active_selection>"
+                    content="<active_selections>Theorem text</active_selections>"
                 ),
                 HumanMessage(content="Explain this"),
             ]
@@ -229,7 +229,7 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
     assert "<reading_position>Page 3</reading_position>" in str(
         system_messages[0].content
     )
-    assert "<active_selection>Theorem text</active_selection>" in str(
+    assert "<active_selections>Theorem text</active_selections>" in str(
         system_messages[1].content
     )
     assert [type(message) for message in captured_messages] == [
@@ -295,7 +295,9 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
         {
             "messages": [
                 SystemMessage(
-                    content="Base prompt\n\n<active_selection>Initial</active_selection>"
+                    content=(
+                        "Base prompt\n\n<active_selections>Initial</active_selections>"
+                    )
                 ),
                 HumanMessage(content="Explain this"),
             ]
@@ -322,7 +324,7 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
         message for message in second_call if isinstance(message, SystemMessage)
     ]
     assert len(system_messages) == 2
-    assert "<active_selection>Initial</active_selection>" in str(
+    assert "<active_selections>Initial</active_selections>" in str(
         system_messages[0].content
     )
     assert "<reading_position>Later page</reading_position>" in str(
@@ -902,7 +904,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
         config=config,
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
-            selection=selection,
+            selections=[selection],
         ),
     )
 

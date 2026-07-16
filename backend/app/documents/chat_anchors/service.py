@@ -15,7 +15,7 @@ from app.chat.exceptions import (
     ChatThreadNotFoundForAnchorError,
 )
 from app.chat.context.selection_types import SelectionInput
-from app.chat.runs.message_metadata import EditSelectionKind
+from app.chat.runs.message_metadata import EditSelectionCollectionKind
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
     DocumentNotFoundError,
@@ -164,7 +164,9 @@ class DocumentChatAnchorService:
         thread_id: UUID,
         human_message_id: UUID,
         selection: SelectionInput | None,
-        selection_kind: EditSelectionKind = EditSelectionKind.OMITTED,
+        selection_collection_kind: EditSelectionCollectionKind = (
+            EditSelectionCollectionKind.OMITTED
+        ),
     ) -> DocumentChatAnchorRead | None:
         """Make submitted anchors match a destructively replaced human message."""
 
@@ -204,7 +206,7 @@ class DocumentChatAnchorService:
                 document_id=document_id,
                 thread_id=thread_id,
                 human_message_id=human_message_id,
-                selection_kind=selection_kind,
+                selection_collection_kind=selection_collection_kind,
             )
         await self.validate_scope(
             document_id=document_id,
@@ -259,11 +261,11 @@ class DocumentChatAnchorService:
         document_id: UUID,
         thread_id: UUID,
         human_message_id: UUID,
-        selection_kind: EditSelectionKind,
+        selection_collection_kind: EditSelectionCollectionKind,
     ) -> DocumentChatAnchorRead | None:
         """Tolerate legacy geometry without preserving a stale replacement."""
 
-        if selection_kind is EditSelectionKind.OMITTED:
+        if selection_collection_kind is EditSelectionCollectionKind.OMITTED:
             existing = (
                 await self.chat_anchors.get_submitted_selection_anchor_for_message(
                     document_id=document_id,
@@ -278,7 +280,10 @@ class DocumentChatAnchorService:
                     keep_anchor_id=UUID(str(existing.id)),
                 )
                 return serialize_chat_anchor(existing)
-        elif selection_kind is not EditSelectionKind.EXPLICIT_SELECTION:
+        elif (
+            selection_collection_kind
+            is not EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+        ):
             raise ValueError(
                 "A non-null replaced selection must be omitted or explicit."
             )

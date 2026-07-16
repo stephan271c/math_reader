@@ -6,9 +6,9 @@ only the context needed for replay, rendering, and message metadata.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import math
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, Final, NotRequired, TypedDict, cast
 
 from pydantic import ValidationError
 
@@ -24,6 +24,7 @@ from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )
+from app.selection.geometry import StrictSelectionRect
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
 
 _SELECTION_EXPANSION_KEYS = frozenset(
@@ -35,6 +36,12 @@ _SELECTION_EXPANSION_KEYS = frozenset(
         "expanded_statement_names",
     )
 )
+
+# A normal excerpt is small, but a user may intentionally attach context from
+# several documents. These limits keep the generated prompt bounded without
+# constraining ordinary multi-document use.
+MAX_SELECTION_COUNT: Final = 32
+MAX_SELECTION_TEXT_CHARS: Final = 50_000
 
 
 class RectInput(TypedDict):
@@ -109,6 +116,57 @@ class SelectionInput(TypedDict):
     debug_metrics: NotRequired[SelectionDebugMetrics | None]
 
 
+type SelectionInputs = list[SelectionInput]
+
+
+def selections_without_debug_metrics(selections: SelectionInputs) -> SelectionInputs:
+    """Return the canonical persisted/model-visible collection shape."""
+
+    clean_selections: list[dict[str, Any]] = []
+    for selection in selections:
+        clean = dict(selection)
+        clean.pop("debug_metrics", None)
+        clean_selections.append(clean)
+    return cast(SelectionInputs, clean_selections)
+
+
+def validate_selection_collection_limits(selection_texts: Sequence[str]) -> None:
+    """Reject oversized ordered selection collections without truncating them."""
+
+    if len(selection_texts) > MAX_SELECTION_COUNT:
+        raise ValueError(f"selections must contain at most {MAX_SELECTION_COUNT} items")
+    aggregate_text_chars = sum(len(text) for text in selection_texts)
+    if aggregate_text_chars > MAX_SELECTION_TEXT_CHARS:
+        raise ValueError(
+            "selections text must contain at most "
+            f"{MAX_SELECTION_TEXT_CHARS} characters in aggregate"
+        )
+
+
+def selection_inputs_from_metadata(
+    value: object,
+    *,
+    require_non_empty: bool = False,
+) -> SelectionInputs | None:
+    """Validate an untrusted ordered collection without accepting partial data."""
+
+    if not isinstance(value, list) or (require_non_empty and not value):
+        return None
+    selections: SelectionInputs = []
+    for raw_selection in value:
+        selection = selection_input_from_metadata(raw_selection)
+        if selection is None:
+            return None
+        selections.append(selection)
+    try:
+        validate_selection_collection_limits(
+            [selection["text"] for selection in selections]
+        )
+    except ValueError:
+        return None
+    return selections_without_debug_metrics(selections)
+
+
 def selection_input_from_metadata(value: object) -> SelectionInput | None:
     """Validate untrusted persisted selection JSON into the app-owned subset."""
     if not isinstance(value, Mapping):
@@ -117,13 +175,11 @@ def selection_input_from_metadata(value: object) -> SelectionInput | None:
     document_id = value.get("document_id")
     text = value.get("text")
     pages = value.get("pages")
-    if not isinstance(document_id, str):
+    if not isinstance(document_id, str) or not document_id.strip():
         return None
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not text.strip():
         return None
-    # Historical metadata may contain an empty pages list. Keep accepting that
-    # shape, but validate every page when pages are present.
-    if not isinstance(pages, list):
+    if not isinstance(pages, list) or not pages:
         return None
 
     clean: dict[str, Any] = {
@@ -195,7 +251,12 @@ def _selection_page_from_metadata(value: object) -> SelectionPageInput | None:
         return None
     page_index = value.get("page_index")
     rects = value.get("rects")
-    if not is_strict_int(page_index) or not isinstance(rects, list):
+    if (
+        not is_strict_int(page_index)
+        or page_index < 0
+        or not isinstance(rects, list)
+        or not rects
+    ):
         return None
     clean_rects: list[RectInput] = []
     for raw_rect in rects:
@@ -207,15 +268,11 @@ def _selection_page_from_metadata(value: object) -> SelectionPageInput | None:
 
 
 def _rect_from_metadata(value: object) -> RectInput | None:
-    if not isinstance(value, Mapping):
+    try:
+        rect = StrictSelectionRect.model_validate(value)
+    except ValidationError:
         return None
-    rect: dict[str, float] = {}
-    for key in ("x0", "y0", "x1", "y1"):
-        number = number_from_metadata(value.get(key))
-        if number is None:
-            return None
-        rect[key] = number
-    return cast(RectInput, rect)
+    return cast(RectInput, rect.model_dump(mode="json"))
 
 
 def _selection_statements_from_metadata(
@@ -293,6 +350,8 @@ def _selection_markdown_location_from_metadata(
         return None
     location: dict[str, int | None] = {}
     for key in MARKDOWN_LOCATION_KEYS:
+        if key not in value:
+            return None
         candidate = value.get(key)
         if candidate is not None and not is_strict_int(candidate):
             return None

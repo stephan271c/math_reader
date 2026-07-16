@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 
 from app.chat.enums import ChatMessageRole
-from app.chat.context.events.active_selection import (
-    active_selection_from_generated_context_record,
+from app.chat.context.events.active_selections import (
+    active_selections_from_generated_context_record,
 )
 from app.chat.context.events.mentioned_statements import (
     mentioned_statements_from_generated_context_record,
@@ -18,7 +18,7 @@ from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
 )
 from app.chat.context.generated_records import (
-    ActiveSelectionGeneratedContext,
+    ActiveSelectionsGeneratedContext,
     GeneratedContextInvariantError,
     GeneratedContextRecord,
     MentionedStatementsGeneratedContext,
@@ -101,16 +101,23 @@ def test_generated_context_record_ignores_metadata_only_identity() -> None:
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>text</active_selection>",
+        content="<active_selections>text</active_selections>",
         metadata_json={
             "generated_context": True,
-            "context_event": "active_selection",
+            "context_event": "active_selections",
             "human_message_id": str(human_id),
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [{"page_index": 0, "rects": []}],
-                "text": "selected text",
-            },
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "selected text",
+                }
+            ],
         },
         is_generated_context=False,
     )
@@ -126,12 +133,12 @@ def test_required_generated_context_record_rejects_non_generated_row() -> None:
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>text</active_selection>",
+        content="<active_selections>text</active_selections>",
         metadata_json={
             "generated_context": True,
-            "context_event": "active_selection",
+            "context_event": "active_selections",
             "human_message_id": str(human_id),
-            "selection": _valid_selection(),
+            "selections": [_valid_selection()],
         },
         is_generated_context=False,
     )
@@ -268,15 +275,15 @@ def test_generated_context_record_rejects_payload_identity_keys() -> None:
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>text</active_selection>",
+        content="<active_selections>text</active_selections>",
         metadata_json={
             "generated_context": True,
-            "context_event": "active_selection",
+            "context_event": "active_selections",
             "human_message_id": str(uuid4()),
-            "selection": _valid_selection(),
+            "selections": [_valid_selection()],
         },
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 
@@ -289,10 +296,10 @@ def test_generated_context_record_rejects_wrong_role_generated_row() -> None:
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.human,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": _valid_selection()},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 
@@ -311,10 +318,10 @@ def test_generated_context_record_rejects_missing_or_invalid_human_id(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": _valid_selection()},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=context_human_message_id,
     )
 
@@ -330,10 +337,10 @@ def test_generated_context_record_rejects_non_object_metadata() -> None:
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
+        content="<active_selections>selected</active_selections>",
         metadata_json=["not an object"],  # type: ignore[arg-type]
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 
@@ -349,10 +356,10 @@ def test_current_pdf_from_context_record_rejects_non_reading_position_events() -
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": _valid_selection()},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 
@@ -388,51 +395,53 @@ def test_generated_context_record_rejects_wrong_typed_accessor() -> None:
     assert isinstance(record, ReadingPositionGeneratedContext)
     with pytest.raises(
         GeneratedContextInvariantError,
-        match="Expected active_selection",
+        match="Expected active_selections",
     ):
-        active_selection_from_generated_context_record(record)
+        active_selections_from_generated_context_record(record)
 
 
-def test_generated_context_record_active_selection_returns_parsed_selection() -> None:
+def test_generated_context_record_active_selections_returns_parsed_collection() -> None:
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": _valid_selection()},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert isinstance(record, ActiveSelectionGeneratedContext)
-    assert active_selection_from_generated_context_record(record) == {
-        "document_id": "doc-1",
-        "document_title": "Paper.pdf",
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
-            }
-        ],
-        "text": "selected text",
-    }
+    assert isinstance(record, ActiveSelectionsGeneratedContext)
+    assert active_selections_from_generated_context_record(record) == [
+        {
+            "document_id": "doc-1",
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+                }
+            ],
+            "text": "selected text",
+        }
+    ]
 
 
-def test_generated_context_record_active_selection_rejects_malformed_selection() -> (
+def test_generated_context_record_active_selections_rejects_malformed_collection() -> (
     None
 ):
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": {"text": "selected"}},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [{"text": "selected"}]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 

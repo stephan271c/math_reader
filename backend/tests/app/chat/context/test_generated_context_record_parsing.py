@@ -8,8 +8,9 @@ from app.chat.context.events.registry import (
     parse_generated_context_record,
 )
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
-from app.chat.context.events.active_selection import (
-    parse_active_selection_context_metadata,
+from app.chat.context.events.active_selections import (
+    active_selections_draft,
+    parse_active_selections_context_metadata,
 )
 from app.chat.context.events.mentioned_statements import (
     parse_mentioned_statements_context_metadata,
@@ -23,11 +24,15 @@ from app.chat.context.events.reading_position import (
 )
 from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.generated_records import (
-    ActiveSelectionGeneratedContext,
+    ActiveSelectionsGeneratedContext,
     GeneratedContextRecord,
     MentionedStatementsGeneratedContext,
     ProjectDocumentGeneratedContext,
     ReadingPositionGeneratedContext,
+)
+from app.chat.context.selection_types import (
+    MAX_SELECTION_COUNT,
+    MAX_SELECTION_TEXT_CHARS,
 )
 from app.statement_index.types import (
     mentioned_statement_context_from_metadata,
@@ -127,9 +132,9 @@ def _project_document_event_metadata(document_id: str) -> dict[str, object]:
             MentionedStatementsGeneratedContext,
         ),
         (
-            "active_selection",
-            lambda document_id: {"selection": _valid_selection(document_id)},
-            ActiveSelectionGeneratedContext,
+            "active_selections",
+            lambda document_id: {"selections": [_valid_selection(document_id)]},
+            ActiveSelectionsGeneratedContext,
         ),
     ],
 )
@@ -155,6 +160,51 @@ def test_parse_generated_context_record_parses_typed_record(
 def test_parse_generated_context_record_rejects_unknown_events() -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="unknown"):
         parse_generated_context_record("unknown", uuid4(), {})
+
+
+def test_parse_generated_context_record_rejects_removed_singular_event() -> None:
+    with pytest.raises(GeneratedContextMetadataParseError, match="unknown"):
+        parse_generated_context_record(
+            "active_selection",
+            uuid4(),
+            {"selection": _valid_selection()},
+        )
+
+
+def test_active_selections_metadata_rejects_empty_collection() -> None:
+    with pytest.raises(GeneratedContextMetadataParseError, match="malformed"):
+        parse_active_selections_context_metadata({"selections": []})
+
+
+def test_active_selections_metadata_accepts_exact_collection_limits() -> None:
+    selections = [
+        _valid_selection(f"doc-{index}") for index in range(MAX_SELECTION_COUNT)
+    ]
+    for selection in selections:
+        selection["text"] = "x"
+    selections[0]["text"] = "x" * (MAX_SELECTION_TEXT_CHARS - MAX_SELECTION_COUNT + 1)
+
+    parsed = parse_active_selections_context_metadata({"selections": selections})
+
+    assert len(parsed["selections"]) == MAX_SELECTION_COUNT
+    assert sum(len(item["text"]) for item in parsed["selections"]) == (
+        MAX_SELECTION_TEXT_CHARS
+    )
+
+
+@pytest.mark.parametrize(
+    "selections",
+    [
+        [_valid_selection(f"doc-{index}") for index in range(MAX_SELECTION_COUNT + 1)],
+        [{**_valid_selection(), "text": "x" * (MAX_SELECTION_TEXT_CHARS + 1)}],
+    ],
+    ids=["count-over-limit", "aggregate-text-over-limit"],
+)
+def test_active_selections_metadata_rejects_collection_limit_violations(
+    selections: list[dict[str, object]],
+) -> None:
+    with pytest.raises(GeneratedContextMetadataParseError, match="malformed"):
+        parse_active_selections_context_metadata({"selections": selections})
 
 
 @pytest.mark.parametrize(
@@ -201,9 +251,9 @@ def test_parse_generated_context_record_rejects_unknown_events() -> None:
             id="mentioned_statements",
         ),
         pytest.param(
-            parse_active_selection_context_metadata,
-            lambda document_id: {"selection": _valid_selection(document_id)},
-            id="active_selection",
+            parse_active_selections_context_metadata,
+            lambda document_id: {"selections": [_valid_selection(document_id)]},
+            id="active_selections",
         ),
     ],
 )
@@ -366,75 +416,102 @@ def test_strict_reading_position_parser_rejects_malformed_payloads(
         parse_reading_position_context_metadata(metadata)
 
 
-def test_generated_context_metadata_parses_active_selection() -> None:
+def test_generated_context_metadata_parses_active_selections() -> None:
     metadata = {
-        "selection": {
-            **_valid_selection(),
-            "statements": [
-                {
-                    "statement_index": 1,
-                    "name": "Theorem 1",
-                    "references": [2],
-                    "reference_names": ["Lemma 1"],
-                    "coverage": 0.75,
-                }
-            ],
-            "selection_expansion": {
-                "original_offsets": {"start": 1, "end": 5},
-                "expanded_offsets": {"start": 1, "end": 8},
-                "threshold": 0.5,
-                "expanded_statement_indices": [1, 2],
-                "expanded_statement_names": ["Theorem 1"],
-            },
-            "debug_metrics": {"selected_line_count": 2},
-        },
+        "selections": [
+            {
+                **_valid_selection(),
+                "statements": [
+                    {
+                        "statement_index": 1,
+                        "name": "Theorem 1",
+                        "references": [2],
+                        "reference_names": ["Lemma 1"],
+                        "coverage": 0.75,
+                    }
+                ],
+                "selection_expansion": {
+                    "original_offsets": {"start": 1, "end": 5},
+                    "expanded_offsets": {"start": 1, "end": 8},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [1, 2],
+                    "expanded_statement_names": ["Theorem 1"],
+                },
+                "debug_metrics": {"selected_line_count": 2},
+            }
+        ],
     }
 
-    parsed = parse_active_selection_context_metadata(metadata)
+    parsed = parse_active_selections_context_metadata(metadata)
 
     assert parsed == {
-        "selection": {
-            "document_id": "doc-1",
-            "document_title": "Paper.pdf",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
-                }
-            ],
-            "text": "selected text",
-            "statements": [
-                {
-                    "statement_index": 1,
-                    "name": "Theorem 1",
-                    "references": [2],
-                    "reference_names": ["Lemma 1"],
-                    "coverage": 0.75,
-                }
-            ],
-            "selection_expansion": {
-                "original_offsets": {"start": 1, "end": 5},
-                "expanded_offsets": {"start": 1, "end": 8},
-                "threshold": 0.5,
-                "expanded_statement_indices": [1, 2],
-                "expanded_statement_names": ["Theorem 1"],
-            },
-            "debug_metrics": {"selected_line_count": 2},
-        }
+        "selections": [
+            {
+                "document_id": "doc-1",
+                "document_title": "Paper.pdf",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+                    }
+                ],
+                "text": "selected text",
+                "statements": [
+                    {
+                        "statement_index": 1,
+                        "name": "Theorem 1",
+                        "references": [2],
+                        "reference_names": ["Lemma 1"],
+                        "coverage": 0.75,
+                    }
+                ],
+                "selection_expansion": {
+                    "original_offsets": {"start": 1, "end": 5},
+                    "expanded_offsets": {"start": 1, "end": 8},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [1, 2],
+                    "expanded_statement_names": ["Theorem 1"],
+                },
+            }
+        ]
     }
     assert parsed is not metadata
-    assert parsed["selection"] is not metadata["selection"]
+    assert parsed["selections"] is not metadata["selections"]
+    assert parsed["selections"][0] is not metadata["selections"][0]
+    assert "debug_metrics" in metadata["selections"][0]
+
+
+def test_active_selections_draft_strips_debug_metrics_from_every_member() -> None:
+    selections = [
+        {
+            **_valid_selection(f"doc-{index}"),
+            "debug_metrics": {"selected_line_count": index + 1},
+        }
+        for index in range(2)
+    ]
+
+    draft = active_selections_draft(selections)  # type: ignore[arg-type]
+
+    assert draft is not None
+    assert all(
+        "debug_metrics" not in selection
+        for selection in draft.metadata_json["selections"]
+    )
+    assert "debug_metrics" not in draft.content
+    assert all("debug_metrics" in selection for selection in selections)
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [{"page_index": True, "rects": []}],
-                "text": "selected text",
-            }
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [{"page_index": True, "rects": []}],
+                    "text": "selected text",
+                }
+            ]
         },
     ],
     ids=["boolean-page-index"],
@@ -443,23 +520,25 @@ def test_generated_context_metadata_rejects_malformed_selection_page_indices(
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": False, "y0": 0, "x1": 1, "y1": 1}],
-                    }
-                ],
-                "text": "selected text",
-            }
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": False, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "selected text",
+                }
+            ]
         },
     ],
     ids=["boolean-rect-coordinate"],
@@ -468,17 +547,19 @@ def test_generated_context_metadata_rejects_malformed_selection_rect_coordinates
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                **_valid_selection(),
-                "statements": [{"statement_index": True, "name": "Bad"}],
-            }
+            "selections": [
+                {
+                    **_valid_selection(),
+                    "statements": [{"statement_index": True, "name": "Bad"}],
+                }
+            ]
         },
     ],
     ids=["boolean-statement-index"],
@@ -487,22 +568,53 @@ def test_generated_context_metadata_rejects_malformed_selection_statement_indice
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
+
+
+@pytest.mark.parametrize(
+    "location_key",
+    ["markdown_location", "proof_markdown_location"],
+)
+def test_generated_context_metadata_rejects_later_selection_with_incomplete_markdown_location(
+    location_key: str,
+) -> None:
+    incomplete_location = {
+        "start_line": 1,
+        "end_line": 2,
+        "start_offset": 0,
+    }
+    malformed_selection = {
+        **_valid_selection("doc-2"),
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                location_key: incomplete_location,
+            }
+        ],
+    }
+
+    with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
+        parse_active_selections_context_metadata(
+            {"selections": [_valid_selection("doc-1"), malformed_selection]}
+        )
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                **_valid_selection(),
-                "selection_expansion": {
-                    "original_offsets": {"start": None, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 2},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [1],
-                },
-            }
+            "selections": [
+                {
+                    **_valid_selection(),
+                    "selection_expansion": {
+                        "original_offsets": {"start": None, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [1],
+                    },
+                }
+            ]
         },
     ],
     ids=["null-original-offset"],
@@ -511,22 +623,24 @@ def test_generated_context_metadata_rejects_malformed_selection_expansion_offset
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                **_valid_selection(),
-                "selection_expansion": {
-                    "original_offsets": {"start": 0, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 2},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [False],
-                },
-            }
+            "selections": [
+                {
+                    **_valid_selection(),
+                    "selection_expansion": {
+                        "original_offsets": {"start": 0, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [False],
+                    },
+                }
+            ]
         },
     ],
     ids=["boolean-expanded-statement-index"],
@@ -535,23 +649,25 @@ def test_generated_context_metadata_rejects_malformed_selection_expansion_indice
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
 
 
 @pytest.mark.parametrize(
     "metadata",
     [
         {
-            "selection": {
-                **_valid_selection(),
-                "selection_expansion": {
-                    "original_offsets": {"start": 0, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 2},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [1],
-                    "unexpected": "field",
-                },
-            }
+            "selections": [
+                {
+                    **_valid_selection(),
+                    "selection_expansion": {
+                        "original_offsets": {"start": 0, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [1],
+                        "unexpected": "field",
+                    },
+                }
+            ]
         },
     ],
     ids=["unexpected-expansion-key"],
@@ -560,7 +676,7 @@ def test_generated_context_metadata_rejects_malformed_selection_expansion_keys(
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed selection"):
-        parse_active_selection_context_metadata(metadata)
+        parse_active_selections_context_metadata(metadata)
 
 
 def test_project_document_strict_payload_parser_parses_raw_payload_once() -> None:

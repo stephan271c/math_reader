@@ -21,6 +21,7 @@ from app.chat.exceptions import (
     ChatTurnReplayUnavailableError,
     InvalidChatEditError,
     InvalidChatRegenerationError,
+    ChatSelectionContextInvalidError,
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
@@ -28,15 +29,14 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.runs.message_metadata import (
-    EditSelectionKind,
-    EditSelectionState,
-    edit_selection_or_message_selection as _edit_selection_or_message_selection,
+    EditSelectionCollectionKind,
+    EditSelectionCollectionState,
+    edit_selections_or_message_selections as _edit_selections_or_message_selections,
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
-    message_metadata_from_selection as _message_metadata_from_selection,
+    message_metadata_from_selections as _message_metadata_from_selections,
     message_turn_id as _message_turn_id,
-    selection_without_debug_metrics as _selection_without_debug_metrics,
-    stored_message_selection as _stored_message_selection,
+    stored_message_selections as _stored_message_selections,
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
@@ -61,7 +61,10 @@ from app.chat.schemas import (
     ChatRegenerateRequest,
     ChatRunRequest,
 )
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import (
+    SelectionInputs,
+    selections_without_debug_metrics as _selections_without_debug_metrics,
+)
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.turn_context import (
     ResolvedTurnContext,
@@ -69,9 +72,6 @@ from app.chat.runs.turn_context import (
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
-from app.documents.chat_anchors.service import DocumentChatAnchorService
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
 
@@ -259,7 +259,7 @@ def _serialize_replacement_plan(plan: ChatReplacementPlan | None) -> str | None:
                 plan.generated_context_drafts
             ),
             delete_message_ids=[str(value) for value in plan.delete_message_ids],
-            selection_kind=plan.selection_kind.value,
+            selection_collection_kind=plan.selection_collection_kind.value,
             human_message_update={
                 "content": plan.human_message_update.content,
                 "metadata_json": plan.human_message_update.metadata_json,
@@ -311,7 +311,9 @@ def _deserialize_replacement_plan(raw: str | None) -> ChatReplacementPlan | None
             delete_message_ids=tuple(
                 UUID(value) for value in payload["delete_message_ids"]
             ),
-            selection_kind=EditSelectionKind(payload["selection_kind"]),
+            selection_collection_kind=EditSelectionCollectionKind(
+                payload["selection_collection_kind"]
+            ),
             human_message_update=ChatMessageUpdatePlan(
                 content=update["content"],
                 metadata_json=update["metadata_json"],
@@ -381,14 +383,15 @@ class ChatRunService:
         )
         human_message_id = payload.message_id
         turn_id = uuid4()
-        request_selection = (
-            None
-            if payload.selection is None
-            else payload.selection.to_selection_input()
+        request_selections = payload.to_selection_inputs()
+        await _require_selection_project_scope(
+            projects=ProjectsRepository(self.session),
+            project_id=loaded.project_id,
+            selections=request_selections,
         )
-        selection = _selection_without_debug_metrics(request_selection)
+        selections = _selections_without_debug_metrics(request_selections)
         _log_selection_debug_metrics(
-            selection=request_selection,
+            selections=request_selections,
             thread_id=thread_id,
             human_message_id=human_message_id,
         )
@@ -398,20 +401,9 @@ class ChatRunService:
             role=ChatMessageRole.human,
             content=payload.message,
             message_id=human_message_id,
-            metadata_json=_message_metadata_from_selection(selection),
+            metadata_json=_message_metadata_from_selections(selections),
             turn_id=turn_id,
         )
-        if selection is not None:
-            await DocumentChatAnchorService(
-                DocumentsRepository(self.session),
-                DocumentChatAnchorRepository(self.session),
-                ProjectsRepository(self.session),
-            ).create_for_submitted_message_selection(
-                project_id=loaded.project_id,
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-                selection=selection,
-            )
         resolved_context = await _resolve_new_turn_context(
             session=self.session,
             repository=self.repository,
@@ -419,7 +411,7 @@ class ChatRunService:
             project_id=loaded.project_id,
             payload=payload,
             human_message_id=human_message_id,
-            selection=selection,
+            selections=selections,
             document_loader=CachedProjectDocumentLoader(
                 session=self.session,
                 project_id=loaded.project_id,
@@ -463,8 +455,13 @@ class ChatRunService:
             expected_assistant_message_id=payload.expected_assistant_message_id,
         )
         human_message = eligibility.human_message
-        selection = _selection_without_debug_metrics(
-            _stored_message_selection(human_message)
+        selections = _selections_without_debug_metrics(
+            _stored_message_selections(human_message)
+        )
+        await _require_selection_project_scope(
+            projects=ProjectsRepository(self.session),
+            project_id=loaded.project_id,
+            selections=selections,
         )
         canonical_base = await self._regeneration_base(
             thread_id=thread_id,
@@ -478,7 +475,7 @@ class ChatRunService:
             human_message=human_message,
             human_message_id=eligibility.target.human_message_id,
             source_turn_id=eligibility.turn_id,
-            selection=selection,
+            selections=selections,
         )
         return PreparedChatRun(
             thread_id=thread_id,
@@ -550,9 +547,27 @@ class ChatRunService:
             page_by_document_id=payload.workspace_state.page_by_document_id,
         )
 
-        selection_state = _edit_selection_state(payload)
+        selection_collection_state = _edit_selection_collection_state(payload)
+        selections = _edit_selections_or_message_selections(
+            selection_collection_state=selection_collection_state,
+            human_message=human_message,
+        )
+        await _require_selection_project_scope(
+            projects=ProjectsRepository(self.session),
+            project_id=loaded.project_id,
+            selections=selections,
+        )
+        if (
+            selection_collection_state.kind
+            is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+        ):
+            _log_selection_debug_metrics(
+                selections=selection_collection_state.selections,
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
         next_metadata = _edited_message_metadata(
-            selection_state=selection_state,
+            selection_collection_state=selection_collection_state,
             human_message=human_message,
         )
         following_messages = await self.repository.list_visible_messages_after(
@@ -564,10 +579,7 @@ class ChatRunService:
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selection=_edit_selection_or_message_selection(
-                selection_state=selection_state,
-                human_message=human_message,
-            ),
+            selections=selections,
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
             canonical_assistant=next(
                 (
@@ -600,7 +612,7 @@ class ChatRunService:
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
-                selection_kind=selection_state.kind,
+                selection_collection_kind=selection_collection_state.kind,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     metadata_json=next_metadata,
@@ -617,7 +629,7 @@ class ChatRunService:
         thread_id: UUID,
         human_message: ChatMessage,
         payload: ChatEditRequest,
-        selection: SelectionInput | None,
+        selections: SelectionInputs,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:
@@ -669,7 +681,7 @@ class ChatRunService:
             human_message_id=human_message_id,
             source_turn_id=turn_id,
             human_content=payload.message,
-            selection=selection,
+            selections=selections,
             document_loader=CachedProjectDocumentLoader(
                 session=self.session,
                 project_id=loaded.project_id,
@@ -780,11 +792,35 @@ def _require_latest_human_message(
     return target
 
 
-def _edit_selection_state(payload: ChatEditRequest) -> EditSelectionState:
-    """Preserve omitted/null/explicit selection semantics from the payload."""
+def _edit_selection_collection_state(
+    payload: ChatEditRequest,
+) -> EditSelectionCollectionState:
+    """Preserve omitted/empty/non-empty collection semantics from the payload."""
 
-    if "selection" not in payload.model_fields_set:
-        return EditSelectionState.omitted()
-    if payload.selection is None:
-        return EditSelectionState.explicit_null()
-    return EditSelectionState.explicit_selection(payload.selection.to_selection_input())
+    if "selections" not in payload.model_fields_set:
+        return EditSelectionCollectionState.omitted()
+    selections = payload.to_selection_inputs()
+    if not selections:
+        return EditSelectionCollectionState.explicit_empty()
+    return EditSelectionCollectionState.explicit_nonempty(selections)
+
+
+async def _require_selection_project_scope(
+    *,
+    projects: ProjectsRepository,
+    project_id: UUID,
+    selections: SelectionInputs,
+) -> None:
+    """Reject a complete command when any member is outside the project."""
+
+    checked_document_ids: set[UUID] = set()
+    for selection in selections:
+        try:
+            document_id = UUID(selection["document_id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ChatSelectionContextInvalidError() from exc
+        if document_id in checked_document_ids:
+            continue
+        checked_document_ids.add(document_id)
+        if not await projects.has_document(project_id, document_id):
+            raise ChatSelectionContextInvalidError()

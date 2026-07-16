@@ -14,7 +14,7 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import (
-    SelectionInput,
+    SelectionInputs,
 )
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import (
@@ -28,8 +28,8 @@ class ReadingPositionMetadata(TypedDict):
     document_id: str | None
 
 
-class ActiveSelectionContextMetadata(TypedDict):
-    selection: SelectionInput
+class ActiveSelectionsContextMetadata(TypedDict):
+    selections: SelectionInputs
 
 
 class ReadingPositionContextMetadata(TypedDict):
@@ -46,17 +46,17 @@ class MentionedStatementsContextMetadata(TypedDict):
 
 
 type GeneratedContextMetadata = (
-    ActiveSelectionContextMetadata
+    ActiveSelectionsContextMetadata
     | ReadingPositionContextMetadata
     | ProjectDocumentEventsContextMetadata
     | MentionedStatementsContextMetadata
 )
 
 
-def active_selection_context_metadata(
-    selection: SelectionInput,
-) -> ActiveSelectionContextMetadata:
-    return {"selection": selection}
+def active_selections_context_metadata(
+    selections: SelectionInputs,
+) -> ActiveSelectionsContextMetadata:
+    return {"selections": selections}
 
 
 def reading_position_context_metadata(

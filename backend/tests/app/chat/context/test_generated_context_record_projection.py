@@ -16,7 +16,7 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
-    active_selection_context_metadata,
+    active_selections_context_metadata,
     mentioned_statements_context_metadata,
     project_document_events_context_metadata,
     reading_position_context_metadata,
@@ -97,15 +97,15 @@ def test_generated_context_event_registry_declares_canonical_order() -> None:
         "project_document_changed",
         "reading_position",
         "mentioned_statements",
-        "active_selection",
+        "active_selections",
     ]
     assert [definition.order for definition in definitions] == [0, 1, 2, 3, 4]
     assert context_event_order("reading_position") == 2
     assert context_event_order("unknown") == 100
     assert context_event_order(None) == 100
-    assert is_context_event("active_selection") is True
+    assert is_context_event("active_selections") is True
     assert is_context_event("unknown") is False
-    assert generated_context_event_definition("active_selection") is not None
+    assert generated_context_event_definition("active_selections") is not None
     assert generated_context_event_definition("unknown") is None
 
 
@@ -147,7 +147,7 @@ def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> Non
 
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=_valid_selection(document_id),
+            selections=[_valid_selection(document_id)],
             current_pdf=CurrentPdfContext(
                 name="Paper.pdf",
                 document_id=document_id,
@@ -169,21 +169,21 @@ def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> Non
         "project_document_changed",
         "reading_position",
         "mentioned_statements",
-        "active_selection",
+        "active_selections",
     ]
 
 
 def test_build_generated_context_drafts_rejects_mismatched_registry_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    definition = registry.generated_context_event_definition("active_selection")
+    definition = registry.generated_context_event_definition("active_selections")
     assert definition is not None
     monkeypatch.setattr(
         registry,
         "generated_context_event_definitions",
         lambda: (
             registry.GeneratedContextEventDefinition(
-                event="active_selection",
+                event="active_selections",
                 order=definition.order,
                 record_parser=definition.record_parser,
                 build_draft=lambda _inputs: GeneratedContextMessageDraft(
@@ -195,10 +195,10 @@ def test_build_generated_context_drafts_rejects_mismatched_registry_draft(
         ),
     )
 
-    with pytest.raises(RuntimeError, match="active_selection"):
+    with pytest.raises(RuntimeError, match="active_selections"):
         build_generated_context_drafts(
             GeneratedContextBuildInputs(
-                selection=None,
+                selections=[],
                 current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
             )
         )
@@ -208,7 +208,12 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     document_id = str(uuid4())
     selection = {
         "document_id": document_id,
-        "pages": [{"page_index": 0, "rects": []}],
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+            }
+        ],
         "text": "selected text",
     }
     page = {
@@ -242,7 +247,9 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
         "proof_markdown_end_line": None,
     }
 
-    assert active_selection_context_metadata(selection) == {"selection": selection}
+    assert active_selections_context_metadata([selection]) == {
+        "selections": [selection]
+    }
     assert reading_position_context_metadata(
         current_pdf_name="Paper.pdf",
         document_id=document_id,
@@ -287,7 +294,7 @@ def test_build_generated_context_drafts_writes_project_document_events() -> None
 
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=None,
+            selections=[],
             current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
             project_documents_added=[event],
         )
@@ -300,7 +307,7 @@ def test_build_generated_context_drafts_writes_project_document_events() -> None
 def test_build_generated_context_drafts_skips_empty_project_document_events() -> None:
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=None,
+            selections=[],
             current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
             project_documents_added=[],
             project_documents_changed=[],
@@ -316,7 +323,7 @@ def test_build_generated_context_drafts_skips_empty_project_document_events() ->
 def test_build_generated_context_drafts_skips_empty_mentioned_statements() -> None:
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=None,
+            selections=[],
             current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
             mentioned_statements=[],
         )
@@ -344,26 +351,26 @@ def test_generated_context_record_order_key_uses_event_order() -> None:
         context_event="reading_position",
         context_human_message_id=human_id,
     )
-    active_selection = ChatMessage(
+    active_selections = ChatMessage(
         id=uuid4(),
         thread_id=thread_id,
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": _valid_selection()},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=human_id,
     )
 
     reading_position_record = GeneratedContextRecord.from_message(reading_position)
-    active_selection_record = GeneratedContextRecord.from_message(active_selection)
+    active_selections_record = GeneratedContextRecord.from_message(active_selections)
 
     assert reading_position_record is not None
-    assert active_selection_record is not None
+    assert active_selections_record is not None
     assert generated_context_record_order_key(
         reading_position_record,
         message_id=reading_position.id,
     ) < generated_context_record_order_key(
-        active_selection_record,
-        message_id=active_selection.id,
+        active_selections_record,
+        message_id=active_selections.id,
     )

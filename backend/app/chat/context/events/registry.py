@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 from uuid import UUID
 
-from app.chat.context.events.active_selection import (
-    active_selection_draft,
-    parse_active_selection_generated_context_record,
+from app.chat.context.events.active_selections import (
+    active_selections_draft,
+    parse_active_selections_generated_context_record,
 )
 from app.chat.context.events.mentioned_statements import (
     mentioned_statements_draft,
@@ -37,7 +37,7 @@ from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInputs
 from app.statement_index.types import MentionedStatementContext
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 class GeneratedContextBuildInputs:
     """Per-turn facts that may produce generated context rows."""
 
-    selection: SelectionInput | None
+    selections: SelectionInputs
     current_pdf: CurrentPdfContext
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
@@ -103,11 +103,11 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
             inputs.mentioned_statements
         ),
     ),
-    "active_selection": GeneratedContextEventDefinition(
-        event="active_selection",
+    "active_selections": GeneratedContextEventDefinition(
+        event="active_selections",
         order=4,
-        record_parser=parse_active_selection_generated_context_record,
-        build_draft=lambda inputs: active_selection_draft(inputs.selection),
+        record_parser=parse_active_selections_generated_context_record,
+        build_draft=lambda inputs: active_selections_draft(inputs.selections),
     ),
 }
 

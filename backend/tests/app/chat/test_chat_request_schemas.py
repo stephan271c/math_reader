@@ -12,6 +12,10 @@ from app.chat.schemas import (
     ChatRunRequest,
     ChatThreadCreate,
 )
+from app.chat.context.selection_types import (
+    MAX_SELECTION_COUNT,
+    MAX_SELECTION_TEXT_CHARS,
+)
 
 
 def _workspace_payload() -> dict[str, object]:
@@ -26,20 +30,22 @@ def _workspace_payload() -> dict[str, object]:
 def _shared_context_payload() -> dict[str, object]:
     document_id = str(uuid4())
     return {
-        "selection": {
-            "document_id": document_id,
-            "text": "selected theorem",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ],
-            "debug_metrics": {
-                "selected_line_count": 2,
-                "untrusted_metric": "discard me",
-            },
-        },
+        "selections": [
+            {
+                "document_id": document_id,
+                "text": "selected theorem",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                    }
+                ],
+                "debug_metrics": {
+                    "selected_line_count": 2,
+                    "untrusted_metric": "discard me",
+                },
+            }
+        ],
         "currentPdfName": "paper.pdf",
         "currentPdfDocumentId": document_id,
         "currentPdfPage": {
@@ -53,6 +59,19 @@ def _shared_context_payload() -> dict[str, object]:
         "agentBaseUrl": "https://provider.test/v1",
         "agentReasoningEffort": "high",
         "workspaceState": _workspace_payload(),
+    }
+
+
+def _selection_payload(*, text: str = "selected theorem") -> dict[str, object]:
+    return {
+        "document_id": str(uuid4()),
+        "text": text,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
     }
 
 
@@ -77,7 +96,7 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
     payload = _shared_context_payload() | operation_payload
     if model_cls is ChatRegenerateRequest:
         for field_name in (
-            "selection",
+            "selections",
             "currentPdfName",
             "currentPdfDocumentId",
             "currentPdfPage",
@@ -87,9 +106,8 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
     request = model_cls.model_validate(payload)
 
     if model_cls is not ChatRegenerateRequest:
-        selection = request.model_dump()["selection"]
-        assert selection is not None
-        assert selection["debug_metrics"] == {"selected_line_count": 2}
+        selections = request.model_dump()["selections"]
+        assert selections[0]["debug_metrics"] == {"selected_line_count": 2}
 
 
 @pytest.mark.parametrize(
@@ -173,6 +191,7 @@ def test_chat_run_request_accepts_client_generated_message_id() -> None:
     request = ChatRunRequest(
         message="new question",
         message_id=message_id,
+        selections=[],
         workspaceState=_workspace_payload(),
     )
 
@@ -182,10 +201,15 @@ def test_chat_run_request_accepts_client_generated_message_id() -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"message": "new question", "workspaceState": _workspace_payload()},
+        {
+            "message": "new question",
+            "selections": [],
+            "workspaceState": _workspace_payload(),
+        },
         {
             "message": "new question",
             "message_id": "not-a-uuid",
+            "selections": [],
             "workspaceState": _workspace_payload(),
         },
     ],
@@ -195,6 +219,134 @@ def test_chat_run_request_requires_valid_client_generated_message_id(
 ) -> None:
     with pytest.raises(ValidationError):
         ChatRunRequest.model_validate(payload)
+
+
+def test_chat_run_request_requires_plural_selections() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        ChatRunRequest.model_validate(
+            {
+                "message": "question",
+                "message_id": str(uuid4()),
+                "workspaceState": _workspace_payload(),
+            }
+        )
+
+    assert any(error["loc"] == ("selections",) for error in exc_info.value.errors())
+
+
+@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
+def test_chat_commands_accept_selection_count_limit(
+    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+) -> None:
+    payload = {
+        "message": "question",
+        "selections": [_selection_payload() for _ in range(MAX_SELECTION_COUNT)],
+        "workspaceState": _workspace_payload(),
+    }
+    if model_cls is ChatRunRequest:
+        payload["message_id"] = str(uuid4())
+
+    assert len(model_cls.model_validate(payload).selections) == MAX_SELECTION_COUNT
+
+
+@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
+def test_chat_commands_reject_selection_count_over_limit(
+    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+) -> None:
+    payload = {
+        "message": "question",
+        "selections": [_selection_payload() for _ in range(MAX_SELECTION_COUNT + 1)],
+        "workspaceState": _workspace_payload(),
+    }
+    if model_cls is ChatRunRequest:
+        payload["message_id"] = str(uuid4())
+
+    with pytest.raises(ValidationError, match="must contain at most 32 items"):
+        model_cls.model_validate(payload)
+
+
+def test_chat_run_request_accepts_aggregate_text_limit() -> None:
+    request = ChatRunRequest.model_validate(
+        {
+            "message": "question",
+            "message_id": str(uuid4()),
+            "selections": [
+                _selection_payload(text="a" * 25_000),
+                _selection_payload(text="b" * 25_000),
+            ],
+            "workspaceState": _workspace_payload(),
+        }
+    )
+
+    assert sum(len(selection.text) for selection in request.selections) == (
+        MAX_SELECTION_TEXT_CHARS
+    )
+
+
+def test_chat_edit_request_rejects_aggregate_text_over_limit() -> None:
+    with pytest.raises(ValidationError, match="50000 characters in aggregate"):
+        ChatEditRequest.model_validate(
+            {
+                "message": "question",
+                "selections": [
+                    _selection_payload(text="a" * 25_000),
+                    _selection_payload(text="b" * 25_001),
+                ],
+                "workspaceState": _workspace_payload(),
+            }
+        )
+
+
+def test_malformed_later_selection_rejects_complete_request() -> None:
+    with pytest.raises(ValidationError):
+        ChatRunRequest.model_validate(
+            {
+                "message": "question",
+                "message_id": str(uuid4()),
+                "selections": [
+                    _selection_payload(text="valid"),
+                    _selection_payload(text=" \n "),
+                ],
+                "workspaceState": _workspace_payload(),
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "removed_payload",
+    [
+        {"selections": None},
+        {"selection": _selection_payload()},
+        {"selections": [], "selection": _selection_payload()},
+    ],
+)
+def test_chat_commands_reject_null_and_removed_singular_contract(
+    removed_payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        ChatEditRequest.model_validate(
+            {
+                "message": "question",
+                "workspaceState": _workspace_payload(),
+                **removed_payload,
+            }
+        )
+
+
+def test_chat_edit_distinguishes_omitted_from_explicit_empty_selections() -> None:
+    omitted = ChatEditRequest.model_validate(
+        {"message": "question", "workspaceState": _workspace_payload()}
+    )
+    explicit_empty = ChatEditRequest.model_validate(
+        {
+            "message": "question",
+            "selections": [],
+            "workspaceState": _workspace_payload(),
+        }
+    )
+
+    assert "selections" not in omitted.model_fields_set
+    assert "selections" in explicit_empty.model_fields_set
 
 
 def test_chat_thread_create_rejects_initial_message() -> None:

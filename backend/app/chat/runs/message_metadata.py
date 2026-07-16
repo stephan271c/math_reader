@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import logging
 from typing import Any, cast
@@ -10,8 +10,9 @@ from uuid import UUID
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.selection_types import (
-    SelectionInput,
-    selection_input_from_metadata,
+    SelectionInputs,
+    selection_inputs_from_metadata,
+    selections_without_debug_metrics,
 )
 from app.chat.models import ChatMessage
 from app.selection.debug_metrics import sanitize_selection_debug_metrics
@@ -19,140 +20,156 @@ from app.selection.debug_metrics import sanitize_selection_debug_metrics
 logger = logging.getLogger("app.chat.runs.service")
 
 
-class ChatSelectionMetadataInvalidError(RuntimeError):
-    """Raised when persisted human-message selection metadata is malformed."""
+class ChatSelectionsMetadataInvalidError(RuntimeError):
+    """Raised when persisted human-message selections metadata is malformed."""
 
     pass
 
 
-class EditSelectionKind(Enum):
-    """Selection states that must stay distinct while applying an edit."""
+class EditSelectionCollectionKind(Enum):
+    """Collection states that must stay distinct while applying an edit."""
 
     OMITTED = "omitted"
-    EXPLICIT_NULL = "explicit_null"
-    EXPLICIT_SELECTION = "explicit_selection"
+    EXPLICIT_EMPTY = "explicit_empty"
+    EXPLICIT_NONEMPTY = "explicit_nonempty"
 
 
 @dataclass(frozen=True, slots=True)
-class EditSelectionState:
-    """Validated selection intent for edit requests.
+class EditSelectionCollectionState:
+    """Validated selection-collection intent for edit requests.
 
-    Omitted reuses stored message metadata, explicit null clears the selection,
-    and explicit selection replaces it.
+    Omitted reuses stored metadata, explicit empty clears the collection, and
+    explicit non-empty replaces it.
     """
 
-    kind: EditSelectionKind
-    selection: SelectionInput | None = None
+    kind: EditSelectionCollectionKind
+    selections: SelectionInputs = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.kind, EditSelectionKind):
-            raise ValueError(f"unknown edit selection state: {self.kind!r}")
-        if self.kind is EditSelectionKind.EXPLICIT_SELECTION and self.selection is None:
-            raise ValueError("explicit selection state requires a selection")
-        if (
-            self.kind is not EditSelectionKind.EXPLICIT_SELECTION
-            and self.selection is not None
-        ):
+        if not isinstance(self.kind, EditSelectionCollectionKind):
+            raise ValueError(f"unknown edit selection collection state: {self.kind!r}")
+        selections = list(self.selections)
+        object.__setattr__(self, "selections", selections)
+        if self.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
+            if not selections:
+                raise ValueError("explicit non-empty state requires selections")
+        elif selections:
             raise ValueError(
-                f"{self.kind.value} selection state cannot carry a selection"
+                f"{self.kind.value} selection collection state cannot carry selections"
             )
 
     @classmethod
-    def omitted(cls) -> EditSelectionState:
-        return cls(kind=EditSelectionKind.OMITTED)
+    def omitted(cls) -> EditSelectionCollectionState:
+        return cls(kind=EditSelectionCollectionKind.OMITTED)
 
     @classmethod
-    def explicit_null(cls) -> EditSelectionState:
-        return cls(kind=EditSelectionKind.EXPLICIT_NULL)
+    def explicit_empty(cls) -> EditSelectionCollectionState:
+        return cls(kind=EditSelectionCollectionKind.EXPLICIT_EMPTY)
 
     @classmethod
-    def explicit_selection(cls, selection: SelectionInput) -> EditSelectionState:
-        return cls(kind=EditSelectionKind.EXPLICIT_SELECTION, selection=selection)
+    def explicit_nonempty(
+        cls, selections: SelectionInputs
+    ) -> EditSelectionCollectionState:
+        return cls(
+            kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+            selections=selections,
+        )
 
 
-def message_metadata_from_selection(
-    selection: SelectionInput | None,
+def message_metadata_from_selections(
+    selections: SelectionInputs,
 ) -> ChatMessageMetadata | None:
-    """Persist human-message selection metadata without observability details."""
+    """Persist ordered human selections without observability details."""
 
-    selection = selection_without_debug_metrics(selection)
-    return {"selection": selection} if selection is not None else None
-
-
-def selection_without_debug_metrics(
-    selection: SelectionInput | None,
-) -> SelectionInput | None:
-    """Strip selection debug metrics before storing or replaying metadata."""
-
-    if selection is None:
-        return None
-    clean = dict(selection)
-    clean.pop("debug_metrics", None)
-    return cast(SelectionInput, clean)
+    selections = selections_without_debug_metrics(selections)
+    return {"selections": selections} if selections else None
 
 
 def log_selection_debug_metrics(
     *,
-    selection: SelectionInput | None,
+    selections: SelectionInputs,
     thread_id: UUID,
     human_message_id: UUID,
 ) -> None:
-    """Emit sanitized selection metrics separately from persisted metadata."""
+    """Emit sanitized metrics independently for each ordered member."""
 
-    if selection is None:
-        return
-    metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
-    if metrics is None:
-        return
-    payload = {
-        "thread_id": str(thread_id),
-        "human_message_id": str(human_message_id),
-        "document_id": selection.get("document_id"),
-        "metrics": metrics,
-    }
-    logger.info("selection_debug_metrics", extra={"selection_debug_metrics": payload})
+    for selection_index, selection in enumerate(selections):
+        metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
+        if metrics is None:
+            continue
+        payload = {
+            "thread_id": str(thread_id),
+            "human_message_id": str(human_message_id),
+            "selection_index": selection_index,
+            "document_id": selection.get("document_id"),
+            "metrics": metrics,
+        }
+        logger.info(
+            "selection_debug_metrics",
+            extra={"selection_debug_metrics": payload},
+        )
 
 
 def edited_message_metadata(
     *,
-    selection_state: EditSelectionState,
+    selection_collection_state: EditSelectionCollectionState,
     human_message: ChatMessage,
 ) -> ChatMessageMetadata | None:
-    """Apply selection intent to the metadata for an edited message."""
+    """Apply collection intent while preserving unrelated message metadata."""
 
-    if selection_state.kind is EditSelectionKind.OMITTED:
+    if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
         return coerce_chat_message_metadata(human_message.metadata_json)
-    if selection_state.kind is EditSelectionKind.EXPLICIT_NULL:
-        return message_metadata_from_selection(None)
-    if selection_state.kind is EditSelectionKind.EXPLICIT_SELECTION:
-        return message_metadata_from_selection(selection_state.selection)
-    raise AssertionError(f"unreachable edit selection state: {selection_state.kind!r}")
+    metadata = (
+        {
+            key: value
+            for key, value in human_message.metadata_json.items()
+            if key != "selections"
+        }
+        if isinstance(human_message.metadata_json, dict)
+        else {}
+    )
+    if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
+        metadata["selections"] = selections_without_debug_metrics(
+            selection_collection_state.selections
+        )
+    elif (
+        selection_collection_state.kind
+        is not EditSelectionCollectionKind.EXPLICIT_EMPTY
+    ):
+        raise AssertionError(
+            f"unreachable edit selection collection state: {selection_collection_state.kind!r}"
+        )
+    return cast(ChatMessageMetadata, metadata) if metadata else None
 
 
-def edit_selection_or_message_selection(
+def edit_selections_or_message_selections(
     *,
-    selection_state: EditSelectionState,
+    selection_collection_state: EditSelectionCollectionState,
     human_message: ChatMessage,
-) -> SelectionInput | None:
-    """Choose the selection that should be used to rebuild edited turn context."""
+) -> SelectionInputs:
+    """Choose the collection used to rebuild edited turn context."""
 
-    if selection_state.kind is EditSelectionKind.OMITTED:
-        return selection_without_debug_metrics(stored_message_selection(human_message))
-    if selection_state.kind is EditSelectionKind.EXPLICIT_NULL:
-        return selection_without_debug_metrics(None)
-    if selection_state.kind is EditSelectionKind.EXPLICIT_SELECTION:
-        return selection_without_debug_metrics(selection_state.selection)
-    raise AssertionError(f"unreachable edit selection state: {selection_state.kind!r}")
+    if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
+        return selections_without_debug_metrics(
+            stored_message_selections(human_message)
+        )
+    if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_EMPTY:
+        return []
+    if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
+        return selections_without_debug_metrics(selection_collection_state.selections)
+    raise AssertionError(
+        f"unreachable edit selection collection state: {selection_collection_state.kind!r}"
+    )
 
 
-def stored_message_selection(message: ChatMessage) -> SelectionInput | None:
-    """Return stored selection metadata, failing loudly if it is malformed."""
+def stored_message_selections(message: ChatMessage) -> SelectionInputs:
+    """Return stored selections, failing loudly if a present list is malformed."""
 
     if not isinstance(message.metadata_json, dict):
-        return None
-    if "selection" not in message.metadata_json:
-        return None
-    return _required_stored_selection(message.metadata_json.get("selection"))
+        return []
+    if "selections" not in message.metadata_json:
+        return []
+    return _required_stored_selections(message.metadata_json.get("selections"))
 
 
 def coerce_chat_message_metadata(
@@ -164,22 +181,24 @@ def coerce_chat_message_metadata(
         return None
 
     clean: dict[str, Any] = {
-        key: value for key, value in metadata_json.items() if key != "selection"
+        key: value for key, value in metadata_json.items() if key != "selections"
     }
-    if "selection" in metadata_json:
-        clean["selection"] = _required_stored_selection(metadata_json.get("selection"))
+    if "selections" in metadata_json:
+        clean["selections"] = _required_stored_selections(
+            metadata_json.get("selections")
+        )
     if not clean:
         return None
     return cast(ChatMessageMetadata, clean)
 
 
-def _required_stored_selection(value: object) -> SelectionInput:
-    selection = selection_input_from_metadata(value)
-    if selection is None:
-        raise ChatSelectionMetadataInvalidError(
-            "Stored chat message selection metadata is malformed."
+def _required_stored_selections(value: object) -> SelectionInputs:
+    selections = selection_inputs_from_metadata(value, require_non_empty=True)
+    if selections is None:
+        raise ChatSelectionsMetadataInvalidError(
+            "Stored chat message selections metadata is malformed."
         )
-    return selection
+    return selections_without_debug_metrics(selections)
 
 
 def message_turn_id(message: ChatMessage) -> UUID | None:

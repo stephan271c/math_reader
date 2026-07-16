@@ -20,7 +20,7 @@ from app.chat.context.project_document_context_types import (
     project_documents_context_from_metadata,
 )
 from app.chat.context.project_documents import build_project_documents_context
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput, SelectionInputs
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
@@ -231,14 +231,22 @@ def _is_valid_project_document_baseline(
     return True
 
 
-def selection_with_trusted_document_title(
-    selection: SelectionInput | None,
+def selections_with_trusted_document_titles(
+    selections: SelectionInputs,
     baseline: PdfChatContextBaseline,
-) -> SelectionInput | None:
-    """Prefer the baseline snapshot title over client-provided document title."""
+) -> SelectionInputs:
+    """Enrich every ordered member independently from baseline snapshots."""
 
-    if selection is None:
-        return None
+    return [
+        _selection_with_trusted_document_title(selection, baseline)
+        for selection in selections
+    ]
+
+
+def _selection_with_trusted_document_title(
+    selection: SelectionInput,
+    baseline: PdfChatContextBaseline,
+) -> SelectionInput:
     document_title = _trusted_selection_document_title(
         selection,
         baseline,

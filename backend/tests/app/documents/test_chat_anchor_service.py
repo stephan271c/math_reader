@@ -11,7 +11,7 @@ from app.chat.context.selection_types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import EditSelectionKind
+from app.chat.runs.message_metadata import EditSelectionCollectionKind
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -291,7 +291,7 @@ async def test_omitted_legacy_selection_preserves_existing_submitted_anchor(
             thread_id=thread_id,
             human_message_id=human_message_id,
             selection=_legacy_empty_rect_selection(document_id),
-            selection_kind=EditSelectionKind.OMITTED,
+            selection_collection_kind=EditSelectionCollectionKind.OMITTED,
         )
 
         assert synced is not None
@@ -321,7 +321,7 @@ async def test_omitted_legacy_selection_without_anchor_skips_creation(
             thread_id=thread_id,
             human_message_id=human_message_id,
             selection=_legacy_empty_rect_selection(document_id),
-            selection_kind=EditSelectionKind.OMITTED,
+            selection_collection_kind=EditSelectionCollectionKind.OMITTED,
         )
         anchor_count = await session.scalar(
             select(func.count())
@@ -385,7 +385,7 @@ async def test_explicit_invalid_selection_removes_only_submitted_anchor(
             thread_id=thread_id,
             human_message_id=human_message_id,
             selection=_legacy_empty_rect_selection(document_id),
-            selection_kind=EditSelectionKind.EXPLICIT_SELECTION,
+            selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
         )
         remaining = list(
             (

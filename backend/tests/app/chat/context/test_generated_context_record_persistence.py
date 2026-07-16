@@ -90,44 +90,46 @@ def test_draft_from_persisted_context_message_reconstructs_context_draft() -> No
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": selection},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [selection]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=human_id,
     )
 
     draft = draft_from_persisted_context_message(message)
 
     assert draft is not None
-    assert draft.event == "active_selection"
-    assert draft.content == "<active_selection>selected</active_selection>"
+    assert draft.event == "active_selections"
+    assert draft.content == "<active_selections>selected</active_selections>"
     assert draft.metadata_json == {
-        "selection": {
-            "document_id": "doc-1",
-            "document_title": "Paper.pdf",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
-                }
-            ],
-            "text": "selected text",
-        }
+        "selections": [
+            {
+                "document_id": "doc-1",
+                "document_title": "Paper.pdf",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+                    }
+                ],
+                "text": "selected text",
+            }
+        ]
     }
 
 
-def test_draft_from_persisted_context_message_rejects_malformed_active_selection_metadata() -> (
+def test_draft_from_persisted_context_message_rejects_malformed_active_selections_metadata() -> (
     None
 ):
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
-        content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": {"text": "selected"}},
+        content="<active_selections>selected</active_selections>",
+        metadata_json={"selections": [{"text": "selected"}]},
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=uuid4(),
     )
 

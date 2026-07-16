@@ -19,6 +19,7 @@ from app.chat.context.project_document_context_types import (
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
     SelectionInput,
+    SelectionInputs,
     SelectionPageInput,
     SelectionStatementInput,
 )
@@ -128,12 +129,21 @@ def _render_project_document_event_item(item: ProjectDocumentContextItem) -> str
     )
 
 
-def render_active_selection_context(selection: SelectionInput) -> str:
-    """Render validated selection metadata without exposing debug-only fields."""
-    lines = [
-        "<active_selection>",
-        f"Document id: {selection['document_id']}",
-    ]
+def render_active_selections_context(selections: SelectionInputs) -> str:
+    """Render one ordered collection without exposing debug-only fields."""
+
+    lines = [f'<active_selections count="{len(selections)}">']
+    for index, selection in enumerate(selections):
+        lines.append(f'  <selection index="{index}">')
+        for rendered_line in _render_selection_lines(selection):
+            lines.extend(f"    {line}" for line in rendered_line.splitlines())
+        lines.append("  </selection>")
+    lines.append("</active_selections>")
+    return "\n".join(lines)
+
+
+def _render_selection_lines(selection: SelectionInput) -> list[str]:
+    lines = [f"Document id: {selection['document_id']}"]
     document_title = _render_selection_document_title(selection.get("document_title"))
     if document_title is not None:
         lines.append(f"Document title: {document_title}")
@@ -154,10 +164,9 @@ def render_active_selection_context(selection: SelectionInput) -> str:
         [
             "Text:",
             _indent_context_block(selection["text"]),
-            "</active_selection>",
         ]
     )
-    return "\n".join(lines)
+    return lines
 
 
 def render_mentioned_statements_context(

@@ -1,22 +1,34 @@
 from __future__ import annotations
 
+import logging
 from uuid import uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatWorkspaceStateInvalidError, InvalidChatEditError
+from app.chat.exceptions import (
+    ChatSelectionContextInvalidError,
+    ChatWorkspaceStateInvalidError,
+    InvalidChatEditError,
+)
+from app.documents.models import DocumentChatAnchor
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
-    ChatSelectionMetadataInvalidError,
-    EditSelectionKind,
-    EditSelectionState,
+    ChatSelectionsMetadataInvalidError,
+    EditSelectionCollectionKind,
+    EditSelectionCollectionState,
     edited_message_metadata,
+    stored_message_selections,
+)
+from app.chat.context.selection_types import (
+    MAX_SELECTION_COUNT,
+    MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.schemas import ChatEditRequest
@@ -36,15 +48,17 @@ from tests.app.chat_run_service_helpers import (
 
 def _malformed_selection_metadata(selection: dict) -> dict:
     return {
-        "selection": {
-            **selection,
-            "selection_expansion": {
-                "original_offsets": {"start": 0, "end": 1},
-                "expanded_offsets": {"start": 0, "end": 2},
-                "threshold": 0.5,
-                "expanded_statement_indices": [False],
-            },
-        }
+        "selections": [
+            {
+                **selection,
+                "selection_expansion": {
+                    "original_offsets": {"start": 0, "end": 1},
+                    "expanded_offsets": {"start": 0, "end": 2},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [False],
+                },
+            }
+        ]
     }
 
 
@@ -65,53 +79,141 @@ def test_chat_edit_request_rejects_explicit_invalid_active_selection(
         ChatEditRequest(
             message="updated question",
             workspaceState=empty_workspace_state_payload(),
-            selection={
-                "document_id": str(uuid4()),
-                "text": "selected text",
-                "pages": pages,
-            },
+            selections=[
+                {
+                    "document_id": str(uuid4()),
+                    "text": "selected text",
+                    "pages": pages,
+                }
+            ],
         )
 
 
-def test_edit_selection_state_contract_controls_next_metadata() -> None:
+def test_edit_selection_collection_state_controls_next_metadata() -> None:
     selection = {
         "document_id": "doc-1",
         "text": "selected text",
-        "pages": [{"page_index": 0, "rects": []}],
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+            }
+        ],
     }
     explicit_selection = {
         "document_id": "doc-2",
         "text": "replacement selected text",
-        "pages": [{"page_index": 1, "rects": []}],
+        "pages": [
+            {
+                "page_index": 1,
+                "rects": [{"x0": 1, "y0": 1, "x1": 2, "y1": 2}],
+            }
+        ],
     }
     human_message = ChatMessage(
         thread_id=uuid4(),
         role=ChatMessageRole.human,
         content="old question",
-        metadata_json={"selection": selection, "other": "metadata"},
+        metadata_json={"selections": [selection], "other": "metadata"},
     )
 
     assert edited_message_metadata(
-        selection_state=EditSelectionState.omitted(),
+        selection_collection_state=EditSelectionCollectionState.omitted(),
         human_message=human_message,
-    ) == {"other": "metadata", "selection": selection}
-    assert (
-        edited_message_metadata(
-            selection_state=EditSelectionState.explicit_null(),
-            human_message=human_message,
-        )
-        is None
-    )
+    ) == {"other": "metadata", "selections": [selection]}
     assert edited_message_metadata(
-        selection_state=EditSelectionState.explicit_selection(explicit_selection),
+        selection_collection_state=EditSelectionCollectionState.explicit_empty(),
         human_message=human_message,
-    ) == {"selection": explicit_selection}
+    ) == {"other": "metadata"}
+    assert edited_message_metadata(
+        selection_collection_state=EditSelectionCollectionState.explicit_nonempty(
+            [explicit_selection]
+        ),
+        human_message=human_message,
+    ) == {"other": "metadata", "selections": [explicit_selection]}
 
-    with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
-        EditSelectionState(
-            kind=EditSelectionKind.EXPLICIT_NULL,
-            selection=selection,
+    with pytest.raises(ValueError, match="cannot carry selections"):
+        EditSelectionCollectionState(
+            kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
+            selections=[selection],
         )
+
+
+@pytest.mark.parametrize(
+    "selections",
+    [
+        [
+            {
+                "document_id": f"doc-{index}",
+                "text": "x",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+            }
+            for index in range(MAX_SELECTION_COUNT + 1)
+        ],
+        [
+            {
+                "document_id": "doc-1",
+                "text": "x" * (MAX_SELECTION_TEXT_CHARS + 1),
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+            }
+        ],
+    ],
+    ids=["count-over-limit", "aggregate-text-over-limit"],
+)
+def test_stored_human_selection_collection_rejects_limit_violations(
+    selections: list[dict],
+) -> None:
+    message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="question",
+        metadata_json={"selections": selections},
+    )
+
+    with pytest.raises(ChatSelectionsMetadataInvalidError):
+        stored_message_selections(message)
+
+
+@pytest.mark.parametrize(
+    "location_key",
+    ["markdown_location", "proof_markdown_location"],
+)
+def test_stored_human_selection_collection_rejects_later_incomplete_markdown_location(
+    location_key: str,
+) -> None:
+    malformed_selection = {
+        **_selection(),
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                location_key: {
+                    "start_line": 1,
+                    "end_line": 2,
+                    "start_offset": 0,
+                },
+            }
+        ],
+    }
+    message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="question",
+        metadata_json={"selections": [_selection(), malformed_selection]},
+    )
+
+    with pytest.raises(ChatSelectionsMetadataInvalidError):
+        stored_message_selections(message)
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
@@ -313,6 +415,99 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     assert [message.content for message in messages] == ["old question", "old answer"]
 
 
+@pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])
+async def test_edit_rejects_invalid_later_selection_without_side_effects(
+    invalid_later_kind: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    if invalid_later_kind == "foreign":
+        _, invalid_document_id = await app_factory.create_project_with_document()
+    else:
+        invalid_document_id = uuid4()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 1},
+        )
+        await session.commit()
+    checkpoint_history = _FakeCheckpointHistory()
+    selections = [
+        {
+            **_selection(document_id),
+            "debug_metrics": {"selected_line_count": 1},
+        },
+        {
+            **_selection(invalid_document_id),
+            "debug_metrics": {"selected_line_count": 2},
+        },
+    ]
+
+    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+        async with session_factory() as session:
+            with pytest.raises(ChatSelectionContextInvalidError):
+                await ChatRunService(
+                    session,
+                    checkpoint_history_dependency(
+                        checkpoint_history=checkpoint_history
+                    ),
+                ).prepare_edit_for_streaming(
+                    thread_id=thread_id,
+                    human_message_id=human_id,
+                    payload=chat_edit_request(
+                        message="rejected replacement",
+                        selections=selections,
+                        workspaceState={
+                            "openDocumentIds": [document_id],
+                            "activeDocumentId": document_id,
+                            "pageByDocumentId": {document_id: 7},
+                        },
+                    ),
+                )
+
+    assert checkpoint_history.before_turn_calls == []
+    assert not any(
+        record.message == "selection_debug_metrics" for record in caplog.records
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        workspace_state = await repository.read_thread_workspace_state(thread)
+        messages = await repository.list_messages(thread_id)
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id
+                    )
+                )
+            ).all()
+        )
+
+    assert workspace_state.open_document_ids == (document_id,)
+    assert workspace_state.active_document_id == document_id
+    assert workspace_state.page_by_document_id == {document_id: 1}
+    assert [(message.id, message.role, message.content) for message in messages] == [
+        (human_id, ChatMessageRole.human, "old question"),
+        (assistant_id, ChatMessageRole.ai, "old answer"),
+    ]
+    assert anchors == []
+
+
 async def test_prepare_edit_retries_dangling_human_without_checkpoint(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -395,16 +590,17 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
-    selection = _selection()
+    project_id, document_id = await app_factory.create_project_with_document()
+    selection = _selection(document_id)
     expected_selection = _expected_selection(selection)
-    _, thread_id = await app_factory.create_thread()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     human_id, _assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: {"selection": selection}},
+        metadata_by_index={0: {"selections": [selection]}},
     )
 
     async with session_factory() as session:
@@ -419,7 +615,7 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
 
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_update.metadata_json == {
-        "selection": expected_selection
+        "selections": [expected_selection]
     }
     assert prepared.replacement_plan.human_message_update.content == "new question"
 
@@ -436,7 +632,7 @@ async def test_prepare_edit_clears_selection_in_human_update(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: {"selection": selection}},
+        metadata_by_index={0: {"selections": [selection]}},
     )
 
     async with session_factory() as session:
@@ -446,14 +642,75 @@ async def test_prepare_edit_clears_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question", selection=None),
+            payload=chat_edit_request(message="new question", selections=[]),
         )
 
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_update.metadata_json is None
 
 
-async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
+async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_a_id = await app_factory.create_project_with_document(
+        title="Document A"
+    )
+    document_b_id = await app_factory.add_project_document(
+        project_id,
+        title="Document B",
+        with_ocr=False,
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={
+            0: {
+                "selections": [_selection(document_a_id)],
+                "empty_response": False,
+            }
+        },
+    )
+    replacement_selections = [
+        {**_selection(document_b_id), "text": "B replacement"},
+        {**_selection(document_a_id), "text": "A replacement"},
+    ]
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=chat_edit_request(
+                message="new question",
+                selections=replacement_selections,
+            ),
+        )
+
+    assert [item["text"] for item in prepared.context["selections"]] == [
+        "B replacement",
+        "A replacement",
+    ]
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.selection_collection_kind is (
+        EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+    )
+    assert prepared.replacement_plan.human_message_update.metadata_json == {
+        "empty_response": False,
+        "selections": replacement_selections,
+    }
+    assert [
+        draft.event for draft in prepared.replacement_plan.generated_context_drafts
+    ] == ["active_selections"]
+
+
+async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -476,18 +733,18 @@ async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question", selection=None),
+            payload=chat_edit_request(message="new question", selections=[]),
         )
 
-    assert prepared.context["selection"] is None
+    assert prepared.context["selections"] == []
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_update.metadata_json is None
     assert prepared.replacement_plan.generated_context_drafts == ()
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<active_selection>" not in prepared.agent_input["messages"][0].content
+    assert "<active_selections" not in prepared.agent_input["messages"][0].content
 
 
-async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection(
+async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collection(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -504,7 +761,7 @@ async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection
     )
 
     async with session_factory() as session:
-        with pytest.raises(ChatSelectionMetadataInvalidError):
+        with pytest.raises(ChatSelectionsMetadataInvalidError):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(
@@ -525,7 +782,7 @@ async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection
     assert messages[0].metadata_json == malformed_metadata
 
 
-async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
+async def test_prepare_edit_omitted_selections_rejects_empty_rects(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -541,26 +798,18 @@ async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: {"selection": legacy_selection}},
+        metadata_by_index={0: {"selections": [legacy_selection]}},
     )
 
     async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_id,
-            payload=chat_edit_request(message="new question"),
-        )
-
-    assert prepared.context["selection"] == legacy_selection
-    assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.human_message_update.metadata_json == {
-        "selection": legacy_selection
-    }
-    assert len(prepared.replacement_plan.generated_context_drafts) == 1
-    assert (
-        prepared.replacement_plan.generated_context_drafts[0].event
-        == "active_selection"
-    )
+        with pytest.raises(ChatSelectionsMetadataInvalidError):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(
+                    checkpoint_history=_FakeCheckpointHistory()
+                ),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=chat_edit_request(message="new question"),
+            )

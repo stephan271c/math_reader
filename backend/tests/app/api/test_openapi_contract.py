@@ -240,7 +240,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         "agentReasoningEffort",
     }
     mutable_context_fields = {
-        "selection",
+        "selections",
         "currentPdfName",
         "currentPdfDocumentId",
         "currentPdfPage",
@@ -250,7 +250,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
             runtime_fields
             | mutable_context_fields
             | {"message", "message_id", "workspaceState"},
-            {"message", "message_id", "workspaceState"},
+            {"message", "message_id", "selections", "workspaceState"},
         ),
         "ChatRegenerateRequest": (
             runtime_fields | {"expected_assistant_message_id"},

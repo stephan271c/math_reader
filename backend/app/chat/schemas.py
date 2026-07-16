@@ -16,7 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.chat.context.selection_types import (
     SelectionExpansionInput,
     SelectionInput,
+    SelectionInputs,
     SelectionStatementInput,
+    validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.streaming.protocol import StreamChunk
@@ -108,6 +110,12 @@ def _selection_with_sanitized_debug_metrics(value: object) -> object:
         else:
             clean["debug_metrics"] = metrics
     return clean
+
+
+def _selections_with_sanitized_debug_metrics(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    return [_selection_with_sanitized_debug_metrics(item) for item in value]
 
 
 class ActiveSelectionRectRequest(StrictSelectionRect):
@@ -227,14 +235,25 @@ class _ChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
 
 
 class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
-    """Runtime context for operations that may change the human selection."""
+    """Runtime context for operations carrying ordered human selections."""
 
-    selection: ActiveSelectionRequest | None = None
+    selections: list[ActiveSelectionRequest]
 
-    @field_validator("selection", mode="before")
+    @field_validator("selections", mode="before")
     @classmethod
     def sanitize_selection_debug_metrics(cls, value: object) -> object:
-        return _selection_with_sanitized_debug_metrics(value)
+        return _selections_with_sanitized_debug_metrics(value)
+
+    @field_validator("selections")
+    @classmethod
+    def validate_selection_limits(
+        cls, value: list[ActiveSelectionRequest]
+    ) -> list[ActiveSelectionRequest]:
+        validate_selection_collection_limits([selection.text for selection in value])
+        return value
+
+    def to_selection_inputs(self) -> SelectionInputs:
+        return [selection.to_selection_input() for selection in self.selections]
 
 
 class ChatRunRequest(_SelectionChatRuntimeContextRequest):
@@ -250,6 +269,7 @@ class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):
 
 
 class ChatEditRequest(_SelectionChatRuntimeContextRequest):
+    selections: list[ActiveSelectionRequest] = Field(default_factory=list)
     message: str
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 

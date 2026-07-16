@@ -99,8 +99,13 @@ async def test_caller_addressed_collision_does_not_swallow_other_integrity_error
 
 def _selection(text: str) -> dict[str, object]:
     return {
-        "document_id": "doc-1",
-        "pages": [{"page_index": 0, "rects": []}],
+        "document_id": "00000000-0000-0000-0000-000000000001",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
         "text": text,
     }
 
@@ -348,10 +353,10 @@ async def test_create_message_rejects_generated_context_identity_metadata(
             await repository.create_message(
                 thread_id=thread_id,
                 role=ChatMessageRole.context,
-                content="<active_selection>selected text</active_selection>",
+                content="<active_selections>selected text</active_selections>",
                 metadata_json={
                     "generated_context": True,  # type: ignore[typeddict-unknown-key]
-                    "context_event": "active_selection",
+                    "context_event": "active_selections",
                     "human_message_id": str(human_id),
                 },
             )
@@ -378,9 +383,9 @@ async def test_update_message_clears_generated_context_columns(
             turn_id=uuid4(),
             generated_context_drafts=[
                 GeneratedContextMessageDraft(
-                    event="active_selection",
-                    content="<active_selection>selected text</active_selection>",
-                    metadata_json={"selection": _selection("selected text")},
+                    event="active_selections",
+                    content="<active_selections>selected text</active_selections>",
+                    metadata_json={"selections": [_selection("selected text")]},
                 )
             ],
         )
@@ -393,7 +398,7 @@ async def test_update_message_clears_generated_context_columns(
         updated = await repository.update_message(
             message,
             content="plain context",
-            metadata_json={"selection": None},
+            metadata_json=None,
         )
         await session.commit()
 
@@ -422,9 +427,9 @@ async def test_replace_context_messages_for_human_persists_generated_context_col
             turn_id=uuid4(),
             generated_context_drafts=[
                 GeneratedContextMessageDraft(
-                    event="active_selection",
-                    content="<active_selection>selected text</active_selection>",
-                    metadata_json={"selection": _selection("selected text")},
+                    event="active_selections",
+                    content="<active_selections>selected text</active_selections>",
+                    metadata_json={"selections": [_selection("selected text")]},
                 )
             ],
         )
@@ -435,7 +440,7 @@ async def test_replace_context_messages_for_human_persists_generated_context_col
 
     assert message is not None
     assert message.is_generated_context is True
-    assert message.context_event == "active_selection"
+    assert message.context_event == "active_selections"
     assert UUID(str(message.context_human_message_id)) == human_id
 
 
@@ -533,14 +538,21 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
     new_turn_id = uuid4()
     document_id = str(uuid4())
     old_draft = GeneratedContextMessageDraft(
-        event="active_selection",
+        event="active_selections",
         content="old context",
         metadata_json={
-            "selection": {
-                "document_id": document_id,
-                "pages": [{"page_index": 0, "rects": []}],
-                "text": "old selected text",
-            }
+            "selections": [
+                {
+                    "document_id": document_id,
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                        }
+                    ],
+                    "text": "old selected text",
+                }
+            ]
         },
     )
     drafts = (
@@ -560,19 +572,21 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
             },
         ),
         GeneratedContextMessageDraft(
-            event="active_selection",
-            content="<active_selection>new selected text</active_selection>",
+            event="active_selections",
+            content="<active_selections>new selected text</active_selections>",
             metadata_json={
-                "selection": {
-                    "document_id": document_id,
-                    "text": "new selected text",
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                        }
-                    ],
-                }
+                "selections": [
+                    {
+                        "document_id": document_id,
+                        "text": "new selected text",
+                        "pages": [
+                            {
+                                "page_index": 0,
+                                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                            }
+                        ],
+                    }
+                ]
             },
         ),
     )
@@ -626,7 +640,7 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
     assert all(message.is_generated_context for message in messages)
     assert [message.context_event for message in messages] == [
         "reading_position",
-        "active_selection",
+        "active_selections",
     ]
     assert {message.context_human_message_id for message in messages} == {human_id}
 
@@ -639,9 +653,9 @@ async def test_generated_context_rows_cascade_with_deleted_human_message(
     human_id = uuid4()
     turn_id = uuid4()
     draft = GeneratedContextMessageDraft(
-        event="active_selection",
-        content="<active_selection>selected text</active_selection>",
-        metadata_json={"selection": _selection("selected text")},
+        event="active_selections",
+        content="<active_selections>selected text</active_selections>",
+        metadata_json={"selections": [_selection("selected text")]},
     )
 
     async with session_factory() as session:
@@ -761,10 +775,10 @@ async def test_list_generated_context_records_for_human_ignores_metadata_only_ro
                     id=uuid4(),
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
-                    content="<active_selection>selected</active_selection>",
+                    content="<active_selections>selected</active_selections>",
                     metadata_json={
                         "generated_context": True,
-                        "context_event": "active_selection",
+                        "context_event": "active_selections",
                         "human_message_id": str(human_id),
                     },
                     is_generated_context=False,
@@ -776,9 +790,9 @@ async def test_list_generated_context_records_for_human_ignores_metadata_only_ro
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="projected context",
-                    metadata_json={"selection": _selection("selected text")},
+                    metadata_json={"selections": [_selection("selected text")]},
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=human_id,
                     created_at=base_time + timedelta(seconds=2),
                     updated_at=base_time + timedelta(seconds=2),
@@ -795,9 +809,9 @@ async def test_list_generated_context_records_for_human_ignores_metadata_only_ro
             human_message_id=human_id,
         )
 
-    assert [record.event for record in records] == ["active_selection"]
+    assert [record.event for record in records] == ["active_selections"]
     assert [record.metadata_json for record in records] == [
-        {"selection": _selection("selected text")}
+        {"selections": [_selection("selected text")]}
     ]
 
 
@@ -847,10 +861,10 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="source projected context",
-                    metadata_json={"selection": _selection("source selected text")},
+                    metadata_json={"selections": [_selection("source selected text")]},
                     turn_id=source_turn_id,
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=human_id,
                     created_at=base_time + timedelta(seconds=1),
                     updated_at=base_time + timedelta(seconds=1),
@@ -860,10 +874,10 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="failed-attempt context",
-                    metadata_json={"selection": "malformed"},
+                    metadata_json={"selections": "malformed"},
                     turn_id=leaked_turn_id,
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=human_id,
                     created_at=base_time + timedelta(seconds=2),
                     updated_at=base_time + timedelta(seconds=2),
@@ -873,10 +887,10 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="other-human context",
-                    metadata_json={"selection": "malformed"},
+                    metadata_json={"selections": "malformed"},
                     turn_id=source_turn_id,
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=other_human_id,
                     created_at=base_time + timedelta(seconds=3),
                     updated_at=base_time + timedelta(seconds=3),
@@ -886,10 +900,10 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     thread_id=other_thread_id,
                     role=ChatMessageRole.context,
                     content="other-thread context",
-                    metadata_json={"selection": "malformed"},
+                    metadata_json={"selections": "malformed"},
                     turn_id=source_turn_id,
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=human_id,
                     created_at=base_time + timedelta(seconds=4),
                     updated_at=base_time + timedelta(seconds=4),
@@ -907,9 +921,9 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
             turn_id=source_turn_id,
         )
 
-    assert [record.event for record in records] == ["active_selection"]
+    assert [record.event for record in records] == ["active_selections"]
     assert [record.metadata_json for record in records] == [
-        {"selection": _selection("source selected text")}
+        {"selections": [_selection("source selected text")]}
     ]
 
 
@@ -938,7 +952,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
                     content="legacy context",
                     metadata_json={
                         "generated_context": True,
-                        "context_event": "active_selection",
+                        "context_event": "active_selections",
                         "human_message_id": str(human_id),
                     },
                     is_generated_context=False,
@@ -950,9 +964,9 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="old projected context",
-                    metadata_json={"selection": _selection("old selected text")},
+                    metadata_json={"selections": [_selection("old selected text")]},
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=human_id,
                     created_at=base_time + timedelta(seconds=2),
                     updated_at=base_time + timedelta(seconds=2),
@@ -968,9 +982,9 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
             turn_id=uuid4(),
             generated_context_drafts=[
                 GeneratedContextMessageDraft(
-                    event="active_selection",
+                    event="active_selections",
                     content="new context",
-                    metadata_json={"selection": _selection("new selected text")},
+                    metadata_json={"selections": [_selection("new selected text")]},
                 )
             ],
         )
@@ -984,9 +998,9 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
             human_message_id=human_id,
         )
 
-    assert [record.event for record in records] == ["active_selection"]
+    assert [record.event for record in records] == ["active_selections"]
     assert [record.metadata_json for record in records] == [
-        {"selection": _selection("new selected text")}
+        {"selections": [_selection("new selected text")]}
     ]
 
     async with session_factory() as session:
@@ -1127,9 +1141,9 @@ async def test_list_project_document_generated_context_records_returns_parsed_ca
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="unrelated malformed active selection",
-                    metadata_json={"selection": "bad"},
+                    metadata_json={"selections": "bad"},
                     is_generated_context=True,
-                    context_event="active_selection",
+                    context_event="active_selections",
                     context_human_message_id=None,
                     created_at=base_time + timedelta(seconds=2),
                     updated_at=base_time + timedelta(seconds=2),

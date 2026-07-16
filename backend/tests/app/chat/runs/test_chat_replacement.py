@@ -3,10 +3,12 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.selection_types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -16,7 +18,8 @@ from app.chat.runs.replacement import (
     EditReplacementPlan,
     apply_replacement_plan,
 )
-from app.chat.runs.message_metadata import EditSelectionKind
+from app.chat.runs.message_metadata import EditSelectionCollectionKind
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -25,6 +28,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
+from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
 def _selection(document_id: UUID, *, text: str) -> SelectionInput:
@@ -43,7 +47,7 @@ def _selection(document_id: UUID, *, text: str) -> SelectionInput:
 
 
 def _selection_metadata(selection: SelectionInput) -> ChatMessageMetadata:
-    return {"selection": selection}
+    return {"selections": [selection]}
 
 
 async def _create_anchored_human_message(
@@ -81,14 +85,14 @@ def _edit_replacement_plan(
     *,
     human_message_id: UUID,
     metadata_json: ChatMessageMetadata | None,
-    selection_kind: EditSelectionKind = EditSelectionKind.OMITTED,
+    selection_collection_kind: EditSelectionCollectionKind = EditSelectionCollectionKind.OMITTED,
 ) -> EditReplacementPlan:
     turn_id = uuid4()
     return EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
         delete_message_ids=(),
-        selection_kind=selection_kind,
+        selection_collection_kind=selection_collection_kind,
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
             metadata_json=metadata_json,
@@ -96,12 +100,61 @@ def _edit_replacement_plan(
     )
 
 
+def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> None:
+    document_a_id = uuid4()
+    document_b_id = uuid4()
+    selections = [
+        _selection(document_a_id, text="first"),
+        _selection(document_b_id, text="second"),
+    ]
+    human_message_id = uuid4()
+    turn_id = uuid4()
+    draft = GeneratedContextMessageDraft(
+        event="active_selections",
+        content="ordered plural context",
+        metadata_json={"selections": selections},
+    )
+    plan = EditReplacementPlan(
+        human_message_id=human_message_id,
+        turn_id=turn_id,
+        delete_message_ids=(uuid4(),),
+        selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+        human_message_update=ChatMessageUpdatePlan(
+            content="edited",
+            metadata_json={"selections": selections, "empty_response": False},
+        ),
+        generated_context_drafts=(draft,),
+    )
+
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=human_message_id,
+        turn_id=turn_id,
+        agent_input={"messages": [HumanMessage(content="edited")]},
+        context=_pdf_chat_context(project_id=str(uuid4()), selections=selections),
+        canonical_base=CanonicalRunBase.clean_root(),
+        replacement_plan=plan,
+    )
+
+    restored = prepared.replacement_plan
+
+    assert isinstance(restored, EditReplacementPlan)
+    assert restored.selection_collection_kind is (
+        EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+    )
+    assert restored.human_message_update.metadata_json == {
+        "selections": selections,
+        "empty_response": False,
+    }
+    assert restored.generated_context_drafts == (draft,)
+
+
 @pytest.mark.parametrize(
     "replacement_text",
     ["original selection", "updated same-document selection"],
     ids=["omitted-selection-metadata", "explicit-same-document-selection"],
 )
-async def test_edit_replacement_updates_same_document_anchor_in_place(
+async def test_edit_replacement_updates_metadata_without_syncing_legacy_anchor(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     replacement_text: str,
@@ -132,12 +185,12 @@ async def test_edit_replacement_updates_same_document_anchor_in_place(
 
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
-        assert anchor.selected_text == replacement_text
+        assert anchor.selected_text == "original selection"
         assert message is not None
         assert message.metadata_json == _selection_metadata(final_selection)
 
 
-async def test_edit_replacement_explicit_null_deletes_only_submitted_anchor(
+async def test_edit_replacement_explicit_empty_does_not_reconcile_legacy_anchors(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -179,7 +232,7 @@ async def test_edit_replacement_explicit_null_deletes_only_submitted_anchor(
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
                 metadata_json=None,
-                selection_kind=EditSelectionKind.EXPLICIT_NULL,
+                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
             ),
         )
         anchors = list(
@@ -194,14 +247,16 @@ async def test_edit_replacement_explicit_null_deletes_only_submitted_anchor(
         )
         message = await session.get(ChatMessage, human_message_id)
 
-        assert await session.get(DocumentChatAnchor, submitted_anchor_id) is None
-        assert [UUID(str(anchor.id)) for anchor in anchors] == [manual_anchor_id]
-        assert anchors[0].source == DocumentChatAnchorSource.manual
+        assert await session.get(DocumentChatAnchor, submitted_anchor_id) is not None
+        assert {UUID(str(anchor.id)) for anchor in anchors} == {
+            submitted_anchor_id,
+            manual_anchor_id,
+        }
         assert message is not None
         assert message.metadata_json is None
 
 
-async def test_edit_replacement_changed_document_replaces_submitted_anchor(
+async def test_edit_replacement_changed_document_does_not_choose_first_only_anchor(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -231,7 +286,7 @@ async def test_edit_replacement_changed_document_replaces_submitted_anchor(
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
                 metadata_json=_selection_metadata(final_selection),
-                selection_kind=EditSelectionKind.EXPLICIT_SELECTION,
+                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )
         submitted_anchors = list(
@@ -247,14 +302,14 @@ async def test_edit_replacement_changed_document_replaces_submitted_anchor(
             ).all()
         )
 
-        assert await session.get(DocumentChatAnchor, original_anchor_id) is None
+        assert await session.get(DocumentChatAnchor, original_anchor_id) is not None
         assert len(submitted_anchors) == 1
-        assert UUID(str(submitted_anchors[0].id)) != original_anchor_id
-        assert submitted_anchors[0].document_id == replacement_document_id
-        assert submitted_anchors[0].selected_text == final_selection["text"]
+        assert UUID(str(submitted_anchors[0].id)) == original_anchor_id
+        assert submitted_anchors[0].document_id != replacement_document_id
+        assert submitted_anchors[0].selected_text == "original selection"
 
 
-async def test_edit_replacement_anchor_sync_rolls_back_with_message_update(
+async def test_edit_replacement_message_update_rolls_back_without_anchor_changes(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:

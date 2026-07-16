@@ -58,10 +58,12 @@ def chat_run_request(
     """Build a submit payload with a caller-owned identity for service tests."""
 
     message_id = kwargs.pop("message_id", uuid4())
+    selections = kwargs.pop("selections", [])
     workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
     return ChatRunRequest(
         message=message,
         message_id=message_id,
+        selections=selections,
         workspaceState=workspace_state,
         **kwargs,
     )

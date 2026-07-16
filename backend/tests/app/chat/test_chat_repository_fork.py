@@ -83,8 +83,13 @@ class _DurableSourceFacts:
 
 def _selection(text_value: str) -> dict[str, object]:
     return {
-        "document_id": "doc-1",
-        "pages": [{"page_index": 0, "rects": []}],
+        "document_id": "00000000-0000-0000-0000-000000000001",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
         "text": text_value,
     }
 
@@ -206,9 +211,9 @@ async def _create_source_graph(
             turn_id=first_turn_id,
             generated_context_drafts=[
                 GeneratedContextMessageDraft(
-                    event="active_selection",
-                    content="<active_selection>prefix context</active_selection>",
-                    metadata_json={"selection": _selection("prefix context")},
+                    event="active_selections",
+                    content="<active_selections>prefix context</active_selections>",
+                    metadata_json={"selections": [_selection("prefix context")]},
                 )
             ],
         )
@@ -239,9 +244,9 @@ async def _create_source_graph(
             turn_id=second_turn_id,
             generated_context_drafts=[
                 GeneratedContextMessageDraft(
-                    event="active_selection",
-                    content="<active_selection>later context</active_selection>",
-                    metadata_json={"selection": _selection("later context")},
+                    event="active_selections",
+                    content="<active_selections>later context</active_selections>",
+                    metadata_json={"selections": [_selection("later context")]},
                 )
             ],
         )
@@ -349,11 +354,11 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
                 id=clone.message_id_map[graph.prefix_context_id],
                 thread_id=fork_thread_id,
                 role=ChatMessageRole.context,
-                content="<active_selection>prefix context</active_selection>",
-                metadata_json={"selection": _selection("prefix context")},
+                content="<active_selections>prefix context</active_selections>",
+                metadata_json={"selections": [_selection("prefix context")]},
                 turn_id=graph.first_turn_id,
                 is_generated_context=True,
-                context_event="active_selection",
+                context_event="active_selections",
                 context_human_message_id=clone.message_id_map[graph.first_human_id],
             ),
             _MessageFact(

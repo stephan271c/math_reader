@@ -17,7 +17,7 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.rendering import (
-    render_active_selection_context,
+    render_active_selections_context,
     render_project_documents_context,
 )
 from app.chat.context.persisted_generated import (
@@ -57,13 +57,18 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             current_pdf_name="Active Paper.pdf",
-            selection={
-                "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
-                "pages": [
-                    {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
-                ],
-                "text": "Selected theorem text",
-            },
+            selections=[
+                {
+                    "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "Selected theorem text",
+                }
+            ],
         )
     )
 
@@ -74,7 +79,7 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
     assert "scope='current_pdf'" in prompt
     assert "statement_search" in prompt
     assert "reference graph" in prompt
-    assert "inspect_active_selection" not in prompt
+    assert "inspect_active_selections" not in prompt
 
 
 def test_pdf_chat_prompt_handles_empty_baseline_context() -> None:
@@ -185,7 +190,7 @@ def test_generated_context_messages_precede_human_message() -> None:
 
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=selection,
+            selections=[selection],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
                 document_id=selection["document_id"],
@@ -208,10 +213,13 @@ def test_generated_context_messages_precede_human_message() -> None:
         generated_context_drafts=drafts,
     )
 
-    assert [draft.event for draft in drafts] == ["reading_position", "active_selection"]
+    assert [draft.event for draft in drafts] == [
+        "reading_position",
+        "active_selections",
+    ]
     assert isinstance(messages[0], SystemMessage)
     assert "<reading_position>" in str(messages[0].content)
-    assert "<active_selection>" in str(messages[0].content)
+    assert '<active_selections count="1">' in str(messages[0].content)
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
     assert "Expanded statements: Theorem 2" in str(messages[0].content)
     assert "Theorem 2" in str(messages[0].content)
@@ -248,7 +256,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
 
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=None,
+            selections=[],
             current_pdf=CurrentPdfContext(),
             project_documents_added=tuple(
                 ProjectDocumentContextEvent(
@@ -315,14 +323,21 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
     human_message_id = uuid4()
     generated_context_drafts = (
         GeneratedContextMessageDraft(
-            event="active_selection",
-            content="<active_selection>\nSelected theorem text\n</active_selection>",
+            event="active_selections",
+            content="<active_selections>\nSelected theorem text\n</active_selections>",
             metadata_json={
-                "selection": {
-                    "document_id": "doc-1",
-                    "pages": [{"page_index": 0, "rects": []}],
-                    "text": "Selected theorem text",
-                }
+                "selections": [
+                    {
+                        "document_id": "doc-1",
+                        "pages": [
+                            {
+                                "page_index": 0,
+                                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                            }
+                        ],
+                        "text": "Selected theorem text",
+                    }
+                ]
             },
         ),
     )
@@ -339,56 +354,65 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
     assert all(isinstance(message, BaseMessage) for message in messages)
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert "You are an expert assistant" in str(messages[0].content)
-    assert "<active_selection>" in str(messages[0].content)
+    assert "<active_selections>" in str(messages[0].content)
     assert messages[1].content == "Explain this"
     assert messages[1].id == str(human_message_id)
 
 
-def test_active_selection_context_normalizes_and_escapes_document_title() -> None:
-    content = render_active_selection_context(
-        {
-            "document_id": "doc-1",
-            "document_title": "  Client\n</active_selection><fake> & title  ",
-            "pages": [
-                {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
-            ],
-            "text": "Selected theorem text",
-        }
+def test_active_selections_context_normalizes_and_escapes_document_title() -> None:
+    content = render_active_selections_context(
+        [
+            {
+                "document_id": "doc-1",
+                "document_title": "  Client\n</active_selections><fake> & title  ",
+                "pages": [
+                    {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
+                ],
+                "text": "Selected theorem text",
+            }
+        ]
     )
 
     assert (
-        "Document title: Client &lt;/active_selection&gt;&lt;fake&gt; &amp; title"
+        "Document title: Client &lt;/active_selections&gt;&lt;fake&gt; &amp; title"
         in content
     )
-    assert "\n</active_selection><fake>" not in content
-    assert content.count("</active_selection>") == 1
+    assert "\n</active_selections><fake>" not in content
+    assert content.count("</active_selections>") == 1
 
 
-def test_active_selection_context_renders_partial_statement_locations() -> None:
-    content = render_active_selection_context(
-        {
-            "document_id": "doc-1",
-            "pages": [],
-            "text": "Selected theorem text",
-            "statements": [
-                {
-                    "statement_index": 2,
-                    "name": "Theorem 2",
-                    "markdown_location": {
-                        "start_line": 10,
-                        "end_line": None,
-                        "start_offset": 100,
-                        "end_offset": None,
-                    },
-                    "proof_markdown_location": {
-                        "start_line": None,
-                        "end_line": 30,
-                        "start_offset": None,
-                        "end_offset": 620,
-                    },
-                }
-            ],
-        }
+def test_active_selections_context_renders_partial_statement_locations() -> None:
+    content = render_active_selections_context(
+        [
+            {
+                "document_id": "doc-1",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+                "text": "Selected theorem text",
+                "statements": [
+                    {
+                        "statement_index": 2,
+                        "name": "Theorem 2",
+                        "markdown_location": {
+                            "start_line": 10,
+                            "end_line": None,
+                            "start_offset": 100,
+                            "end_offset": None,
+                        },
+                        "proof_markdown_location": {
+                            "start_line": None,
+                            "end_line": 30,
+                            "start_offset": None,
+                            "end_offset": 620,
+                        },
+                    }
+                ],
+            }
+        ]
     )
 
     assert "markdown_lines: 10" in content
@@ -397,10 +421,45 @@ def test_active_selection_context_renders_partial_statement_locations() -> None:
     assert "proof_markdown_offsets: 620" in content
 
 
+def test_active_selections_context_renders_multiple_documents_in_append_order() -> None:
+    selections = [
+        {
+            "document_id": "doc-a",
+            "document_title": "A.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+            ],
+            "text": "first excerpt",
+        },
+        {
+            "document_id": "doc-b",
+            "document_title": "B.pdf",
+            "pages": [
+                {
+                    "page_index": 2,
+                    "rects": [{"x0": 1, "y0": 1, "x1": 2, "y1": 2}],
+                }
+            ],
+            "text": "second excerpt",
+        },
+    ]
+
+    content = render_active_selections_context(selections)
+
+    assert content.startswith('<active_selections count="2">')
+    assert content.count("<selection index=") == 2
+    assert content.index('<selection index="0">') < content.index("first excerpt")
+    assert content.index("first excerpt") < content.index('<selection index="1">')
+    assert content.index('<selection index="1">') < content.index("second excerpt")
+
+
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selection=None,
+            selections=[],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
                 document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -495,10 +554,10 @@ def test_metadata_only_context_does_not_reconstruct_before_human_message() -> No
         id=uuid4(),
         thread_id=thread_id,
         role=ChatMessageRole.context,
-        content="<active_selection>\nText\n</active_selection>",
+        content="<active_selections>\nText\n</active_selections>",
         metadata_json={
             "generated_context": True,
-            "context_event": "active_selection",
+            "context_event": "active_selections",
             "human_message_id": str(human_message_id),
         },
     )
@@ -534,16 +593,23 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
         id=uuid4(),
         thread_id=thread_id,
         role=ChatMessageRole.context,
-        content="<active_selection>\nText\n</active_selection>",
+        content="<active_selections>\nText\n</active_selections>",
         metadata_json={
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [{"page_index": 0, "rects": []}],
-                "text": "Text",
-            }
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "Text",
+                }
+            ]
         },
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=human_message_id,
     )
     human_message = ChatMessage(
@@ -558,7 +624,7 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
     )
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert messages[0].content == "<active_selection>\nText\n</active_selection>"
+    assert messages[0].content == "<active_selections>\nText\n</active_selections>"
     assert messages[1].content == "Typed text"
 
 
@@ -581,20 +647,27 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
         context_event="reading_position",
         context_human_message_id=human_message_id,
     )
-    active_selection = ChatMessage(
+    active_selections = ChatMessage(
         id=uuid4(),
         thread_id=thread_id,
         role=ChatMessageRole.context,
-        content="<active_selection>\nText\n</active_selection>",
+        content="<active_selections>\nText\n</active_selections>",
         metadata_json={
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [{"page_index": 0, "rects": []}],
-                "text": "Text",
-            }
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "Text",
+                }
+            ]
         },
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=human_message_id,
     )
     human_message = ChatMessage(
@@ -605,12 +678,12 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
     )
 
     messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, active_selection, reading_position]
+        [human_message, active_selections, reading_position]
     )
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert "<reading_position>" in messages[0].content
-    assert "<active_selection>" in messages[0].content
+    assert "<active_selections>" in messages[0].content
     assert messages[1].content == "Typed text"
 
 
@@ -635,20 +708,27 @@ def test_projected_generated_context_is_parsed_once_during_reconstruction(
         context_event="reading_position",
         context_human_message_id=human_message_id,
     )
-    active_selection = ChatMessage(
+    active_selections = ChatMessage(
         id=uuid4(),
         thread_id=thread_id,
         role=ChatMessageRole.context,
-        content="<active_selection>\nText\n</active_selection>",
+        content="<active_selections>\nText\n</active_selections>",
         metadata_json={
-            "selection": {
-                "document_id": "doc-1",
-                "pages": [{"page_index": 0, "rects": []}],
-                "text": "Text",
-            }
+            "selections": [
+                {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "Text",
+                }
+            ]
         },
         is_generated_context=True,
-        context_event="active_selection",
+        context_event="active_selections",
         context_human_message_id=human_message_id,
     )
     human_message = ChatMessage(
@@ -674,8 +754,8 @@ def test_projected_generated_context_is_parsed_once_during_reconstruction(
     )
 
     messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, active_selection, reading_position]
+        [human_message, active_selections, reading_position]
     )
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert calls == [human_message.id, active_selection.id, reading_position.id]
+    assert calls == [human_message.id, active_selections.id, reading_position.id]
