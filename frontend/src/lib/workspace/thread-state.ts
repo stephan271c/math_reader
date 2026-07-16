@@ -9,17 +9,9 @@ import type { PersistedProjectWorkspaceState } from "@/lib/workspace/state-types
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 
 export type ThreadWorkspacePayload = ChatThreadWorkspaceStateUpdate;
-export type ThreadWorkspaceReadState = ChatThreadWorkspaceStateRead;
 export type ThreadWorkspaceCapture = {
   scope: VisibleWorkspaceScope;
   payload: ThreadWorkspacePayload;
-};
-
-export const EMPTY_THREAD_WORKSPACE_STATE: ThreadWorkspaceReadState = {
-  activeDocumentId: null,
-  openDocumentIds: [],
-  pageByDocumentId: {},
-  schemaVersion: 1,
 };
 
 export interface ViewerThreadWorkspacePayloadOptions {
