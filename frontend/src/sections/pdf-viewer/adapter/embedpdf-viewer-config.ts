@@ -1,7 +1,11 @@
 import type { PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
+import { LockModeType } from "@embedpdf/plugin-annotation";
+
+const LINK_NAVIGATION_CATEGORY = "link-navigation";
 
 export const embedPdfViewerConfig: PDFViewerConfig = {
   tabBar: "multiple",
+  disabledCategories: ["annotation-link"],
   theme: {
     preference: "system",
     light: {
@@ -29,6 +33,16 @@ export const embedPdfViewerConfig: PDFViewerConfig = {
   annotations: {
     annotationAuthor: "Math Reader",
     autoCommit: false,
+    tools: [
+      {
+        id: "link",
+        categories: ["annotation", "markup", LINK_NAVIGATION_CATEGORY],
+      },
+    ],
+    locked: {
+      type: LockModeType.Include,
+      categories: ["form", LINK_NAVIGATION_CATEGORY],
+    },
   },
   export: {
     defaultFileName: "annotated-document.pdf",
