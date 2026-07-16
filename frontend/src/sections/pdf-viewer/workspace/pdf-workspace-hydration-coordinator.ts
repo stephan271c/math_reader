@@ -289,6 +289,16 @@ export class PdfWorkspaceHydrationCoordinator {
         snapshot,
         target.desiredActiveDocumentId,
       );
+      if (
+        viewerDocumentId &&
+        snapshot.viewerState.activeDocumentId !== viewerDocumentId
+      ) {
+        return {
+          type: "activate",
+          backendDocumentId: target.desiredActiveDocumentId,
+          viewerDocumentId,
+        };
+      }
       const desiredPageNumber =
         activeHydrationDocument?.options.initialPageNumber;
       if (
@@ -301,16 +311,6 @@ export class PdfWorkspaceHydrationCoordinator {
           type: "restore-page",
           hydrationDocument: activeHydrationDocument,
           pageNumber: desiredPageNumber,
-          viewerDocumentId,
-        };
-      }
-      if (
-        viewerDocumentId &&
-        snapshot.viewerState.activeDocumentId !== viewerDocumentId
-      ) {
-        return {
-          type: "activate",
-          backendDocumentId: target.desiredActiveDocumentId,
           viewerDocumentId,
         };
       }

@@ -582,7 +582,7 @@ test("a command that throws after changing viewer truth continues", async () => 
   assert.deepEqual(harness.failures, []);
 });
 
-test("an already-open saved active document is restored before activation", async () => {
+test("an already-open saved active document is activated before its confirmed restore", async () => {
   const harness = createHarness(
     {
       activeDocumentId: "extra",
@@ -614,7 +614,7 @@ test("an already-open saved active document is restored before activation", asyn
   );
 
   await waitForStatus(harness.coordinator, "hydrated");
-  assert.deepEqual(harness.events, ["open:doc-a:4", "activate:doc-a"]);
+  assert.deepEqual(harness.events, ["activate:doc-a", "open:doc-a:4"]);
   assert.equal(harness.getPages()["doc-a"], 4);
   assert.equal(harness.getViewerState().activeDocumentId, "doc-a");
   assert.deepEqual(harness.getViewerState().openDocumentIds, [
@@ -699,7 +699,7 @@ test("a page command that throws after changing viewer truth continues", async (
   );
 
   await waitForStatus(harness.coordinator, "hydrated");
-  assert.deepEqual(harness.events, ["open:doc-a:4", "activate:doc-a"]);
+  assert.deepEqual(harness.events, ["activate:doc-a", "open:doc-a:4"]);
   assert.deepEqual(harness.failures, []);
 });
 

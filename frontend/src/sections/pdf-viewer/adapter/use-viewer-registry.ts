@@ -28,6 +28,8 @@ interface UseViewerRegistryOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
+  handleDocumentLayoutReady: (documentId: string, pageNumber: number) => void;
+  handleDocumentOpened: (documentId: string) => void;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   removeClosedViewerDocument: (documentId: string) => void;
   getViewerState: () => ViewerState;
@@ -35,7 +37,6 @@ interface UseViewerRegistryOptions {
     event: AnnotationEvent,
     fallbackDocumentId?: string | null,
   ) => void;
-  restorePendingDocumentPage: (documentId: string) => boolean;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
   syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
@@ -60,11 +61,12 @@ export function useViewerRegistry({
   annotationRef,
   docManagerRef,
   exportRef,
+  handleDocumentLayoutReady,
+  handleDocumentOpened,
   handleDocumentPageChange,
   handleAnnotationEvent,
   removeClosedViewerDocument,
   getViewerState,
-  restorePendingDocumentPage,
   scrollRef,
   seedDocumentCurrentPage,
   syncAdapterManagerSnapshot,
@@ -180,18 +182,15 @@ export function useViewerRegistry({
       );
       const unsubscribeLayoutReady = capabilities.scroll?.onLayoutReady?.(
         (event) => {
-          if (!restorePendingDocumentPage(event.documentId)) {
-            handleDocumentPageChange(event.documentId, event.pageNumber);
-          }
+          handleDocumentLayoutReady(event.documentId, event.pageNumber);
         },
       );
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened((document) => {
           syncFromManager();
-          if (!restorePendingDocumentPage(document.id)) {
-            seedDocumentCurrentPage(document.id);
-          }
+          handleDocumentOpened(document.id);
+          seedDocumentCurrentPage(document.id);
         }),
         docManager.onDocumentClosed((documentId) => {
           handleAdapterClosedDocument(documentId);
@@ -246,9 +245,10 @@ export function useViewerRegistry({
       exportRef,
       handleAdapterClosedDocument,
       handleAnnotationEvent,
+      handleDocumentLayoutReady,
+      handleDocumentOpened,
       handleDocumentPageChange,
       registerDocumentError,
-      restorePendingDocumentPage,
       scrollRef,
       seedDocumentCurrentPage,
       syncFromManager,

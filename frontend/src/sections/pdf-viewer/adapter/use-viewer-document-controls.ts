@@ -11,7 +11,10 @@ interface UseViewerDocumentControlsOptions {
   getCurrentPageByDocument: () => Readonly<Record<string, number>>;
   getViewerState: () => ViewerState;
   refreshViewerStateFromManager: () => void;
-  restoreDocumentPage: (documentId: string, pageNumber: number) => void;
+  restoreDocumentPage: (
+    documentId: string,
+    pageNumber: number,
+  ) => Promise<void>;
   setAdapterActiveDocument: (documentId: string | null) => void;
 }
 
@@ -33,7 +36,9 @@ export function useViewerDocumentControls({
       }
       const currentPage = getCurrentPageByDocument()[documentId];
       if (currentPage !== undefined) {
-        restoreDocumentPage(documentId, currentPage);
+        void restoreDocumentPage(documentId, currentPage).catch(() => {
+          // Activation still succeeds when EmbedPDF rejects a best-effort page restore.
+        });
       }
       docManager.setActiveDocument(documentId);
       setAdapterActiveDocument(documentId);

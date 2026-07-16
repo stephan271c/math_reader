@@ -2,15 +2,21 @@ import { useCallback, useRef, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
 import { isValidWorkspacePageNumber } from "@/lib/workspace/state-store";
-import {
-  isStalePageOneReport,
-  stalePageOneReportGuardForRestoredPage,
-  type StalePageOneReportGuard,
-} from "./page-restore-state";
+
+type PageRestoreConfirmation = {
+  promise: Promise<void>;
+  reject: (error: unknown) => void;
+  resolve: () => void;
+};
+
+type PendingPageRestore = {
+  confirmation: PageRestoreConfirmation | null;
+  pageNumber: number;
+};
 
 type PageRestoreRecord = {
-  targetPageNumber: number | null;
-  stalePageOneGuard: StalePageOneReportGuard | null;
+  layoutReady: boolean;
+  pendingRestore: PendingPageRestore | null;
 };
 
 interface UsePageRestoreWorkaroundOptions {
@@ -21,13 +27,23 @@ interface UsePageRestoreWorkaroundOptions {
 
 function createPageRestoreRecord(): PageRestoreRecord {
   return {
-    targetPageNumber: null,
-    stalePageOneGuard: null,
+    layoutReady: false,
+    pendingRestore: null,
   };
 }
 
-function canArmPageOneGuard(): boolean {
-  return typeof window !== "undefined";
+function markLayoutReady(record: PageRestoreRecord): void {
+  record.layoutReady = true;
+}
+
+function createPageRestoreConfirmation(): PageRestoreConfirmation {
+  let reject!: (error: unknown) => void;
+  let resolve!: () => void;
+  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
 }
 
 export function usePageRestoreWorkaround({
@@ -48,103 +64,83 @@ export function usePageRestoreWorkaround({
     return record;
   }, []);
 
-  const setStalePageOneGuard = useCallback(
-    (record: PageRestoreRecord, nextGuard: StalePageOneReportGuard | null) => {
-      record.stalePageOneGuard = nextGuard;
+  const settleSupersededRestore = useCallback((record: PageRestoreRecord) => {
+    record.pendingRestore?.confirmation?.resolve();
+    record.pendingRestore = null;
+  }, []);
+
+  const confirmPendingRestore = useCallback(
+    (
+      documentId: string,
+      record: PageRestoreRecord,
+      pendingRestore: PendingPageRestore,
+    ) => {
+      if (record.pendingRestore !== pendingRestore) {
+        return false;
+      }
+      record.pendingRestore = null;
+      setDocumentCurrentPage(documentId, pendingRestore.pageNumber);
+      pendingRestore.confirmation?.resolve();
+      return true;
+    },
+    [setDocumentCurrentPage],
+  );
+
+  const failPendingRestore = useCallback(
+    (
+      record: PageRestoreRecord,
+      pendingRestore: PendingPageRestore,
+      error: unknown,
+    ) => {
+      if (record.pendingRestore !== pendingRestore) {
+        return;
+      }
+      record.pendingRestore = null;
+      pendingRestore.confirmation?.reject(error);
     },
     [],
   );
 
-  const readActiveStalePageOneGuard = useCallback(
-    (
-      record: PageRestoreRecord,
-      nowMs: number,
-    ): StalePageOneReportGuard | null => {
-      const guard = record.stalePageOneGuard;
-      if (!guard) {
-        return null;
-      }
-      if (nowMs < guard.expiresAtMs) {
-        return guard;
-      }
-      setStalePageOneGuard(record, null);
-      return null;
-    },
-    [setStalePageOneGuard],
-  );
-
-  const rememberRestoredPageGuard = useCallback(
-    (record: PageRestoreRecord, pageNumber: number) => {
-      setStalePageOneGuard(
-        record,
-        stalePageOneReportGuardForRestoredPage({
-          armGuard: canArmPageOneGuard(),
-          nowMs: Date.now(),
-          pageNumber,
-        }),
-      );
-    },
-    [setStalePageOneGuard],
-  );
-
-  const scrollDocumentToPage = useCallback(
-    (documentId: string, pageNumber: number): boolean => {
-      if (!isValidWorkspacePageNumber(pageNumber)) {
+  const restorePendingDocumentPage = useCallback(
+    (documentId: string): boolean => {
+      const record = pageRestoreByDocumentRef.current[documentId];
+      const pendingRestore = record?.pendingRestore;
+      if (!record || !pendingRestore) {
         return false;
       }
       const scroll = scrollRef.current;
       if (!scroll) {
         return false;
       }
+
       try {
-        scroll.forDocument(documentId).scrollToPage({
-          pageNumber,
+        const documentScroll = scroll.forDocument(documentId);
+        documentScroll.scrollToPage({
+          pageNumber: pendingRestore.pageNumber,
           behavior: "auto",
           alignX: 50,
           alignY: 0,
         });
-        const record = getPageRestoreRecord(documentId);
-        record.targetPageNumber = null;
-        rememberRestoredPageGuard(record, pageNumber);
-        setDocumentCurrentPage(documentId, pageNumber);
+        if (
+          record.layoutReady &&
+          record.pendingRestore === pendingRestore &&
+          documentScroll.getCurrentPage() === pendingRestore.pageNumber
+        ) {
+          confirmPendingRestore(documentId, record, pendingRestore);
+        }
         return true;
-      } catch {
+      } catch (error) {
+        if (record.layoutReady) {
+          failPendingRestore(record, pendingRestore, error);
+        }
         return false;
       }
     },
-    [
-      getPageRestoreRecord,
-      rememberRestoredPageGuard,
-      scrollRef,
-      setDocumentCurrentPage,
-    ],
+    [confirmPendingRestore, failPendingRestore, scrollRef],
   );
 
-  const restorePendingDocumentPage = useCallback(
-    (documentId: string): boolean => {
-      const record = pageRestoreByDocumentRef.current[documentId];
-      const pageNumber = record ? record.targetPageNumber : null;
-      if (!isValidWorkspacePageNumber(pageNumber)) {
-        return false;
-      }
-      if (!scrollDocumentToPage(documentId, pageNumber)) {
-        return false;
-      }
-      return true;
-    },
-    [scrollDocumentToPage],
-  );
-
-  const restoreDocumentPage = useCallback(
-    (documentId: string, pageNumber: number) => {
-      if (!isValidWorkspacePageNumber(pageNumber)) {
-        return;
-      }
-      const record = getPageRestoreRecord(documentId);
-      record.targetPageNumber = pageNumber;
-      setStalePageOneGuard(record, null);
-      setDocumentCurrentPage(documentId, pageNumber);
-
+  const schedulePendingRestore = useCallback(
+    (documentId: string) => {
       const attemptRestore = () => {
         restorePendingDocumentPage(documentId);
       };
@@ -154,11 +150,91 @@ export function usePageRestoreWorkaround({
       }
       window.requestAnimationFrame(attemptRestore);
     },
+    [restorePendingDocumentPage],
+  );
+
+  const seedDocumentPageRestore = useCallback(
+    (documentId: string, pageNumber: number) => {
+      if (!isValidWorkspacePageNumber(pageNumber)) {
+        return;
+      }
+      const record = getPageRestoreRecord(documentId);
+      if (record.pendingRestore?.pageNumber === pageNumber) {
+        schedulePendingRestore(documentId);
+        return;
+      }
+      settleSupersededRestore(record);
+      record.pendingRestore = { confirmation: null, pageNumber };
+      schedulePendingRestore(documentId);
+    },
+    [getPageRestoreRecord, schedulePendingRestore, settleSupersededRestore],
+  );
+
+  const restoreDocumentPage = useCallback(
+    (documentId: string, pageNumber: number): Promise<void> => {
+      if (!isValidWorkspacePageNumber(pageNumber)) {
+        return Promise.resolve();
+      }
+      if (!scrollRef.current) {
+        return Promise.reject(
+          new Error("PDF viewer scroll capability is unavailable."),
+        );
+      }
+      const record = getPageRestoreRecord(documentId);
+      const existingRestore = record.pendingRestore;
+      if (
+        existingRestore?.pageNumber === pageNumber &&
+        existingRestore.confirmation
+      ) {
+        schedulePendingRestore(documentId);
+        return existingRestore.confirmation.promise;
+      }
+      if (existingRestore?.pageNumber !== pageNumber) {
+        settleSupersededRestore(record);
+      }
+      const confirmation = createPageRestoreConfirmation();
+      record.pendingRestore = { confirmation, pageNumber };
+      schedulePendingRestore(documentId);
+      return confirmation.promise;
+    },
     [
       getPageRestoreRecord,
+      schedulePendingRestore,
+      scrollRef,
+      settleSupersededRestore,
+    ],
+  );
+
+  const handleDocumentOpened = useCallback(
+    (documentId: string) => {
+      // A repeated open event does not imply that an established layout became unready.
+      getPageRestoreRecord(documentId);
+    },
+    [getPageRestoreRecord],
+  );
+
+  const handleDocumentLayoutReady = useCallback(
+    (documentId: string, pageNumber: number) => {
+      const existingRecord = pageRestoreByDocumentRef.current[documentId];
+      if (!existingRecord && !isDocumentOpen(documentId)) {
+        return;
+      }
+      const record = existingRecord ?? getPageRestoreRecord(documentId);
+      markLayoutReady(record);
+      const pendingRestore = record.pendingRestore;
+      if (pendingRestore) {
+        // The event page can reflect an optimistic pre-layout scroll. Retry now
+        // that layout is usable before confirming from synchronous scroll state.
+        restorePendingDocumentPage(documentId);
+        return;
+      }
+      setDocumentCurrentPage(documentId, pageNumber);
+    },
+    [
+      getPageRestoreRecord,
+      isDocumentOpen,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
-      setStalePageOneGuard,
     ],
   );
 
@@ -169,43 +245,23 @@ export function usePageRestoreWorkaround({
         return;
       }
       const record = existingRecord ?? getPageRestoreRecord(documentId);
-      const nowMs = Date.now();
-      const targetPageNumber = record.targetPageNumber;
-      if (targetPageNumber !== null) {
-        if (targetPageNumber > 1 && pageNumber === 1) {
+      const pendingRestore = record.pendingRestore;
+      if (pendingRestore) {
+        if (record.layoutReady && pendingRestore.pageNumber === pageNumber) {
+          confirmPendingRestore(documentId, record, pendingRestore);
+        } else if (record.layoutReady) {
           restorePendingDocumentPage(documentId);
-          return;
         }
-        if (targetPageNumber !== pageNumber) {
-          return;
-        }
-        record.targetPageNumber = null;
-        rememberRestoredPageGuard(record, pageNumber);
-        setDocumentCurrentPage(documentId, pageNumber);
         return;
       }
-
-      if (
-        isStalePageOneReport({
-          guard: readActiveStalePageOneGuard(record, nowMs),
-          nowMs,
-          pageNumber,
-        })
-      ) {
-        return;
-      }
-
-      setStalePageOneGuard(record, null);
       setDocumentCurrentPage(documentId, pageNumber);
     },
     [
+      confirmPendingRestore,
       getPageRestoreRecord,
       isDocumentOpen,
-      readActiveStalePageOneGuard,
-      rememberRestoredPageGuard,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
-      setStalePageOneGuard,
     ],
   );
 
@@ -215,19 +271,9 @@ export function usePageRestoreWorkaround({
         return;
       }
       const record = pageRestoreByDocumentRef.current[documentId];
-      if (record) {
-        const pendingTarget = record.targetPageNumber;
-        if (pendingTarget !== null) {
-          restorePendingDocumentPage(documentId);
-          setDocumentCurrentPage(documentId, pendingTarget);
-          return;
-        }
-
-        const guard = readActiveStalePageOneGuard(record, Date.now());
-        if (guard) {
-          setDocumentCurrentPage(documentId, guard.restoredPageNumber);
-          return;
-        }
+      if (record?.pendingRestore) {
+        restorePendingDocumentPage(documentId);
+        return;
       }
       const scroll = scrollRef.current;
       if (!scroll) {
@@ -240,28 +286,36 @@ export function usePageRestoreWorkaround({
         // Scroll state may not exist until the drop-in viewer finishes layout.
       }
     },
-    [
-      readActiveStalePageOneGuard,
-      restorePendingDocumentPage,
-      scrollRef,
-      setDocumentCurrentPage,
-    ],
+    [restorePendingDocumentPage, scrollRef, setDocumentCurrentPage],
   );
 
-  const clearDocument = useCallback((documentId: string) => {
-    delete pageRestoreByDocumentRef.current[documentId];
-  }, []);
+  const clearDocument = useCallback(
+    (documentId: string) => {
+      const record = pageRestoreByDocumentRef.current[documentId];
+      if (!record) {
+        return;
+      }
+      settleSupersededRestore(record);
+      delete pageRestoreByDocumentRef.current[documentId];
+    },
+    [settleSupersededRestore],
+  );
 
   const clearAll = useCallback(() => {
+    Object.values(pageRestoreByDocumentRef.current).forEach(
+      settleSupersededRestore,
+    );
     pageRestoreByDocumentRef.current = {};
-  }, []);
+  }, [settleSupersededRestore]);
 
   return {
     clearAll,
     clearDocument,
+    handleDocumentLayoutReady,
+    handleDocumentOpened,
     handleDocumentPageChange,
     restoreDocumentPage,
-    restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    seedDocumentPageRestore,
   };
 }

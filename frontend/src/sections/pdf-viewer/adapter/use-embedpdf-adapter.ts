@@ -81,13 +81,18 @@ function useBackendDocumentOpen({
   ensureViewerReady,
   restoreDocumentPage,
   runState,
+  seedDocumentPageRestore,
   syncFromManager,
 }: {
   apiUrl: string;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   ensureViewerReady: EnsureViewerReady;
-  restoreDocumentPage: (documentId: string, pageNumber: number) => void;
+  restoreDocumentPage: (
+    documentId: string,
+    pageNumber: number,
+  ) => Promise<void>;
   runState: AdapterRunState;
+  seedDocumentPageRestore: (documentId: string, pageNumber: number) => void;
   syncFromManager: () => void;
 }) {
   const openingPromisesRef = useRef<Map<string, InFlightBackendDocumentOpen>>(
@@ -184,14 +189,21 @@ function useBackendDocumentOpen({
         return;
       }
       const autoActivate = options.autoActivate ?? true;
-      if (options.initialPageNumber) {
-        restoreDocumentPage(document.id, options.initialPageNumber);
+      const initialPageNumber = options.initialPageNumber;
+      if (initialPageNumber) {
+        seedDocumentPageRestore(document.id, initialPageNumber);
       }
       if (docManager.isDocumentOpen(document.id)) {
         if (autoActivate) {
           docManager.setActiveDocument(document.id);
         }
         syncFromManagerSafely(syncFromManager);
+        if (
+          initialPageNumber &&
+          (autoActivate || docManager.getActiveDocumentId() === document.id)
+        ) {
+          await restoreDocumentPage(document.id, initialPageNumber);
+        }
         return;
       }
 
@@ -209,6 +221,9 @@ function useBackendDocumentOpen({
           syncFromManagerSafely(syncFromManager);
         }
       }
+      if (initialPageNumber && autoActivate) {
+        await restoreDocumentPage(document.id, initialPageNumber);
+      }
     },
     [
       docManagerRef,
@@ -216,6 +231,7 @@ function useBackendDocumentOpen({
       openBackendDocumentShared,
       restoreDocumentPage,
       runState,
+      seedDocumentPageRestore,
       syncFromManager,
     ],
   );
@@ -262,13 +278,15 @@ export function useEmbedPdfAdapter({
 
   const {
     adapterHasDocument,
+    handleDocumentLayoutReady,
+    handleDocumentOpened,
     handleDocumentPageChange,
     openLocalPreviewDocument,
     removeClosedViewerDocument,
     resetViewerDocuments,
     restoreDocumentPage,
-    restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    seedDocumentPageRestore,
     setAdapterActiveDocument,
     syncAdapterManagerSnapshot,
     upsertAdapterLoadSnapshot,
@@ -309,7 +327,8 @@ export function useEmbedPdfAdapter({
     docManagerRef,
     exportRef,
     handleAnnotationEvent,
-    restorePendingDocumentPage,
+    handleDocumentLayoutReady,
+    handleDocumentOpened,
     scrollRef,
     seedDocumentCurrentPage,
     handleDocumentPageChange,
@@ -336,6 +355,7 @@ export function useEmbedPdfAdapter({
     ensureViewerReady,
     restoreDocumentPage,
     runState,
+    seedDocumentPageRestore,
     syncFromManager: refreshViewerStateFromManager,
   });
 

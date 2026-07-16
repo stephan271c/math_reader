@@ -26,10 +26,12 @@ export function useViewerDocuments({
   const {
     clearAll: clearPageRestoreState,
     clearDocument: clearPageRestoreForDocument,
+    handleDocumentLayoutReady,
+    handleDocumentOpened,
     handleDocumentPageChange,
     restoreDocumentPage,
-    restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    seedDocumentPageRestore,
   } = usePageRestoreWorkaround({
     isDocumentOpen: isAdapterDocumentOpen,
     scrollRef,
@@ -60,13 +62,15 @@ export function useViewerDocuments({
 
   return {
     adapterHasDocument,
+    handleDocumentLayoutReady,
+    handleDocumentOpened,
     handleDocumentPageChange,
     openLocalPreviewDocument: store.openLocalPreviewDocument,
     removeClosedViewerDocument,
     resetViewerDocuments: resetViewerRuntimeState,
     restoreDocumentPage,
-    restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    seedDocumentPageRestore,
     setAdapterActiveDocument: store.setActiveDocument,
     syncAdapterManagerSnapshot: store.syncManagerSnapshot,
     upsertAdapterLoadSnapshot: store.upsertLoadSnapshot,
