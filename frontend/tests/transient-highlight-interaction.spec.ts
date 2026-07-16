@@ -4,7 +4,10 @@ import {
   type PdfHighlightAnnoObject,
   type Rect,
 } from "@embedpdf/models";
-import type { AnnotationCapability } from "@embedpdf/plugin-annotation";
+import type {
+  AnnotationCapability,
+  AnnotationEvent,
+} from "@embedpdf/plugin-annotation";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { SelectionCapability } from "@embedpdf/plugin-selection";
 
@@ -26,6 +29,11 @@ const SELECTABLE_TEXT_REGION = [72, 50, 480, 82] as const;
 
 type BrowserPoint = { x: number; y: number };
 
+type AnnotationMutationType = Extract<
+  AnnotationEvent,
+  { type: "create" | "delete" | "update" }
+>["type"];
+
 type HighlightProbe = {
   browserPoint: BrowserPoint;
   dragEnd: BrowserPoint;
@@ -37,17 +45,28 @@ type HighlightProbe = {
 };
 
 type ViewerInteractionProbe = {
+  annotationMutationTypes: AnnotationMutationType[];
   computedCursor: string | null;
+  hasPendingAnnotationChanges: boolean;
   hasTextSelection: boolean;
   ordinaryHighlights: HighlightProbe[];
   pageScale: number;
   selectedAnnotationCount: number;
+  selectedAnnotationIdHistory: string[][];
   selectedAnnotationIds: string[];
   textSelectionRectCount: number;
   transient: HighlightProbe | null;
 };
 
+type AnnotationLifecycleProbeRecord = {
+  documentId: string;
+  mutationTypes: AnnotationMutationType[];
+  selectedAnnotationIdHistory: string[][];
+  unsubscribe: () => void;
+};
+
 type EmbedPdfViewerElement = HTMLElement & {
+  annotationLifecycleProbe?: AnnotationLifecycleProbeRecord;
   registry: Promise<{
     getPlugin: (
       name: string,
@@ -57,10 +76,11 @@ type EmbedPdfViewerElement = HTMLElement & {
 
 async function viewerInteractionProbe(
   page: Page,
+  installLifecycleProbe = false,
 ): Promise<ViewerInteractionProbe> {
-  return page
-    .locator("embedpdf-container")
-    .evaluate(async (container, highlightSubtype) => {
+  return page.locator("embedpdf-container").evaluate(
+    async (container, options) => {
+      const { highlightSubtype, installLifecycleProbe } = options;
       const viewer = container as EmbedPdfViewerElement;
       const registry = await viewer.registry;
       const manager = registry.getPlugin("document-manager")?.provides?.() as
@@ -88,6 +108,43 @@ async function viewerInteractionProbe(
       }
 
       const annotationScope = annotationCapability.forDocument(documentId);
+      if (installLifecycleProbe) {
+        viewer.annotationLifecycleProbe?.unsubscribe();
+        const record: AnnotationLifecycleProbeRecord = {
+          documentId,
+          mutationTypes: [],
+          selectedAnnotationIdHistory: [
+            [...annotationScope.getState().selectedUids],
+          ],
+          unsubscribe: () => undefined,
+        };
+        const unsubscribeFromAnnotationEvents =
+          annotationScope.onAnnotationEvent((event) => {
+            if (
+              event.type === "create" ||
+              event.type === "update" ||
+              event.type === "delete"
+            ) {
+              record.mutationTypes.push(event.type);
+            }
+          });
+        const unsubscribeFromState = annotationScope.onStateChange((state) => {
+          record.selectedAnnotationIdHistory.push([...state.selectedUids]);
+        });
+        record.unsubscribe = () => {
+          unsubscribeFromAnnotationEvents();
+          unsubscribeFromState();
+        };
+        viewer.annotationLifecycleProbe = record;
+      }
+
+      const lifecycleRecord = viewer.annotationLifecycleProbe;
+      if (!lifecycleRecord || lifecycleRecord.documentId !== documentId) {
+        throw new Error(
+          "Annotation lifecycle probe is not installed for this document.",
+        );
+      }
+
       const annotations = annotationScope.getAnnotations();
       const transient = annotations.find(
         ({ object }) =>
@@ -201,14 +258,21 @@ async function viewerInteractionProbe(
       const selectedAnnotationIds = annotationScope.getSelectedAnnotationIds();
 
       return {
+        annotationMutationTypes: [...lifecycleRecord.mutationTypes],
         computedCursor: cursorTarget
           ? getComputedStyle(cursorTarget).cursor
           : null,
+        hasPendingAnnotationChanges:
+          annotationScope.getState().hasPendingChanges,
         hasTextSelection: selectionState.selection !== null,
         ordinaryHighlights: ordinaryHighlights.map(probeFor),
         pageScale: scale,
         selectedAnnotationCount:
           annotationScope.getSelectedAnnotations().length,
+        selectedAnnotationIdHistory:
+          lifecycleRecord.selectedAnnotationIdHistory.map(
+            (selectedAnnotationIds) => [...selectedAnnotationIds],
+          ),
         selectedAnnotationIds,
         textSelectionRectCount: Object.values(selectionState.rects).reduce(
           (count, rects) => count + rects.length,
@@ -216,7 +280,12 @@ async function viewerInteractionProbe(
         ),
         transient: transientProbe,
       };
-    }, PdfAnnotationSubtype.HIGHLIGHT);
+    },
+    {
+      highlightSubtype: PdfAnnotationSubtype.HIGHLIGHT,
+      installLifecycleProbe,
+    },
+  );
 }
 
 async function selectedTextAfterDrag(page: Page): Promise<string[]> {
@@ -363,7 +432,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     page.locator("embedpdf-container [data-no-interaction]").first(),
   ).toBeAttached({ timeout: 10_000 });
 
-  const initial = await viewerInteractionProbe(page);
+  const initial = await viewerInteractionProbe(page, true);
   expect(initial.pageScale).toBeGreaterThan(0);
   expect(initial.transient).not.toBeNull();
   const transient = initial.transient;
@@ -371,6 +440,14 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   expect(transient.flags).toContain("locked");
   expect(initial.computedCursor).not.toBeNull();
   expect(initial.computedCursor).not.toBe("pointer");
+  expect(initial.annotationMutationTypes).toEqual([]);
+  expect(initial.selectedAnnotationIdHistory[0]).toEqual([]);
+  expect(
+    initial.selectedAnnotationIdHistory.every(
+      (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
+    ),
+  ).toBe(true);
+  expect(initial.selectedAnnotationCount).toBe(0);
   expect(initial.selectedAnnotationIds).not.toContain(transient.id);
 
   await page.mouse.move(transient.browserPoint.x, transient.browserPoint.y);
@@ -389,6 +466,25 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   } finally {
     await page.mouse.up();
   }
+
+  const afterCompletedClick = await viewerInteractionProbe(page);
+  expect(afterCompletedClick.selectedAnnotationIds).not.toContain(transient.id);
+  expect(afterCompletedClick.selectedAnnotationIds).toEqual([]);
+  expect(afterCompletedClick.selectedAnnotationCount).toBe(0);
+  expect(
+    afterCompletedClick.selectedAnnotationIdHistory.every(
+      (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
+    ),
+  ).toBe(true);
+  expect(afterCompletedClick.annotationMutationTypes).toEqual([]);
+  expect(afterCompletedClick.hasPendingAnnotationChanges).toBe(
+    initial.hasPendingAnnotationChanges,
+  );
+  // Selection state is the public source for the annotation menu, outline,
+  // and handles; the delete action also verifies that no menu was exposed.
+  await expect(
+    page.getByRole("button", { name: /delete (?:selected )?annotation/i }),
+  ).toHaveCount(0);
 
   await page.mouse.move(transient.dragStart.x, transient.dragStart.y);
   await page.mouse.down();

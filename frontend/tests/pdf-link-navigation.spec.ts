@@ -28,11 +28,14 @@ type AnnotationProbeSnapshot = {
   hasPendingChanges: boolean;
   mutationTypes: AnnotationMutationType[];
   selectedAnnotationCount: number;
+  selectedAnnotationIdHistory: string[][];
+  selectedAnnotationIds: string[];
 };
 
 type AnnotationProbeRecord = {
   documentId: string;
   mutationTypes: AnnotationMutationType[];
+  selectedAnnotationIdHistory: string[][];
   unsubscribe: () => void;
 };
 
@@ -122,17 +125,27 @@ async function annotationProbe(
         const record: AnnotationProbeRecord = {
           documentId,
           mutationTypes: [],
+          selectedAnnotationIdHistory: [[...scope.getState().selectedUids]],
           unsubscribe: () => undefined,
         };
-        record.unsubscribe = scope.onAnnotationEvent((event) => {
-          if (
-            event.type === "create" ||
-            event.type === "update" ||
-            event.type === "delete"
-          ) {
-            record.mutationTypes.push(event.type);
-          }
+        const unsubscribeFromAnnotationEvents = scope.onAnnotationEvent(
+          (event) => {
+            if (
+              event.type === "create" ||
+              event.type === "update" ||
+              event.type === "delete"
+            ) {
+              record.mutationTypes.push(event.type);
+            }
+          },
+        );
+        const unsubscribeFromState = scope.onStateChange((state) => {
+          record.selectedAnnotationIdHistory.push([...state.selectedUids]);
         });
+        record.unsubscribe = () => {
+          unsubscribeFromAnnotationEvents();
+          unsubscribeFromState();
+        };
         viewer.annotationProbe = record;
       }
 
@@ -146,6 +159,10 @@ async function annotationProbe(
         hasPendingChanges: scope.getState().hasPendingChanges,
         mutationTypes: [...record.mutationTypes],
         selectedAnnotationCount: scope.getSelectedAnnotations().length,
+        selectedAnnotationIdHistory: record.selectedAnnotationIdHistory.map(
+          (selectedAnnotationIds) => [...selectedAnnotationIds],
+        ),
+        selectedAnnotationIds: [...scope.getSelectedAnnotationIds()],
       };
     }, install);
 }
@@ -191,7 +208,14 @@ test("existing PDF links navigate in one click without becoming editable", async
   await expect(
     page.locator("embedpdf-container [data-no-interaction]").first(),
   ).toBeAttached({ timeout: 10_000 });
-  await annotationProbe(page, true);
+  const installedLinkProbe = await annotationProbe(page, true);
+  expect(installedLinkProbe.selectedAnnotationIdHistory[0]).toEqual([]);
+  expect(
+    installedLinkProbe.selectedAnnotationIdHistory.every(
+      (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
+    ),
+  ).toBe(true);
+  expect(installedLinkProbe.selectedAnnotationIds).toEqual([]);
 
   await clickPdfPoint(page, LINK_CENTER);
 
@@ -209,6 +233,12 @@ test("existing PDF links navigate in one click without becoming editable", async
   expect(linkSnapshot.mutationTypes).toEqual([]);
   expect(linkSnapshot.hasPendingChanges).toBe(false);
   expect(linkSnapshot.selectedAnnotationCount).toBe(0);
+  expect(linkSnapshot.selectedAnnotationIds).toEqual([]);
+  expect(
+    linkSnapshot.selectedAnnotationIdHistory.every(
+      (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
+    ),
+  ).toBe(true);
   expect(annotatedPdfUploads).toBe(0);
 
   await page.getByRole("button", { name: "View", exact: true }).click();
