@@ -148,13 +148,13 @@ function installReconnectResourceTracker() {
   const originalAddEventListener = AbortSignal.prototype.addEventListener;
   const originalRemoveEventListener = AbortSignal.prototype.removeEventListener;
   let nextTimerId = 9000;
-  const activeListeners = new Set<EventListenerOrEventListenerObject>();
+  const resource = {
+    callback: null as (() => void) | null,
+    handler: null as EventListener | null,
+    listenerSignal: null as AbortSignal | null,
+    timerId: null as number | null,
+  };
   const listenerSignals: AbortSignal[] = [];
-  const reconnectCallbacks: Array<() => void> = [];
-  const reconnectHandlers = new Set<EventListenerOrEventListenerObject>();
-  const reconnectTimerIds = new Set<number>();
-  const pendingTimers = new Map<number, () => void>();
-  const cancelledTimerIds: number[] = [];
 
   window.setTimeout = ((
     handler: TimerHandler,
@@ -165,19 +165,15 @@ function installReconnectResourceTracker() {
       return originalSetTimeout(handler, timeout, ...args);
     }
     const reconnectHandler = handler as (...handlerArgs: unknown[]) => void;
-    const timerId = nextTimerId;
-    nextTimerId += 1;
-    const callback = () => reconnectHandler(...args);
-    reconnectCallbacks.push(callback);
-    reconnectHandlers.add(reconnectHandler as EventListener);
-    reconnectTimerIds.add(timerId);
-    pendingTimers.set(timerId, callback);
-    return timerId;
+    resource.timerId = nextTimerId++;
+    resource.callback = () => reconnectHandler(...args);
+    resource.handler = reconnectHandler as EventListener;
+    return resource.timerId;
   }) as typeof window.setTimeout;
   window.clearTimeout = ((timerId: number | undefined) => {
-    if (timerId !== undefined && reconnectTimerIds.has(timerId)) {
-      if (pendingTimers.delete(timerId)) {
-        cancelledTimerIds.push(timerId);
+    if (timerId !== undefined && timerId >= 9000 && timerId < nextTimerId) {
+      if (resource.timerId === timerId) {
+        resource.timerId = null;
       }
       return;
     }
@@ -189,8 +185,9 @@ function installReconnectResourceTracker() {
     listener: EventListenerOrEventListenerObject,
     options?: boolean | AddEventListenerOptions,
   ) {
-    if (type === "abort" && reconnectHandlers.has(listener)) {
-      activeListeners.add(listener);
+    if (type === "abort" && listener === resource.handler) {
+      assert.equal(resource.listenerSignal, null);
+      resource.listenerSignal = this;
       listenerSignals.push(this);
     }
     Reflect.apply(originalAddEventListener, this, [type, listener, options]);
@@ -201,25 +198,27 @@ function installReconnectResourceTracker() {
     listener: EventListenerOrEventListenerObject,
     options?: boolean | EventListenerOptions,
   ) {
-    if (type === "abort" && reconnectHandlers.has(listener)) {
-      activeListeners.delete(listener);
+    if (
+      type === "abort" &&
+      listener === resource.handler &&
+      resource.listenerSignal === this
+    ) {
+      resource.listenerSignal = null;
     }
     Reflect.apply(originalRemoveEventListener, this, [type, listener, options]);
   } as typeof AbortSignal.prototype.removeEventListener;
 
   return {
-    activeListenerCount: () => activeListeners.size,
-    cancelledTimerIds,
+    activeListenerCount: () => (resource.listenerSignal ? 1 : 0),
+    currentTimerCallback: () => resource.callback,
     fireNext() {
-      const nextTimer = pendingTimers.entries().next().value;
-      assert.ok(nextTimer);
-      const [timerId, callback] = nextTimer;
-      pendingTimers.delete(timerId);
+      const callback = resource.callback;
+      assert.ok(resource.timerId && callback);
+      resource.timerId = null;
       callback();
     },
     listenerSignals,
-    pendingTimerIds: () => [...pendingTimers.keys()],
-    reconnectCallbacks,
+    pendingTimerIds: () => (resource.timerId ? [resource.timerId] : []),
     restore() {
       window.setTimeout = originalSetTimeout;
       window.clearTimeout = originalClearTimeout;
@@ -267,7 +266,6 @@ test("timer-completed reconnect waits release their abort listeners", async () =
 
     assert.equal(resources.listenerSignals.length, 3);
     assert.equal(new Set(resources.listenerSignals).size, 1);
-    assert.deepEqual(resources.cancelledTimerIds, []);
     view.unmount();
     assert.equal(resources.pendingTimerIds().length, 0);
     assert.equal(resources.activeListenerCount(), 0);
@@ -298,7 +296,7 @@ test("abort-completed reconnect wait cancels its timer and completes once", asyn
       assert.equal(resources.activeListenerCount(), 1);
     });
     const timerId = resources.pendingTimerIds()[0];
-    const timerCallback = resources.reconnectCallbacks[0];
+    const timerCallback = resources.currentTimerCallback();
     assert.ok(timerId);
     assert.ok(timerCallback);
 
@@ -307,12 +305,11 @@ test("abort-completed reconnect wait cancels its timer and completes once", asyn
       assert.equal(resources.pendingTimerIds().length, 0);
       assert.equal(resources.activeListenerCount(), 0);
     });
-    assert.deepEqual(resources.cancelledTimerIds, [timerId]);
-
     act(() => timerCallback());
     await Promise.resolve();
     assert.equal(connectionCount, 1);
-    assert.deepEqual(resources.cancelledTimerIds, [timerId]);
+    assert.equal(resources.pendingTimerIds().length, 0);
+    assert.equal(resources.activeListenerCount(), 0);
   } finally {
     resources.restore();
     globalThis.fetch = originalFetch;
