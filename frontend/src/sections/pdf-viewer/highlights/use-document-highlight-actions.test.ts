@@ -590,10 +590,7 @@ test("controller disposal invalidates deferred citation focus", async () => {
 test("citation adapter replacement stales deferred focus without settling pending highlights", async (t) => {
   const citationDocumentId = "citation-a";
   const selectionDocumentId = "selection-document";
-  const viewerState = openViewerState(
-    citationDocumentId,
-    selectionDocumentId,
-  );
+  const viewerState = openViewerState(citationDocumentId, selectionDocumentId);
   const viewerIdentity = createViewerIdentityTestResolver({
     getViewerState: () => viewerState,
   });
