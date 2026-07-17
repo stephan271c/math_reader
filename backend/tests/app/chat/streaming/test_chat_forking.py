@@ -84,6 +84,7 @@ async def _run(client, app, thread_id: str, message: str) -> None:
             "message": message,
             "message_id": str(uuid4()),
             "workspaceState": _workspace_state(),
+            "selections": [],
         },
     )
     assert response.status_code == 202, response.text
@@ -535,6 +536,7 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
             "message": "Retry me",
             "message_id": str(uuid4()),
             "workspaceState": _workspace_state(),
+            "selections": [],
         },
     )
     assert failed_admission.status_code == 202
@@ -641,6 +643,7 @@ async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -
             "message": "Still running",
             "message_id": str(uuid4()),
             "workspaceState": _workspace_state(),
+            "selections": [],
         },
     )
     assert admitted.status_code == 202
@@ -668,6 +671,7 @@ async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -
             "message": "Fails",
             "message_id": str(uuid4()),
             "workspaceState": _workspace_state(),
+            "selections": [],
         },
     )
     assert failed_admission.status_code == 202
@@ -727,6 +731,7 @@ async def test_fork_rejects_active_source_then_stop_and_idle_allow_retry(
             "message": "Active follow-up",
             "message_id": str(uuid4()),
             "workspaceState": _workspace_state(),
+            "selections": [],
         },
     )
     assert admitted.status_code == 202

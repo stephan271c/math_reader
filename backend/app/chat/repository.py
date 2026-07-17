@@ -365,6 +365,7 @@ class ChatRepository:
                     document_id=anchor.document_id,
                     thread_id=target_thread_id,
                     message_id=message_id_map[source_message_id],
+                    selection_index=anchor.selection_index,
                     source=anchor.source,
                     selected_text=anchor.selected_text,
                     pages_json=deepcopy(anchor.pages_json),

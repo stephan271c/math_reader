@@ -104,6 +104,7 @@ def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
         document_id=anchor.document_id,
         thread_id=anchor.thread_id,
         message_id=anchor.message_id,
+        selection_index=anchor.selection_index,
         selected_text=anchor.selected_text,
         pages=_anchor_pages_from_persisted_json(anchor.pages_json, anchor=anchor),
         source_offsets=_anchor_source_offsets_from_persisted_json(

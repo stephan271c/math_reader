@@ -7,6 +7,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+from app.documents.enums import DocumentChatAnchorSource
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import DocumentArtifact, DocumentChatAnchor
 from app.documents.serialization.documents import serialize_chat_anchor
@@ -26,6 +29,7 @@ def _chat_anchor_context(
     pages_json: object | None = None,
     source_offsets_json: object | None = None,
     sentence_indices_json: object | None = None,
+    selection_index: int | None = None,
 ):
     now = datetime.now(UTC)
     return SimpleNamespace(
@@ -33,6 +37,7 @@ def _chat_anchor_context(
         document_id=uuid4(),
         thread_id=uuid4(),
         message_id=None,
+        selection_index=selection_index,
         selected_text="persisted anchor",
         pages_json=_valid_pages_json() if pages_json is None else pages_json,
         source_offsets_json=source_offsets_json,
@@ -233,6 +238,7 @@ async def test_document_chat_anchor_list_serializes_valid_persisted_anchor(
             "document_id": document["id"],
             "thread_id": thread["id"],
             "message_id": None,
+            "selection_index": None,
             "selected_text": "persisted anchor",
             "pages": _valid_pages_json(),
             "source_offsets": {"start": 10, "end": 20},
@@ -240,6 +246,89 @@ async def test_document_chat_anchor_list_serializes_valid_persisted_anchor(
             "created_at": response.json()[0]["created_at"],
             "updated_at": response.json()[0]["updated_at"],
         }
+    ]
+
+
+async def test_document_chat_anchor_list_orders_same_document_submitted_members(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
+    message_id = uuid4()
+    payloads = [
+        {
+            "selected_text": "first submitted excerpt",
+            "pages_json": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "source_offsets_json": {"start": 10, "end": 20},
+            "sentence_indices_json": [1, 2],
+        },
+        {
+            "selected_text": "second submitted excerpt",
+            "pages_json": [
+                {
+                    "page_index": 2,
+                    "rects": [{"x0": 5, "y0": 6, "x1": 8, "y1": 9}],
+                }
+            ],
+            "source_offsets_json": {"start": 30, "end": 40},
+            "sentence_indices_json": [4],
+        },
+    ]
+
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=message_id,
+                thread_id=UUID(thread["id"]),
+                role=ChatMessageRole.human,
+                content="Explain both excerpts",
+            )
+        )
+        await session.flush()
+        for selection_index in reversed(range(len(payloads))):
+            session.add(
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    message_id=message_id,
+                    selection_index=selection_index,
+                    source=DocumentChatAnchorSource.submitted_selection,
+                    **payloads[selection_index],
+                )
+            )
+        await session.commit()
+
+    response = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
+
+    assert response.status_code == 200
+    assert [
+        {
+            "document_id": anchor["document_id"],
+            "message_id": anchor["message_id"],
+            "selection_index": anchor["selection_index"],
+            "selected_text": anchor["selected_text"],
+            "pages": anchor["pages"],
+            "source_offsets": anchor["source_offsets"],
+            "sentence_indices": anchor["sentence_indices"],
+        }
+        for anchor in response.json()
+    ] == [
+        {
+            "document_id": document["id"],
+            "message_id": str(message_id),
+            "selection_index": selection_index,
+            "selected_text": payload["selected_text"],
+            "pages": payload["pages_json"],
+            "source_offsets": payload["source_offsets_json"],
+            "sentence_indices": payload["sentence_indices_json"],
+        }
+        for selection_index, payload in enumerate(payloads)
     ]
 
 

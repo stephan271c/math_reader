@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-import pytest
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -65,17 +64,16 @@ async def _create_anchored_human_message(
         metadata_by_index={0: _selection_metadata(original_selection)},
     )
     async with session_factory() as session:
-        created = await DocumentChatAnchorService(
+        [created] = await DocumentChatAnchorService(
             DocumentsRepository(session),
             DocumentChatAnchorRepository(session),
             ProjectsRepository(session),
-        ).create_for_submitted_message_selection(
+        ).create_for_submitted_message_selections(
             project_id=project_id,
             thread_id=thread_id,
             human_message_id=human_message_id,
-            selection=original_selection,
+            selections=[original_selection],
         )
-        assert created is not None
         anchor_id = created.id
         await session.commit()
     return project_id, thread_id, human_message_id, document_id, anchor_id
@@ -149,15 +147,9 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
     assert restored.generated_context_drafts == (draft,)
 
 
-@pytest.mark.parametrize(
-    "replacement_text",
-    ["original selection", "updated same-document selection"],
-    ids=["omitted-selection-metadata", "explicit-same-document-selection"],
-)
-async def test_edit_replacement_updates_metadata_without_syncing_legacy_anchor(
+async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    replacement_text: str,
 ) -> None:
     (
         _,
@@ -169,7 +161,7 @@ async def test_edit_replacement_updates_metadata_without_syncing_legacy_anchor(
         session_factory=session_factory,
         app_factory=app_factory,
     )
-    final_selection = _selection(document_id, text=replacement_text)
+    original_selection = _selection(document_id, text="original selection")
 
     async with session_factory() as session:
         await apply_replacement_plan(
@@ -177,7 +169,7 @@ async def test_edit_replacement_updates_metadata_without_syncing_legacy_anchor(
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json=_selection_metadata(final_selection),
+                metadata_json=_selection_metadata(original_selection),
             ),
         )
         anchor = await session.get(DocumentChatAnchor, original_anchor_id)
@@ -185,12 +177,13 @@ async def test_edit_replacement_updates_metadata_without_syncing_legacy_anchor(
 
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
+        assert anchor.selection_index == 0
         assert anchor.selected_text == "original selection"
         assert message is not None
-        assert message.metadata_json == _selection_metadata(final_selection)
+        assert message.metadata_json == _selection_metadata(original_selection)
 
 
-async def test_edit_replacement_explicit_empty_does_not_reconcile_legacy_anchors(
+async def test_edit_replacement_explicit_empty_removes_only_submitted_anchors(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -247,16 +240,15 @@ async def test_edit_replacement_explicit_empty_does_not_reconcile_legacy_anchors
         )
         message = await session.get(ChatMessage, human_message_id)
 
-        assert await session.get(DocumentChatAnchor, submitted_anchor_id) is not None
-        assert {UUID(str(anchor.id)) for anchor in anchors} == {
-            submitted_anchor_id,
-            manual_anchor_id,
-        }
+        assert await session.get(DocumentChatAnchor, submitted_anchor_id) is None
+        assert [UUID(str(anchor.id)) for anchor in anchors] == [manual_anchor_id]
+        assert anchors[0].source is DocumentChatAnchorSource.manual
+        assert anchors[0].selection_index is None
         assert message is not None
         assert message.metadata_json is None
 
 
-async def test_edit_replacement_changed_document_does_not_choose_first_only_anchor(
+async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_index(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -264,57 +256,97 @@ async def test_edit_replacement_changed_document_does_not_choose_first_only_anch
         project_id,
         thread_id,
         human_message_id,
-        _,
+        document_a_id,
         original_anchor_id,
     ) = await _create_anchored_human_message(
         session_factory=session_factory,
         app_factory=app_factory,
     )
-    replacement_document_id = await app_factory.create_document(
-        title="Replacement anchor document"
-    )
-    await app_factory.link_document(project_id, replacement_document_id)
-    final_selection = _selection(
-        replacement_document_id,
-        text="replacement document selection",
-    )
+    document_b_id = await app_factory.create_document(title="Document B")
+    await app_factory.link_document(project_id, document_b_id)
+    duplicate = _selection(document_a_id, text="exact duplicate")
+    grown = [
+        _selection(document_a_id, text="updated A"),
+        _selection(document_b_id, text="B at one"),
+        duplicate,
+        duplicate,
+    ]
 
     async with session_factory() as session:
+        repository = ChatRepository(session)
         await apply_replacement_plan(
-            repository=ChatRepository(session),
+            repository=repository,
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json=_selection_metadata(final_selection),
+                metadata_json={"selections": grown},
                 selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )
-        submitted_anchors = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.thread_id == thread_id,
-                        DocumentChatAnchor.message_id == human_message_id,
-                        DocumentChatAnchor.source
-                        == DocumentChatAnchorSource.submitted_selection,
-                    )
-                )
-            ).all()
+        grown_anchors = await DocumentChatAnchorRepository(
+            session
+        ).list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        grown_ids = [UUID(str(anchor.id)) for anchor in grown_anchors]
+
+        assert [anchor.selection_index for anchor in grown_anchors] == [0, 1, 2, 3]
+        assert [anchor.document_id for anchor in grown_anchors] == [
+            document_a_id,
+            document_b_id,
+            document_a_id,
+            document_a_id,
+        ]
+        assert [anchor.selected_text for anchor in grown_anchors] == [
+            "updated A",
+            "B at one",
+            "exact duplicate",
+            "exact duplicate",
+        ]
+        assert grown_ids[0] == original_anchor_id
+        assert grown_ids[2] != grown_ids[3]
+
+        reordered_and_shrunk = [
+            _selection(document_b_id, text="B moved to zero"),
+            _selection(document_a_id, text="A moved to one"),
+        ]
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json={"selections": reordered_and_shrunk},
+                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+            ),
+        )
+        final_anchors = await DocumentChatAnchorRepository(
+            session
+        ).list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
         )
 
-        assert await session.get(DocumentChatAnchor, original_anchor_id) is not None
-        assert len(submitted_anchors) == 1
-        assert UUID(str(submitted_anchors[0].id)) == original_anchor_id
-        assert submitted_anchors[0].document_id != replacement_document_id
-        assert submitted_anchors[0].selected_text == "original selection"
+        assert [anchor.selection_index for anchor in final_anchors] == [0, 1]
+        assert [anchor.document_id for anchor in final_anchors] == [
+            document_b_id,
+            document_a_id,
+        ]
+        assert [anchor.selected_text for anchor in final_anchors] == [
+            "B moved to zero",
+            "A moved to one",
+        ]
+        assert [UUID(str(anchor.id)) for anchor in final_anchors] == grown_ids[:2]
+        assert await session.get(DocumentChatAnchor, grown_ids[2]) is None
+        assert await session.get(DocumentChatAnchor, grown_ids[3]) is None
 
 
-async def test_edit_replacement_message_update_rolls_back_without_anchor_changes(
+async def test_edit_replacement_rolls_back_message_and_anchor_collection_together(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     (
-        _,
+        project_id,
         thread_id,
         human_message_id,
         document_id,
@@ -323,6 +355,12 @@ async def test_edit_replacement_message_update_rolls_back_without_anchor_changes
         session_factory=session_factory,
         app_factory=app_factory,
     )
+    document_b_id = await app_factory.create_document(title="Rollback document B")
+    await app_factory.link_document(project_id, document_b_id)
+    replacement_selections = [
+        _selection(document_b_id, text="replacement zero"),
+        _selection(document_id, text="replacement one"),
+    ]
 
     async with session_factory() as session:
         await apply_replacement_plan(
@@ -330,9 +368,20 @@ async def test_edit_replacement_message_update_rolls_back_without_anchor_changes
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json=None,
+                metadata_json={"selections": replacement_selections},
+                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )
+        staged = await DocumentChatAnchorRepository(
+            session
+        ).list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        assert [anchor.document_id for anchor in staged] == [
+            document_b_id,
+            document_id,
+        ]
         await session.rollback()
 
     async with session_factory() as session:
@@ -346,3 +395,18 @@ async def test_edit_replacement_message_update_rolls_back_without_anchor_changes
         )
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
+        assert anchor.selection_index == 0
+        assert anchor.document_id == document_id
+        assert anchor.selected_text == "original selection"
+        all_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                )
+            ).all()
+        )
+        assert [UUID(str(item.id)) for item in all_anchors] == [original_anchor_id]

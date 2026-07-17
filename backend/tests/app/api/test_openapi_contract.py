@@ -358,6 +358,19 @@ def test_openapi_selection_sentence_indices_are_non_negative_integers(
     )
 
 
+def test_openapi_chat_anchor_exposes_nullable_selection_index(
+    openapi_schema: dict,
+) -> None:
+    anchor_schema = openapi_schema["components"]["schemas"]["DocumentChatAnchorRead"]
+    selection_index = anchor_schema["properties"]["selection_index"]
+
+    assert selection_index["anyOf"] == [
+        {"minimum": 0.0, "type": "integer"},
+        {"type": "null"},
+    ]
+    assert "selection_index" in anchor_schema["required"]
+
+
 def test_openapi_chat_message_metadata_remains_extensible(openapi_schema: dict) -> None:
     metadata_json = _schema_properties(openapi_schema, "ChatMessageRead")[
         "metadata_json"

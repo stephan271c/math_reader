@@ -260,6 +260,7 @@ class DocumentChatAnchorRead(ORMModel):
     document_id: UUID
     thread_id: UUID
     message_id: UUID | None
+    selection_index: int | None = Field(ge=0)
     selected_text: str | None
     pages: list[SelectionPageRead]
     source_offsets: SelectionOffsetRange | None = None

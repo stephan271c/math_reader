@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage, ChatThread
@@ -54,6 +54,7 @@ class DocumentChatAnchorRepository:
             document_id=document_id,
             thread_id=thread_id,
             message_id=message_id,
+            selection_index=None,
             source=DocumentChatAnchorSource.manual,
             selected_text=selected_text,
             pages_json=pages_json,
@@ -65,59 +66,61 @@ class DocumentChatAnchorRepository:
         await self.session.refresh(anchor)
         return anchor
 
-    async def get_submitted_selection_anchor_for_message(
+    async def list_submitted_selection_anchors_for_message(
         self,
         *,
-        document_id: UUID,
         thread_id: UUID,
         message_id: UUID,
-    ) -> DocumentChatAnchor | None:
-        """Return the server-owned anchor for one saved human message."""
+    ) -> list[DocumentChatAnchor]:
+        """Return a saved human message's server-owned anchors by index."""
 
-        return await self.session.scalar(
+        result = await self.session.scalars(
             select(DocumentChatAnchor)
             .where(
-                DocumentChatAnchor.document_id == document_id,
                 DocumentChatAnchor.thread_id == thread_id,
                 DocumentChatAnchor.message_id == message_id,
                 DocumentChatAnchor.source
                 == DocumentChatAnchorSource.submitted_selection,
             )
-            .limit(1)
+            .order_by(DocumentChatAnchor.selection_index.asc())
         )
+        return list(result.all())
 
-    async def delete_submitted_selection_anchors_for_message(
+    async def delete_submitted_selection_anchors_from_index(
         self,
         *,
         thread_id: UUID,
         message_id: UUID,
-        keep_anchor_id: UUID | None = None,
+        first_stale_index: int,
     ) -> None:
-        """Delete only server-owned anchors for a replaced human message."""
+        """Delete a submitted collection suffix without touching manual anchors."""
 
-        statement = delete(DocumentChatAnchor).where(
-            DocumentChatAnchor.thread_id == thread_id,
-            DocumentChatAnchor.message_id == message_id,
-            DocumentChatAnchor.source == DocumentChatAnchorSource.submitted_selection,
+        await self.session.execute(
+            delete(DocumentChatAnchor).where(
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.message_id == message_id,
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection,
+                DocumentChatAnchor.selection_index >= first_stale_index,
+            )
         )
-        if keep_anchor_id is not None:
-            statement = statement.where(DocumentChatAnchor.id != keep_anchor_id)
-        await self.session.execute(statement)
         await self.session.flush()
 
     async def update_submitted_selection_anchor(
         self,
         anchor: DocumentChatAnchor,
         *,
+        document_id: UUID,
         selected_text: str,
         pages_json: list[dict[str, Any]],
         source_offsets_json: dict[str, int | None] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
-        """Update one same-document submitted anchor without changing its identity."""
+        """Update one indexed submitted member without changing its identity."""
 
         if anchor.source != DocumentChatAnchorSource.submitted_selection:
             raise ValueError("Cannot synchronize a manual chat anchor.")
+        anchor.document_id = document_id
         anchor.selected_text = selected_text
         anchor.pages_json = pages_json
         anchor.source_offsets_json = source_offsets_json
@@ -132,25 +135,19 @@ class DocumentChatAnchorRepository:
         document_id: UUID,
         thread_id: UUID,
         message_id: UUID,
+        selection_index: int,
         selected_text: str,
         pages_json: list[dict[str, Any]],
         source_offsets_json: dict[str, int | None] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
-        """Create once under the coordinator's global local-chat mutation guard."""
-
-        existing = await self.get_submitted_selection_anchor_for_message(
-            document_id=document_id,
-            thread_id=thread_id,
-            message_id=message_id,
-        )
-        if existing is not None:
-            return existing
+        """Create one submitted collection member at its server-owned index."""
 
         anchor = DocumentChatAnchor(
             document_id=document_id,
             thread_id=thread_id,
             message_id=message_id,
+            selection_index=selection_index,
             source=DocumentChatAnchorSource.submitted_selection,
             selected_text=selected_text,
             pages_json=pages_json,
@@ -165,8 +162,24 @@ class DocumentChatAnchorRepository:
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
         result = await self.session.scalars(
             select(DocumentChatAnchor)
+            .outerjoin(
+                ChatMessage,
+                ChatMessage.id == DocumentChatAnchor.message_id,
+            )
             .where(DocumentChatAnchor.document_id == document_id)
-            .order_by(DocumentChatAnchor.created_at.asc())
+            .order_by(
+                case(
+                    (
+                        DocumentChatAnchor.message_id.is_not(None),
+                        ChatMessage.created_at,
+                    ),
+                    else_=DocumentChatAnchor.created_at,
+                ).asc(),
+                DocumentChatAnchor.message_id.asc(),
+                DocumentChatAnchor.selection_index.asc(),
+                DocumentChatAnchor.created_at.asc(),
+                DocumentChatAnchor.id.asc(),
+            )
         )
         return list(result.all())
 

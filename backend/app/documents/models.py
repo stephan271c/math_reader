@@ -8,7 +8,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Enum, ForeignKey, Index, Integer, LargeBinary, text
+from sqlalchemy import (
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -231,10 +239,10 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_document_chat_anchors_document_id", "document_id"),
         Index("ix_document_chat_anchors_thread_id", "thread_id"),
         Index(
-            "uq_document_chat_anchors_submitted_selection_message",
-            "document_id",
+            "uq_document_chat_anchors_submitted_selection_message_index",
             "thread_id",
             "message_id",
+            "selection_index",
             unique=True,
             sqlite_where=text(
                 "source = 'submitted_selection' AND message_id IS NOT NULL"
@@ -242,6 +250,20 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text(
                 "source = 'submitted_selection' AND message_id IS NOT NULL"
             ),
+        ),
+        CheckConstraint(
+            "selection_index IS NULL OR selection_index >= 0",
+            name="ck_document_chat_anchors_selection_index_nonnegative",
+        ),
+        CheckConstraint(
+            "source != 'manual' OR selection_index IS NULL",
+            name="ck_document_chat_anchors_manual_selection_index_null",
+        ),
+        CheckConstraint(
+            "source != 'submitted_selection' "
+            "OR message_id IS NULL "
+            "OR selection_index IS NOT NULL",
+            name="ck_document_chat_anchors_linked_submitted_selection_index",
         ),
     )
 
@@ -257,6 +279,7 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("chat_messages.id", ondelete="SET NULL"),
         nullable=True,
     )
+    selection_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[DocumentChatAnchorSource] = mapped_column(
         Enum(DocumentChatAnchorSource, native_enum=False),
         default=DocumentChatAnchorSource.manual,

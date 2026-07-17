@@ -72,6 +72,9 @@ from app.chat.runs.turn_context import (
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
+from app.documents.chat_anchors.service import DocumentChatAnchorService
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
 
@@ -403,6 +406,16 @@ class ChatRunService:
             message_id=human_message_id,
             metadata_json=_message_metadata_from_selections(selections),
             turn_id=turn_id,
+        )
+        await DocumentChatAnchorService(
+            DocumentsRepository(self.session),
+            DocumentChatAnchorRepository(self.session),
+            ProjectsRepository(self.session),
+        ).create_for_submitted_message_selections(
+            project_id=loaded.project_id,
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            selections=selections,
         )
         resolved_context = await _resolve_new_turn_context(
             session=self.session,

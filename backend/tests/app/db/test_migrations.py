@@ -190,20 +190,194 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             for column in inspector.get_columns("document_chat_anchors")
         }
         assert chat_anchor_columns["source"]["nullable"] is False
+        assert chat_anchor_columns["selection_index"]["nullable"] is True
 
         chat_anchor_indexes = {
             index["name"]: index
             for index in inspector.get_indexes("document_chat_anchors")
         }
+        assert "uq_document_chat_anchors_submitted_selection_message" not in (
+            chat_anchor_indexes
+        )
         submitted_anchor_index = chat_anchor_indexes[
-            "uq_document_chat_anchors_submitted_selection_message"
+            "uq_document_chat_anchors_submitted_selection_message_index"
         ]
         assert submitted_anchor_index["unique"] == 1
         assert submitted_anchor_index["column_names"] == [
+            "thread_id",
+            "message_id",
+            "selection_index",
+        ]
+        chat_anchor_checks = {
+            check["name"]: _compact_sql(check["sqltext"])
+            for check in inspector.get_check_constraints("document_chat_anchors")
+        }
+        assert (
+            chat_anchor_checks["ck_document_chat_anchors_selection_index_nonnegative"]
+            == "selection_index IS NULL OR selection_index >= 0"
+        )
+        assert (
+            chat_anchor_checks["ck_document_chat_anchors_manual_selection_index_null"]
+            == "source != 'manual' OR selection_index IS NULL"
+        )
+        assert chat_anchor_checks[
+            "ck_document_chat_anchors_linked_submitted_selection_index"
+        ] == (
+            "source != 'submitted_selection' OR message_id IS NULL "
+            "OR selection_index IS NOT NULL"
+        )
+
+
+def test_submitted_anchor_index_migration_backfills_and_downgrades_deterministically(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migration_database(
+        tmp_path, monkeypatch, "submitted-anchor-selection-index.sqlite3"
+    ) as (_, config, engine):
+        command.upgrade(config, "0037_submitted_selection_chat_anchor_source")
+
+        project_id = uuid4()
+        document_id = uuid4()
+        thread_id = uuid4()
+        message_id = uuid4()
+        first_anchor_id = uuid4()
+        projects = sa.table(
+            "projects",
+            sa.column("id", sa.Uuid()),
+            sa.column("name", sa.String()),
+        )
+        documents = sa.table(
+            "documents",
+            sa.column("id", sa.Uuid()),
+            sa.column("title", sa.String()),
+            sa.column("original_filename", sa.String()),
+            sa.column("file_size", sa.Integer()),
+            sa.column("checksum_sha256", sa.String()),
+            sa.column("status", sa.String()),
+        )
+        threads = sa.table(
+            "chat_threads",
+            sa.column("id", sa.Uuid()),
+            sa.column("project_id", sa.Uuid()),
+            sa.column("title", sa.String()),
+        )
+        messages = sa.table(
+            "chat_messages",
+            sa.column("id", sa.Uuid()),
+            sa.column("thread_id", sa.Uuid()),
+            sa.column("role", sa.String()),
+            sa.column("content", sa.Text()),
+        )
+        anchors_before = sa.table(
+            "document_chat_anchors",
+            sa.column("id", sa.Uuid()),
+            sa.column("document_id", sa.Uuid()),
+            sa.column("thread_id", sa.Uuid()),
+            sa.column("message_id", sa.Uuid()),
+            sa.column("source", sa.String()),
+            sa.column("selected_text", sa.Text()),
+            sa.column("pages_json", sa.JSON()),
+        )
+        with engine.begin() as connection:
+            connection.execute(projects.insert().values(id=project_id, name="Project"))
+            connection.execute(
+                documents.insert().values(
+                    id=document_id,
+                    title="Document",
+                    original_filename="document.pdf",
+                    file_size=1,
+                    checksum_sha256="a" * 64,
+                    status="uploaded",
+                )
+            )
+            connection.execute(
+                threads.insert().values(
+                    id=thread_id,
+                    project_id=project_id,
+                    title="Thread",
+                )
+            )
+            connection.execute(
+                messages.insert().values(
+                    id=message_id,
+                    thread_id=thread_id,
+                    role="human",
+                    content="Question",
+                )
+            )
+            connection.execute(
+                anchors_before.insert().values(
+                    id=first_anchor_id,
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    message_id=message_id,
+                    source="submitted_selection",
+                    selected_text="lowest index",
+                    pages_json=[],
+                )
+            )
+
+        command.upgrade(config, "0038_index_submitted_selection_chat_anchors")
+
+        anchors_after = sa.table(
+            "document_chat_anchors",
+            sa.column("id", sa.Uuid()),
+            sa.column("document_id", sa.Uuid()),
+            sa.column("thread_id", sa.Uuid()),
+            sa.column("message_id", sa.Uuid()),
+            sa.column("selection_index", sa.Integer()),
+            sa.column("source", sa.String()),
+            sa.column("selected_text", sa.Text()),
+            sa.column("pages_json", sa.JSON()),
+        )
+        with engine.begin() as connection:
+            backfilled = connection.execute(
+                select(anchors_after.c.selection_index).where(
+                    anchors_after.c.id == first_anchor_id
+                )
+            ).scalar_one()
+            assert backfilled == 0
+            connection.execute(
+                anchors_after.insert().values(
+                    id=uuid4(),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    message_id=message_id,
+                    selection_index=1,
+                    source="submitted_selection",
+                    selected_text="discarded on downgrade",
+                    pages_json=[],
+                )
+            )
+
+        command.downgrade(config, "0037_submitted_selection_chat_anchor_source")
+
+        inspector = inspect(engine)
+        assert "selection_index" not in {
+            column["name"] for column in inspector.get_columns("document_chat_anchors")
+        }
+        indexes = {
+            index["name"]: index
+            for index in inspector.get_indexes("document_chat_anchors")
+        }
+        restored = indexes["uq_document_chat_anchors_submitted_selection_message"]
+        assert restored["column_names"] == [
             "document_id",
             "thread_id",
             "message_id",
         ]
+        with engine.connect() as connection:
+            retained_texts = (
+                connection.execute(
+                    select(anchors_before.c.selected_text).where(
+                        anchors_before.c.message_id == message_id
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert retained_texts == ["lowest index"]
 
 
 @pytest.mark.parametrize(

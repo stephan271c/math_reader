@@ -660,6 +660,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     assert anchor["document_id"] == document["id"]
     assert anchor["thread_id"] == thread["id"]
     assert anchor["message_id"] == str(message_id)
+    assert anchor["selection_index"] is None
     assert anchor["selected_text"] == "selected integral"
     assert anchor["pages"] == body["pages"]
     assert anchor["source_offsets"] == {"start": 10, "end": 20}

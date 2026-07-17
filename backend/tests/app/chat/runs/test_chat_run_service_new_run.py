@@ -502,7 +502,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert UUID(str(messages[0].context_human_message_id)) == message_id
     assert messages[1].metadata_json == {"selections": [selection]}
     assert messages[1].turn_id == prepared.turn_id
-    assert submitted_anchor is None
+    assert submitted_anchor is not None
+    assert submitted_anchor.document_id == document_id
+    assert submitted_anchor.selection_index == 0
+    assert submitted_anchor.selected_text == "selected text"
 
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
@@ -569,9 +572,9 @@ async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
         anchors = list(
             (
                 await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.message_id == prepared.human_message_id
-                    )
+                    select(DocumentChatAnchor)
+                    .where(DocumentChatAnchor.message_id == prepared.human_message_id)
+                    .order_by(DocumentChatAnchor.selection_index.asc())
                 )
             ).all()
         )
@@ -589,7 +592,17 @@ async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
         "selections": prepared.context["selections"]
     }
     assert human_messages[0].metadata_json == {"selections": selections}
-    assert anchors == []
+    assert [anchor.selection_index for anchor in anchors] == [0, 1, 2]
+    assert [anchor.document_id for anchor in anchors] == [
+        document_a_id,
+        document_b_id,
+        document_a_id,
+    ]
+    assert [anchor.selected_text for anchor in anchors] == [
+        "A first",
+        "B only",
+        "A second",
+    ]
 
 
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
@@ -664,6 +677,15 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
         del active, prepared
         staged_thread = await ChatRepository(session).get_thread_basic(thread_id)
         staged_messages = await ChatRepository(session).list_messages(thread_id)
+        staged_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == message_id
+                    )
+                )
+            ).all()
+        )
         assert staged_thread is not None
         assert staged_thread.metadata_json is not None
         assert staged_thread.metadata_json["retained"] == {"unchanged": True}
@@ -679,6 +701,8 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
         assert any(
             message.role == ChatMessageRole.context for message in staged_messages
         )
+        assert len(staged_anchors) == 1
+        assert staged_anchors[0].selection_index == 0
         raise RuntimeError("forced failure immediately before admission commit")
 
     monkeypatch.setattr(coordinator, "_commit_admission", fail_before_commit)

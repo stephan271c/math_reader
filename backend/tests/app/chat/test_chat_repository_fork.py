@@ -67,6 +67,7 @@ class _AnchorFact:
     document_id: UUID
     thread_id: UUID
     message_id: UUID | None
+    selection_index: int | None
     source: DocumentChatAnchorSource
     selected_text: str | None
     pages_json: list[dict[str, Any]]
@@ -120,6 +121,7 @@ def _anchor_fact(anchor: DocumentChatAnchor) -> _AnchorFact:
         message_id=(
             UUID(str(anchor.message_id)) if anchor.message_id is not None else None
         ),
+        selection_index=anchor.selection_index,
         source=anchor.source,
         selected_text=anchor.selected_text,
         pages_json=deepcopy(anchor.pages_json),
@@ -406,6 +408,7 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
         assert copied_anchor.document_id == graph.document_id
         assert copied_anchor.thread_id == fork_thread_id
         assert copied_anchor.message_id == clone.message_id_map[graph.first_human_id]
+        assert copied_anchor.selection_index is None
         assert copied_anchor.source == DocumentChatAnchorSource.manual
         assert copied_anchor.selected_text == "prefix anchor"
         assert copied_anchor.pages_json == [{"page_index": 0, "rects": []}]
@@ -465,3 +468,87 @@ async def test_fork_commit_leaves_durable_source_graph_unchanged(
     assert fork_workspace.active_document_id == graph.document_id
     assert fork_workspace.page_by_document_id == {graph.document_id: 8}
     assert after == before
+
+
+async def test_fork_copies_every_submitted_selection_index_and_payload(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    graph = await _create_source_graph(session_factory, app_factory)
+    pages_by_index = [
+        [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        [{"page_index": 1, "rects": [{"x0": 5, "y0": 6, "x1": 7, "y1": 8}]}],
+    ]
+
+    async with session_factory() as session:
+        anchor_repository = DocumentChatAnchorRepository(session)
+        for selection_index in (0, 1):
+            await anchor_repository.create_submitted_selection_anchor(
+                document_id=graph.document_id,
+                thread_id=graph.thread_id,
+                message_id=graph.first_human_id,
+                selection_index=selection_index,
+                selected_text=f"submitted {selection_index}",
+                pages_json=pages_by_index[selection_index],
+                source_offsets_json={
+                    "start": selection_index * 10,
+                    "end": selection_index * 10 + 5,
+                },
+                sentence_indices_json=[selection_index],
+            )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(graph.thread_id)
+        fork_target = await repository.get_message(
+            graph.thread_id,
+            graph.fork_target_id,
+        )
+        assert source_thread is not None
+        assert fork_target is not None
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=fork_target,
+            open_document_ids=[graph.document_id],
+            active_document_id=graph.document_id,
+            page_by_document_id={graph.document_id: 1},
+        )
+        fork_thread_id = UUID(str(clone.thread.id))
+        copied_submitted = sorted(
+            (
+                anchor
+                for anchor in await _anchors_for_thread(session, fork_thread_id)
+                if anchor.source is DocumentChatAnchorSource.submitted_selection
+            ),
+            key=lambda anchor: (
+                anchor.selection_index if anchor.selection_index is not None else -1
+            ),
+        )
+
+        assert [anchor.selection_index for anchor in copied_submitted] == [0, 1]
+        assert [anchor.document_id for anchor in copied_submitted] == [
+            graph.document_id,
+            graph.document_id,
+        ]
+        assert [anchor.thread_id for anchor in copied_submitted] == [
+            fork_thread_id,
+            fork_thread_id,
+        ]
+        assert [anchor.message_id for anchor in copied_submitted] == [
+            clone.message_id_map[graph.first_human_id],
+            clone.message_id_map[graph.first_human_id],
+        ]
+        assert [anchor.selected_text for anchor in copied_submitted] == [
+            "submitted 0",
+            "submitted 1",
+        ]
+        assert [anchor.pages_json for anchor in copied_submitted] == pages_by_index
+        assert [anchor.source_offsets_json for anchor in copied_submitted] == [
+            {"start": 0, "end": 5},
+            {"start": 10, "end": 15},
+        ]
+        assert [anchor.sentence_indices_json for anchor in copied_submitted] == [
+            [0],
+            [1],
+        ]
