@@ -116,6 +116,7 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         json={
             "message": "Track detached usage",
             "message_id": str(uuid4()),
+            "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
                 "activeDocumentId": None,

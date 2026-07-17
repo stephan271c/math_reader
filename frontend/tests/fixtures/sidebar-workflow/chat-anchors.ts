@@ -1,10 +1,6 @@
 import { errorResponse, fulfillJson, type MockApiHandler } from "../api-core";
 import { apiRoutes, matchApiRoute } from "../api-routes";
-import {
-  chatAnchorFixture,
-  DOC_INDEXED_ID,
-  type SidebarWorkflowState,
-} from "./state";
+import type { SidebarWorkflowState } from "./state";
 
 export function chatAnchorHandlers(
   state: SidebarWorkflowState,
@@ -30,9 +26,7 @@ export function chatAnchorHandlers(
       }
       await fulfillJson(
         route,
-        chatAnchorsMatch.documentId === DOC_INDEXED_ID
-          ? [chatAnchorFixture(chatAnchorsMatch.documentId)]
-          : [],
+        state.anchorsByDocument[chatAnchorsMatch.documentId] ?? [],
       );
       return true;
     },

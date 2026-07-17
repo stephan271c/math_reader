@@ -14,6 +14,11 @@ from app.chat.schemas import ChatRunRequest
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
+from tests.app.chat_streaming_helpers import (
+    _CountingStreamingChatModel,
+    _install_test_pdf_chat_agent,
+    _wait_for_run,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -29,6 +34,33 @@ def _selection_payload(document_id: UUID) -> dict[str, object]:
         ],
         "source_offsets": {"start": 0, "end": 13},
         "sentence_indices": [0],
+    }
+
+
+def _named_selection_payload(
+    document_id: UUID,
+    *,
+    text: str,
+    page_index: int,
+) -> dict[str, object]:
+    return {
+        "document_id": str(document_id),
+        "text": text,
+        "pages": [
+            {
+                "page_index": page_index,
+                "rects": [
+                    {
+                        "x0": 10 + page_index,
+                        "y0": 20 + page_index,
+                        "x1": 30 + page_index,
+                        "y1": 40 + page_index,
+                    }
+                ],
+            }
+        ],
+        "source_offsets": {"start": 0, "end": len(text)},
+        "sentence_indices": [page_index],
     }
 
 
@@ -271,6 +303,131 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     assert anchor.thread_id == thread_id
     assert anchor.document_id == document_id
     assert anchor.source == DocumentChatAnchorSource.submitted_selection
+
+
+async def test_public_initial_run_persists_ordered_multi_document_selection_context(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    project_id, document_a_id = await app_factory.create_project_with_document(
+        title="Document A"
+    )
+    document_b_id = await app_factory.add_project_document(
+        project_id,
+        title="Document B",
+    )
+    thread_id = uuid4()
+    created = await client.put(
+        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+        json={"title": "Compare selections"},
+    )
+    assert created.status_code == 200, created.text
+
+    message_id = uuid4()
+    selection_a = _named_selection_payload(
+        document_a_id,
+        text="Alpha document context",
+        page_index=0,
+    )
+    selection_b = _named_selection_payload(
+        document_b_id,
+        text="Beta document context",
+        page_index=1,
+    )
+    admitted = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs",
+        json={
+            "message": "Compare these two selections",
+            "message_id": str(message_id),
+            "selections": [selection_a, selection_b],
+            "workspaceState": {
+                "openDocumentIds": [str(document_a_id), str(document_b_id)],
+                "activeDocumentId": str(document_b_id),
+                "pageByDocumentId": {
+                    str(document_a_id): 1,
+                    str(document_b_id): 2,
+                },
+            },
+        },
+    )
+
+    assert admitted.status_code == 202, admitted.text
+    assert admitted.json() == {
+        "threadId": str(thread_id),
+        "humanMessageId": str(message_id),
+    }
+    await _wait_for_run(app, str(thread_id))
+
+    messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    assert messages_response.status_code == 200, messages_response.text
+    messages = messages_response.json()
+    assert [(message["role"], message["content"]) for message in messages] == [
+        ("human", "Compare these two selections"),
+        ("ai", "Answer 1: Compare these two selections"),
+    ]
+    assert messages[0]["metadata_json"] == {"selections": [selection_a, selection_b]}
+
+    anchors_by_document: list[list[dict[str, object]]] = []
+    for document_id in (document_a_id, document_b_id):
+        response = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
+        assert response.status_code == 200, response.text
+        anchors_by_document.append(response.json())
+
+    assert [len(anchors) for anchors in anchors_by_document] == [1, 1]
+    for selection_index, (document_id, selection, anchors) in enumerate(
+        zip(
+            (document_a_id, document_b_id),
+            (selection_a, selection_b),
+            anchors_by_document,
+            strict=True,
+        )
+    ):
+        assert anchors[0] | {"id": None, "created_at": None, "updated_at": None} == {
+            "id": None,
+            "document_id": str(document_id),
+            "thread_id": str(thread_id),
+            "message_id": str(message_id),
+            "selection_index": selection_index,
+            "selected_text": selection["text"],
+            "pages": selection["pages"],
+            "source_offsets": selection["source_offsets"],
+            "sentence_indices": selection["sentence_indices"],
+            "created_at": None,
+            "updated_at": None,
+        }
+
+    async with session_factory() as session:
+        stored_messages = await ChatRepository(session).list_messages(thread_id)
+
+    selection_context = [
+        message
+        for message in stored_messages
+        if message.context_event == "active_selections"
+    ]
+    assert len(selection_context) == 1
+    context_message = selection_context[0]
+    assert context_message.context_human_message_id == message_id
+    assert context_message.metadata_json is not None
+    assert set(context_message.metadata_json) == {"selections"}
+    stored_selections = context_message.metadata_json["selections"]
+    assert [selection["document_id"] for selection in stored_selections] == [
+        str(document_a_id),
+        str(document_b_id),
+    ]
+    assert [selection["document_title"] for selection in stored_selections] == [
+        "Document A",
+        "Document B",
+    ]
+    assert [selection["text"] for selection in stored_selections] == [
+        selection_a["text"],
+        selection_b["text"],
+    ]
+    assert context_message.content.index("Alpha document context") < (
+        context_message.content.index("Beta document context")
+    )
 
 
 async def test_invalid_initial_workspace_rolls_back_new_thread_and_message(

@@ -77,7 +77,7 @@ export function chatAnchorFixture(
       },
     ],
     selected_text: "Anchor theorem text",
-    selection_index: messageId ? 0 : null,
+    selection_index: null,
     sentence_indices: null,
     source_offsets: null,
     thread_id: threadId,
@@ -110,6 +110,39 @@ function pdfBufferFromObjects(objects: readonly string[]): Buffer {
   pdf += `startxref\n${xrefStart}\n%%EOF\n`;
 
   return Buffer.from(pdf, "ascii");
+}
+
+export type SelectionPdfLine = Readonly<{
+  text: string;
+  x: number;
+  y: number;
+}>;
+
+function escapePdfLiteral(text: string): string {
+  return text
+    .replaceAll("\\", "\\\\")
+    .replaceAll("(", "\\(")
+    .replaceAll(")", "\\)");
+}
+
+export function selectionPdfBuffer(lines: readonly SelectionPdfLine[]): Buffer {
+  if (lines.length === 0) {
+    throw new Error("Selection PDF fixtures require at least one text line.");
+  }
+  const stream = lines
+    .map(
+      ({ text, x, y }) =>
+        `BT /F1 20 Tf ${x} ${y} Td (${escapePdfLiteral(text)}) Tj ET`,
+    )
+    .join("\n");
+  const content = `${stream}\n`;
+  return pdfBufferFromObjects([
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(content, "ascii")} >>\nstream\n${content}endstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  ]);
 }
 
 export function twoPagePdfBuffer(): Buffer {

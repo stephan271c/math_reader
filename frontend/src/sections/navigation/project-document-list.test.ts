@@ -219,6 +219,19 @@ test("ProjectDocumentList renders valid local document cards", () => {
   assert.match(html, /Active/);
 });
 
+test("ProjectDocumentList exposes project cards as named regions", () => {
+  const document = documentFixture("doc-1");
+  const html = renderToString(
+    createElement(
+      ProjectDocumentList,
+      projectDocumentListProps({ projectDocuments: [document] }),
+    ),
+  );
+
+  assert.match(html, /role="group"/);
+  assert.match(html, /aria-label="Document: doc-1\.pdf"/);
+});
+
 test("buildProjectDocumentListItems maps backend documents to open viewer ids", () => {
   const document = documentFixture("doc-1");
   const activatedDocumentIds: string[] = [];

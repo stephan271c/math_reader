@@ -26,6 +26,8 @@ export function AddToContextOverlay() {
     <div
       ref={overlayRef}
       className="pointer-events-none absolute inset-0 z-30"
+      data-active-viewer-document-id={geometry.activeViewerDocumentId ?? ""}
+      data-draft-viewer-document-id={draft?.viewerDocumentId ?? ""}
       data-testid="add-to-context-overlay"
     >
       {draft && position ? (

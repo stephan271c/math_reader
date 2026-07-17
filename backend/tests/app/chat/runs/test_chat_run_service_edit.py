@@ -72,7 +72,7 @@ def _malformed_selection_metadata(selection: dict) -> dict:
         [{"page_index": 0, "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}]}],
     ],
 )
-def test_chat_edit_request_rejects_explicit_invalid_active_selection(
+def test_chat_edit_request_rejects_invalid_selection_collection_member(
     pages: list[dict[str, object]],
 ) -> None:
     with pytest.raises(ValidationError):

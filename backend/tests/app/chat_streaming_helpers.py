@@ -186,6 +186,7 @@ async def _seed_failed_run_with_event_stream(client, app, thread_id: UUID):
             json={
                 "message": "Retain a distinctive failure",
                 "message_id": str(uuid4()),
+                "selections": [],
                 "workspaceState": {
                     "openDocumentIds": [],
                     "activeDocumentId": None,

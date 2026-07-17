@@ -59,6 +59,7 @@ def _run_payload(
     return {
         "message": message,
         "message_id": str(message_id or uuid4()),
+        "selections": [],
         "workspaceState": workspace_state or _workspace_state(),
         **extra,
     }

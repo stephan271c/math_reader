@@ -13,12 +13,14 @@ interface ProjectDocumentCardProps {
 export function ProjectDocumentCard(props: ProjectDocumentCardProps) {
   return (
     <div
+      aria-label={`Document: ${props.item.title}`}
       className={cn(
         "rounded-2xl border bg-white p-4 shadow-sm transition-colors",
         props.item.active
           ? "border-[#2F6868]/50 bg-[#2F6868]/6"
           : "border-slate-200",
       )}
+      role="group"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">

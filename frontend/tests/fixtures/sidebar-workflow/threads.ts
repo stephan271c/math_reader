@@ -4,11 +4,14 @@ import {
   fulfillNoContent,
   type MockApiHandler,
 } from "../api-core";
-import { threadFixture, type SidebarWorkflowState } from "./state";
+import { findThread, threadFixture, type SidebarWorkflowState } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
 
-export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
+export function threadHandlers(
+  state: SidebarWorkflowState,
+  { includeThreadRead = false }: { includeThreadRead?: boolean } = {},
+): MockApiHandler[] {
   return [
     async (context) => {
       const { request, route, url } = context;
@@ -36,6 +39,23 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           projectId: threadsMatch.projectId,
         });
         await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+        return true;
+      }
+
+      const threadMatch = includeThreadRead
+        ? matchApiRoute(context, apiRoutes.getChatThread)
+        : null;
+      if (threadMatch) {
+        const thread = findThread(state, threadMatch.threadId);
+        if (!thread) {
+          await fulfillJson(
+            route,
+            errorResponse("thread_not_found", "Thread not found."),
+            404,
+          );
+          return true;
+        }
+        await fulfillJson(route, thread);
         return true;
       }
 

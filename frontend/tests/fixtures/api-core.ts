@@ -23,8 +23,9 @@ export async function installMockApi(
   handlers: MockApiHandler[],
   unhandledDetail = (context: MockApiContext) =>
     `Unhandled test route: ${context.method} ${context.path}`,
+  apiOrigin = API_ORIGIN,
 ) {
-  await page.route(`${API_ORIGIN}/api/v1/**`, async (route) => {
+  await page.route(`${apiOrigin}/api/v1/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const context: MockApiContext = {

@@ -1,6 +1,6 @@
 # Math Reader UI
 
-This web app is the frontend client for the FastAPI backend in this repository. It manages project/document scope and submits chat turns with an optional PDF selection payload for Math Reader.
+This web app is the frontend client for the FastAPI backend in this repository. It manages project/document scope and submits chat turns with an ordered `selections` collection for Math Reader.
 
 ## Setup
 

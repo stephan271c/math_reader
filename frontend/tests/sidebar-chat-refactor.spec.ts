@@ -458,33 +458,6 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
     DOC_INDEXED_ID,
   );
 
-  await page.waitForFunction(
-    () => typeof window.__mathReaderSetPendingSelections === "function",
-  );
-  await page.evaluate((documentId) => {
-    window.__mathReaderSetPendingSelections?.([
-      {
-        identity: {
-          type: "backend",
-          backendDocumentId: documentId,
-          viewerDocumentId: documentId,
-        },
-        document_title: "Indexed Paper",
-        pages: [
-          {
-            page_index: 0,
-            rects: [{ x0: 1, x1: 2, y0: 3, y1: 4 }],
-          },
-        ],
-        text: "Selected theorem text",
-      },
-    ]);
-  }, DOC_INDEXED_ID);
-  await expect(page.getByText("Pending selection")).toBeVisible();
-  await expect(page.getByText("Selected theorem text")).toBeVisible();
-  await page.getByRole("button", { name: "Clear" }).click();
-  await expect(page.getByText("Pending selection")).toBeHidden();
-
   await page.getByText("What does Lemma 1 say?").hover();
   await page.getByRole("button", { name: "Edit" }).click();
   await page.locator("textarea").first().fill("Edited browser question");

@@ -64,6 +64,11 @@ test("pending card exposes resolution state, provenance, and its own Clear actio
       title: "Paper A.pdf",
     }),
   );
+  assert.ok(
+    view.getByRole("group", {
+      name: "Resolving selection: Raw selected text",
+    }),
+  );
   assert.match(view.container.textContent ?? "", /Resolving selection/);
   assert.match(view.container.textContent ?? "", /Raw selected text/);
   assert.match(view.container.textContent ?? "", /Paper A\.pdf, page 2/);
@@ -78,6 +83,11 @@ test("pending card exposes resolution state, provenance, and its own Clear actio
         clearCount += 1;
       },
       title: "Paper A.pdf",
+    }),
+  );
+  assert.ok(
+    view.getByRole("group", {
+      name: "Pending selection: Resolved selected text",
     }),
   );
   assert.match(view.container.textContent ?? "", /Pending selection/);

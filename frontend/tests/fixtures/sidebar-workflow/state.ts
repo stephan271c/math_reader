@@ -1,5 +1,4 @@
 import type { DocumentRead, ProjectRead } from "../../../src/lib/api/backend";
-import type { PendingSelectionInput } from "../../../src/lib/chat/scope";
 import type {
   ChatMessageRead,
   ChatThreadRead,
@@ -41,6 +40,7 @@ export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
   regenerateBodies: unknown[];
   startBodies: unknown[];
+  submittedAnchors: DocumentChatAnchorRead[];
   stopRequests: string[];
   threadCreateBodies: Array<{
     body: unknown;
@@ -56,6 +56,7 @@ export type SidebarWorkflowRequestLog = {
 };
 
 export type SidebarWorkflowState = {
+  anchorsByDocument: Partial<Record<string, DocumentChatAnchorRead[]>>;
   documentsByProject: Partial<Record<string, DocumentRead[]>>;
   knownDocumentIds: Set<string>;
   log: SidebarWorkflowRequestLog;
@@ -68,9 +69,6 @@ export type SidebarWorkflowState = {
 
 declare global {
   interface Window {
-    __mathReaderSetPendingSelections?: (
-      selections: PendingSelectionInput[],
-    ) => void;
     __mathReaderLastHighlight?: {
       documentId: string;
       refCount: number;
@@ -132,6 +130,9 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
   };
 
   return {
+    anchorsByDocument: {
+      [DOC_INDEXED_ID]: [chatAnchorFixture(DOC_INDEXED_ID)],
+    },
     documentsByProject,
     knownDocumentIds: new Set(
       Object.values(documentsByProject).flatMap((projectDocuments) =>
@@ -142,6 +143,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       editBodies: [],
       regenerateBodies: [],
       startBodies: [],
+      submittedAnchors: [],
       stopRequests: [],
       threadCreateBodies: [],
       threadListRequests: [],

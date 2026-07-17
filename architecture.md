@@ -40,7 +40,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 5. Chat anchors became document-owned records. `document_chat_anchors` link document selections to chat threads/messages so the reader can display clickable selection markers over PDFs.
 
-6. Chat generated context is persisted as hidden chat messages. `ChatMessage.role=context` rows carry reading-position, active-selection, and project-document context; indexed columns (`is_generated_context`, `context_event`, `context_human_message_id`) mirror metadata for efficient replay/edit/rerun queries.
+6. Chat generated context is persisted as hidden chat messages. `ChatMessage.role=context` rows carry reading-position, active-selections, and project-document context; indexed columns (`is_generated_context`, `context_event`, `context_human_message_id`) mirror metadata for efficient replay/edit/rerun queries.
 
 7. The chat runtime lives under `app/chat/agent`. It uses `langchain.agents.create_agent(...)` with middleware, runtime context, scoped tools, tool-call safety middleware, and a LangGraph checkpointer initialized by FastAPI lifespan.
 
@@ -66,7 +66,7 @@ This is the user-facing Next.js application.
 - `src/sections/navigation/navigation-sidebar.tsx`: project/thread navigation, document scope controls, upload entrypoint, status display, and retry affordances.
 - `src/sections/navigation/document-upload.tsx`: validates local PDFs and submits multipart uploads with optional extraction settings.
 - `src/sections/pdf-viewer/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection, annotation, highlight, and chat-anchor overlay support.
-- `src/sections/chat/chat-panel.tsx`: chat input, pending selection display, message rendering, edit/rerun/Stop affordances, and current-view error presentation.
+- `src/sections/chat/chat-panel.tsx`: chat input, ordered pending-selection display, message rendering, edit/rerun/Stop affordances, and current-view error presentation.
 - `src/sections/navigation/settings-dialog.tsx`: local configuration for agent and extraction LLM values.
 - `src/sections/chat/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, and command bars.
 - `src/hooks/use-server-state.ts`: React Query hooks for project, document, thread, and message state loaded from FastAPI.
@@ -80,7 +80,7 @@ This is the user-facing Next.js application.
 - `src/lib/api-client/`: generated Hey API TypeScript client for FastAPI REST and SSE endpoints.
 - `src/lib/api/backend.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
 - `src/lib/api/chat.ts`: typed wrappers for the generated chat commands, canonical reads, and thread-event subscription.
-- `src/lib/chat/scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
+- `src/lib/chat/scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection-collection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
 - `src/lib/pdf/selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
 - `src/lib/pdf/highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
@@ -263,7 +263,7 @@ This package powers scoped document chat.
 - `chat_model.py`: creates `ChatLiteLLM` from frontend context settings or backend defaults; validates provider/reasoning options; exposes `EchoChatModel` for tests.
 - `middleware.py`: injects the PDF chat system prompt and chooses the runtime chat model.
 - `prompt.py` and `context_rendering.py`: render project document context, initial/updated reading position, and tool-use guidance.
-- `generated_context.py`: creates hidden context message drafts for active selections, reading position, and project document changes; also converts persisted context back into LangChain messages.
+- `generated_context.py`: creates hidden context message drafts for ordered active selections, reading position, and project document changes; also converts persisted context back into LangChain messages.
 - `page_context.py`: resolves current visible page context to OCR line windows using alignment page summaries.
 - `tools.py`: scoped tool implementations:
   - `list_project_documents`
@@ -276,7 +276,7 @@ This package powers scoped document chat.
 Every chat run receives a `PdfChatContext` containing:
 - `project_id`
 - optional current PDF name/document ID/page
-- optional active selection
+- ordered active selections
 - project document snapshot context
 - context baseline
 - agent model/API key/provider/base URL/reasoning effort
@@ -710,7 +710,13 @@ Selection path:
 - Current shards are reused; stale/missing shards are rebuilt from source OCR/PDF artifacts.
 - `doc_processing.selection.resolution.resolve_from_alignment_index(...)` maps selected rectangles/raw text to markdown text, offsets, line regions, matched pages, and score metadata.
 - Raw PDF text is returned as a fallback when OCR alignment is unavailable.
-- Resolved selection metadata is attached to the next human chat message and can also become a persistent chat anchor.
+- A PDF selection first creates an ephemeral draft. **Add to context** explicitly
+  resolves and appends it to ordered, project-scoped pending context across the
+  active documents. Closing a document filters only that document's entries;
+  changing project or API scope clears the collection.
+- Chat requests and human-message metadata use the canonical `selections`
+  collection. Admitted selections create persistent document chat anchors
+  indexed by their position in that human message.
 
 ### 4.5 Offline Research Flow
 

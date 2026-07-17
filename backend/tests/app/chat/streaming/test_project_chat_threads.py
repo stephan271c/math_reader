@@ -515,6 +515,7 @@ async def test_active_thread_delete_preserves_durable_and_runtime_state(
         json={
             "message": "Remain active",
             "message_id": str(uuid4()),
+            "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
                 "activeDocumentId": None,
@@ -773,6 +774,7 @@ async def test_delete_closes_runtime_and_same_caller_id_can_be_recreated(
             json={
                 "message": "Use the recreated thread",
                 "message_id": str(uuid4()),
+                "selections": [],
                 "workspaceState": {
                     "openDocumentIds": [],
                     "activeDocumentId": None,

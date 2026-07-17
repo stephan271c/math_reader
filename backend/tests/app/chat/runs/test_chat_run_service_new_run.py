@@ -208,7 +208,7 @@ def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
         {"sentence_indices": [-1]},
     ],
 )
-def test_chat_run_request_rejects_invalid_active_selection(
+def test_chat_run_request_rejects_invalid_selection_collection_member(
     selection_patch: dict[str, object],
 ) -> None:
     selection = _valid_chat_selection() | selection_patch

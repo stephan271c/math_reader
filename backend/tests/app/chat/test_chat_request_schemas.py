@@ -171,7 +171,7 @@ def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
     "extra_field",
     [
         "message",
-        "selection",
+        "selections",
         "currentPdfName",
         "currentPdfDocumentId",
         "currentPdfPage",
@@ -312,23 +312,13 @@ def test_malformed_later_selection_rejects_complete_request() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "removed_payload",
-    [
-        {"selections": None},
-        {"selection": _selection_payload()},
-        {"selections": [], "selection": _selection_payload()},
-    ],
-)
-def test_chat_commands_reject_null_and_removed_singular_contract(
-    removed_payload: dict[str, object],
-) -> None:
+def test_chat_edit_request_rejects_null_selection_collection() -> None:
     with pytest.raises(ValidationError):
         ChatEditRequest.model_validate(
             {
                 "message": "question",
                 "workspaceState": _workspace_payload(),
-                **removed_payload,
+                "selections": None,
             }
         )
 

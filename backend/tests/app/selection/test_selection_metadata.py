@@ -11,11 +11,20 @@ from app.selection.debug_metrics import sanitize_selection_debug_metrics
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
 
 
+def _valid_pages() -> list[dict[str, object]]:
+    return [
+        {
+            "page_index": 0,
+            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+        }
+    ]
+
+
 def _valid_selection_metadata(**overrides: object) -> dict[str, object]:
     metadata: dict[str, object] = {
         "document_id": "doc-1",
         "text": "selected",
-        "pages": [],
+        "pages": _valid_pages(),
     }
     metadata.update(overrides)
     return metadata
@@ -31,7 +40,6 @@ def test_selection_markdown_location_contract_matches_statement_location_keys() 
 def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:
     metadata = _valid_selection_metadata(
         text="selected text",
-        pages=[{"page_index": 0, "rects": []}],
         unexpected="dropped",
     )
 
@@ -39,7 +47,7 @@ def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:
 
     assert parsed == {
         "document_id": "doc-1",
-        "pages": [{"page_index": 0, "rects": []}],
+        "pages": _valid_pages(),
         "text": "selected text",
     }
     assert parsed is not metadata
@@ -142,7 +150,7 @@ def test_selection_input_from_metadata_accepts_old_statements_without_locations(
     metadata = {
         "document_id": "doc-1",
         "text": "selected text",
-        "pages": [],
+        "pages": _valid_pages(),
         "statements": [
             {
                 "statement_index": 1,
@@ -154,7 +162,7 @@ def test_selection_input_from_metadata_accepts_old_statements_without_locations(
 
     assert selection_input_from_metadata(metadata) == {
         "document_id": "doc-1",
-        "pages": [],
+        "pages": _valid_pages(),
         "text": "selected text",
         "statements": [
             {
@@ -350,12 +358,12 @@ def test_selection_input_from_metadata_ignores_invalid_debug_metrics() -> None:
         {
             "document_id": "doc-1",
             "text": "selected",
-            "pages": [],
+            "pages": _valid_pages(),
             "debug_metrics": "invalid",
         }
     ) == {
         "document_id": "doc-1",
-        "pages": [],
+        "pages": _valid_pages(),
         "text": "selected",
     }
 

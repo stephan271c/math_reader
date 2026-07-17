@@ -119,6 +119,7 @@ async def test_retained_run_persists_completed_tool_state(
         json={
             "message": "Use the PDF tool",
             "message_id": str(uuid4()),
+            "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
                 "activeDocumentId": None,

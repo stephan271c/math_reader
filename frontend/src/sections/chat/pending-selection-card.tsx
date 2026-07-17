@@ -17,7 +17,15 @@ export function PendingSelectionCard(props: PendingSelectionCardProps) {
       ? props.entry.selection
       : props.entry.rawSelection;
   return (
-    <div className="w-full min-w-0 max-w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-4 py-3 text-sm text-slate-700 shadow-sm">
+    <div
+      aria-label={`${
+        props.entry.status === "resolving"
+          ? "Resolving selection"
+          : "Pending selection"
+      }: ${displayedSelection.text}`}
+      className="w-full min-w-0 max-w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-4 py-3 text-sm text-slate-700 shadow-sm"
+      role="group"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#2F6868]">

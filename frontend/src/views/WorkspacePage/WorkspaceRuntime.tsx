@@ -9,7 +9,6 @@ import {
 } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
-import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 import { WorkspaceSelectionScope } from "./workspace-selection-scope";
 
 export function WorkspaceRuntime() {
@@ -31,7 +30,6 @@ function ScopedWorkspaceRuntime() {
       <WorkspaceNavigationProvider>
         <ProjectActionsProvider>
           <PdfViewerProvider>
-            {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
             <ReaderWorkspace />
           </PdfViewerProvider>
         </ProjectActionsProvider>

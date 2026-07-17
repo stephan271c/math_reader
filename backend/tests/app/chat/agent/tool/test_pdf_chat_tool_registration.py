@@ -52,10 +52,9 @@ def test_registered_tool_names_rejects_dict_middleware_tools() -> None:
         )
 
 
-def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
+def test_pdf_chat_tools_match_the_canonical_tool_set() -> None:
     tool_names = {item.name for item in build_pdf_chat_tools()}
 
-    assert "inspect_active_selection" not in tool_names
     assert tool_names == {
         "list_project_documents",
         "retrieve_project_context",

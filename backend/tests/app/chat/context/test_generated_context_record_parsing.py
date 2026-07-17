@@ -162,15 +162,6 @@ def test_parse_generated_context_record_rejects_unknown_events() -> None:
         parse_generated_context_record("unknown", uuid4(), {})
 
 
-def test_parse_generated_context_record_rejects_removed_singular_event() -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match="unknown"):
-        parse_generated_context_record(
-            "active_selection",
-            uuid4(),
-            {"selection": _valid_selection()},
-        )
-
-
 def test_active_selections_metadata_rejects_empty_collection() -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="malformed"):
         parse_active_selections_context_metadata({"selections": []})

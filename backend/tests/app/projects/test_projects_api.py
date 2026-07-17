@@ -392,6 +392,7 @@ async def test_project_delete_rejects_any_active_child_then_stop_allows_retry(
             json={
                 "message": "Remain active",
                 "message_id": str(uuid4()),
+                "selections": [],
                 "workspaceState": {
                     "openDocumentIds": [],
                     "activeDocumentId": None,

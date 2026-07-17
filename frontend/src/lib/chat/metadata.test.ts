@@ -507,7 +507,7 @@ test("decodePersistedUiParts drops malformed citation data parts", () => {
   );
 });
 
-test("metadata decoder accepts plural selections in order and ignores legacy singular metadata", () => {
+test("metadata decoder accepts canonical plural selections in order", () => {
   const selections = [
     {
       document_id: "doc-a",
@@ -523,10 +523,6 @@ test("metadata decoder accepts plural selections in order and ignores legacy sin
   assert.deepEqual(
     decodeMessageSelections(chatMessage({ selections }, "human")),
     selections,
-  );
-  assert.equal(
-    decodeMessageSelections(chatMessage({ selection: selections[0] }, "human")),
-    undefined,
   );
 });
 

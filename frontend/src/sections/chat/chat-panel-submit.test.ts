@@ -397,7 +397,7 @@ function renderPanel(
     clearedHighlightTargets,
     captureControls,
     currentPdfControls,
-    get pendingSelection() {
+    get firstPendingSelection() {
       return (
         selectionControls.current!.pendingSelections[0]?.rawSelection ?? null
       );
@@ -434,31 +434,18 @@ function renderPanel(
         if (selection.identity.type !== "backend") return;
         const result = controls.reservePendingSelection({
           backendDocumentId: selection.identity.backendDocumentId,
-          highlightRegions: [],
+          highlightRegions: selection.pages.flatMap((page) =>
+            page.rects.map((rect) => ({
+              page_index: page.page_index,
+              bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1],
+            })),
+          ),
           rawSelection: selection,
         });
         if (result.ok) {
           controls.completePendingSelectionWithRawFallback(result.entry.id);
         }
       });
-    },
-    setPendingSelection: (selection: PendingSelection | null) => {
-      const controls = selectionControls.current!;
-      controls.clearPendingSelectionScope();
-      if (!selection || selection.identity.type !== "backend") return;
-      const result = controls.reservePendingSelection({
-        backendDocumentId: selection.identity.backendDocumentId,
-        highlightRegions: selection.pages.flatMap((page) =>
-          page.rects.map((rect) => ({
-            page_index: page.page_index,
-            bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1],
-          })),
-        ),
-        rawSelection: selection,
-      });
-      if (result.ok) {
-        controls.completePendingSelectionWithRawFallback(result.entry.id);
-      }
     },
     appendPendingSelection: (selection: PendingSelection) => {
       const controls = selectionControls.current!;
@@ -526,14 +513,14 @@ test("pending selection clear is not transactional with visual cleanup", async (
   const user = userEvent.setup();
 
   try {
-    act(() => harness.setPendingSelection(selection));
-    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+    act(() => harness.setPendingSelections([selection]));
+    await waitFor(() => assert.equal(harness.firstPendingSelection, selection));
     const capturedOwner = harness.pendingEntry?.highlightOwner;
     assert.ok(capturedOwner);
 
     await user.click(harness.view.getByRole("button", { name: "Clear" }));
 
-    await waitFor(() => assert.equal(harness.pendingSelection, null));
+    await waitFor(() => assert.equal(harness.firstPendingSelection, null));
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
         ownerKey: capturedOwner,
@@ -922,8 +909,8 @@ test("admitted submit clears its captured pending selection and document highlig
   const user = userEvent.setup();
 
   try {
-    act(() => harness.setPendingSelection(selection));
-    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+    act(() => harness.setPendingSelections([selection]));
+    await waitFor(() => assert.equal(harness.firstPendingSelection, selection));
     const capturedOwner = harness.pendingEntry?.highlightOwner;
     assert.ok(capturedOwner);
 
@@ -933,7 +920,7 @@ test("admitted submit clears its captured pending selection and document highlig
     await user.type(composer, "Explain the selection");
     await user.click(harness.view.getByRole("button", { name: "Send" }));
 
-    await waitFor(() => assert.equal(harness.pendingSelection, null));
+    await waitFor(() => assert.equal(harness.firstPendingSelection, null));
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
         ownerKey: capturedOwner,
@@ -1040,9 +1027,9 @@ test("a later pending selection survives an older admitted submit", async () => 
   try {
     await waitFor(() => assert.equal(messageReads, 1));
     const messageReadsBeforeSubmit = messageReads;
-    act(() => harness.setPendingSelection(capturedSelection));
+    act(() => harness.setPendingSelections([capturedSelection]));
     await waitFor(() =>
-      assert.equal(harness.pendingSelection, capturedSelection),
+      assert.equal(harness.firstPendingSelection, capturedSelection),
     );
     const capturedOwner = harness.pendingEntry?.highlightOwner;
     assert.ok(capturedOwner);
@@ -1184,9 +1171,9 @@ test("route replacement prevents an old admitted submit from clearing the replac
         false,
       ),
     );
-    act(() => harness.setPendingSelection(capturedSelection));
+    act(() => harness.setPendingSelections([capturedSelection]));
     await waitFor(() =>
-      assert.equal(harness.pendingSelection, capturedSelection),
+      assert.equal(harness.firstPendingSelection, capturedSelection),
     );
     const capturedOwner = harness.pendingEntry?.highlightOwner;
     assert.ok(capturedOwner);
@@ -1204,10 +1191,10 @@ test("route replacement prevents an old admitted submit from clearing the replac
       );
     });
     act(() => harness.clearPendingSelectionsThroughRuntime());
-    await waitFor(() => assert.equal(harness.pendingSelection, null));
-    act(() => harness.setPendingSelection(capturedSelection));
+    await waitFor(() => assert.equal(harness.firstPendingSelection, null));
+    act(() => harness.setPendingSelections([capturedSelection]));
     await waitFor(() =>
-      assert.equal(harness.pendingSelection, capturedSelection),
+      assert.equal(harness.firstPendingSelection, capturedSelection),
     );
 
     await act(async () => {
@@ -1229,7 +1216,7 @@ test("route replacement prevents an old admitted submit from clearing the replac
         true,
       ),
     );
-    assert.equal(harness.pendingSelection, capturedSelection);
+    assert.equal(harness.firstPendingSelection, capturedSelection);
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
         ownerKey: capturedOwner,
@@ -1530,9 +1517,9 @@ test("unexpected admitted cleanup failure is logged without replaying the comman
 
   try {
     act(() =>
-      harness.setPendingSelection(
+      harness.setPendingSelections([
         selectionFixture("document-1", "Selection A"),
-      ),
+      ]),
     );
     await user.type(
       harness.view.getByPlaceholderText("Ask about the open PDFs..."),
