@@ -179,6 +179,13 @@ test("pending owners remain isolated across replacement, clear, documents, and c
   assert.deepEqual(controller.getTransientHighlightRefs(documentB, ownerB1), [
     originalB1,
   ]);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(
+      documentA,
+      CITATION_FOCUS_HIGHLIGHT_OWNER,
+    ),
+    [citationA],
+  );
 
   assert.deepEqual(
     await controller.highlightBackendDocumentRegions({
@@ -213,7 +220,7 @@ test("pending owners remain isolated across replacement, clear, documents, and c
   assert.equal(visibleAnnotationAdapter.visibleRefsFor(documentB).length, 2);
 });
 
-test("failed owner rollback and cleanup debt remain local to that owner", () => {
+test("failed owner rollback inventory remains local to that owner", () => {
   const documentId = "document-a";
   const ownerA1 = pendingSelectionHighlightOwnerKey("a1");
   const ownerA2 = pendingSelectionHighlightOwnerKey("a2");
@@ -324,6 +331,73 @@ test("failed owner rollback and cleanup debt remain local to that owner", () => 
   );
 });
 
+test("owner clear contains and logs an adapter exception with local context", (t) => {
+  const documentId = "document-a";
+  const ownerKey = pendingSelectionHighlightOwnerKey("a1");
+  const failure = new Error("annotation removal failed");
+  const errorLogs: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errorLogs.push(args);
+  });
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    purgeAnnotation: () => {
+      throw failure;
+    },
+  });
+  const viewerState = {
+    activeDocumentId: documentId,
+    openDocumentIds: [documentId],
+    documents: {
+      [documentId]: createProjectViewerDocumentSnapshot({
+        id: documentId,
+        name: "Document.pdf",
+        status: "loaded" as const,
+        error: null,
+      }),
+    },
+  };
+  const controller = new TransientHighlightController({
+    annotationPort: visibleAnnotationAdapter.adapter,
+    initialOpenDocumentIds: [documentId],
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  assert.equal(
+    replaceOwner(
+      controller,
+      documentId,
+      [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+      ownerKey,
+    ).status,
+    "applied",
+  );
+  const refs = controller.getTransientHighlightRefs(documentId, ownerKey);
+
+  assert.equal(
+    controller.clearTransientHighlightOwner(
+      { type: "viewer", viewerDocumentId: documentId },
+      ownerKey,
+    ),
+    false,
+  );
+
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(documentId, ownerKey),
+    refs,
+  );
+  assert.equal(errorLogs.length, 1);
+  assert.equal(
+    errorLogs[0]?.[0],
+    `Failed to clear transient highlight owner ${ownerKey} for ${JSON.stringify({ type: "viewer", viewerDocumentId: documentId })}`,
+  );
+  assert.deepEqual(errorLogs[0]?.[1], {
+    error_message: failure.message,
+    error_name: failure.name,
+    stack: failure.stack,
+  });
+});
+
 test("suspension restores unchanged owners without resurrecting cleared or replaced owners", async () => {
   const documentId = "document-a";
   const ownerA1 = pendingSelectionHighlightOwnerKey("a1");
@@ -403,16 +477,15 @@ test("suspension restores unchanged owners without resurrecting cleared or repla
   );
 });
 
-test("closed cleanup debt remains owner-scoped", () => {
+test("document close attempts each owner once and releases its bookkeeping", () => {
   const documentId = "document-a";
   const ownerA1 = pendingSelectionHighlightOwnerKey("a1");
   const ownerA2 = pendingSelectionHighlightOwnerKey("a2");
-  let rejectPurge = false;
   const purgeAttempts: string[] = [];
   const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
     purgeAnnotation: (_targetDocumentId, _pageIndex, annotationId) => {
       purgeAttempts.push(annotationId);
-      return !rejectPurge;
+      return false;
     },
   });
   const viewerState = {
@@ -451,45 +524,31 @@ test("closed cleanup debt remains owner-scoped", () => {
   const ownerA1Refs = controller.getTransientHighlightRefs(documentId, ownerA1);
   const ownerA2Refs = controller.getTransientHighlightRefs(documentId, ownerA2);
 
-  rejectPurge = true;
   controller.reconcileOpenDocuments([]);
   assert.deepEqual(
-    controller.getTransientHighlightRefs(documentId, ownerA1),
-    ownerA1Refs,
+    [...purgeAttempts].sort(),
+    [...ownerA1Refs, ...ownerA2Refs].map((ref) => ref.id).sort(),
   );
-  assert.deepEqual(
-    controller.getTransientHighlightRefs(documentId, ownerA2),
-    ownerA2Refs,
-  );
-
-  rejectPurge = false;
-  purgeAttempts.length = 0;
-  assert.equal(
-    controller.clearTransientHighlightOwner(
-      { type: "viewer", viewerDocumentId: documentId },
-      ownerA1,
-    ),
-    true,
-  );
-  assert.deepEqual(
-    purgeAttempts,
-    ownerA1Refs.map((ref) => ref.id),
-  );
-  assert.deepEqual(
-    controller.getTransientHighlightRefs(documentId, ownerA2),
-    ownerA2Refs,
-  );
-  controller.dispose();
   assert.deepEqual(controller.getTransientHighlightRefs(documentId), []);
+  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), [
+    ...ownerA1Refs,
+    ...ownerA2Refs,
+  ]);
+
+  controller.dispose();
+  assert.equal(purgeAttempts.length, 2);
 });
 
-test("adapter remount debt is retried through the adapter that owns its refs", () => {
+test("adapter replacement attempts old refs once and releases its bookkeeping", () => {
   const documentId = "document-a";
   const ownerKey = pendingSelectionHighlightOwnerKey("a1");
-  let rejectOldPurge = false;
+  let oldAdapterPurgeAttempts = 0;
   let newAdapterPurgeAttempts = 0;
   const oldVisibleAdapter = createVisibleAnnotationAdapter({
-    purgeAnnotation: () => !rejectOldPurge,
+    purgeAnnotation: () => {
+      oldAdapterPurgeAttempts += 1;
+      return false;
+    },
   });
   const newVisibleAdapter = createVisibleAnnotationAdapter({
     purgeAnnotation: () => {
@@ -528,17 +587,17 @@ test("adapter remount debt is retried through the adapter that owns its refs", (
   );
   const oldRefs = controller.getTransientHighlightRefs(documentId, ownerKey);
 
-  rejectOldPurge = true;
   controller.updatePorts({
     annotationPort: newVisibleAdapter.adapter,
     viewerIdentity,
   });
+  assert.equal(oldAdapterPurgeAttempts, 1);
   assert.deepEqual(
     controller.getTransientHighlightRefs(documentId, ownerKey),
-    oldRefs,
+    [],
   );
+  assert.deepEqual(oldVisibleAdapter.visibleRefsFor(documentId), oldRefs);
 
-  rejectOldPurge = false;
   assert.equal(
     controller.clearTransientHighlightOwner(
       { type: "viewer", viewerDocumentId: documentId },
@@ -547,7 +606,8 @@ test("adapter remount debt is retried through the adapter that owns its refs", (
     true,
   );
   assert.equal(newAdapterPurgeAttempts, 0);
-  assert.deepEqual(oldVisibleAdapter.visibleRefsFor(documentId), []);
+  assert.equal(oldAdapterPurgeAttempts, 1);
+  assert.deepEqual(oldVisibleAdapter.visibleRefsFor(documentId), oldRefs);
   assert.deepEqual(newVisibleAdapter.visibleRefsFor(documentId), []);
 });
 
@@ -1071,10 +1131,19 @@ test("a suspension requested against the pre-open generation stays stale", async
   assert.equal(ran, false);
 });
 
-test("close retains partial cleanup knowledge while disposal finally forgets it", () => {
+test("disposal attempts cleanup once and makes subsequent controller work inert", async () => {
   const documentId = "document-a";
+  let createAttempts = 0;
+  let purgeAttempts = 0;
   const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
-    purgeAnnotation: () => false,
+    createAnnotation: () => {
+      createAttempts += 1;
+      return true;
+    },
+    purgeAnnotation: () => {
+      purgeAttempts += 1;
+      return false;
+    },
   });
   const viewerState = {
     activeDocumentId: documentId,
@@ -1097,76 +1166,62 @@ test("close retains partial cleanup knowledge while disposal finally forgets it"
   });
   const ref = seed(controller, documentId);
 
-  controller.reconcileOpenDocuments([]);
-  assert.deepEqual(controller.getTransientHighlightRefs(documentId), [ref]);
-  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), [ref]);
-
   controller.dispose();
+
+  assert.equal(createAttempts, 1);
+  assert.equal(purgeAttempts, 1);
   assert.deepEqual(controller.getTransientHighlightRefs(documentId), []);
   assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), [ref]);
-});
-
-test("reused viewer ID does not restore closed-generation cleanup debt", async () => {
-  const documentId = "document-a";
-  let rejectPurge = false;
-  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
-    purgeAnnotation: () => !rejectPurge,
-  });
-  const viewerState = {
-    activeDocumentId: documentId,
-    openDocumentIds: [documentId],
-    documents: {
-      [documentId]: createProjectViewerDocumentSnapshot({
-        id: documentId,
-        name: "Document.pdf",
-        status: "loaded",
-        error: null,
-      }),
-    },
-  };
-  const controller = new TransientHighlightController({
-    annotationPort: visibleAnnotationAdapter.adapter,
-    initialOpenDocumentIds: [documentId],
-    viewerIdentity: createViewerIdentityTestResolver({
-      getViewerState: () => viewerState,
-    }),
-  });
-  const closedGenerationRef = seed(controller, documentId);
-
-  rejectPurge = true;
-  controller.reconcileOpenDocuments([]);
-  assert.deepEqual(controller.getTransientHighlightRefs(documentId), [
-    closedGenerationRef,
-  ]);
-
-  controller.reconcileOpenDocuments([documentId]);
   assert.deepEqual(
-    replaceOwner(controller, documentId, [
-      { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-    ]),
-    { status: "applied" },
+    controller.replaceTransientHighlightOwner(
+      documentId,
+      SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+      [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+      { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+    ),
+    { status: "failed" },
   );
-  const newGenerationRef = visibleAnnotationAdapter
-    .visibleRefsFor(documentId)
-    .find((ref) => ref.id !== closedGenerationRef.id);
-  assert.ok(newGenerationRef);
+  assert.equal(
+    controller.clearTransientHighlightOwner(
+      { type: "viewer", viewerDocumentId: documentId },
+      SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    ),
+    false,
+  );
+  let ran = false;
+  assert.equal(
+    await controller.withTransientHighlightsSuspended({
+      isCurrent: () => true,
+      run: async () => {
+        ran = true;
+      },
+      viewerDocumentId: documentId,
+    }),
+    undefined,
+  );
+  assert.equal(ran, false);
 
-  rejectPurge = false;
-  let exportObservedEmpty = false;
-  await controller.withTransientHighlightsSuspended({
-    isCurrent: () => true,
-    run: async () => {
-      exportObservedEmpty =
-        visibleAnnotationAdapter.visibleRefsFor(documentId).length === 0;
-    },
-    viewerDocumentId: documentId,
-  });
-
-  assert.equal(exportObservedEmpty, true);
-  assert.deepEqual(controller.getTransientHighlightRefs(documentId), [
-    newGenerationRef,
-  ]);
-  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), [
-    newGenerationRef,
-  ]);
+  const focusEvents: string[] = [];
+  assert.deepEqual(
+    await controller.highlightBackendDocumentRegions({
+      backendDocumentId: documentId,
+      focusPorts: {
+        adapter: {
+          activateViewerDocument: () => {
+            focusEvents.push("activate");
+            return true;
+          },
+          isViewerDocumentAvailable: () => true,
+          scrollToPage: () => focusEvents.push("scroll"),
+        },
+        ensureBackendDocumentOpen: async () => undefined,
+        reportFailure: () => focusEvents.push("failure"),
+      },
+      regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    }),
+    { status: "stale" },
+  );
+  assert.deepEqual(focusEvents, []);
+  assert.equal(createAttempts, 1);
+  assert.equal(purgeAttempts, 1);
 });

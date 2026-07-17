@@ -90,17 +90,6 @@ function reportSelectionResolution(event: SelectionResolutionReport): void {
         description: FALLBACK_TOAST_DESCRIPTION,
       });
       return;
-    case "pending-cleanup-failed":
-      logApiError(
-        `Failed to retire ${event.entryCount} pending selection entries`,
-        event.error,
-      );
-      return;
-    case "owner-cleanup-failed":
-      logApiError(
-        `Failed to retire pending selection owner ${event.entryId} for document ${event.backendDocumentId}`,
-        event.error,
-      );
   }
 }
 

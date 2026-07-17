@@ -16,7 +16,6 @@ import {
   backendSelectionsForChat,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat/scope";
-import { logApiError } from "@/lib/frontend-logger";
 import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
@@ -204,14 +203,7 @@ export function ChatPanel() {
         if (outcome.kind !== "admitted" || !ownsCurrentProjectScope) {
           return;
         }
-        try {
-          removePendingEntries(capturedEntryIds);
-        } catch (error) {
-          logApiError(
-            `Failed to clean up ${capturedEntryIds.length} admitted chat selections`,
-            error,
-          );
-        }
+        removePendingEntries(capturedEntryIds);
       })();
     },
     [

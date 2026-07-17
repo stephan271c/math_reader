@@ -36,13 +36,6 @@ type DocumentTransientHighlightState = {
   ownerRevisions: Map<TransientHighlightOwnerKey, number>;
 };
 
-type ClosedDocumentCleanupDebt = {
-  annotationPort: TransientAnnotationAdapterPort;
-  generation: number;
-  inventory: DocumentTransientHighlightInventory;
-  ownerKey: TransientHighlightOwnerKey;
-};
-
 type PurgeResult = {
   firstError: unknown;
   hadError: boolean;
@@ -204,10 +197,6 @@ export class TransientHighlightController {
     string,
     DocumentTransientHighlightState
   >();
-  private readonly closedCleanupDebts = new Map<
-    string,
-    ClosedDocumentCleanupDebt[]
-  >();
   private readonly openDocumentIds = new Set<string>();
   private readonly suspensionTails = new Map<string, Promise<void>>();
   private disposed = false;
@@ -229,16 +218,12 @@ export class TransientHighlightController {
   readonly getTransientHighlightRefs = (
     viewerDocumentId: string,
     ownerKey?: TransientHighlightOwnerKey,
-  ): ViewerHighlightAnnotationRef[] => [
-    ...[...(this.documentStates.get(viewerDocumentId)?.ownerInventories ?? [])]
+  ): ViewerHighlightAnnotationRef[] =>
+    [...(this.documentStates.get(viewerDocumentId)?.ownerInventories ?? [])]
       .filter(([inventoryOwner]) =>
         ownerKey === undefined ? true : inventoryOwner === ownerKey,
       )
-      .flatMap(([, inventory]) => inventory.appliedRefs.map(cloneHighlightRef)),
-    ...(this.closedCleanupDebts.get(viewerDocumentId) ?? [])
-      .filter((debt) => ownerKey === undefined || debt.ownerKey === ownerKey)
-      .flatMap((debt) => debt.inventory.appliedRefs.map(cloneHighlightRef)),
-  ];
+      .flatMap(([, inventory]) => inventory.appliedRefs.map(cloneHighlightRef));
 
   readonly clearDocumentHighlights = (
     target: ClearDocumentHighlightsTarget,
@@ -255,11 +240,10 @@ export class TransientHighlightController {
     ownerKey,
   ) => {
     if (this.disposed) return false;
-    this.invalidateFocusCommands();
     const result = this.clearTransientHighlightOwnerInternal(target, ownerKey);
     if (result.hadError) {
       logApiError(
-        "Failed to clear transient highlight owner",
+        `Failed to clear transient highlight owner ${ownerKey} for ${JSON.stringify(target)}`,
         result.firstError,
       );
     }
@@ -273,7 +257,6 @@ export class TransientHighlightController {
     options,
   ) => {
     if (this.disposed) return failedOutcome();
-    this.invalidateFocusCommands();
     return this.replaceTransientHighlightOwnerInternal(
       viewerDocumentId,
       ownerKey,
@@ -311,10 +294,6 @@ export class TransientHighlightController {
         ) {
           return undefined;
         }
-
-        const cleanup = this.purgeClosedCleanupDebts(viewerDocumentId);
-        if (cleanup.hadError) throw cleanup.firstError;
-        if (cleanup.hadRejection) throw pdfAnnotationsInitializingError();
 
         const suspendedInventories = cloneOwnerInventories(
           state.ownerInventories,
@@ -563,15 +542,6 @@ export class TransientHighlightController {
     }
 
     this.invalidateFocusCommands();
-    for (const documentId of [...this.closedCleanupDebts.keys()]) {
-      const cleanup = this.purgeClosedCleanupDebts(documentId);
-      if (cleanup.hadError) {
-        logApiError(
-          "Failed to settle remounted transient highlights",
-          cleanup.firstError,
-        );
-      }
-    }
     for (const [documentId, state] of this.documentStates) {
       state.activeLease = null;
       state.generation = this.nextDocumentGeneration++;
@@ -587,7 +557,6 @@ export class TransientHighlightController {
           purge.firstError,
         );
       }
-      this.retainStateCleanupDebt(documentId, state, this.annotationPort);
       state.ownerInventories.clear();
       state.ownerRevisions.clear();
     }
@@ -632,7 +601,6 @@ export class TransientHighlightController {
             purge.firstError,
           );
         }
-        this.retainStateCleanupDebt(documentId, state, this.annotationPort);
         this.documentStates.delete(documentId);
       }
     }
@@ -661,17 +629,7 @@ export class TransientHighlightController {
         logApiError("Failed to dispose transient highlights", purge.firstError);
       }
     }
-    for (const documentId of [...this.closedCleanupDebts.keys()]) {
-      const purge = this.purgeClosedCleanupDebts(documentId);
-      if (purge.hadError) {
-        logApiError(
-          "Failed to dispose closed transient highlights",
-          purge.firstError,
-        );
-      }
-    }
     this.documentStates.clear();
-    this.closedCleanupDebts.clear();
     this.openDocumentIds.clear();
     this.suspensionTails.clear();
   }
@@ -684,12 +642,7 @@ export class TransientHighlightController {
     target: ClearDocumentHighlightsTarget,
   ): string[] {
     if (target.type === "all") {
-      return [
-        ...new Set([
-          ...this.documentStates.keys(),
-          ...this.closedCleanupDebts.keys(),
-        ]),
-      ];
+      return [...this.documentStates.keys()];
     }
     if (target.type === "viewer") return [target.viewerDocumentId];
     return this.viewerIdentity.viewerDocumentIdsForBackendId(
@@ -824,66 +777,6 @@ export class TransientHighlightController {
       );
     }
     return aggregate;
-  }
-
-  private purgeClosedCleanupDebts(
-    viewerDocumentId: string,
-    ownerKey?: TransientHighlightOwnerKey,
-  ): PurgeResult {
-    const debts = this.closedCleanupDebts.get(viewerDocumentId) ?? [];
-    let aggregate = emptyPurgeResult();
-    const remainingDebts: ClosedDocumentCleanupDebt[] = [];
-
-    for (const debt of debts) {
-      if (ownerKey !== undefined && debt.ownerKey !== ownerKey) {
-        remainingDebts.push(debt);
-        continue;
-      }
-      const purge = this.purgeInventory(
-        viewerDocumentId,
-        debt.inventory,
-        debt.annotationPort,
-      );
-      aggregate = combinePurgeResults(aggregate, purge);
-      if (purge.inventory.appliedRefs.length) {
-        remainingDebts.push({
-          ...debt,
-          inventory: cloneInventory(purge.inventory),
-        });
-      }
-    }
-
-    if (remainingDebts.length) {
-      this.closedCleanupDebts.set(viewerDocumentId, remainingDebts);
-    } else {
-      this.closedCleanupDebts.delete(viewerDocumentId);
-    }
-    return aggregate;
-  }
-
-  private retainStateCleanupDebt(
-    viewerDocumentId: string,
-    state: DocumentTransientHighlightState,
-    annotationPort: TransientAnnotationAdapterPort,
-  ): void {
-    const retained = [...state.ownerInventories].flatMap(
-      ([ownerKey, inventory]): ClosedDocumentCleanupDebt[] =>
-        inventory.appliedRefs.length
-          ? [
-              {
-                annotationPort,
-                generation: state.generation,
-                inventory: cloneInventory(inventory),
-                ownerKey,
-              },
-            ]
-          : [],
-    );
-    if (!retained.length) return;
-    this.closedCleanupDebts.set(viewerDocumentId, [
-      ...(this.closedCleanupDebts.get(viewerDocumentId) ?? []),
-      ...retained,
-    ]);
   }
 
   private createTransientHighlight(
@@ -1034,10 +927,6 @@ export class TransientHighlightController {
           ),
         );
       }
-      aggregate = combinePurgeResults(
-        aggregate,
-        this.purgeClosedCleanupDebts(documentId, ownerKey),
-      );
     }
     return aggregate;
   }
@@ -1056,10 +945,6 @@ export class TransientHighlightController {
           this.purgeDocumentInventories(documentId, state, this.annotationPort),
         );
       }
-      aggregate = combinePurgeResults(
-        aggregate,
-        this.purgeClosedCleanupDebts(documentId),
-      );
     }
     return aggregate;
   }

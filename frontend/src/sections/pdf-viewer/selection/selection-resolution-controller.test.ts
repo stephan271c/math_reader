@@ -616,12 +616,9 @@ test("rejected Add preserves the live draft and creates no phantom work", async 
   assert.deepEqual(harness.clearedHighlights, []);
 });
 
-test("unexpected proven-owner cleanup failure reports once while repeats are inert", async () => {
-  const failure = new Error("annotation removal failed");
+test("a refused owner clear does not restore a removed pending entry", async () => {
   const harness = createHarness({
-    clearHighlightOwner: () => {
-      throw failure;
-    },
+    clearHighlightOwner: () => false,
   });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
   await settle();
@@ -634,15 +631,5 @@ test("unexpected proven-owner cleanup failure reports once while repeats are ine
 
   assert.deepEqual(harness.entries, []);
   assert.equal(harness.clearedHighlights.length, 1);
-  assert.deepEqual(
-    harness.reports.filter((event) => event.type === "owner-cleanup-failed"),
-    [
-      {
-        backendDocumentId: "backend-a",
-        entryId,
-        error: failure,
-        type: "owner-cleanup-failed",
-      },
-    ],
-  );
+  assert.deepEqual(harness.reports, []);
 });

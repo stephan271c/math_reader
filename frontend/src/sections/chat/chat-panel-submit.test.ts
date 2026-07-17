@@ -35,7 +35,10 @@ import {
   type PdfViewerSelectionContextValue,
 } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
-import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import {
+  PdfViewerHighlightContext,
+  usePdfViewerHighlights,
+} from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { type TransientHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
@@ -186,7 +189,6 @@ function renderPanel(
   initialThreadId: string | null = threadId,
   initialMessages: Message[] = [],
   clearHighlightResult = true,
-  throwDuringPendingCleanup = false,
 ) {
   installNextImageTestDouble();
   const clearedHighlightTargets: Array<{
@@ -259,6 +261,7 @@ function renderPanel(
 
   function SelectionRuntimeTestBridge({ children }: { children: ReactNode }) {
     const controls = useSelection();
+    const { clearTransientHighlightOwner } = usePdfViewerHighlights();
     const removePendingEntries = useCallback<
       PdfViewerSelectionContextValue["removePendingEntries"]
     >(
@@ -267,19 +270,16 @@ function renderPanel(
           entries.map((entry) => entry.id),
         );
         removed.forEach((entry) => {
-          if (throwDuringPendingCleanup) {
-            throw new Error("pending owner cleanup failed");
-          }
-          clearedHighlightTargets.push({
-            ownerKey: entry.highlightOwner,
-            target: {
+          clearTransientHighlightOwner(
+            {
               type: "viewer",
               viewerDocumentId: entry.viewerDocumentId,
             },
-          });
+            entry.highlightOwner,
+          );
         });
       },
-      [controls],
+      [clearTransientHighlightOwner, controls],
     );
     const value = useMemo<PdfViewerSelectionContextValue>(
       () => ({
@@ -881,7 +881,7 @@ for (const captureFailure of ["unavailable", "mismatched"] as const) {
   });
 }
 
-test("admitted submit clears its captured pending selection and document highlights", async () => {
+test("admitted submit removes its captured card once when visual cleanup is refused", async () => {
   const originalFetch = globalThis.fetch;
   const selection = selectionFixture("document-1", "Selected theorem");
   const runBodies: Array<Record<string, unknown>> = [];
@@ -905,7 +905,7 @@ test("admitted submit clears its captured pending selection and document highlig
     }
     return new Response("Unexpected request", { status: 500 });
   };
-  const harness = renderPanel();
+  const harness = renderPanel(threadId, [], false);
   const user = userEvent.setup();
 
   try {
@@ -1482,59 +1482,6 @@ test("503 reconciled by exact human ID removes the captured A/B collection once"
     assert.deepEqual(
       harness.clearedHighlightTargets.map(({ ownerKey }) => ownerKey),
       capturedOwners,
-    );
-  } finally {
-    harness.view.unmount();
-    harness.queryClient.clear();
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("unexpected admitted cleanup failure is logged without replaying the command", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let starts = 0;
-  const errorLogs: unknown[][] = [];
-  t.mock.method(console, "error", (...args: unknown[]) => {
-    errorLogs.push(args);
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (url.pathname.endsWith("/events")) return idleEvents();
-    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
-      starts += 1;
-      const body = (await request.clone().json()) as { message_id: string };
-      return jsonResponse(
-        { humanMessageId: body.message_id, threadId },
-        { status: 202 },
-      );
-    }
-    if (request.method === "GET") return jsonResponse([]);
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const harness = renderPanel(threadId, [], true, true);
-  const user = userEvent.setup();
-
-  try {
-    act(() =>
-      harness.setPendingSelections([
-        selectionFixture("document-1", "Selection A"),
-      ]),
-    );
-    await user.type(
-      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
-      "Explain",
-    );
-    await user.click(harness.view.getByRole("button", { name: "Send" }));
-    await waitFor(() => assert.equal(harness.pendingEntries.length, 0));
-
-    assert.equal(starts, 1);
-    assert.equal(
-      errorLogs.some(
-        ([message]) =>
-          message === "Failed to clean up 1 admitted chat selections",
-      ),
-      true,
     );
   } finally {
     harness.view.unmount();

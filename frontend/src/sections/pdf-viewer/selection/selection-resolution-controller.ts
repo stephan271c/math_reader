@@ -85,17 +85,6 @@ export type SelectionResolutionReport =
   | Readonly<{
       type: "annotations-unavailable";
       entryId: string;
-    }>
-  | Readonly<{
-      type: "pending-cleanup-failed";
-      entryCount: number;
-      error: unknown;
-    }>
-  | Readonly<{
-      type: "owner-cleanup-failed";
-      backendDocumentId: string;
-      entryId: string;
-      error: unknown;
     }>;
 
 export type SelectionResolutionBackendPort = (input: {
@@ -238,35 +227,15 @@ export function createSelectionResolutionController({
       attempt.controller.abort();
     });
 
-    let removed: PendingSelectionEntry[];
-    try {
-      removed = currentContext.removeCapturedPendingSelections(ids);
-    } catch (error) {
-      report({
-        type: "pending-cleanup-failed",
-        entryCount: ids.length,
-        error,
-      });
-      return;
-    }
+    const removed = currentContext.removeCapturedPendingSelections(ids);
 
     removed.forEach((entry) => {
-      try {
-        // False is an expected inert result for an already disposed/stale
-        // viewer owner. The highlight controller logs actual purge failures
-        // and retains its own cleanup debt.
-        currentContext.clearTransientHighlightOwner(
-          entry.viewerDocumentId,
-          entry.highlightOwner,
-        );
-      } catch (error) {
-        report({
-          type: "owner-cleanup-failed",
-          backendDocumentId: entry.backendDocumentId,
-          entryId: entry.id,
-          error,
-        });
-      }
+      // The provider removal is authoritative. False is an expected inert
+      // result when the viewer owner is unavailable, stale, or disposed.
+      currentContext.clearTransientHighlightOwner(
+        entry.viewerDocumentId,
+        entry.highlightOwner,
+      );
     });
   };
 
