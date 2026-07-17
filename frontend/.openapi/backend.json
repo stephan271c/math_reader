@@ -463,15 +463,12 @@
             "title": "Message",
             "type": "string"
           },
-          "selection": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ActiveSelectionRequest"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/ActiveSelectionRequest"
+            },
+            "title": "Selections",
+            "type": "array"
           },
           "workspaceState": {
             "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
@@ -826,21 +823,19 @@
             "title": "Message Id",
             "type": "string"
           },
-          "selection": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ActiveSelectionRequest"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/ActiveSelectionRequest"
+            },
+            "title": "Selections",
+            "type": "array"
           },
           "workspaceState": {
             "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
           }
         },
         "required": [
+          "selections",
           "message",
           "message_id",
           "workspaceState"
@@ -1711,6 +1706,18 @@
             ],
             "title": "Selected Text"
           },
+          "selection_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Index"
+          },
           "sentence_indices": {
             "anyOf": [
               {
@@ -1752,6 +1759,7 @@
           "document_id",
           "thread_id",
           "message_id",
+          "selection_index",
           "selected_text",
           "pages",
           "created_at",

@@ -232,7 +232,10 @@ export type ChatEditRequest = {
      * Message
      */
     message: string;
-    selection?: ActiveSelectionRequest | null;
+    /**
+     * Selections
+     */
+    selections?: Array<ActiveSelectionRequest>;
     workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
@@ -423,7 +426,10 @@ export type ChatRunRequest = {
      * Message Id
      */
     message_id: string;
-    selection?: ActiveSelectionRequest | null;
+    /**
+     * Selections
+     */
+    selections: Array<ActiveSelectionRequest>;
     workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
@@ -896,6 +902,10 @@ export type DocumentChatAnchorRead = {
      * Selected Text
      */
     selected_text: string | null;
+    /**
+     * Selection Index
+     */
+    selection_index: number | null;
     /**
      * Sentence Indices
      */

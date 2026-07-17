@@ -46,15 +46,23 @@ export interface PdfFormattedSelection {
   segmentRects?: PdfSelectionRect[];
 }
 
-export interface PdfSelectionReader {
-  getFormattedSelection: () => PdfFormattedSelection[];
-  getSelectedText: () => Promise<string[]>;
-}
+export type PdfSelectionEvent =
+  | Readonly<{
+      type: "change";
+      documentId: string;
+      hasSelection: boolean;
+      revision: number;
+    }>
+  | Readonly<{
+      type: "end";
+      documentId: string;
+      formattedSelection: PdfFormattedSelection[];
+      revision: number;
+      selectedText: Promise<string[]>;
+    }>;
 
-export interface PdfSelectionChange {
-  documentId: string;
-  hasSelection: boolean;
-  reader: PdfSelectionReader | null;
+export interface PdfSelectionAdapterPort {
+  clearNativeSelection: (viewerDocumentId: string) => boolean;
 }
 
 export interface AnnotationAutosaveHandle {
@@ -156,6 +164,10 @@ export type PdfAdapterCurrentSlice = Pick<
 
 export interface PdfAdapterAnnotationSlice {
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
+}
+
+export interface PdfAdapterSelectionSlice {
+  selectionPort: PdfSelectionAdapterPort;
 }
 
 export interface PdfAdapterHighlightSlice {

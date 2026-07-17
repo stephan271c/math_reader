@@ -12,6 +12,7 @@ import type {
   PdfViewerLayoutElementOptions,
   PdfViewerLayoutElements,
 } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
+import { useViewerLayoutObservation } from "@/sections/pdf-viewer/use-viewer-layout-observation";
 
 export interface UseChatAnchorPositionsOptions {
   activeBackendDocumentId: string | null;
@@ -53,8 +54,6 @@ export function useChatAnchorPositions({
   getViewerLayoutMutationTarget,
   subscribeToPdfViewportChanges,
 }: UseChatAnchorPositionsOptions) {
-  const overlayRef = useRef<HTMLDivElement | null>(null);
-  const layoutElementsRef = useRef<PdfViewerLayoutElements | null>(null);
   const missingViewportWarnedRef = useRef(false);
   const [scopedPositions, setScopedPositions] =
     useState<ScopedChatAnchorPositions>(() => ({
@@ -84,73 +83,79 @@ export function useChatAnchorPositions({
     [activeBackendDocumentId],
   );
 
-  const recomputePositions = useCallback(() => {
-    const overlayElement = overlayRef.current;
-    if (
-      !activeBackendDocumentId ||
-      !activeViewerDocumentId ||
-      !overlayElement ||
-      anchors.length === 0
-    ) {
-      publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
-      return;
-    }
-
-    const layoutElements = getViewerLayoutElements({
-      cachedElements: layoutElementsRef.current,
-    });
-    if (!layoutElements) {
-      layoutElementsRef.current = null;
-      publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
+  const recomputePositions = useCallback(
+    ({
+      layoutElements,
+      overlayElement,
+    }: {
+      layoutElements: PdfViewerLayoutElements | null;
+      overlayElement: HTMLDivElement | null;
+    }) => {
       if (
-        process.env.NODE_ENV !== "production" &&
-        !missingViewportWarnedRef.current
+        !activeBackendDocumentId ||
+        !activeViewerDocumentId ||
+        !overlayElement ||
+        anchors.length === 0
       ) {
-        missingViewportWarnedRef.current = true;
-        console.warn(
-          "PDF chat anchors are hidden because the PDF viewer viewport or scroller element is unavailable.",
-        );
+        publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
+        return;
       }
-      return;
-    }
 
-    missingViewportWarnedRef.current = false;
-    layoutElementsRef.current = layoutElements;
-    const { viewportElement, scrollerElement } = layoutElements;
-    const overlayRect = overlayElement.getBoundingClientRect();
-    const viewportRect = viewportElement.getBoundingClientRect();
-    const scrollerRect = scrollerElement.getBoundingClientRect();
-    const viewportBounds = {
-      left: viewportRect.left - overlayRect.left,
-      top: viewportRect.top - overlayRect.top,
-      width: viewportRect.width,
-      height: viewportRect.height,
-    };
-    const contentOrigin = {
-      left: scrollerRect.left - overlayRect.left,
-      top: scrollerRect.top - overlayRect.top,
-    };
+      if (!layoutElements) {
+        publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
+        if (
+          process.env.NODE_ENV !== "production" &&
+          !missingViewportWarnedRef.current
+        ) {
+          missingViewportWarnedRef.current = true;
+          console.warn(
+            "PDF chat anchors are hidden because the PDF viewer viewport or scroller element is unavailable.",
+          );
+        }
+        return;
+      }
 
-    const nextPositions = buildChatAnchorPositions({
+      missingViewportWarnedRef.current = false;
+      const { viewportElement, scrollerElement } = layoutElements;
+      const overlayRect = overlayElement.getBoundingClientRect();
+      const viewportRect = viewportElement.getBoundingClientRect();
+      const scrollerRect = scrollerElement.getBoundingClientRect();
+      const viewportBounds = {
+        left: viewportRect.left - overlayRect.left,
+        top: viewportRect.top - overlayRect.top,
+        width: viewportRect.width,
+        height: viewportRect.height,
+      };
+      const contentOrigin = {
+        left: scrollerRect.left - overlayRect.left,
+        top: scrollerRect.top - overlayRect.top,
+      };
+
+      const nextPositions = buildChatAnchorPositions({
+        anchors,
+        viewportBounds,
+        contentOrigin,
+        getPageRectContentPosition: (pageIndex, pageRect) =>
+          getPageRectContentPosition(
+            activeViewerDocumentId,
+            pageIndex,
+            pageRect,
+          ),
+        getPageContentBounds: (pageIndex) =>
+          getPageContentBounds(activeViewerDocumentId, pageIndex),
+      });
+
+      publishPositions(nextPositions);
+    },
+    [
+      activeBackendDocumentId,
+      activeViewerDocumentId,
       anchors,
-      viewportBounds,
-      contentOrigin,
-      getPageRectContentPosition: (pageIndex, pageRect) =>
-        getPageRectContentPosition(activeViewerDocumentId, pageIndex, pageRect),
-      getPageContentBounds: (pageIndex) =>
-        getPageContentBounds(activeViewerDocumentId, pageIndex),
-    });
-
-    publishPositions(nextPositions);
-  }, [
-    activeBackendDocumentId,
-    activeViewerDocumentId,
-    anchors,
-    getPageContentBounds,
-    getPageRectContentPosition,
-    getViewerLayoutElements,
-    publishPositions,
-  ]);
+      getPageContentBounds,
+      getPageRectContentPosition,
+      publishPositions,
+    ],
+  );
 
   useEffect(() => {
     if (!activeViewerDocumentId) {
@@ -158,102 +163,16 @@ export function useChatAnchorPositions({
       // positions calculated before the viewer was inactive.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
-      return;
     }
+  }, [activeViewerDocumentId, publishPositions]);
 
-    let animationFrame: number | null = null;
-    let resizeObserver: ResizeObserver | null = null;
-    let mutationObserver: MutationObserver | null = null;
-    let mutationObserverTarget: Node | null = null;
-
-    const scheduleRecompute = () => {
-      if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-      }
-      animationFrame = window.requestAnimationFrame(() => {
-        animationFrame = null;
-        recomputePositions();
-      });
-    };
-
-    const observeLayoutElements = (forceRescan = false) => {
-      resizeObserver?.disconnect();
-      if (typeof ResizeObserver === "undefined") {
-        return;
-      }
-
-      resizeObserver = new ResizeObserver(scheduleRecompute);
-      if (overlayRef.current) {
-        resizeObserver.observe(overlayRef.current);
-      }
-      const layoutElements = getViewerLayoutElements({
-        cachedElements: layoutElementsRef.current,
-        forceRescan,
-      });
-      layoutElementsRef.current = layoutElements;
-      if (layoutElements) {
-        resizeObserver.observe(layoutElements.viewportElement);
-        resizeObserver.observe(layoutElements.scrollerElement);
-      }
-    };
-
-    const observeLayoutMutations = () => {
-      if (typeof MutationObserver === "undefined") {
-        return;
-      }
-
-      const nextTarget = getViewerLayoutMutationTarget();
-      if (nextTarget === mutationObserverTarget) {
-        return;
-      }
-
-      mutationObserver?.disconnect();
-      mutationObserver = null;
-      mutationObserverTarget = nextTarget;
-
-      if (!nextTarget) {
-        return;
-      }
-
-      mutationObserver = new MutationObserver(() => {
-        observeLayoutElements(true);
-        observeLayoutMutations();
-        scheduleRecompute();
-      });
-      mutationObserver.observe(nextTarget, {
-        attributes: true,
-        childList: true,
-        subtree: true,
-      });
-    };
-
-    observeLayoutElements();
-    observeLayoutMutations();
-    scheduleRecompute();
-    const unsubscribe = subscribeToPdfViewportChanges(
-      activeViewerDocumentId,
-      scheduleRecompute,
-    );
-
-    window.addEventListener("resize", scheduleRecompute);
-
-    return () => {
-      if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-      }
-      resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
-      window.removeEventListener("resize", scheduleRecompute);
-      unsubscribe();
-    };
-  }, [
+  const overlayRef = useViewerLayoutObservation({
     activeViewerDocumentId,
     getViewerLayoutElements,
     getViewerLayoutMutationTarget,
-    publishPositions,
-    recomputePositions,
+    onLayoutChange: recomputePositions,
     subscribeToPdfViewportChanges,
-  ]);
+  });
 
   const positions =
     scopedPositions.documentId === activeBackendDocumentId

@@ -1,0 +1,72 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import type { HumanChatMessage } from "@/lib/chat/types";
+import { HumanMessage } from "./human";
+
+const cssLoaderSource = `
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".css")) {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export default {};"
+    };
+  }
+
+  return nextLoad(url, context);
+}
+`;
+
+register(
+  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
+  import.meta.url,
+);
+
+test("persisted human messages render one immutable sent card per plural selection", async () => {
+  const message: HumanChatMessage = {
+    id: "human-1",
+    role: "user",
+    parts: [{ type: "text", text: "Compare these" }],
+    metadata: {
+      selections: [
+        {
+          document_id: "doc-a",
+          document_title: "Paper A",
+          pages: [{ page_index: 0, rects: [] }],
+          text: "Selection A",
+        },
+        {
+          document_id: "doc-b",
+          document_title: "Paper B",
+          pages: [{ page_index: 2, rects: [] }],
+          text: "Selection B",
+        },
+      ],
+    },
+  };
+  const view = render(
+    createElement(HumanMessage, {
+      isLoading: false,
+      message,
+      messageId: message.id,
+      onRegenerate: () => undefined,
+    }),
+  );
+
+  const sentCards = view.getAllByRole("button", { name: /Selection sent/ });
+  assert.equal(sentCards.length, 2);
+  assert.match(view.container.textContent ?? "", /Paper A, page 1/);
+  assert.match(view.container.textContent ?? "", /Paper B, page 3/);
+  assert.equal(view.queryByRole("button", { name: "Clear" }), null);
+
+  await userEvent.setup().click(sentCards[1]!);
+  assert.equal(sentCards[1]?.getAttribute("aria-expanded"), "true");
+  assert.match(view.container.textContent ?? "", /Selection B/);
+});

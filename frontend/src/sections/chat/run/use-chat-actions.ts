@@ -13,7 +13,7 @@ import {
   regenerateChatResponseForApi,
   startChatRunForApi,
   stopCurrentChatRunForApi,
-  type ChatEditSelectionMutation,
+  type ChatEditSelectionsMutation,
 } from "@/lib/api/chat";
 import { toDestructiveChatCommandError } from "@/lib/chat/command-errors";
 import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat/scope";
@@ -70,7 +70,7 @@ export type ChatActions = Readonly<{
     message: string,
     context: ChatRunContext,
     workspaceCapture: ThreadWorkspaceCapture | null,
-    options?: { selectionMutation?: ChatEditSelectionMutation },
+    options?: { selectionsMutation?: ChatEditSelectionsMutation },
   ) => Promise<boolean>;
   fork: (
     assistantMessageId: string,
@@ -549,7 +549,7 @@ export function useChatActions({
       }
       const command = beginCommand(scope);
       if (!command) return false;
-      const selectionMutation = options.selectionMutation ?? {
+      const selectionsMutation = options.selectionsMutation ?? {
         kind: "preserve",
       };
       try {
@@ -558,7 +558,7 @@ export function useChatActions({
           context,
           humanMessageId,
           message: message.trim(),
-          selectionMutation,
+          selectionsMutation,
           threadId: scope.threadId,
           workspaceState,
         });

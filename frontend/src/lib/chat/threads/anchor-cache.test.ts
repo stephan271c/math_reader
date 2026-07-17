@@ -21,6 +21,7 @@ function anchor(
     thread_id: threadId,
     message_id: null,
     selected_text: null,
+    selection_index: null,
     pages: [],
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",

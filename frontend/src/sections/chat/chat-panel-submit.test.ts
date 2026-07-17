@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import {
   createElement,
+  useCallback,
   useLayoutEffect,
+  useMemo,
   useState,
   type ComponentProps,
   type ComponentType,
@@ -28,12 +30,13 @@ import { queryKeys } from "@/lib/query-keys";
 import { jsonResponse } from "@/test/fetch";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import { SelectionProvider, useSelection } from "@/providers/selection";
+import {
+  PdfViewerSelectionContext,
+  type PdfViewerSelectionContextValue,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import {
-  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
-  type TransientHighlightOwnerKey,
-} from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { type TransientHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   useWorkspaceScope,
@@ -242,6 +245,42 @@ function renderPanel(
     return null;
   }
 
+  function SelectionRuntimeTestBridge({ children }: { children: ReactNode }) {
+    const controls = useSelection();
+    const removePendingEntries = useCallback<
+      PdfViewerSelectionContextValue["removePendingEntries"]
+    >(
+      (entries) => {
+        controls.removeCapturedPendingSelections(
+          entries.map((entry) => entry.id),
+        );
+        entries.forEach((entry) => {
+          clearedHighlightTargets.push({
+            ownerKey: entry.highlightOwner,
+            target: {
+              type: "viewer",
+              viewerDocumentId: entry.viewerDocumentId,
+            },
+          });
+        });
+      },
+      [controls],
+    );
+    const value = useMemo<PdfViewerSelectionContextValue>(
+      () => ({
+        addDraftToContext: () => null,
+        removePendingEntries,
+        viewerSelectionDraft: null,
+      }),
+      [removePendingEntries],
+    );
+    return createElement(
+      PdfViewerSelectionContext.Provider,
+      { value },
+      children,
+    );
+  }
+
   function WorkspaceCaptureFixture() {
     const captureWorkspaceRef = useWorkspaceCaptureRef();
     const scope = useWorkspaceScope();
@@ -320,10 +359,16 @@ function renderPanel(
                   },
                   createElement(
                     SelectionProvider,
-                    null,
-                    createElement(SelectionProbe),
-                    createElement(WorkspaceCaptureFixture),
-                    createElement(ChatPanel),
+                    {
+                      scope: { apiUrl, projectId: "project-1" },
+                    },
+                    createElement(
+                      SelectionRuntimeTestBridge,
+                      null,
+                      createElement(SelectionProbe),
+                      createElement(WorkspaceCaptureFixture),
+                      createElement(ChatPanel),
+                    ),
                   ),
                 ),
               ),
@@ -341,17 +386,80 @@ function renderPanel(
     clearedHighlightTargets,
     captureControls,
     get pendingSelection() {
-      return selectionControls.current!.pendingSelection;
+      return (
+        selectionControls.current!.pendingSelections[0]?.rawSelection ?? null
+      );
+    },
+    get pendingEntry() {
+      return selectionControls.current!.pendingSelections[0] ?? null;
     },
     queryClient,
     replaceRoute: (params: URLSearchParams) => routeControls.replace!(params),
-    setPendingSelection: (selection: PendingSelection | null) =>
-      selectionControls.current!.setPendingSelection(selection),
+    completeFirstPendingSelection: () => {
+      const controls = selectionControls.current!;
+      const entry = controls.pendingSelections[0];
+      if (entry) controls.completePendingSelectionWithRawFallback(entry.id);
+    },
+    setResolvingPendingSelection: (selection: PendingSelection) => {
+      const controls = selectionControls.current!;
+      controls.clearPendingSelectionScope();
+      assert.equal(selection.identity.type, "backend");
+      if (selection.identity.type !== "backend") return;
+      controls.reservePendingSelection({
+        backendDocumentId: selection.identity.backendDocumentId,
+        highlightRegions: [],
+        rawSelection: selection,
+      });
+    },
+    setPendingSelections: (selections: PendingSelection[]) => {
+      const controls = selectionControls.current!;
+      controls.clearPendingSelectionScope();
+      selections.forEach((selection) => {
+        assert.equal(selection.identity.type, "backend");
+        if (selection.identity.type !== "backend") return;
+        const result = controls.reservePendingSelection({
+          backendDocumentId: selection.identity.backendDocumentId,
+          highlightRegions: [],
+          rawSelection: selection,
+        });
+        if (result.ok) {
+          controls.completePendingSelectionWithRawFallback(result.entry.id);
+        }
+      });
+    },
+    setPendingSelection: (selection: PendingSelection | null) => {
+      const controls = selectionControls.current!;
+      controls.clearPendingSelectionScope();
+      if (!selection || selection.identity.type !== "backend") return;
+      const result = controls.reservePendingSelection({
+        backendDocumentId: selection.identity.backendDocumentId,
+        highlightRegions: selection.pages.flatMap((page) =>
+          page.rects.map((rect) => ({
+            page_index: page.page_index,
+            bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1],
+          })),
+        ),
+        rawSelection: selection,
+      });
+      if (result.ok) {
+        controls.completePendingSelectionWithRawFallback(result.entry.id);
+      }
+    },
     view,
   };
 }
 
 test("pending selection clear is not transactional with visual cleanup", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
   const selection = selectionFixture("document-1", "Selected theorem");
   const harness = renderPanel(threadId, [], false);
   const user = userEvent.setup();
@@ -359,19 +467,112 @@ test("pending selection clear is not transactional with visual cleanup", async (
   try {
     act(() => harness.setPendingSelection(selection));
     await waitFor(() => assert.equal(harness.pendingSelection, selection));
+    const capturedOwner = harness.pendingEntry?.highlightOwner;
+    assert.ok(capturedOwner);
 
     await user.click(harness.view.getByRole("button", { name: "Clear" }));
 
     await waitFor(() => assert.equal(harness.pendingSelection, null));
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
-        ownerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+        ownerKey: capturedOwner,
         target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
       },
     ]);
   } finally {
     harness.view.unmount();
     harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Send stays disabled while a reserved entry resolves and enables when it settles", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+  try {
+    act(() =>
+      harness.setResolvingPendingSelection(
+        selectionFixture("document-1", "Resolving selection"),
+      ),
+    );
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Explain",
+    );
+    const send = harness.view.getByRole("button", { name: "Send" });
+    assert.equal(send.hasAttribute("disabled"), true);
+    assert.match(
+      harness.view.container.textContent ?? "",
+      /Resolving selection/,
+    );
+
+    act(() => harness.completeFirstPendingSelection());
+    await waitFor(() => assert.equal(send.hasAttribute("disabled"), false));
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("submit sends ready A then B entries in append order", async () => {
+  const originalFetch = globalThis.fetch;
+  let runBody: Record<string, unknown> | undefined;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return jsonResponse([]);
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      runBody = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse(
+        { humanMessageId: runBody.message_id, threadId },
+        { status: 202 },
+      );
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+  try {
+    act(() =>
+      harness.setPendingSelections([
+        selectionFixture("document-1", "Selection A"),
+        selectionFixture("document-2", "Selection B"),
+      ]),
+    );
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Compare",
+    );
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => assert.ok(runBody));
+    assert.deepEqual(
+      (runBody?.selections as Array<{ document_id: string; text: string }>).map(
+        ({ document_id, text }) => ({ document_id, text }),
+      ),
+      [
+        { document_id: "document-1", text: "Selection A" },
+        { document_id: "document-2", text: "Selection B" },
+      ],
+    );
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -564,6 +765,8 @@ test("admitted submit clears its captured pending selection and document highlig
   try {
     act(() => harness.setPendingSelection(selection));
     await waitFor(() => assert.equal(harness.pendingSelection, selection));
+    const capturedOwner = harness.pendingEntry?.highlightOwner;
+    assert.ok(capturedOwner);
 
     const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -574,23 +777,25 @@ test("admitted submit clears its captured pending selection and document highlig
     await waitFor(() => assert.equal(harness.pendingSelection, null));
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
-        ownerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+        ownerKey: capturedOwner,
         target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
       },
     ]);
     assert.equal(runBodies.length, 1);
-    assert.deepEqual(runBodies[0]?.selection, {
-      document_id: "document-1",
-      document_title: "document-1.pdf",
-      pages: [
-        {
-          page_index: 2,
-          rects: [{ x0: 10, x1: 110, y0: 20, y1: 40 }],
-        },
-      ],
-      raw_pdf_text: "Selected theorem",
-      text: "Selected theorem",
-    });
+    assert.deepEqual(runBodies[0]?.selections, [
+      {
+        document_id: "document-1",
+        document_title: "document-1.pdf",
+        pages: [
+          {
+            page_index: 2,
+            rects: [{ x0: 10, x1: 110, y0: 20, y1: 40 }],
+          },
+        ],
+        raw_pdf_text: "Selected theorem",
+        text: "Selected theorem",
+      },
+    ]);
   } finally {
     harness.view.unmount();
     harness.queryClient.clear();
@@ -674,6 +879,8 @@ test("a newer pending selection wins over an older admitted submit", async () =>
     await waitFor(() =>
       assert.equal(harness.pendingSelection, capturedSelection),
     );
+    const capturedOwner = harness.pendingEntry?.highlightOwner;
+    assert.ok(capturedOwner);
 
     const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -702,7 +909,12 @@ test("a newer pending selection wins over an older admitted submit", async () =>
       assert.equal(messageReads, messageReadsBeforeSubmit + 1),
     );
     assert.equal(harness.pendingSelection, newerSelection);
-    assert.deepEqual(harness.clearedHighlightTargets, []);
+    assert.deepEqual(harness.clearedHighlightTargets, [
+      {
+        ownerKey: capturedOwner,
+        target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
+      },
+    ]);
   } finally {
     harness.view.unmount();
     harness.queryClient.clear();
@@ -746,6 +958,8 @@ test("route replacement prevents an old admitted submit from clearing the replac
     await waitFor(() =>
       assert.equal(harness.pendingSelection, capturedSelection),
     );
+    const capturedOwner = harness.pendingEntry?.highlightOwner;
+    assert.ok(capturedOwner);
 
     const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -786,7 +1000,12 @@ test("route replacement prevents an old admitted submit from clearing the replac
       ),
     );
     assert.equal(harness.pendingSelection, capturedSelection);
-    assert.deepEqual(harness.clearedHighlightTargets, []);
+    assert.deepEqual(harness.clearedHighlightTargets, [
+      {
+        ownerKey: capturedOwner,
+        target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
+      },
+    ]);
   } finally {
     harness.view.unmount();
     harness.queryClient.clear();

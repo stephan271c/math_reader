@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import test from "node:test";
 
 import type { ResolvedSelection } from "@/lib/api/backend";
-import type { PendingSelection } from "@/lib/chat/scope";
-import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
-import type { PdfSelectionChange } from "@/sections/pdf-viewer/adapter/types";
-import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { reidentifyPendingSelection } from "@/lib/chat/scope";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
+import type {
+  PendingSelectionAdmissionResult,
+  PendingSelectionEntry,
+} from "@/providers/selection";
+import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
+import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import {
   createSelectionResolutionController,
   type SelectionResolutionBackendPort,
   type SelectionResolutionContext,
   type SelectionResolutionReport,
+  type ViewerSelectionDraft,
 } from "./selection-resolution-controller";
 
 const formattedSelection = [
@@ -20,11 +25,10 @@ const formattedSelection = [
       origin: { x: 1, y: 2 },
       size: { height: 20, width: 10 },
     },
-    segmentRects: [],
   },
 ];
 
-function createDeferred<T>() {
+function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
   const promise = new Promise<T>((resolvePromise, rejectPromise) => {
@@ -35,736 +39,466 @@ function createDeferred<T>() {
 }
 
 function resolvedSelection(
-  overrides: Partial<ResolvedSelection> = {},
+  documentId: string,
+  text: string,
 ): ResolvedSelection {
   return {
-    document_id: "backend-doc",
+    document_id: documentId,
     line_regions: [],
     matched_blocks_by_page: [],
     matched_page_indices: [0],
-    raw_pdf_text: "Raw PDF text",
+    raw_pdf_text: text,
     resolution_method: "selection_alignment",
     sentence_indices: [2],
     source_offsets: { end: 30, start: 10 },
-    text: "Resolved markdown",
+    text,
     text_match_score: 0.95,
-    ...overrides,
   } as ResolvedSelection;
 }
 
-function selectionChange({
-  documentId = "viewer-doc",
-  hasSelection = true,
-  onReaderRead = () => undefined,
-  selectedText = Promise.resolve(["Raw PDF text"]),
-}: {
-  documentId?: string;
-  hasSelection?: boolean;
-  onReaderRead?: () => void;
-  selectedText?: Promise<string[]>;
-} = {}): PdfSelectionChange {
+function endEvent(
+  documentId: string,
+  revision: number,
+  text: string | Promise<string[]> = `${documentId} raw`,
+): PdfSelectionEvent {
   return {
     documentId,
-    hasSelection,
-    reader: hasSelection
-      ? {
-          getFormattedSelection: () => {
-            onReaderRead();
-            return formattedSelection;
-          },
-          getSelectedText: () => {
-            onReaderRead();
-            return selectedText;
-          },
-        }
-      : null,
+    formattedSelection,
+    revision,
+    selectedText: typeof text === "string" ? Promise.resolve([text]) : text,
+    type: "end",
   };
+}
+
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 type BackendCall = Parameters<SelectionResolutionBackendPort>[0];
 
 function createHarness({
-  backendDocumentIds = { "viewer-doc": "backend-doc" },
-  highlightResult = true,
-  onHighlight = () => undefined,
-  resolveSelection = async () => resolvedSelection(),
+  backendIds = { "viewer-a": "backend-a", "viewer-b": "backend-b" },
+  clearNativeSelection = () => true,
+  highlightStatus = "applied",
+  resolveSelection = async ({ backendDocumentId }) =>
+    resolvedSelection(backendDocumentId, `${backendDocumentId} resolved`),
 }: {
-  backendDocumentIds?: Record<string, string>;
-  highlightResult?: boolean;
-  onHighlight?: (viewerDocumentId: string) => void;
+  backendIds?: Record<string, string | null>;
+  clearNativeSelection?: (viewerDocumentId: string) => boolean;
+  highlightStatus?: "applied" | "failed";
   resolveSelection?: SelectionResolutionBackendPort;
 } = {}) {
+  let activeDocumentId = Object.keys(backendIds)[0] ?? null;
   let apiUrl = "http://api.test";
-  let currentBackendDocumentIds = backendDocumentIds;
-  let openDocumentIds = Object.keys(backendDocumentIds);
-  let getViewerStateError: unknown = null;
-  const clearedDocuments: string[] = [];
-  const clearedPendingIdentities: Array<{
-    backendDocumentId: string | null;
-    viewerDocumentId: string;
-  }> = [];
-  const events: string[] = [];
-  const highlightedDocuments: string[] = [];
-  const published: PendingSelection[] = [];
+  let projectId = "project-1";
+  let entries: PendingSelectionEntry[] = [];
+  let nextId = 0;
+  let draft: ViewerSelectionDraft | null = null;
+  const clearedNative: string[] = [];
+  const clearedHighlights: string[] = [];
+  const installedHighlights: string[] = [];
+  const operations: string[] = [];
   const reports: SelectionResolutionReport[] = [];
 
-  let viewerIdentity = {
-    backendDocumentIdForViewerId: (viewerDocumentId: string) =>
-      currentBackendDocumentIds[viewerDocumentId] ?? null,
-    openViewerDocumentIdForBackendId: (backendDocumentId: string) =>
-      openDocumentIds.find(
-        (viewerDocumentId) =>
-          currentBackendDocumentIds[viewerDocumentId] === backendDocumentId,
-      ) ?? null,
-  };
-  const stablePorts = {
-    clearTransientHighlightOwner: (viewerDocumentId: string) => {
-      clearedDocuments.push(viewerDocumentId);
-      events.push(`clear:${viewerDocumentId}`);
-      return true;
-    },
-    clearPendingSelectionForDocument: (identity: {
-      backendDocumentId: string | null;
-      viewerDocumentId: string;
-    }) => {
-      clearedPendingIdentities.push(identity);
-      events.push(`clear-pending:${identity.viewerDocumentId}`);
-    },
-    getViewerState: () => {
-      if (getViewerStateError) {
-        throw getViewerStateError;
-      }
-      const documents = Object.fromEntries(
-        Object.keys(currentBackendDocumentIds).map((viewerDocumentId) => [
-          viewerDocumentId,
-          createLocalUploadViewerDocumentSnapshot({
-            error: null,
-            name: `${viewerDocumentId}.pdf`,
-            status: "loaded",
-            viewerId: viewerDocumentId,
-          }),
-        ]),
-      );
-      return {
-        activeDocumentId: openDocumentIds[0] ?? null,
-        documents,
-        openDocumentIds,
-      };
-    },
-    replaceTransientHighlightOwner: (viewerDocumentId: string) => {
-      onHighlight(viewerDocumentId);
-      highlightedDocuments.push(viewerDocumentId);
-      events.push(`highlight:${viewerDocumentId}`);
-      return highlightResult
-        ? ({ status: "applied" } as const)
-        : ({ status: "failed" } as const);
-    },
-    publishPendingSelection: (selection: PendingSelection) => {
-      published.push(selection);
-      events.push(`publish:${selection.text}`);
-    },
-  };
+  const getViewerState = (): ViewerState => ({
+    activeDocumentId,
+    documents: Object.fromEntries(
+      Object.entries(backendIds).map(([viewerId, backendDocumentId]) => [
+        viewerId,
+        backendDocumentId
+          ? {
+              backendDocumentId,
+              error: null,
+              id: viewerId,
+              name: `${viewerId}.pdf`,
+              source: "project" as const,
+              status: "loaded" as const,
+            }
+          : {
+              error: null,
+              id: viewerId,
+              name: `${viewerId}.pdf`,
+              source: "local-upload" as const,
+              status: "loaded" as const,
+            },
+      ]),
+    ),
+    openDocumentIds: Object.keys(backendIds),
+  });
+
   const makeContext = (): SelectionResolutionContext => ({
     apiUrl,
-    ...stablePorts,
-    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
-    viewerIdentity,
+    projectId,
+    clearNativeSelection: (viewerDocumentId) => {
+      clearedNative.push(viewerDocumentId);
+      operations.push("native-clear");
+      return clearNativeSelection(viewerDocumentId);
+    },
+    clearTransientHighlightOwner: (viewerDocumentId) => {
+      clearedHighlights.push(viewerDocumentId);
+      return true;
+    },
+    completePendingSelectionWithRawFallback: (id) => {
+      const index = entries.findIndex((entry) => entry.id === id);
+      const entry = entries[index];
+      if (!entry) return false;
+      const next = [...entries];
+      next[index] = { ...entry, status: "ready" };
+      entries = next;
+      return true;
+    },
+    getViewerState,
+    publishViewerSelectionDraft: (value) => {
+      draft = value;
+      if (!value) operations.push("hide-draft");
+    },
+    removeCapturedPendingSelections: (ids) => {
+      const capturedIds = new Set(ids);
+      entries = entries.filter((entry) => !capturedIds.has(entry.id));
+    },
+    replaceTransientHighlightOwner: (viewerDocumentId) => {
+      installedHighlights.push(viewerDocumentId);
+      return { status: highlightStatus };
+    },
+    reservePendingSelection: ({
+      backendDocumentId,
+      rawSelection,
+      highlightRegions,
+    }): PendingSelectionAdmissionResult => {
+      operations.push("reserve");
+      const id = `entry-${++nextId}`;
+      const entry: PendingSelectionEntry = {
+        backendDocumentId,
+        highlightOwner: pendingSelectionHighlightOwnerKey(id),
+        highlightRegions: [...highlightRegions],
+        id,
+        rawSelection,
+        selection: reidentifyPendingSelection(rawSelection, {
+          backendDocumentId,
+          type: "backend",
+          viewerDocumentId: rawSelection.identity.viewerDocumentId,
+        }),
+        status: "resolving",
+        viewerDocumentId: rawSelection.identity.viewerDocumentId,
+      };
+      entries = [...entries, entry];
+      return { entry, ok: true };
+    },
+    resolvePendingSelection: (id, input) => {
+      const index = entries.findIndex((entry) => entry.id === id);
+      const entry = entries[index];
+      if (!entry) return "missing";
+      const next = [...entries];
+      next[index] = {
+        ...entry,
+        highlightRegions: [...input.highlightRegions],
+        selection: input.selection,
+        status: "ready",
+      };
+      entries = next;
+      return "resolved";
+    },
+    viewerIdentity: {
+      backendDocumentIdForViewerId: (viewerDocumentId) =>
+        backendIds[viewerDocumentId] ?? null,
+      openViewerDocumentIdForBackendId: (backendDocumentId) =>
+        Object.keys(backendIds).find(
+          (viewerDocumentId) =>
+            backendIds[viewerDocumentId] === backendDocumentId,
+        ) ?? null,
+    },
   });
+
   const controller = createSelectionResolutionController({
     context: makeContext(),
-    report: (event) => {
-      reports.push(event);
-      events.push(`report:${event.type}`);
-    },
+    report: (event) => reports.push(event),
     resolveSelection,
   });
 
   return {
-    clearedDocuments,
-    clearedPendingIdentities,
-    closeDocument: (viewerDocumentId: string) => {
-      openDocumentIds = openDocumentIds.filter(
-        (documentId) => documentId !== viewerDocumentId,
-      );
-    },
+    clearedHighlights,
+    clearedNative,
     controller,
-    events,
-    highlightedDocuments,
-    published,
-    reconcileApiUrl: (nextApiUrl: string) => {
-      apiUrl = nextApiUrl;
-      controller.reconcileContext(makeContext());
+    get draft() {
+      return draft;
     },
-    reconcileViewerIdentity: () => {
-      viewerIdentity = { ...viewerIdentity };
+    get entries() {
+      return entries;
+    },
+    installedHighlights,
+    operations,
+    reconcileScope(nextApiUrl: string, nextProjectId: string) {
+      apiUrl = nextApiUrl;
+      projectId = nextProjectId;
       controller.reconcileContext(makeContext());
     },
     reports,
-    setBackendDocumentIds: (nextIds: Record<string, string>) => {
-      currentBackendDocumentIds = nextIds;
+    setActiveDocument(viewerDocumentId: string) {
+      activeDocumentId = viewerDocumentId;
     },
-    setGetViewerStateError: (error: unknown) => {
-      getViewerStateError = error;
+    setBackendDocumentId(
+      viewerDocumentId: string,
+      backendDocumentId: string | null,
+    ) {
+      backendIds[viewerDocumentId] = backendDocumentId;
     },
   };
 }
 
-test("latest selection retires and aborts the previous backend attempt", async () => {
-  const first = createDeferred<ResolvedSelection>();
+test("selection end creates only a live draft and one exact-revision click reserves once", async () => {
   const calls: BackendCall[] = [];
+  const resolution = deferred<ResolvedSelection>();
   const harness = createHarness({
     resolveSelection: (call) => {
       calls.push(call);
-      return calls.length === 1
-        ? first.promise
-        : Promise.resolve(resolvedSelection({ text: "Latest result" }));
+      return resolution.promise;
     },
   });
 
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  await harness.controller.handleSelectionChange(
-    selectionChange({ selectedText: Promise.resolve(["Latest raw text"]) }),
-  );
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 7));
+  await settle();
+  assert.equal(harness.entries.length, 0);
+  assert.equal(harness.draft?.revision, 7);
 
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0]?.signal.aborted, true);
-  assert.equal(harness.published.at(-1)?.text, "Latest result");
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 8, "stale"));
+  await settle();
+  assert.equal(harness.draft?.revision, 7);
+  harness.setActiveDocument("viewer-a");
 
-  first.resolve(resolvedSelection({ text: "Stale result" }));
-  await stale;
-  assert.equal(harness.published.at(-1)?.text, "Latest result");
-  assert.deepEqual(harness.reports, []);
+  const reserved = harness.controller.addDraftToContext(7);
+  assert.equal(reserved?.ok, true);
+  assert.equal(harness.controller.addDraftToContext(7), null);
+  assert.equal(harness.entries.length, 1);
+  assert.deepEqual(harness.clearedNative, ["viewer-a"]);
+  assert.equal(harness.draft, null);
+  assert.equal(calls.length, 1);
+
+  resolution.resolve(resolvedSelection("backend-a", "resolved"));
+  await settle();
+  assert.equal(harness.entries[0]?.status, "ready");
 });
 
-test("stale reader success and failure have no effects", async () => {
-  const staleSuccessReader = createDeferred<string[]>();
-  const backendCalls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: async (call) => {
-      backendCalls.push(call);
-      return resolvedSelection();
-    },
-  });
-
-  const staleSuccess = harness.controller.handleSelectionChange(
-    selectionChange({ selectedText: staleSuccessReader.promise }),
-  );
-  await harness.controller.handleSelectionChange(selectionChange());
-  const eventCountAfterCurrentSuccess = harness.events.length;
-  staleSuccessReader.resolve(["Stale reader text"]);
-  await staleSuccess;
-  assert.equal(harness.events.length, eventCountAfterCurrentSuccess);
-
-  const staleFailureReader = createDeferred<string[]>();
-  const staleFailure = harness.controller.handleSelectionChange(
-    selectionChange({ selectedText: staleFailureReader.promise }),
-  );
-  await harness.controller.handleSelectionChange(selectionChange());
-  const eventCountAfterReplacement = harness.events.length;
-  staleFailureReader.reject(new Error("stale capture failed"));
-  await staleFailure;
-
-  assert.equal(backendCalls.length, 2);
-  assert.equal(harness.events.length, eventCountAfterReplacement);
-  assert.equal(harness.published.length, 2);
-  assert.deepEqual(harness.reports, []);
+test("unsynced local selections remain drafts and cannot reserve context", async () => {
+  const harness = createHarness({ backendIds: { "local-viewer": null } });
+  harness.controller.handleSelectionEvent(endEvent("local-viewer", 1));
+  await settle();
+  assert.equal(harness.draft?.backendDocumentId, null);
+  assert.equal(harness.controller.addDraftToContext(1), null);
+  assert.equal(harness.entries.length, 0);
 });
 
-test("stale backend failure is silent", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const harness = createHarness({ resolveSelection: () => backend.promise });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
+test("draft eligibility follows the current viewer-to-backend mapping without replacing its capture", async () => {
+  const harness = createHarness({ backendIds: { "viewer-a": null } });
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 4));
+  await settle();
+  const rawSelection = harness.draft?.rawSelection;
 
-  await harness.controller.handleSelectionChange(
-    selectionChange({ hasSelection: false }),
-  );
-  backend.reject(new Error("stale failure"));
-  await stale;
-
-  assert.deepEqual(harness.published, []);
-  assert.deepEqual(harness.reports, []);
-});
-
-test("API replacement retires active work and suppresses stale completion", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-
-  harness.reconcileApiUrl("http://next-api.test");
-  assert.equal(calls[0]?.signal.aborted, true);
-  backend.resolve(resolvedSelection());
-  await stale;
-
-  assert.deepEqual(harness.published, []);
-  assert.deepEqual(harness.reports, []);
-});
-
-test("viewer identity replacement retires active work", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-
-  harness.reconcileViewerIdentity();
-  assert.equal(calls[0]?.signal.aborted, true);
-  backend.resolve(resolvedSelection());
-  await stale;
-
-  assert.deepEqual(harness.published, []);
-});
-
-test("document reconciliation retires only work for a closed selection document", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    backendDocumentIds: {
-      "other-viewer-doc": "other-backend-doc",
-      "viewer-doc": "backend-doc",
-    },
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-
-  harness.closeDocument("other-viewer-doc");
+  harness.setBackendDocumentId("viewer-a", "backend-a");
   harness.controller.reconcileOpenDocuments();
-  assert.equal(calls[0]?.signal.aborted, false);
 
-  harness.closeDocument("viewer-doc");
-  harness.controller.reconcileOpenDocuments();
-  assert.equal(calls[0]?.signal.aborted, true);
-  backend.resolve(resolvedSelection());
-  await stale;
-  assert.deepEqual(harness.published, []);
+  assert.equal(harness.draft?.backendDocumentId, "backend-a");
+  assert.equal(harness.draft?.revision, 4);
+  assert.equal(harness.draft?.rawSelection, rawSelection);
+  assert.equal(harness.controller.addDraftToContext(4)?.ok, true);
+  assert.equal(harness.entries[0]?.backendDocumentId, "backend-a");
 });
 
-test("selection loss on an unrelated document preserves active work", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const harness = createHarness({
-    backendDocumentIds: {
-      "other-viewer-doc": "other-backend-doc",
-      "viewer-doc": "backend-doc",
-    },
-    resolveSelection: () => backend.promise,
-  });
-  const active = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({ documentId: "other-viewer-doc", hasSelection: false }),
-  );
-  backend.resolve(resolvedSelection());
-  await active;
-
-  assert.equal(harness.published.at(-1)?.text, "Resolved markdown");
-  assert.deepEqual(harness.clearedDocuments, [
-    "other-viewer-doc",
-    "viewer-doc",
-  ]);
-});
-
-test("local-only selection bypasses the backend and publishes raw data", async () => {
-  let backendCalls = 0;
-  const harness = createHarness({
-    backendDocumentIds: { "viewer-local": "" },
-    resolveSelection: async () => {
-      backendCalls += 1;
-      return resolvedSelection();
-    },
-  });
-  harness.setBackendDocumentIds({});
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({ documentId: "viewer-local" }),
-  );
-
-  assert.equal(backendCalls, 0);
-  assert.deepEqual(harness.published.at(-1)?.identity, {
-    type: "viewer",
-    viewerDocumentId: "viewer-local",
-  });
-  assert.equal(harness.published.at(-1)?.text, "Raw PDF text");
-});
-
-test("current backend failure publishes fallback before reporting", async () => {
-  const failure = new Error("backend unavailable");
-  const harness = createHarness({
-    resolveSelection: async () => {
-      throw failure;
-    },
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-
-  assert.equal(harness.published.at(-1)?.text, "Raw PDF text");
-  assert.equal(harness.reports[0]?.type, "resolution-failed");
-  assert.deepEqual(harness.events.slice(-3), [
-    "clear:viewer-doc",
-    "publish:Raw PDF text",
-    "report:resolution-failed",
-  ]);
-});
-
-test("current resolved-selection validation failure publishes fallback", async () => {
-  const harness = createHarness({
-    resolveSelection: async () =>
-      resolvedSelection({
-        resolved_pages: [
-          {
-            page_index: 1,
-            rects: [{ x0: 4, x1: 4, y0: 5, y1: 7 }],
-          },
-        ],
-      }),
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-
-  assert.equal(harness.published.at(-1)?.text, "Raw PDF text");
-  assert.equal(harness.reports.at(-1)?.type, "resolution-failed");
-});
-
-test("resolved expansion highlights are applied before publication", async () => {
-  const harness = createHarness({
-    resolveSelection: async () =>
-      resolvedSelection({
-        line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-        selection_expansion: {
-          expanded_offsets: { end: 20, start: 0 },
-          expanded_statement_indices: [1],
-          original_offsets: { end: 10, start: 0 },
-          threshold: 0.5,
-        },
-      }),
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-
-  assert.deepEqual(harness.events.slice(-2), [
-    "highlight:viewer-doc",
-    "publish:Resolved markdown",
-  ]);
-});
-
-test("replacement started while highlighting prevents stale publication and reporting", async () => {
-  let backendCalls = 0;
-  let replacement: Promise<void> | null = null;
-  const harness = createHarness({
-    onHighlight: () => {
-      replacement = harness.controller.handleSelectionChange(
-        selectionChange({
-          selectedText: Promise.resolve(["Replacement raw text"]),
-        }),
-      );
-    },
-    resolveSelection: async () => {
-      backendCalls += 1;
-      return backendCalls === 1
-        ? resolvedSelection({
-            line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-            selection_expansion: {
-              expanded_offsets: { end: 20, start: 0 },
-              expanded_statement_indices: [1],
-              original_offsets: { end: 10, start: 0 },
-              threshold: 0.5,
-            },
-          })
-        : resolvedSelection({ text: "Replacement result" });
-    },
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-  await replacement;
-
-  assert.equal(backendCalls, 2);
-  assert.deepEqual(
-    harness.published.map((selection) => selection.text),
-    ["Replacement result"],
-  );
-  assert.deepEqual(harness.reports, []);
-});
-
-test("unavailable expansion highlights preserve resolved context and report", async () => {
-  const harness = createHarness({
-    highlightResult: false,
-    resolveSelection: async () =>
-      resolvedSelection({
-        line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-        selection_expansion: {
-          expanded_offsets: { end: 20, start: 0 },
-          expanded_statement_indices: [1],
-          original_offsets: { end: 10, start: 0 },
-          threshold: 0.5,
-        },
-      }),
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-
-  assert.equal(harness.published.at(-1)?.text, "Resolved markdown");
-  assert.equal(harness.reports.at(-1)?.type, "annotations-unavailable");
-});
-
-test("throwing expansion highlight preserves resolved context and reports", async () => {
-  const harness = createHarness({
-    resolveSelection: async () =>
-      resolvedSelection({
-        line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-        selection_expansion: {
-          expanded_offsets: { end: 20, start: 0 },
-          expanded_statement_indices: [1],
-          original_offsets: { end: 10, start: 0 },
-          threshold: 0.5,
-        },
-      }),
-  });
-  const published: PendingSelection[] = [];
-  const throwingContext = {
-    apiUrl: "http://api.test",
-    clearTransientHighlightOwner: () => true,
-    clearPendingSelectionForDocument: () => undefined,
-    getViewerState: () => ({
-      activeDocumentId: "viewer-doc",
-      documents: {
-        "viewer-doc": createLocalUploadViewerDocumentSnapshot({
-          error: null,
-          name: "viewer-doc.pdf",
-          status: "loaded",
-          viewerId: "viewer-doc",
-        }),
-      },
-      openDocumentIds: ["viewer-doc"],
-    }),
-    replaceTransientHighlightOwner: () => {
-      throw new Error("annotations initializing");
-    },
-    publishPendingSelection: (selection: PendingSelection) =>
-      published.push(selection),
-    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
-    viewerIdentity: {
-      backendDocumentIdForViewerId: () => "backend-doc",
-      openViewerDocumentIdForBackendId: () => "viewer-doc",
-    },
-  } satisfies SelectionResolutionContext;
-  harness.controller.reconcileContext(throwingContext);
-
-  await harness.controller.handleSelectionChange(selectionChange());
-
-  assert.equal(published.at(-1)?.text, "Resolved markdown");
-  assert.equal(harness.reports.at(-1)?.type, "annotations-unavailable");
-});
-
-test("replacement retires the old attempt before firing its abort event", async (t) => {
-  const NativeAbortController = globalThis.AbortController;
-  const controllers: AbortController[] = [];
-  class TrackingAbortController extends NativeAbortController {
-    constructor() {
-      super();
-      controllers.push(this);
-    }
-  }
-  globalThis.AbortController = TrackingAbortController;
-  t.after(() => {
-    globalThis.AbortController = NativeAbortController;
-  });
-
-  const first = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return calls.length === 1
-        ? first.promise
-        : Promise.resolve(resolvedSelection({ text: "replacement" }));
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  let abortDispatched = false;
-  let listenerAttempt: Promise<void> | null = null;
-  calls[0]?.signal.addEventListener("abort", () => {
-    abortDispatched = true;
-    listenerAttempt = harness.controller.handleSelectionChange(
-      selectionChange({ selectedText: Promise.resolve(["listener"]) }),
-    );
-  });
-
-  await harness.controller.handleSelectionChange(selectionChange());
-  await listenerAttempt;
-  first.resolve(resolvedSelection({ text: "stale" }));
-  await stale;
-
-  assert.equal(abortDispatched, true);
-  assert.equal(controllers.length, 3);
-  assert.equal(controllers[1]?.signal.aborted, true);
-  assert.equal(harness.published.at(-1)?.text, "replacement");
-});
-
-test("abort-listener disposal prevents replacement capture and backend work", async () => {
-  const first = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return first.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  calls[0]?.signal.addEventListener("abort", () => {
-    harness.controller.dispose();
-  });
-  let replacementReaderCalls = 0;
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({
-      onReaderRead: () => {
-        replacementReaderCalls += 1;
-      },
-    }),
-  );
-
-  assert.equal(replacementReaderCalls, 0);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(harness.events, []);
-
-  first.resolve(resolvedSelection({ text: "stale" }));
-  await stale;
-  assert.deepEqual(harness.events, []);
-});
-
-test("abort-listener context reconciliation prevents stale-context replacement work", async () => {
-  const first = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return first.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  calls[0]?.signal.addEventListener("abort", () => {
-    harness.reconcileApiUrl("http://next-api.test");
-  });
-  let replacementReaderCalls = 0;
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({
-      onReaderRead: () => {
-        replacementReaderCalls += 1;
-      },
-    }),
-  );
-
-  assert.equal(replacementReaderCalls, 0);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(harness.events, []);
-
-  first.resolve(resolvedSelection({ text: "stale" }));
-  await stale;
-  assert.deepEqual(harness.events, []);
-});
-
-test("selection loss does not clear artifacts when its abort listener disposes the controller", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  calls[0]?.signal.addEventListener("abort", () => {
-    harness.controller.dispose();
-  });
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({ hasSelection: false }),
-  );
-
-  assert.deepEqual(harness.events, []);
-  backend.resolve(resolvedSelection());
-  await stale;
-  assert.deepEqual(harness.events, []);
-});
-
-test("selection loss does not clear artifacts through a context changed by its abort listener", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-  calls[0]?.signal.addEventListener("abort", () => {
-    harness.reconcileApiUrl("http://next-api.test");
-  });
-
-  await harness.controller.handleSelectionChange(
-    selectionChange({ hasSelection: false }),
-  );
-
-  assert.deepEqual(harness.events, []);
-  backend.resolve(resolvedSelection());
-  await stale;
-  assert.deepEqual(harness.events, []);
-});
-
-test("dispose aborts active work and makes stale completion silent", async () => {
-  const backend = createDeferred<ResolvedSelection>();
-  const calls: BackendCall[] = [];
-  const harness = createHarness({
-    resolveSelection: (call) => {
-      calls.push(call);
-      return backend.promise;
-    },
-  });
-  const stale = harness.controller.handleSelectionChange(selectionChange());
-  await Promise.resolve();
-
-  harness.controller.dispose();
-  assert.equal(calls[0]?.signal.aborted, true);
-  backend.reject(new Error("disposed"));
-  await stale;
-
-  assert.deepEqual(harness.published, []);
-  assert.deepEqual(harness.reports, []);
-  await harness.controller.handleSelectionChange(selectionChange());
-  assert.equal(calls.length, 1);
-});
-
-test("unexpected post-capture failures propagate", async () => {
+test("add revalidates a draft whose backend mapping was removed before reservation", async () => {
   const harness = createHarness();
-  const failure = new Error("viewer store invariant failed");
-  harness.setGetViewerStateError(failure);
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 5));
+  await settle();
 
-  await assert.rejects(
-    harness.controller.handleSelectionChange(selectionChange()),
-    failure,
+  harness.setBackendDocumentId("viewer-a", null);
+
+  assert.equal(harness.controller.addDraftToContext(5), null);
+  assert.equal(harness.draft?.backendDocumentId, null);
+  assert.equal(harness.draft?.revision, 5);
+  assert.equal(harness.entries.length, 0);
+});
+
+test("add consumes before native clear, hides afterward, and retains context when clear fails", async () => {
+  const resolution = deferred<ResolvedSelection>();
+  let reentrantAdd: PendingSelectionAdmissionResult | null | undefined;
+  let addDuringClear: (() => PendingSelectionAdmissionResult | null) | null =
+    null;
+  const harness = createHarness({
+    clearNativeSelection: () => {
+      reentrantAdd = addDuringClear?.() ?? null;
+      return false;
+    },
+    resolveSelection: (call) => {
+      harness.operations.push("start-attempt");
+      return resolution.promise;
+    },
+  });
+  addDuringClear = () => harness.controller.addDraftToContext(6);
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 6));
+  await settle();
+  harness.operations.length = 0;
+
+  assert.equal(harness.controller.addDraftToContext(6)?.ok, true);
+
+  assert.equal(reentrantAdd, null);
+  assert.deepEqual(harness.operations, [
+    "reserve",
+    "native-clear",
+    "hide-draft",
+    "start-attempt",
+  ]);
+  assert.equal(harness.entries.length, 1);
+  assert.equal(harness.entries[0]?.status, "resolving");
+  assert.equal(
+    harness.reports.some((event) => event.type === "native-clear-failed"),
+    true,
   );
-  assert.deepEqual(harness.reports, []);
+
+  resolution.resolve(resolvedSelection("backend-a", "resolved"));
+  await settle();
+});
+
+test("A then B keeps click order when independent resolutions settle B then A", async () => {
+  const a = deferred<ResolvedSelection>();
+  const b = deferred<ResolvedSelection>();
+  const signals = new Map<string, AbortSignal>();
+  const harness = createHarness({
+    resolveSelection: ({ backendDocumentId, signal }) => {
+      signals.set(backendDocumentId, signal);
+      return backendDocumentId === "backend-a" ? a.promise : b.promise;
+    },
+  });
+
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1, "A raw"));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 2, "B raw"));
+  await settle();
+  harness.controller.addDraftToContext(2);
+
+  assert.deepEqual(
+    harness.entries.map(({ backendDocumentId, status }) => ({
+      backendDocumentId,
+      status,
+    })),
+    [
+      { backendDocumentId: "backend-a", status: "resolving" },
+      { backendDocumentId: "backend-b", status: "resolving" },
+    ],
+  );
+  assert.equal(signals.get("backend-a")?.aborted, false);
+  assert.equal(signals.get("backend-b")?.aborted, false);
+
+  b.resolve(resolvedSelection("backend-b", "B resolved"));
+  await settle();
+  a.resolve(resolvedSelection("backend-a", "A resolved"));
+  await settle();
+  assert.deepEqual(
+    harness.entries.map(({ backendDocumentId, selection }) => ({
+      backendDocumentId,
+      text: selection.text,
+    })),
+    [
+      { backendDocumentId: "backend-a", text: "A resolved" },
+      { backendDocumentId: "backend-b", text: "B resolved" },
+    ],
+  );
+});
+
+test("clearing one resolving entry aborts and removes only that entry", async () => {
+  const resolutions = [
+    deferred<ResolvedSelection>(),
+    deferred<ResolvedSelection>(),
+  ];
+  const signals: AbortSignal[] = [];
+  const harness = createHarness({
+    resolveSelection: ({ signal }) => {
+      signals.push(signal);
+      return resolutions[signals.length - 1]!.promise;
+    },
+  });
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 2));
+  await settle();
+  harness.controller.addDraftToContext(2);
+
+  harness.controller.removeEntries([harness.entries[0]!]);
+  assert.equal(signals[0]?.aborted, true);
+  assert.equal(signals[1]?.aborted, false);
+  assert.deepEqual(
+    harness.entries.map(({ backendDocumentId }) => backendDocumentId),
+    ["backend-b"],
+  );
+  assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
+
+  resolutions[0]!.resolve(resolvedSelection("backend-a", "stale"));
+  resolutions[1]!.resolve(resolvedSelection("backend-b", "B resolved"));
+  await settle();
+  assert.equal(harness.entries[0]?.selection.text, "B resolved");
+});
+
+test("resolution failure keeps raw text while highlight failure keeps resolved text", async () => {
+  const backendError = new Error("offline");
+  const fallbackHarness = createHarness({
+    resolveSelection: async () => {
+      throw backendError;
+    },
+  });
+  fallbackHarness.controller.handleSelectionEvent(
+    endEvent("viewer-a", 1, "raw fallback"),
+  );
+  await settle();
+  fallbackHarness.controller.addDraftToContext(1);
+  await settle();
+  assert.equal(fallbackHarness.entries[0]?.status, "ready");
+  assert.equal(fallbackHarness.entries[0]?.selection.text, "raw fallback");
+  assert.equal(
+    fallbackHarness.reports.some(
+      (event) =>
+        event.type === "resolution-failed" && event.error === backendError,
+    ),
+    true,
+  );
+
+  const highlightHarness = createHarness({ highlightStatus: "failed" });
+  highlightHarness.controller.handleSelectionEvent(endEvent("viewer-a", 2));
+  await settle();
+  highlightHarness.controller.addDraftToContext(2);
+  await settle();
+  assert.equal(
+    highlightHarness.entries[0]?.selection.text,
+    "backend-a resolved",
+  );
+  assert.equal(
+    highlightHarness.reports.some(
+      (event) => event.type === "annotations-unavailable",
+    ),
+    true,
+  );
+});
+
+test("scope reconciliation aborts an old attempt and makes its result inert", async () => {
+  const resolution = deferred<ResolvedSelection>();
+  let signal: AbortSignal | undefined;
+  const harness = createHarness({
+    resolveSelection: (call) => {
+      signal = call.signal;
+      return resolution.promise;
+    },
+  });
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  harness.reconcileScope("http://other-api.test", "project-2");
+  assert.equal(signal?.aborted, true);
+
+  resolution.resolve(resolvedSelection("backend-a", "stale resolved"));
+  await settle();
+  assert.equal(harness.entries[0]?.status, "resolving");
+  assert.equal(harness.installedHighlights.length, 0);
 });

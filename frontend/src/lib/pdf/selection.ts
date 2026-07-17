@@ -8,6 +8,7 @@ import {
   type SelectionRect,
 } from "@/lib/chat/scope";
 import type { ResolvedSelection } from "@/lib/api/backend";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 
 interface EmbedPdfPoint {
   x: number;
@@ -157,13 +158,13 @@ export function pendingSelectionFromResolvedSelection(
   });
 }
 
-export function pendingSelectionFromResolutionFailure(
-  rawSelection: PendingSelection,
-  resolvedDocId: string,
-): PendingSelection {
-  return reidentifyPendingSelection(rawSelection, {
-    type: "backend",
-    backendDocumentId: resolvedDocId,
-    viewerDocumentId: rawSelection.identity.viewerDocumentId,
-  });
+export function pendingSelectionHighlightRegions(
+  selection: PendingSelection,
+): DrawableHighlightRegion[] {
+  return selection.pages.flatMap((page) =>
+    page.rects.map((rect) => ({
+      page_index: page.page_index,
+      bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1],
+    })),
+  );
 }

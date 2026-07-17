@@ -2,7 +2,7 @@
 
 import { createContext, use, useCallback, useMemo, useRef } from "react";
 
-import type { PdfAnnotationEvent, PdfSelectionChange } from "./types";
+import type { PdfAnnotationEvent, PdfSelectionEvent } from "./types";
 
 export type PdfAdapterEventBridge = {
   registerAnnotationHandler: (
@@ -11,8 +11,8 @@ export type PdfAdapterEventBridge = {
       fallbackDocumentId?: string | null,
     ) => void,
   ) => () => void;
-  registerSelectionHandler: (
-    handler: (change: PdfSelectionChange) => Promise<void>,
+  registerSelectionEventHandler: (
+    handler: (event: PdfSelectionEvent) => void,
   ) => () => void;
 };
 
@@ -21,11 +21,11 @@ export type PdfAdapterEventBridgeRuntime = PdfAdapterEventBridge & {
     event: PdfAnnotationEvent,
     fallbackDocumentId?: string | null,
   ) => void;
-  syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
+  handleSelectionEvent: (event: PdfSelectionEvent) => void;
 };
 
 const noopAnnotationHandler = () => undefined;
-const noopSelectionHandler = async () => undefined;
+const noopSelectionEventHandler = () => undefined;
 
 export const PdfAdapterEventBridgeContext = createContext<
   PdfAdapterEventBridge | undefined
@@ -35,8 +35,9 @@ export function usePdfAdapterEventBridgeRuntime(): PdfAdapterEventBridgeRuntime 
   const annotationHandlerRef = useRef<
     (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => void
   >(noopAnnotationHandler);
-  const selectionHandlerRef =
-    useRef<(change: PdfSelectionChange) => Promise<void>>(noopSelectionHandler);
+  const selectionEventHandlerRef = useRef<(event: PdfSelectionEvent) => void>(
+    noopSelectionEventHandler,
+  );
 
   const registerAnnotationHandler = useCallback<
     PdfAdapterEventBridge["registerAnnotationHandler"]
@@ -49,13 +50,13 @@ export function usePdfAdapterEventBridgeRuntime(): PdfAdapterEventBridgeRuntime 
     };
   }, []);
 
-  const registerSelectionHandler = useCallback<
-    PdfAdapterEventBridge["registerSelectionHandler"]
+  const registerSelectionEventHandler = useCallback<
+    PdfAdapterEventBridge["registerSelectionEventHandler"]
   >((handler) => {
-    selectionHandlerRef.current = handler;
+    selectionEventHandlerRef.current = handler;
     return () => {
-      if (selectionHandlerRef.current === handler) {
-        selectionHandlerRef.current = noopSelectionHandler;
+      if (selectionEventHandlerRef.current === handler) {
+        selectionEventHandlerRef.current = noopSelectionEventHandler;
       }
     };
   }, []);
@@ -67,23 +68,23 @@ export function usePdfAdapterEventBridgeRuntime(): PdfAdapterEventBridgeRuntime 
     [],
   );
 
-  const syncPendingSelection = useCallback(
-    (change: PdfSelectionChange) => selectionHandlerRef.current(change),
+  const handleSelectionEvent = useCallback(
+    (event: PdfSelectionEvent) => selectionEventHandlerRef.current(event),
     [],
   );
 
   return useMemo(
     () => ({
       handleAnnotationEvent,
+      handleSelectionEvent,
       registerAnnotationHandler,
-      registerSelectionHandler,
-      syncPendingSelection,
+      registerSelectionEventHandler,
     }),
     [
       handleAnnotationEvent,
+      handleSelectionEvent,
       registerAnnotationHandler,
-      registerSelectionHandler,
-      syncPendingSelection,
+      registerSelectionEventHandler,
     ],
   );
 }

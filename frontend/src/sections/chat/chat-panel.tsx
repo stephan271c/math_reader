@@ -13,10 +13,7 @@ import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
-import {
-  sameVisibleWorkspaceScope,
-  visibleWorkspaceScopeBelongsToCommand,
-} from "@/lib/workspace/visible-scope";
+import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import { ChatHeader } from "@/sections/chat/chat-header";
@@ -33,8 +30,7 @@ import {
   useWorkspaceCaptureRef,
 } from "@/sections/chat/run/chat-surface-context";
 import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
-import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { usePdfViewerSelection } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { useSelection } from "@/providers/selection";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -72,9 +68,8 @@ export function ChatPanel() {
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const lastError = useRef<string | undefined>(undefined);
 
-  const { clearPendingSelection, pendingSelection } = useSelection();
-  const pendingSelectionRef = useLatestRef(pendingSelection);
-  const { clearTransientHighlightOwner } = usePdfViewerHighlights();
+  const { pendingSelections } = useSelection();
+  const { removePendingEntries } = usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const chatActions = useChatActions({
     apiUrl,
@@ -107,7 +102,7 @@ export function ChatPanel() {
 
   const {
     buildCurrentRunContext,
-    buildRunContextForSelection,
+    buildRunContextForSelections,
     settingsPayload,
   } = useChatRunContext({ projectId });
   const citationMessages = chatActions.liveAssistant
@@ -119,9 +114,9 @@ export function ChatPanel() {
       messages: citationMessages,
     });
 
-  const pendingSelectionTitle = pendingSelection
-    ? pendingSelectionDocumentTitle(pendingSelection, projectDocuments)
-    : null;
+  const hasResolvingSelection = pendingSelections.some(
+    (entry) => entry.status === "resolving",
+  );
 
   useEffect(() => {
     const error =
@@ -153,17 +148,19 @@ export function ChatPanel() {
     (event: FormEvent) => {
       event.preventDefault();
       const submittedText = input.trim();
-      if (!submittedText || chatActions.isBusy) return;
+      if (!submittedText || chatActions.isBusy || hasResolvingSelection) return;
       if (!projectId) {
         toast.error(MISSING_PROJECT_MESSAGE);
         return;
       }
 
-      const capturedSelection = pendingSelection;
+      const capturedEntries = [...pendingSelections];
       const sourceScope = routeScopeRef.current;
       const intentThreadId = sourceScope.threadId ?? uuidv4();
       const humanMessageId = uuidv4();
-      const context = buildRunContextForSelection(capturedSelection);
+      const context = buildRunContextForSelections(
+        capturedEntries.map((entry) => entry.selection),
+      );
       const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
       if (
         !workspaceCapture ||
@@ -189,15 +186,13 @@ export function ChatPanel() {
           workspaceCapture,
         });
         const currentScope = routeScopeRef.current;
-        const ownsCurrentScope = visibleWorkspaceScopeBelongsToCommand(
-          currentScope,
-          outcome.sourceScope,
-          outcome.createdThreadId,
-        );
+        const ownsCurrentProjectScope =
+          currentScope.apiUrl === outcome.sourceScope.apiUrl &&
+          currentScope.projectId === outcome.sourceScope.projectId;
 
         if (outcome.kind === "definitive-rejection") {
           if (
-            ownsCurrentScope &&
+            ownsCurrentProjectScope &&
             draftRevisionRef.current === draftCapture.clearedRevision
           ) {
             draftRevisionRef.current += 1;
@@ -205,35 +200,22 @@ export function ChatPanel() {
           }
           return;
         }
-        if (
-          !ownsCurrentScope ||
-          pendingSelectionRef.current !== capturedSelection
-        ) {
+        if (outcome.kind !== "admitted" || !ownsCurrentProjectScope) {
           return;
         }
-        if (capturedSelection) {
-          clearTransientHighlightOwner(
-            {
-              type: "viewer",
-              viewerDocumentId: capturedSelection.identity.viewerDocumentId,
-            },
-            SELECTION_PREVIEW_HIGHLIGHT_OWNER,
-          );
-        }
-        clearPendingSelection();
+        removePendingEntries(capturedEntries);
       })();
     },
     [
-      buildRunContextForSelection,
+      buildRunContextForSelections,
       captureAndClearDraft,
       captureWorkspaceRef,
       chatActions,
-      clearTransientHighlightOwner,
-      clearPendingSelection,
+      hasResolvingSelection,
       input,
-      pendingSelection,
-      pendingSelectionRef,
+      pendingSelections,
       projectId,
+      removePendingEntries,
       routeScopeRef,
     ],
   );
@@ -262,7 +244,7 @@ export function ChatPanel() {
         buildCurrentRunContext(),
         workspaceCapture,
         {
-          selectionMutation: { kind: "preserve" },
+          selectionsMutation: { kind: "preserve" },
         },
       );
     },
@@ -312,22 +294,20 @@ export function ChatPanel() {
               </div>
             ) : null}
 
-            {pendingSelection && pendingSelectionTitle ? (
-              <PendingSelectionCard
-                pendingSelection={pendingSelection}
-                title={pendingSelectionTitle}
-                onClear={() => {
-                  clearTransientHighlightOwner(
-                    {
-                      type: "viewer",
-                      viewerDocumentId:
-                        pendingSelection.identity.viewerDocumentId,
-                    },
-                    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
-                  );
-                  clearPendingSelection();
-                }}
-              />
+            {pendingSelections.length > 0 ? (
+              <div className="max-h-64 w-full space-y-2 overflow-y-auto pr-1">
+                {pendingSelections.map((entry) => (
+                  <PendingSelectionCard
+                    key={entry.id}
+                    entry={entry}
+                    title={pendingSelectionDocumentTitle(
+                      entry.selection,
+                      projectDocuments,
+                    )}
+                    onClear={() => removePendingEntries([entry])}
+                  />
+                ))}
+              </div>
             ) : null}
 
             <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
@@ -337,6 +317,7 @@ export function ChatPanel() {
               hideToolCalls={hideToolCalls ?? false}
               input={input}
               isBusy={chatActions.isBusy}
+              isSubmissionBlocked={hasResolvingSelection}
               isStopPending={chatActions.isStopPending}
               showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}

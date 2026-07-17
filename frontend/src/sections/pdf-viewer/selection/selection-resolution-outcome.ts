@@ -1,9 +1,6 @@
 import type { ResolvedSelection } from "@/lib/api/backend";
 import type { PendingSelection } from "@/lib/chat/scope";
-import {
-  pendingSelectionFromResolutionFailure,
-  pendingSelectionFromResolvedSelection,
-} from "@/lib/pdf/selection";
+import { pendingSelectionFromResolvedSelection } from "@/lib/pdf/selection";
 import {
   normalizeRegions,
   type DrawableHighlightRegion,
@@ -12,13 +9,6 @@ import {
 export interface ResolvedSelectionData {
   pendingSelection: PendingSelection;
   expansionHighlightRegions: DrawableHighlightRegion[] | null;
-}
-
-export function fallbackSelectionData(
-  rawSelection: PendingSelection,
-  backendDocumentId: string,
-): PendingSelection {
-  return pendingSelectionFromResolutionFailure(rawSelection, backendDocumentId);
 }
 
 export function resolvedSelectionData(

@@ -68,8 +68,8 @@ export type SidebarWorkflowState = {
 
 declare global {
   interface Window {
-    __mathReaderSetPendingSelection?: (
-      selection: PendingSelectionInput | null,
+    __mathReaderSetPendingSelections?: (
+      selections: PendingSelectionInput[],
     ) => void;
     __mathReaderLastHighlight?: {
       documentId: string;

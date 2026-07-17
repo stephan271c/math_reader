@@ -53,13 +53,15 @@ const context: ChatRunContext = {
     page_number: 4,
   },
   project_id: "project-1",
-  selection: {
-    document_id: "document-1",
-    pages: [{ page_index: 3, rects: [] }],
-    sentence_indices: null,
-    source_offsets: null,
-    text: "selected text",
-  },
+  selections: [
+    {
+      document_id: "document-1",
+      pages: [{ page_index: 3, rects: [] }],
+      sentence_indices: null,
+      source_offsets: null,
+      text: "selected text",
+    },
+  ],
 };
 
 const agentSettings: AgentSettingsInput = {
@@ -154,9 +156,60 @@ test("chat command adapters send one generated command with stable human identit
     currentPdfPage: context.currentPdfPage,
     message: "Explain this",
     message_id: "human-1",
-    selection: context.selection,
+    selections: context.selections,
     workspaceState,
   });
+});
+
+test("start serialization preserves empty, same-document, and cross-document selection order", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const first = context.selections[0]!;
+  const secondSameDocument = { ...first, text: "second from document one" };
+  const crossDocument = {
+    ...first,
+    document_id: "document-2",
+    text: "from document two",
+  };
+
+  await withMockFetch(
+    async (input, init) => {
+      bodies.push(
+        (await captureFetchRequest(input, init)).jsonBody as Record<
+          string,
+          unknown
+        >,
+      );
+      return jsonResponse(
+        { humanMessageId: "human-1", threadId: "thread-1" },
+        { status: 202 },
+      );
+    },
+    async () => {
+      for (const selections of [
+        [],
+        [first, secondSameDocument],
+        [first, crossDocument],
+      ]) {
+        await startChatRunForApi({
+          apiUrl,
+          context: { ...context, selections },
+          humanMessageId: "human-1",
+          message: "Compare",
+          threadId: "thread-1",
+          workspaceState,
+        });
+      }
+    },
+  );
+
+  assert.deepEqual(
+    bodies.map((body) => body.selections),
+    [[], [first, secondSameDocument], [first, crossDocument]],
+  );
+  assert.equal(
+    bodies.every((body) => !("selection" in body)),
+    true,
+  );
 });
 
 test("fork sends the current workspace as its only request body", async () => {
@@ -374,7 +427,7 @@ test("ensure thread returns a definitive request rejection after one command", a
   assert.equal(calls, 1);
 });
 
-test("edit selection mutation distinguishes preserve, replace, and clear", async () => {
+test("edit selections mutation distinguishes preserve, replace, and clear", async () => {
   const bodies: unknown[] = [];
   await withMockFetch(
     async (input, init) => {
@@ -398,9 +451,9 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
         context,
         humanMessageId: "human-1",
         message: "replace",
-        selectionMutation: {
+        selectionsMutation: {
           kind: "replace",
-          selection: context.selection!,
+          selections: context.selections,
         },
         threadId: "thread-1",
         workspaceState,
@@ -410,27 +463,27 @@ test("edit selection mutation distinguishes preserve, replace, and clear", async
         context,
         humanMessageId: "human-1",
         message: "clear",
-        selectionMutation: { kind: "clear" },
+        selectionsMutation: { kind: "clear" },
         threadId: "thread-1",
         workspaceState,
       });
     },
   );
 
-  assert.equal(Object.hasOwn(bodies[0] as object, "selection"), false);
+  assert.equal(Object.hasOwn(bodies[0] as object, "selections"), false);
   assert.deepEqual(
     (bodies[0] as { workspaceState: unknown }).workspaceState,
     workspaceState,
   );
   assert.deepEqual(
-    (bodies[1] as { selection: unknown }).selection,
-    context.selection,
+    (bodies[1] as { selections: unknown }).selections,
+    context.selections,
   );
   assert.deepEqual(
     (bodies[1] as { workspaceState: unknown }).workspaceState,
     workspaceState,
   );
-  assert.equal((bodies[2] as { selection: unknown }).selection, null);
+  assert.deepEqual((bodies[2] as { selections: unknown }).selections, []);
   assert.deepEqual(
     (bodies[2] as { workspaceState: unknown }).workspaceState,
     workspaceState,
@@ -533,19 +586,21 @@ test("canonical message reads convert only persisted backend messages", async ()
           created_at: now,
           id: "human-1",
           metadata_json: {
-            selection: {
-              document_id: "document-1",
-              document_title: "Topology Notes",
-              pages: [
-                {
-                  page_index: 3,
-                  rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
-                },
-              ],
-              sentence_indices: [4, 5],
-              source_offsets: { start: 120, end: 180 },
-              text: "Selected theorem",
-            },
+            selections: [
+              {
+                document_id: "document-1",
+                document_title: "Topology Notes",
+                pages: [
+                  {
+                    page_index: 3,
+                    rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
+                  },
+                ],
+                sentence_indices: [4, 5],
+                source_offsets: { start: 120, end: 180 },
+                text: "Selected theorem",
+              },
+            ],
           },
           role: "human",
           thread_id: "thread-1",
@@ -595,19 +650,21 @@ test("canonical message reads convert only persisted backend messages", async ()
       role: "user",
       metadata: {
         backend_message_id: "human-1",
-        selection: {
-          document_id: "document-1",
-          document_title: "Topology Notes",
-          pages: [
-            {
-              page_index: 3,
-              rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
-            },
-          ],
-          sentence_indices: [4, 5],
-          source_offsets: { start: 120, end: 180 },
-          text: "Selected theorem",
-        },
+        selections: [
+          {
+            document_id: "document-1",
+            document_title: "Topology Notes",
+            pages: [
+              {
+                page_index: 3,
+                rects: [{ x0: 10, y0: 20, x1: 110, y1: 40 }],
+              },
+            ],
+            sentence_indices: [4, 5],
+            source_offsets: { start: 120, end: 180 },
+            text: "Selected theorem",
+          },
+        ],
       },
       parts: [{ type: "text", text: "Question" }],
     },

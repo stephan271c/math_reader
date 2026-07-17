@@ -50,7 +50,7 @@ const context: ChatRunContext = {
   currentPdfName: null,
   currentPdfPage: null,
   project_id: "project-1",
-  selection: null,
+  selections: [],
 };
 
 function workspaceCapture(
@@ -121,13 +121,15 @@ function contextWithSelection(documentId: string): ChatRunContext {
       page_index: 0,
       page_number: 1,
     },
-    selection: {
-      document_id: documentId,
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: null,
-      source_offsets: null,
-      text: "Selected text",
-    },
+    selections: [
+      {
+        document_id: documentId,
+        pages: [{ page_index: 0, rects: [] }],
+        sentence_indices: null,
+        source_offsets: null,
+        text: "Selected text",
+      },
+    ],
   };
 }
 
@@ -1103,7 +1105,7 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
                 created_at: now,
                 id: "human-stable",
                 metadata_json: {
-                  selection: contextWithSelection("document-1").selection,
+                  selections: contextWithSelection("document-1").selections,
                 },
                 role: "human",
                 thread_id: threadId,
@@ -1483,8 +1485,8 @@ test("rejected edit releases pending state without changing canonical or accepte
   const originalFetch = globalThis.fetch;
   const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
   const newAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-new");
-  const originalSelection = contextWithSelection("document-old").selection!;
-  const replacementSelection = contextWithSelection("document-new").selection!;
+  const originalSelections = contextWithSelection("document-old").selections;
+  const replacementSelections = contextWithSelection("document-new").selections;
   let editCalls = 0;
   let resolveEdit!: (response: Response) => void;
   const editResponse = new Promise<Response>((resolve) => {
@@ -1509,7 +1511,7 @@ test("rejected edit releases pending state without changing canonical or accepte
           content: "Question",
           created_at: now,
           id: "human-1",
-          metadata_json: { selection: originalSelection },
+          metadata_json: { selections: originalSelections },
           role: "human",
           thread_id: threadId,
           updated_at: now,
@@ -1530,7 +1532,7 @@ test("rejected edit releases pending state without changing canonical or accepte
   const existingHuman: Message = {
     ...human("human-1", "Question"),
     metadata: {
-      selection: originalSelection,
+      selections: originalSelections,
     },
   };
   const initialMessages = [existingHuman, assistant("assistant-1", "Answer")];
@@ -1567,9 +1569,9 @@ test("rejected edit releases pending state without changing canonical or accepte
         context,
         workspaceCapture(),
         {
-          selectionMutation: {
+          selectionsMutation: {
             kind: "replace",
-            selection: replacementSelection,
+            selections: replacementSelections,
           },
         },
       );
@@ -1593,7 +1595,7 @@ test("rejected edit releases pending state without changing canonical or accepte
     });
 
     assert.equal(editCalls, 1);
-    assert.deepEqual(captured.editBody?.selection, replacementSelection);
+    assert.deepEqual(captured.editBody?.selections, replacementSelections);
     assert.equal(harness.actions.isBusy, false);
     const commandError = harness.actions.commandError;
     assert.ok(commandError instanceof ApiError);
@@ -1654,14 +1656,14 @@ test("rejected edit releases pending state without changing canonical or accepte
   }
 });
 
-for (const selectionMutation of [
+for (const selectionsMutation of [
   {
     kind: "replace",
-    selection: contextWithSelection("document-new").selection!,
+    selections: contextWithSelection("document-new").selections,
   },
   { kind: "clear" },
 ] as const) {
-  test(`successful edit ${selectionMutation.kind} refreshes anchors only after canonical messages change`, async (t) => {
+  test(`successful edit ${selectionsMutation.kind} refreshes anchors only after canonical messages change`, async (t) => {
     const live = liveEventStream(runEvent("idle"));
     const originalFetch = globalThis.fetch;
     const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-old");
@@ -1692,7 +1694,7 @@ for (const selectionMutation of [
     const existingHuman: Message = {
       ...human("human-1", "Question"),
       metadata: {
-        selection: contextWithSelection("document-old").selection!,
+        selections: contextWithSelection("document-old").selections,
       },
     };
     const harness = createHarness([
@@ -1713,7 +1715,7 @@ for (const selectionMutation of [
             "Edited question",
             context,
             capture,
-            { selectionMutation },
+            { selectionsMutation },
           ),
           true,
         );

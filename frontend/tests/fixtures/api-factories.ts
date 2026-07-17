@@ -77,6 +77,7 @@ export function chatAnchorFixture(
       },
     ],
     selected_text: "Anchor theorem text",
+    selection_index: messageId ? 0 : null,
     sentence_indices: null,
     source_offsets: null,
     thread_id: threadId,

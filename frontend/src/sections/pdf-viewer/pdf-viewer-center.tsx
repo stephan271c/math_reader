@@ -11,6 +11,7 @@ import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-cont
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfWorkspaceHydrationFailure } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-context";
 import { PdfWorkspaceHydrationFailureSurface } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-surface";
+import { AddToContextOverlay } from "@/sections/pdf-viewer/selection/add-to-context-overlay";
 
 export function PdfViewerCenter() {
   const { activeProjectId: projectId } = useWorkspaceScope();
@@ -52,6 +53,7 @@ export function PdfViewerCenter() {
         >
           <EmbedPdfViewerHost className="h-full w-full" />
           <ChatAnchorOverlay />
+          <AddToContextOverlay />
         </div>
 
         {process.env.NEXT_PUBLIC_E2E === "1" && (

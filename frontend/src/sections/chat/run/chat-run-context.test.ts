@@ -71,6 +71,6 @@ test("chat run context reads current PDF snapshot only when callbacks run", () =
     currentPdfName: "Paper.pdf",
     currentPdfPage,
     project_id: "project-1",
-    selection: null,
+    selections: [],
   });
 });

@@ -8,6 +8,7 @@ import type {
   AnnotationCapability,
   DocumentManagerCapability,
   EmbedPdfDocumentState,
+  EmbedPdfSelectionCapability,
   PluginRegistry,
 } from "./embedpdf-capabilities";
 import { waitFor } from "@/sections/pdf-viewer/test-utils";
@@ -46,16 +47,19 @@ export function createViewerRegistry({
   annotation,
   docManager,
   scroll,
+  selection,
 }: {
   annotation?: AnnotationCapability;
   docManager: DocumentManagerCapability;
   scroll?: ScrollCapability;
+  selection?: EmbedPdfSelectionCapability;
 }): PluginRegistry {
   return {
     getPlugin: (name) =>
       ({
         annotation: annotation ? plugin(annotation) : null,
         "document-manager": plugin(docManager),
+        selection: selection ? plugin(selection) : null,
         scroll: scroll ? plugin(scroll) : null,
       })[name] ?? null,
   };
@@ -147,6 +151,10 @@ export function renderLiveAdapterHarness(options: {
   hydrationDocumentByProjectId?: Readonly<Record<string, DocumentRead>>;
   onHydrationOpen?: (open: Promise<void>) => void;
   projectId?: string;
+  selection?: EmbedPdfSelectionCapability;
+  handleSelectionEvent?: Parameters<
+    typeof useEmbedPdfAdapter
+  >[0]["handleSelectionEvent"];
   scroll?: ScrollCapability;
 }): {
   readonly adapter: ReturnType<typeof useEmbedPdfAdapter>;
@@ -162,7 +170,8 @@ export function renderLiveAdapterHarness(options: {
       apiUrl: props.apiUrl,
       handleAnnotationEvent: noop,
       projectId: props.projectId,
-      syncPendingSelection: noopSyncPendingSelection,
+      handleSelectionEvent:
+        options.handleSelectionEvent ?? noopSyncPendingSelection,
     });
     useLayoutEffect(() => {
       adapter = currentAdapter;
@@ -190,6 +199,7 @@ export function renderLiveAdapterHarness(options: {
         annotation: options.annotation,
         docManager,
         scroll: options.scroll,
+        selection: options.selection,
       }),
     );
   };

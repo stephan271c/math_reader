@@ -28,8 +28,10 @@ export function usePdfAdapterAnnotationHandlerRegistration(
 }
 
 export function usePdfAdapterSelectionHandlerRegistration(
-  registerSelectionHandler: PdfAdapterEventBridge["registerSelectionHandler"],
-  handler: Parameters<PdfAdapterEventBridge["registerSelectionHandler"]>[0],
+  registerSelectionHandler: PdfAdapterEventBridge["registerSelectionEventHandler"],
+  handler: Parameters<
+    PdfAdapterEventBridge["registerSelectionEventHandler"]
+  >[0],
 ) {
   useCommittedHandlerRegistration(registerSelectionHandler, handler);
 }

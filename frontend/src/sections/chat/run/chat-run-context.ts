@@ -42,13 +42,13 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     ],
   );
 
-  const buildRunContextForSelection = useCallback(
-    (selection: PendingSelection | null) => {
+  const buildRunContextForSelections = useCallback(
+    (selections: readonly PendingSelection[]) => {
       const { currentPdfName, currentPdfDocumentId, currentPdfPage } =
         getCurrentPdfContext();
       return buildRunContext(
         projectId,
-        selection,
+        selections,
         currentPdfName,
         currentPdfDocumentId,
         settingsPayload,
@@ -59,13 +59,13 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
   );
 
   const buildCurrentRunContext = useCallback(
-    () => buildRunContextForSelection(null),
-    [buildRunContextForSelection],
+    () => buildRunContextForSelections([]),
+    [buildRunContextForSelections],
   );
 
   return {
     buildCurrentRunContext,
-    buildRunContextForSelection,
+    buildRunContextForSelections,
     settingsPayload,
   };
 }

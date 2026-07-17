@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { ResolvedSelection } from "@/lib/api/backend";
-import { createPendingSelection, type PendingSelection } from "@/lib/chat/scope";
 import {
-  fallbackSelectionData,
-  resolvedSelectionData,
-} from "./selection-resolution-outcome";
+  createPendingSelection,
+  type PendingSelection,
+} from "@/lib/chat/scope";
+import { resolvedSelectionData } from "./selection-resolution-outcome";
 
 const rawSelection = createPendingSelection({
   identity: {
@@ -103,61 +103,6 @@ test("resolved selection data without expansion has no expansion highlight regio
     viewerDocumentId: "viewer-doc",
   });
   assert.equal(data.pendingSelection.text, "Resolved markdown");
-});
-
-test("invalid resolved pending-selection payload can be converted to fallback data", () => {
-  let validationError: unknown = null;
-  let threwValidationError = false;
-  try {
-    resolvedSelectionData(
-      rawSelection,
-      "backend-doc",
-      resolvedSelection({
-        resolved_pages: [
-          { page_index: 1, rects: [{ x0: 4, x1: 4, y0: 5, y1: 7 }] },
-        ],
-        selection_expansion: {
-          expanded_offsets: { end: 60, start: 10 },
-          expanded_statement_indices: [2],
-          original_offsets: { end: 30, start: 10 },
-          threshold: 0.5,
-        },
-      }),
-    );
-  } catch (error) {
-    threwValidationError = true;
-    validationError = error;
-  }
-
-  assert.equal(threwValidationError, true);
-  assert.ok(validationError instanceof Error);
-  const data = fallbackSelectionData(rawSelection, "backend-doc");
-
-  assert.deepEqual(data, {
-    identity: {
-      type: "backend",
-      backendDocumentId: "backend-doc",
-      viewerDocumentId: "viewer-doc",
-    },
-    document_title: "Active Paper.pdf",
-    pages: rawSelection.pages,
-    text: "Raw PDF text",
-  });
-});
-
-test("fallback selection data returns raw backend-identified selection", () => {
-  const data = fallbackSelectionData(rawSelection, "backend-doc");
-
-  assert.deepEqual(data, {
-    identity: {
-      type: "backend",
-      backendDocumentId: "backend-doc",
-      viewerDocumentId: "viewer-doc",
-    },
-    document_title: "Active Paper.pdf",
-    pages: rawSelection.pages,
-    text: "Raw PDF text",
-  });
 });
 
 test("unexpected non-validation errors are not swallowed", () => {

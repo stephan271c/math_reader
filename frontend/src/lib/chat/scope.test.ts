@@ -16,9 +16,9 @@ import {
 test("scope helpers keep project scope stable", () => {
   assert.deepEqual(parseDocumentIds("a,b,,c"), ["a", "b", "c"]);
   assert.equal(serializeDocumentIds(["a", "b", "a"]), "a,b");
-  assert.deepEqual(buildRunContext("project-1", null), {
+  assert.deepEqual(buildRunContext("project-1", []), {
     project_id: "project-1",
-    selection: null,
+    selections: [],
     currentPdfName: null,
     currentPdfDocumentId: null,
     currentPdfPage: null,
@@ -34,16 +34,18 @@ test("run context includes transient selection and model settings", () => {
   assert.deepEqual(
     buildRunContext(
       "project-1",
-      createPendingSelection({
-        identity: {
-          type: "backend",
-          backendDocumentId: "doc-1",
-          viewerDocumentId: "viewer-doc-1",
-        },
-        document_title: "Active Paper.pdf",
-        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-        text: "Selected text",
-      }),
+      [
+        createPendingSelection({
+          identity: {
+            type: "backend",
+            backendDocumentId: "doc-1",
+            viewerDocumentId: "viewer-doc-1",
+          },
+          document_title: "Active Paper.pdf",
+          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+          text: "Selected text",
+        }),
+      ],
       " Active Paper.pdf ",
       " doc-1 ",
       {
@@ -57,12 +59,14 @@ test("run context includes transient selection and model settings", () => {
     ),
     {
       project_id: "project-1",
-      selection: {
-        document_id: "doc-1",
-        document_title: "Active Paper.pdf",
-        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-        text: "Selected text",
-      },
+      selections: [
+        {
+          document_id: "doc-1",
+          document_title: "Active Paper.pdf",
+          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+          text: "Selected text",
+        },
+      ],
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: "doc-1",
       currentPdfPage: { document_id: "doc-1", page_index: 2, page_number: 3 },
@@ -77,12 +81,12 @@ test("run context includes transient selection and model settings", () => {
 
 test("run context keeps unknown provider strings for backend validation", () => {
   assert.deepEqual(
-    buildRunContext("project-1", null, null, null, {
+    buildRunContext("project-1", [], null, null, {
       agentProvider: " custom-backend-provider ",
     }),
     {
       project_id: "project-1",
-      selection: null,
+      selections: [],
       currentPdfName: null,
       currentPdfDocumentId: null,
       currentPdfPage: null,
@@ -97,7 +101,7 @@ test("run context keeps unknown provider strings for backend validation", () => 
 
 test("run context normalizes blank provider strings to null", () => {
   assert.equal(
-    buildRunContext("project-1", null, null, null, {
+    buildRunContext("project-1", [], null, null, {
       agentProvider: "   ",
     }).agentProvider,
     null,
@@ -115,7 +119,10 @@ test("pending selection keeps local identity separate from API document id", () 
   });
 
   assert.equal("document_id" in selection, false);
-  assert.equal(buildRunContext("project-1", selection).selection, null);
+  assert.throws(
+    () => buildRunContext("project-1", [selection]),
+    /backend document identity/,
+  );
 });
 
 test("pending selection rejects invalid text and geometry", () => {
@@ -710,12 +717,14 @@ test("pendingSelectionDocumentTitle resolves explicit backend identity", () => {
 });
 
 test("human message includes sent selection metadata", () => {
-  const message = buildHumanMessage("m1", "Explain this", {
-    document_id: "doc-1",
-    document_title: "Active Paper.pdf",
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
-  });
+  const message = buildHumanMessage("m1", "Explain this", [
+    {
+      document_id: "doc-1",
+      document_title: "Active Paper.pdf",
+      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+      text: "Selected text",
+    },
+  ]);
 
   assert.deepEqual(message, {
     id: "m1",
@@ -723,12 +732,14 @@ test("human message includes sent selection metadata", () => {
     parts: [{ type: "text", text: "Explain this" }],
     metadata: {
       backend_message_id: "m1",
-      selection: {
-        document_id: "doc-1",
-        document_title: "Active Paper.pdf",
-        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-        text: "Selected text",
-      },
+      selections: [
+        {
+          document_id: "doc-1",
+          document_title: "Active Paper.pdf",
+          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+          text: "Selected text",
+        },
+      ],
     },
   });
 });

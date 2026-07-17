@@ -45,6 +45,7 @@ function anchorFixture(
     message_id: null,
     pages: [],
     selected_text: null,
+    selection_index: null,
     thread_id: threadId,
     updated_at: now,
   };

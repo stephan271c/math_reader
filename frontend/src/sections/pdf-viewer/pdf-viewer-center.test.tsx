@@ -25,6 +25,10 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { PdfViewerGeometryContext } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import {
+  PdfViewerSelectionContext,
+  type PdfViewerSelectionContextValue,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import {
   PdfViewerUploadContext,
   type PdfViewerUploadContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
@@ -66,6 +70,11 @@ const FAILURE: PdfWorkspaceHydrationFailureView = {
   error: new Error("The restored PDF could not be opened."),
   retry: () => true,
   targetKey: "target-a",
+};
+const EMPTY_SELECTION: PdfViewerSelectionContextValue = {
+  addDraftToContext: () => null,
+  removePendingEntries: () => undefined,
+  viewerSelectionDraft: null,
 };
 
 function CenterHarness({
@@ -138,21 +147,23 @@ function CenterHarness({
                       subscribeToPdfViewportChanges: () => () => undefined,
                     }}
                   >
-                    <EmbedPdfViewerMountContext.Provider
-                      value={{
-                        enabled: viewerState.openDocumentIds.length > 0,
-                        mountKey: "test-viewer",
-                        // EmbedPDF has no registry in jsdom; Chromium covers its ready path.
-                        onViewerReady: undefined as never,
-                        viewerRef,
-                      }}
-                    >
-                      <PdfWorkspaceHydrationFailureContext.Provider
-                        value={failure}
+                    <PdfViewerSelectionContext.Provider value={EMPTY_SELECTION}>
+                      <EmbedPdfViewerMountContext.Provider
+                        value={{
+                          enabled: viewerState.openDocumentIds.length > 0,
+                          mountKey: "test-viewer",
+                          // EmbedPDF has no registry in jsdom; Chromium covers its ready path.
+                          onViewerReady: undefined as never,
+                          viewerRef,
+                        }}
                       >
-                        <PdfViewerCenter />
-                      </PdfWorkspaceHydrationFailureContext.Provider>
-                    </EmbedPdfViewerMountContext.Provider>
+                        <PdfWorkspaceHydrationFailureContext.Provider
+                          value={failure}
+                        >
+                          <PdfViewerCenter />
+                        </PdfWorkspaceHydrationFailureContext.Provider>
+                      </EmbedPdfViewerMountContext.Provider>
+                    </PdfViewerSelectionContext.Provider>
                   </PdfViewerGeometryContext.Provider>
                 </PdfViewerUploadContext.Provider>
               </PdfViewerDocumentContext.Provider>
@@ -286,5 +297,8 @@ test("an open document reveals and enables EmbedPDF", () => {
   assert.equal(viewerLayer.hasAttribute("aria-hidden"), false);
   assert.doesNotMatch(viewerLayer.className, /pointer-events-none/);
   assert.doesNotMatch(viewerLayer.className, /opacity-0/);
-  assert.ok(view.getByTestId("embedpdf-viewer-host"));
+  const viewerHost = view.getByTestId("embedpdf-viewer-host");
+  const addToContextOverlay = view.getByTestId("add-to-context-overlay");
+  assert.equal(viewerHost.parentElement, viewerLayer);
+  assert.equal(addToContextOverlay.parentElement, viewerLayer);
 });

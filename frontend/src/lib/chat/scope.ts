@@ -441,7 +441,7 @@ export interface CurrentPdfPageContext {
 
 export interface ChatRunContext {
   project_id: string;
-  selection: ActiveSelectionRequest | null;
+  selections: ActiveSelectionRequest[];
   currentPdfName: string | null;
   currentPdfDocumentId: string | null;
   currentPdfPage: CurrentPdfPageContext | null;
@@ -550,7 +550,7 @@ function providerToNull(value: string | null | undefined): string | null {
 
 export function buildRunContext(
   projectId: string,
-  selection: PendingSelection | null,
+  selections: readonly PendingSelection[],
   currentPdfName: string | null = null,
   currentPdfDocumentId: string | null = null,
   settings: AgentSettingsInput = {},
@@ -558,7 +558,7 @@ export function buildRunContext(
 ): ChatRunContext {
   return {
     project_id: projectId,
-    selection: backendSelectionForChat(selection),
+    selections: backendSelectionsForChat(selections),
     currentPdfName: blankToNull(currentPdfName),
     currentPdfDocumentId: blankToNull(currentPdfDocumentId),
     currentPdfPage,
@@ -573,7 +573,7 @@ export function buildRunContext(
 export function buildHumanMessage(
   id: string,
   content: string,
-  selection: ActiveSelectionRequest | null,
+  selections: ActiveSelectionRequest[],
 ): Message {
   return {
     id,
@@ -581,22 +581,25 @@ export function buildHumanMessage(
     parts: [{ type: "text", text: content }],
     metadata: {
       backend_message_id: id,
-      ...(selection ? { selection } : {}),
+      ...(selections.length > 0 ? { selections } : {}),
     },
   };
 }
 
-export function backendSelectionForChat(
-  selection: PendingSelection | null,
-): ActiveSelectionRequest | null {
-  if (!selection || selection.identity.type !== "backend") {
-    return null;
-  }
+export function backendSelectionsForChat(
+  selections: readonly PendingSelection[],
+): ActiveSelectionRequest[] {
+  return selections.map((selection) => {
+    if (selection.identity.type !== "backend") {
+      throw new Error(
+        "Pending chat selections must have a backend document identity.",
+      );
+    }
 
-  const { identity, ...activeSelection } = selection;
-  const documentId = identity.backendDocumentId;
-  return {
-    ...activeSelection,
-    document_id: documentId,
-  };
+    const { identity, ...activeSelection } = selection;
+    return {
+      ...activeSelection,
+      document_id: identity.backendDocumentId,
+    };
+  });
 }

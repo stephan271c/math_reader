@@ -17,11 +17,12 @@ import {
   type EmbedPdfDocumentErrorEvent,
   type EmbedPdfDocumentState,
   type ExportCapability,
+  type EmbedPdfSelectionCapability,
   type PluginRegistry,
 } from "./embedpdf-capabilities";
 import { syncFromManagerSafely } from "./pdf-open-helpers";
 import type { PdfViewerManagerSnapshot } from "./pdf-viewer-runtime-store";
-import type { PdfSelectionChange } from "./types";
+import type { PdfSelectionEvent } from "./types";
 
 interface UseViewerRegistryOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
@@ -38,8 +39,9 @@ interface UseViewerRegistryOptions {
     fallbackDocumentId?: string | null,
   ) => void;
   scrollRef: RefObject<ScrollCapability | null>;
+  selectionRef: RefObject<EmbedPdfSelectionCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
-  syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
+  handleSelectionEvent: (event: PdfSelectionEvent) => void;
   syncAdapterManagerSnapshot: (snapshot: PdfViewerManagerSnapshot) => void;
   upsertAdapterLoadSnapshot: (document: ViewerDocumentLoadSnapshot) => void;
   viewportRef: RefObject<ViewportCapability | null>;
@@ -68,18 +70,71 @@ export function useViewerRegistry({
   removeClosedViewerDocument,
   getViewerState,
   scrollRef,
+  selectionRef,
   seedDocumentCurrentPage,
   syncAdapterManagerSnapshot,
-  syncPendingSelection,
+  handleSelectionEvent,
   upsertAdapterLoadSnapshot,
   viewportRef,
 }: UseViewerRegistryOptions) {
   const unsubscribeRef = useRef<(() => void)[]>([]);
+  const selectionUnsubscribeRef = useRef<Map<string, () => void>>(new Map());
+  const selectionRevisionRef = useRef(0);
+
+  const unregisterDocumentSelection = useCallback((documentId: string) => {
+    selectionUnsubscribeRef.current.get(documentId)?.();
+    selectionUnsubscribeRef.current.delete(documentId);
+  }, []);
+
+  const registerDocumentSelection = useCallback(
+    (documentId: string, selection: EmbedPdfSelectionCapability) => {
+      unregisterDocumentSelection(documentId);
+      const scope = selection.forDocument(documentId);
+      const unsubscribeChange = scope.onSelectionChange((currentSelection) => {
+        const revision = ++selectionRevisionRef.current;
+        handleSelectionEvent({
+          type: "change",
+          documentId,
+          hasSelection: currentSelection !== null,
+          revision,
+        });
+      });
+      const unsubscribeEnd = scope.onEndSelection(() => {
+        const revision = ++selectionRevisionRef.current;
+        try {
+          const formattedSelection = scope.getFormattedSelection();
+          const selectedText = scope.getSelectedText().toPromise();
+          handleSelectionEvent({
+            type: "end",
+            documentId,
+            formattedSelection,
+            revision,
+            selectedText,
+          });
+        } catch {
+          handleSelectionEvent({
+            type: "change",
+            documentId,
+            hasSelection: false,
+            revision,
+          });
+        }
+      });
+      selectionUnsubscribeRef.current.set(documentId, () => {
+        unsubscribeEnd();
+        unsubscribeChange();
+      });
+    },
+    [handleSelectionEvent, unregisterDocumentSelection],
+  );
 
   const clearSubscriptions = useCallback(() => {
     unsubscribeRef.current.forEach((unsubscribe) => unsubscribe());
     unsubscribeRef.current = [];
-  }, []);
+    selectionUnsubscribeRef.current.forEach((unsubscribe) => unsubscribe());
+    selectionUnsubscribeRef.current.clear();
+    selectionRef.current = null;
+  }, [selectionRef]);
 
   const syncFromManager = useCallback(() => {
     const docManager = docManagerRef.current;
@@ -130,6 +185,7 @@ export function useViewerRegistry({
       }
 
       await taskToPromise(docManager.closeDocument(documentId));
+      unregisterDocumentSelection(documentId);
       if (getViewerState().documents[documentId]) {
         removeClosedViewerDocument(documentId);
         syncFromManagerSafely(syncFromManager);
@@ -142,6 +198,7 @@ export function useViewerRegistry({
       getViewerState,
       removeClosedViewerDocument,
       syncFromManager,
+      unregisterDocumentSelection,
     ],
   );
 
@@ -160,6 +217,7 @@ export function useViewerRegistry({
       docManagerRef.current = docManager;
 
       const selectionCapability = capabilities.selection;
+      selectionRef.current = selectionCapability;
       annotationRef.current = capabilities.annotation;
       annotationAutosaveRef.current = capabilities.annotationAutosave;
       scrollRef.current = capabilities.scroll;
@@ -188,11 +246,15 @@ export function useViewerRegistry({
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened((document) => {
+          if (selectionCapability) {
+            registerDocumentSelection(document.id, selectionCapability);
+          }
           syncFromManager();
           handleDocumentOpened(document.id);
           seedDocumentCurrentPage(document.id);
         }),
         docManager.onDocumentClosed((documentId) => {
+          unregisterDocumentSelection(documentId);
           handleAdapterClosedDocument(documentId);
           syncFromManager();
         }),
@@ -205,34 +267,18 @@ export function useViewerRegistry({
           registerDocumentError(event);
           syncFromManager();
         }),
-        ...(selectionCapability
-          ? [
-              selectionCapability.onSelectionChange((event) => {
-                const hasSelection = event.selection !== null;
-                void syncPendingSelection({
-                  documentId: event.documentId,
-                  hasSelection,
-                  reader: hasSelection
-                    ? {
-                        getFormattedSelection: () =>
-                          selectionCapability
-                            .forDocument(event.documentId)
-                            .getFormattedSelection(),
-                        getSelectedText: () =>
-                          selectionCapability
-                            .forDocument(event.documentId)
-                            .getSelectedText()
-                            .toPromise(),
-                      }
-                    : null,
-                });
-              }),
-            ]
-          : []),
         ...(unsubscribeAnnotation ? [unsubscribeAnnotation] : []),
         ...(unsubscribePageChange ? [unsubscribePageChange] : []),
         ...(unsubscribeLayoutReady ? [unsubscribeLayoutReady] : []),
       ];
+
+      if (selectionCapability) {
+        docManager
+          .getOpenDocuments()
+          .forEach((document) =>
+            registerDocumentSelection(document.id, selectionCapability),
+          );
+      }
 
       syncFromManager();
       seedDocumentCurrentPage(docManager.getActiveDocumentId());
@@ -249,10 +295,12 @@ export function useViewerRegistry({
       handleDocumentOpened,
       handleDocumentPageChange,
       registerDocumentError,
+      registerDocumentSelection,
       scrollRef,
       seedDocumentCurrentPage,
       syncFromManager,
-      syncPendingSelection,
+      selectionRef,
+      unregisterDocumentSelection,
       viewportRef,
     ],
   );

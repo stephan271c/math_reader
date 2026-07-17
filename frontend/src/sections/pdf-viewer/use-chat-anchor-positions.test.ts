@@ -37,6 +37,7 @@ function anchorFixture(id = "anchor-1"): DocumentChatAnchorRead {
       },
     ],
     selected_text: "A selected theorem statement",
+    selection_index: 0,
     sentence_indices: null,
     source_offsets: null,
     created_at: "2026-05-25T00:00:00Z",
@@ -88,8 +89,10 @@ function createLayoutFixture({
 } = {}) {
   const viewportElement = document.createElement("div");
   const scrollerElement = document.createElement("div");
+  const mutationParent = document.createElement("div");
   const mutationTarget = document.createElement("div");
-  document.body.append(mutationTarget);
+  mutationParent.append(mutationTarget);
+  document.body.append(mutationParent);
 
   const setViewportBox = installElementBox(viewportElement, {
     left: 0,
@@ -132,9 +135,10 @@ function createLayoutFixture({
       }
       return currentLayoutElements;
     },
-    getViewerLayoutMutationTarget: () => mutationTarget,
+    getViewerLayoutMutationTarget: () => mutationParent.firstChild,
     layoutElements,
     layoutRequests,
+    mutationParent,
     mutationTarget,
     viewportElement,
     scrollerElement,
@@ -347,6 +351,58 @@ test("rescans layout after mutations and positions anchors once layout appears",
   assert.ok(
     layout.layoutRequests.some((request) => request.forceRescan === true),
   );
+});
+
+test("rebinds layout mutation observation when the viewer replaces its mutation target", async () => {
+  const layout = createLayoutFixture({ available: false });
+  const replacementTarget = document.createElement("div");
+  const replacementViewport = document.createElement("div");
+  const replacementScroller = document.createElement("div");
+  installElementBox(replacementViewport, {
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 200,
+  });
+  installElementBox(replacementScroller, {
+    left: 10,
+    top: 20,
+    width: 260,
+    height: 500,
+  });
+  replacementViewport.append(replacementScroller);
+  replacementTarget.append(replacementViewport);
+  const view = render(
+    createElement(HookHarness, {
+      options: createHookOptions({ layout }),
+    }),
+  );
+  installElementBox(view.getByTestId("overlay"), {
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 200,
+  });
+
+  act(() => {
+    layout.currentLayoutElements = {
+      scrollerElement: replacementScroller,
+      viewportElement: replacementViewport,
+    };
+    layout.mutationParent.replaceChild(
+      replacementTarget,
+      layout.mutationTarget,
+    );
+  });
+  await waitFor(() => {
+    assert.ok(
+      layout.layoutRequests.some((request) => request.forceRescan === true),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(view.queryAllByTestId("position").length, 1);
+  });
 });
 
 test("recomputes positions after resize and PDF viewport notifications", async () => {

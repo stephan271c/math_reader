@@ -459,24 +459,26 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   );
 
   await page.waitForFunction(
-    () => typeof window.__mathReaderSetPendingSelection === "function",
+    () => typeof window.__mathReaderSetPendingSelections === "function",
   );
   await page.evaluate((documentId) => {
-    window.__mathReaderSetPendingSelection?.({
-      identity: {
-        type: "backend",
-        backendDocumentId: documentId,
-        viewerDocumentId: documentId,
-      },
-      document_title: "Indexed Paper",
-      pages: [
-        {
-          page_index: 0,
-          rects: [{ x0: 1, x1: 2, y0: 3, y1: 4 }],
+    window.__mathReaderSetPendingSelections?.([
+      {
+        identity: {
+          type: "backend",
+          backendDocumentId: documentId,
+          viewerDocumentId: documentId,
         },
-      ],
-      text: "Selected theorem text",
-    });
+        document_title: "Indexed Paper",
+        pages: [
+          {
+            page_index: 0,
+            rects: [{ x0: 1, x1: 2, y0: 3, y1: 4 }],
+          },
+        ],
+        text: "Selected theorem text",
+      },
+    ]);
   }, DOC_INDEXED_ID);
   await expect(page.getByText("Pending selection")).toBeVisible();
   await expect(page.getByText("Selected theorem text")).toBeVisible();

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { ChatMessageRead } from "@/lib/api-client/types.gen";
 import {
   decodeCitationContext,
-  decodeMessageSelection,
+  decodeMessageSelections,
   decodePersistedUiParts,
 } from "@/lib/chat/metadata";
 import type { RetrievalResult } from "@/lib/chat/types";
@@ -507,7 +507,30 @@ test("decodePersistedUiParts drops malformed citation data parts", () => {
   );
 });
 
-test("metadata decoders drop malformed selection and blank citation context", () => {
+test("metadata decoder accepts plural selections in order and ignores legacy singular metadata", () => {
+  const selections = [
+    {
+      document_id: "doc-a",
+      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+      text: "Selection A",
+    },
+    {
+      document_id: "doc-b",
+      pages: [{ page_index: 1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+      text: "Selection B",
+    },
+  ];
+  assert.deepEqual(
+    decodeMessageSelections(chatMessage({ selections }, "human")),
+    selections,
+  );
+  assert.equal(
+    decodeMessageSelections(chatMessage({ selection: selections[0] }, "human")),
+    undefined,
+  );
+});
+
+test("metadata decoders drop malformed selections and blank citation context", () => {
   const validSelection = {
     document_id: "doc-1",
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
@@ -515,14 +538,16 @@ test("metadata decoders drop malformed selection and blank citation context", ()
   };
 
   assert.equal(
-    decodeMessageSelection(
+    decodeMessageSelections(
       chatMessage(
         {
-          selection: {
-            document_id: "doc-1",
-            pages: [],
-            text: "Selected text",
-          },
+          selections: [
+            {
+              document_id: "doc-1",
+              pages: [],
+              text: "Selected text",
+            },
+          ],
         },
         "human",
       ),
@@ -530,10 +555,10 @@ test("metadata decoders drop malformed selection and blank citation context", ()
     undefined,
   );
   assert.equal(
-    decodeMessageSelection(
+    decodeMessageSelections(
       chatMessage(
         {
-          selection: { ...validSelection, text: " \n\t " },
+          selections: [{ ...validSelection, text: " \n\t " }],
         },
         "human",
       ),
@@ -547,13 +572,15 @@ test("metadata decoders drop malformed selection and blank citation context", ()
     { x0: -Number.MAX_VALUE, y0: 0, x1: Number.MAX_VALUE, y1: 1 },
   ]) {
     assert.equal(
-      decodeMessageSelection(
+      decodeMessageSelections(
         chatMessage(
           {
-            selection: {
-              ...validSelection,
-              pages: [{ page_index: 0, rects: [rect] }],
-            },
+            selections: [
+              {
+                ...validSelection,
+                pages: [{ page_index: 0, rects: [rect] }],
+              },
+            ],
           },
           "human",
         ),

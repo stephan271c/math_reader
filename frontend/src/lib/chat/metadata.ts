@@ -266,13 +266,14 @@ function decodePersistedUiPart(
   return parsed.data as PdfChatMessage["parts"][number];
 }
 
-export function decodeMessageSelection(
+export function decodeMessageSelections(
   message: ChatMessageRead,
-): ChatMessageSelection | undefined {
-  const selection = message.metadata_json?.selection;
+): ChatMessageSelection[] | undefined {
+  const selections = message.metadata_json?.selections;
   if (message.role !== "human") return undefined;
-  const parsed = selectionMetadataSchema.safeParse(selection);
-  return parsed.success ? (parsed.data as ChatMessageSelection) : undefined;
+  if (!Array.isArray(selections)) return undefined;
+  const parsed = z.array(selectionMetadataSchema).safeParse(selections);
+  return parsed.success ? (parsed.data as ChatMessageSelection[]) : undefined;
 }
 
 export function decodePersistedUiParts(

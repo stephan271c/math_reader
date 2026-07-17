@@ -1,5 +1,6 @@
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
+import type { PdfTask } from "@embedpdf/models";
 
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
@@ -203,20 +204,16 @@ export interface EmbedPdfFormattedSelection {
 
 export interface EmbedPdfSelectionScope {
   getFormattedSelection: () => EmbedPdfFormattedSelection[];
-  getSelectedText: () => {
-    toPromise: () => Promise<string[]>;
-  };
+  getSelectedText: () => PdfTask<string[]>;
+  clear: () => void;
+  onSelectionChange: (
+    listener: (selection: unknown | null) => void,
+  ) => () => void;
+  onEndSelection: (listener: (event: { modeId: string }) => void) => () => void;
 }
 
 export interface EmbedPdfSelectionCapability {
   forDocument: (documentId: string) => EmbedPdfSelectionScope;
-  onSelectionChange: (
-    listener: (event: {
-      documentId: string;
-      selection: unknown | null;
-      modeId: string;
-    }) => void,
-  ) => () => void;
 }
 
 export interface EmbedPdfPageWithSize {

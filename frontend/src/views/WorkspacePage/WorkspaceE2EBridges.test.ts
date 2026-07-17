@@ -2,11 +2,19 @@ import "@/test/dom-test-setup";
 
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { createElement, useEffect } from "react";
+import { createElement, useCallback, useEffect, useMemo } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { PendingSelection, PendingSelectionInput } from "@/lib/chat/scope";
-import { SelectionProvider, useSelection } from "@/providers/selection";
+import type { PendingSelectionInput } from "@/lib/chat/scope";
+import {
+  SelectionProvider,
+  useSelection,
+  type PendingSelectionEntry,
+} from "@/providers/selection";
+import {
+  PdfViewerSelectionContext,
+  type PdfViewerSelectionContextValue,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 function pendingSelectionInput(): PendingSelectionInput {
@@ -28,60 +36,99 @@ function pendingSelectionInput(): PendingSelectionInput {
 
 beforeEach(() => {
   const testWindow = window as typeof window & {
-    __mathReaderSetPendingSelection?: (
-      selection: PendingSelectionInput | null,
+    __mathReaderSetPendingSelections?: (
+      selections: PendingSelectionInput[],
     ) => void;
   };
-  delete testWindow.__mathReaderSetPendingSelection;
+  delete testWindow.__mathReaderSetPendingSelections;
 });
 
-test("workspace E2E bridges register pending selection window setter", async () => {
-  const snapshots: Array<PendingSelection | null> = [];
+test("workspace E2E bridge replacement removes captured entries through the controller path", async () => {
+  const snapshots: string[][] = [];
+  const removedEntries: PendingSelectionEntry[][] = [];
 
-  function Probe() {
-    const { pendingSelection } = useSelection();
+  function ControllerPathHarness() {
+    const { pendingSelections, removeCapturedPendingSelections } =
+      useSelection();
 
     useEffect(() => {
-      snapshots.push(pendingSelection);
-    }, [pendingSelection]);
+      snapshots.push(pendingSelections.map((entry) => entry.selection.text));
+    }, [pendingSelections]);
 
-    return null;
+    const removePendingEntries = useCallback(
+      (entries: readonly PendingSelectionEntry[]) => {
+        removedEntries.push([...entries]);
+        removeCapturedPendingSelections(entries.map((entry) => entry.id));
+      },
+      [removeCapturedPendingSelections],
+    );
+    const selectionRuntimeValue = useMemo<PdfViewerSelectionContextValue>(
+      () => ({
+        addDraftToContext: () => null,
+        removePendingEntries,
+        viewerSelectionDraft: null,
+      }),
+      [removePendingEntries],
+    );
+
+    return createElement(
+      PdfViewerSelectionContext.Provider,
+      { value: selectionRuntimeValue },
+      createElement(WorkspaceE2EBridges),
+    );
   }
 
   const { unmount } = render(
     createElement(
       SelectionProvider,
-      null,
-      createElement(WorkspaceE2EBridges),
-      createElement(Probe),
+      { scope: { apiUrl: "http://api.test", projectId: "project-1" } },
+      createElement(ControllerPathHarness),
     ),
   );
   const testWindow = window as typeof window & {
-    __mathReaderSetPendingSelection?: (
-      selection: PendingSelectionInput | null,
+    __mathReaderSetPendingSelections?: (
+      selections: PendingSelectionInput[],
     ) => void;
   };
 
   await waitFor(() => {
-    assert.equal(typeof testWindow.__mathReaderSetPendingSelection, "function");
+    assert.equal(
+      typeof testWindow.__mathReaderSetPendingSelections,
+      "function",
+    );
   });
 
   act(() => {
-    testWindow.__mathReaderSetPendingSelection?.(pendingSelectionInput());
+    testWindow.__mathReaderSetPendingSelections?.([
+      pendingSelectionInput(),
+      {
+        ...pendingSelectionInput(),
+        identity: {
+          type: "backend",
+          backendDocumentId: "doc-2",
+          viewerDocumentId: "viewer-2",
+        },
+        text: "Second selection",
+      },
+    ]);
   });
 
   await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.identity.type, "backend");
+    assert.deepEqual(snapshots.at(-1), ["Selected text", "Second selection"]);
   });
 
   act(() => {
-    testWindow.__mathReaderSetPendingSelection?.(null);
+    testWindow.__mathReaderSetPendingSelections?.([]);
   });
 
   await waitFor(() => {
-    assert.equal(snapshots.at(-1), null);
+    assert.deepEqual(snapshots.at(-1), []);
   });
+  assert.deepEqual(
+    removedEntries.at(-1)?.map((entry) => entry.selection.text),
+    ["Selected text", "Second selection"],
+  );
 
   unmount();
-  assert.equal(testWindow.__mathReaderSetPendingSelection, undefined);
+  assert.equal(testWindow.__mathReaderSetPendingSelections, undefined);
 });

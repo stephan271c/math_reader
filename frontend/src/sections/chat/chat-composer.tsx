@@ -12,6 +12,7 @@ interface ChatComposerProps {
   hideToolCalls: boolean;
   input: string;
   isBusy: boolean;
+  isSubmissionBlocked?: boolean;
   isStopPending: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
@@ -27,6 +28,7 @@ export function ChatComposer({
   hideToolCalls,
   input,
   isBusy,
+  isSubmissionBlocked = false,
   isStopPending,
   showReasoning,
   textareaRef,
@@ -99,7 +101,7 @@ export function ChatComposer({
             <Button
               form={formId}
               type="submit"
-              disabled={isBusy || !input.trim()}
+              disabled={isBusy || isSubmissionBlocked || !input.trim()}
             >
               {isBusy ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />

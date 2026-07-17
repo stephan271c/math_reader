@@ -18,6 +18,7 @@ function chatAnchor(
     message_id: null,
     pages,
     selected_text: "A selected theorem statement",
+    selection_index: 0,
     sentence_indices: null,
     source_offsets: null,
     created_at: "2026-05-25T00:00:00Z",

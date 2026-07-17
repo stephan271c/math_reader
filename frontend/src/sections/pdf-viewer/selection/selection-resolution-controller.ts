@@ -1,63 +1,88 @@
 import type { ResolvedSelection } from "@/lib/api/backend";
-import {
-  isPendingSelectionValidationError,
-  type PendingSelection,
-} from "@/lib/chat/scope";
-import { buildPendingSelectionFromEmbedPdf } from "@/lib/pdf/selection";
+import type { PendingSelection } from "@/lib/chat/scope";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
-import type { ViewerState } from "@/lib/pdf/viewer-state";
 import {
-  selectionDocumentIdentitiesMatch,
-  selectionDocumentIdentityForViewerId,
-  type SelectionDocumentIdentity,
-} from "@/lib/pdf/selection-document-identity";
+  buildPendingSelectionFromEmbedPdf,
+  pendingSelectionHighlightRegions,
+} from "@/lib/pdf/selection";
+import type { ViewerState } from "@/lib/pdf/viewer-state";
+import type {
+  PendingSelectionAdmissionFailure,
+  PendingSelectionAdmissionResult,
+  PendingSelectionEntry,
+  PendingSelectionResolutionResult,
+} from "@/providers/selection";
+import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { TransientHighlightOwnerMutationOutcome } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import type { TransientHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import type {
-  PdfFormattedSelection,
-  PdfSelectionChange,
-  PdfSelectionReader,
-} from "@/sections/pdf-viewer/adapter/types";
-import {
-  fallbackSelectionData,
-  resolvedSelectionData,
-} from "./selection-resolution-outcome";
+import { resolvedSelectionData } from "./selection-resolution-outcome";
 
-type SelectionResolutionViewerIdentity = Pick<
+type SelectionViewerIdentity = Pick<
   ViewerDocumentIdentityResolver,
   "backendDocumentIdForViewerId" | "openViewerDocumentIdForBackendId"
 >;
 
+export interface ViewerSelectionDraft {
+  backendDocumentId: string | null;
+  rawSelection: PendingSelection;
+  revision: number;
+  viewerDocumentId: string;
+}
+
 export type SelectionResolutionContext = Readonly<{
   apiUrl: string;
+  projectId: string;
+  clearNativeSelection: (viewerDocumentId: string) => boolean;
   clearTransientHighlightOwner: (
     viewerDocumentId: string,
     ownerKey: TransientHighlightOwnerKey,
   ) => boolean;
-  clearPendingSelectionForDocument: (
-    identity: SelectionDocumentIdentity,
-  ) => void;
+  completePendingSelectionWithRawFallback: (id: string) => boolean;
   getViewerState: () => ViewerState;
+  publishViewerSelectionDraft: (draft: ViewerSelectionDraft | null) => void;
+  removeCapturedPendingSelections: (ids: readonly string[]) => void;
   replaceTransientHighlightOwner: (
     viewerDocumentId: string,
     ownerKey: TransientHighlightOwnerKey,
     regions: DrawableHighlightRegion[],
   ) => TransientHighlightOwnerMutationOutcome;
-  publishPendingSelection: (selection: PendingSelection) => void;
-  selectionHighlightOwnerKey: TransientHighlightOwnerKey;
-  viewerIdentity: SelectionResolutionViewerIdentity;
+  reservePendingSelection: (input: {
+    backendDocumentId: string;
+    rawSelection: PendingSelection;
+    highlightRegions: DrawableHighlightRegion[];
+  }) => PendingSelectionAdmissionResult;
+  resolvePendingSelection: (
+    id: string,
+    input: {
+      highlightRegions: DrawableHighlightRegion[];
+      selection: PendingSelection;
+    },
+  ) => PendingSelectionResolutionResult;
+  viewerIdentity: SelectionViewerIdentity;
 }>;
 
 export type SelectionResolutionReport =
   | Readonly<{
-      error: unknown;
-      identity: SelectionDocumentIdentity;
-      type: "resolution-failed";
+      type: "admission-rejected";
+      reason: PendingSelectionAdmissionFailure;
     }>
   | Readonly<{
-      identity: SelectionDocumentIdentity;
+      type: "native-clear-failed";
+      viewerDocumentId: string;
+    }>
+  | Readonly<{
+      type: "resolution-failed";
+      error: unknown;
+      entryId: string;
+    }>
+  | Readonly<{
+      type: "resolution-limit-fallback";
+      entryId: string;
+    }>
+  | Readonly<{
       type: "annotations-unavailable";
+      entryId: string;
     }>;
 
 export type SelectionResolutionBackendPort = (input: {
@@ -68,34 +93,30 @@ export type SelectionResolutionBackendPort = (input: {
 }) => Promise<ResolvedSelection>;
 
 export type SelectionResolutionController = Readonly<{
+  addDraftToContext(revision: number): PendingSelectionAdmissionResult | null;
   dispose(): void;
-  handleSelectionChange(change: PdfSelectionChange): Promise<void>;
+  getDraft(): ViewerSelectionDraft | null;
+  handleSelectionEvent(event: PdfSelectionEvent): void;
   reconcileContext(context: SelectionResolutionContext): void;
   reconcileOpenDocuments(): void;
+  removeEntries(entries: readonly PendingSelectionEntry[]): void;
 }>;
 
-type ActiveSelectionAttempt = Readonly<{
-  context: SelectionResolutionContext;
+type DraftCapture = Readonly<{
+  contextKey: string;
+  documentId: string;
+  revision: number;
+}>;
+
+type EntryAttempt = Readonly<{
+  apiUrl: string;
+  contextKey: string;
   controller: AbortController;
-  identity: SelectionDocumentIdentity;
+  entry: PendingSelectionEntry;
 }>;
 
-function sameContext(
-  left: SelectionResolutionContext,
-  right: SelectionResolutionContext,
-): boolean {
-  return (
-    left.apiUrl === right.apiUrl &&
-    left.clearTransientHighlightOwner === right.clearTransientHighlightOwner &&
-    left.clearPendingSelectionForDocument ===
-      right.clearPendingSelectionForDocument &&
-    left.getViewerState === right.getViewerState &&
-    left.replaceTransientHighlightOwner ===
-      right.replaceTransientHighlightOwner &&
-    left.publishPendingSelection === right.publishPendingSelection &&
-    left.selectionHighlightOwnerKey === right.selectionHighlightOwnerKey &&
-    left.viewerIdentity === right.viewerIdentity
-  );
+function contextKey(context: SelectionResolutionContext): string {
+  return JSON.stringify([context.apiUrl, context.projectId]);
 }
 
 export function createSelectionResolutionController({
@@ -107,294 +128,354 @@ export function createSelectionResolutionController({
   report: (event: SelectionResolutionReport) => void;
   resolveSelection: SelectionResolutionBackendPort;
 }): SelectionResolutionController {
-  let activeAttempt: ActiveSelectionAttempt | null = null;
   let context: SelectionResolutionContext | null = initialContext;
   let disposed = false;
+  let draft: ViewerSelectionDraft | null = null;
+  let capture: DraftCapture | null = null;
+  let consumedRevision: number | null = null;
+  const attempts = new Map<string, EntryAttempt>();
 
-  const retireActiveAttempt = (): void => {
-    while (activeAttempt) {
-      const retiredAttempt = activeAttempt;
-      activeAttempt = null;
-      retiredAttempt.controller.abort();
-    }
+  const publishDraft = (nextDraft: ViewerSelectionDraft | null): void => {
+    draft = nextDraft;
+    context?.publishViewerSelectionDraft(nextDraft);
   };
 
-  const releaseIfCurrent = (attempt: ActiveSelectionAttempt): void => {
-    if (activeAttempt === attempt) {
-      activeAttempt = null;
+  const reconcileDraftBackendDocumentId = (
+    currentContext: SelectionResolutionContext,
+  ): ViewerSelectionDraft | null => {
+    if (!draft) return null;
+    const backendDocumentId =
+      currentContext.viewerIdentity.backendDocumentIdForViewerId(
+        draft.viewerDocumentId,
+      );
+    if (backendDocumentId !== draft.backendDocumentId) {
+      publishDraft({ ...draft, backendDocumentId });
     }
+    return draft;
   };
 
-  const isDocumentOpen = (attempt: ActiveSelectionAttempt): boolean => {
-    const viewerState = attempt.context.getViewerState();
-    const viewerDocumentOpen = viewerState.openDocumentIds.includes(
-      attempt.identity.viewerDocumentId,
-    );
-    const backendDocumentOpen = attempt.identity.backendDocumentId
-      ? attempt.context.viewerIdentity.openViewerDocumentIdForBackendId(
-          attempt.identity.backendDocumentId,
+  const documentOpen = (
+    currentContext: SelectionResolutionContext,
+    viewerDocumentId: string,
+    backendDocumentId?: string | null,
+  ): boolean => {
+    const viewerState = currentContext.getViewerState();
+    if (viewerState.openDocumentIds.includes(viewerDocumentId)) {
+      return true;
+    }
+    return backendDocumentId
+      ? currentContext.viewerIdentity.openViewerDocumentIdForBackendId(
+          backendDocumentId,
         ) !== null
       : false;
-
-    return viewerDocumentOpen || backendDocumentOpen;
   };
 
-  const isCurrent = (attempt: ActiveSelectionAttempt): boolean =>
+  const attemptCurrent = (attempt: EntryAttempt): boolean =>
     !disposed &&
-    activeAttempt === attempt &&
-    context === attempt.context &&
-    isDocumentOpen(attempt);
-
-  const clearSelectionArtifacts = (
-    attemptContext: SelectionResolutionContext,
-    identity: SelectionDocumentIdentity,
-  ): void => {
-    try {
-      const cleared = attemptContext.clearTransientHighlightOwner(
-        identity.viewerDocumentId,
-        attemptContext.selectionHighlightOwnerKey,
-      );
-      if (!cleared) {
-        report({ identity, type: "annotations-unavailable" });
-      }
-    } catch {
-      report({ identity, type: "annotations-unavailable" });
-    }
-    attemptContext.clearPendingSelectionForDocument(identity);
-  };
-
-  const clearSelectionHighlight = (
-    attempt: ActiveSelectionAttempt,
-  ): boolean => {
-    try {
-      return attempt.context.clearTransientHighlightOwner(
-        attempt.identity.viewerDocumentId,
-        attempt.context.selectionHighlightOwnerKey,
-      );
-    } catch {
-      return false;
-    }
-  };
-
-  const publishFallback = (
-    attempt: ActiveSelectionAttempt,
-    rawSelection: PendingSelection,
-    backendDocumentId: string,
-    error: unknown,
-  ): void => {
-    const highlightCleared = clearSelectionHighlight(attempt);
-    if (!isCurrent(attempt)) {
-      return;
-    }
-
-    attempt.context.publishPendingSelection(
-      fallbackSelectionData(rawSelection, backendDocumentId),
+    context !== null &&
+    contextKey(context) === attempt.contextKey &&
+    attempts.get(attempt.entry.id) === attempt &&
+    documentOpen(
+      context,
+      attempt.entry.viewerDocumentId,
+      attempt.entry.backendDocumentId,
     );
-    if (!isCurrent(attempt)) {
+
+  const reportHighlightFailure = (entryId: string): void => {
+    report({ type: "annotations-unavailable", entryId });
+  };
+
+  const installHighlight = (
+    attempt: EntryAttempt,
+    regions: DrawableHighlightRegion[],
+  ): void => {
+    if (!attemptCurrent(attempt) || !context) return;
+    let applied = false;
+    try {
+      applied =
+        context.replaceTransientHighlightOwner(
+          attempt.entry.viewerDocumentId,
+          attempt.entry.highlightOwner,
+          regions,
+        ).status === "applied";
+    } catch {
+      applied = false;
+    }
+    if (attemptCurrent(attempt) && !applied) {
+      reportHighlightFailure(attempt.entry.id);
+    }
+  };
+
+  const finishAttempt = (attempt: EntryAttempt): void => {
+    if (attempts.get(attempt.entry.id) === attempt) {
+      attempts.delete(attempt.entry.id);
+    }
+  };
+
+  const publishRawFallback = (attempt: EntryAttempt, error?: unknown): void => {
+    if (!attemptCurrent(attempt) || !context) return;
+    if (!context.completePendingSelectionWithRawFallback(attempt.entry.id)) {
+      finishAttempt(attempt);
       return;
     }
-
-    if (!highlightCleared) {
+    installHighlight(attempt, attempt.entry.highlightRegions);
+    if (attemptCurrent(attempt) && error !== undefined) {
       report({
-        identity: attempt.identity,
-        type: "annotations-unavailable",
+        type: "resolution-failed",
+        entryId: attempt.entry.id,
+        error,
       });
     }
-
-    report({ error, identity: attempt.identity, type: "resolution-failed" });
+    finishAttempt(attempt);
   };
 
-  const resolveAttempt = async (
-    attempt: ActiveSelectionAttempt,
-    reader: PdfSelectionReader | null,
-  ): Promise<void> => {
-    if (!reader) {
-      clearSelectionArtifacts(attempt.context, attempt.identity);
-      releaseIfCurrent(attempt);
-      return;
-    }
-
-    let formattedSelections: PdfFormattedSelection[];
-    let textSegments: string[];
-    try {
-      formattedSelections = reader.getFormattedSelection();
-      textSegments = await reader.getSelectedText();
-    } catch {
-      if (isCurrent(attempt)) {
-        clearSelectionArtifacts(attempt.context, attempt.identity);
-        releaseIfCurrent(attempt);
-      }
-      return;
-    }
-
-    if (!isCurrent(attempt)) {
-      return;
-    }
-
-    let rawSelection: PendingSelection | null;
-    try {
-      rawSelection = buildPendingSelectionFromEmbedPdf(
-        attempt.identity.viewerDocumentId,
-        formattedSelections,
-        textSegments,
-        attempt.context.getViewerState().documents[
-          attempt.identity.viewerDocumentId
-        ]?.name,
-      );
-    } catch (error) {
-      releaseIfCurrent(attempt);
-      throw error;
-    }
-
-    if (!rawSelection) {
-      clearSelectionArtifacts(attempt.context, attempt.identity);
-      releaseIfCurrent(attempt);
-      return;
-    }
-
-    const backendDocumentId = attempt.identity.backendDocumentId;
-    if (!backendDocumentId) {
-      const highlightCleared = clearSelectionHighlight(attempt);
-      if (isCurrent(attempt)) {
-        attempt.context.publishPendingSelection(rawSelection);
-        if (isCurrent(attempt) && !highlightCleared) {
-          report({
-            identity: attempt.identity,
-            type: "annotations-unavailable",
-          });
-        }
-        releaseIfCurrent(attempt);
-      }
-      return;
-    }
-
+  const resolveEntry = async (attempt: EntryAttempt): Promise<void> => {
     let resolved: ResolvedSelection;
     try {
       resolved = await resolveSelection({
-        apiUrl: attempt.context.apiUrl,
-        backendDocumentId,
-        rawSelection,
+        apiUrl: attempt.apiUrl,
+        backendDocumentId: attempt.entry.backendDocumentId,
+        rawSelection: attempt.entry.rawSelection,
         signal: attempt.controller.signal,
       });
     } catch (error) {
-      if (isCurrent(attempt)) {
-        publishFallback(attempt, rawSelection, backendDocumentId, error);
-        releaseIfCurrent(attempt);
+      if (attemptCurrent(attempt)) {
+        publishRawFallback(attempt, error);
       }
       return;
     }
 
-    if (!isCurrent(attempt)) {
-      return;
-    }
+    if (!attemptCurrent(attempt) || !context) return;
 
     let resolvedData: ReturnType<typeof resolvedSelectionData>;
     try {
       resolvedData = resolvedSelectionData(
-        rawSelection,
-        backendDocumentId,
+        attempt.entry.rawSelection,
+        attempt.entry.backendDocumentId,
         resolved,
       );
     } catch (error) {
-      if (!isPendingSelectionValidationError(error)) {
-        releaseIfCurrent(attempt);
-        throw error;
-      }
-      publishFallback(attempt, rawSelection, backendDocumentId, error);
-      releaseIfCurrent(attempt);
+      publishRawFallback(attempt, error);
       return;
     }
 
-    let highlightApplied = true;
-    if (resolvedData.expansionHighlightRegions !== null) {
-      try {
-        const outcome = attempt.context.replaceTransientHighlightOwner(
-          attempt.identity.viewerDocumentId,
-          attempt.context.selectionHighlightOwnerKey,
-          resolvedData.expansionHighlightRegions,
-        );
-        highlightApplied = outcome.status === "applied";
-      } catch {
-        highlightApplied = false;
-      }
-
-      if (!isCurrent(attempt)) {
-        return;
+    const highlightRegions = resolvedData.expansionHighlightRegions?.length
+      ? resolvedData.expansionHighlightRegions
+      : attempt.entry.highlightRegions;
+    const outcome = context.resolvePendingSelection(attempt.entry.id, {
+      highlightRegions,
+      selection: resolvedData.pendingSelection,
+    });
+    if (outcome === "missing") {
+      finishAttempt(attempt);
+      return;
+    }
+    if (outcome === "limit-fallback") {
+      installHighlight(attempt, attempt.entry.highlightRegions);
+      if (attemptCurrent(attempt)) {
+        report({
+          type: "resolution-limit-fallback",
+          entryId: attempt.entry.id,
+        });
       }
     } else {
-      highlightApplied = clearSelectionHighlight(attempt);
-      if (!isCurrent(attempt)) {
-        return;
-      }
+      installHighlight(attempt, highlightRegions);
     }
+    finishAttempt(attempt);
+  };
 
-    attempt.context.publishPendingSelection(resolvedData.pendingSelection);
-    if (isCurrent(attempt) && !highlightApplied) {
-      report({
-        identity: attempt.identity,
-        type: "annotations-unavailable",
-      });
+  const materializeDraft = async (
+    event: Extract<PdfSelectionEvent, { type: "end" }>,
+    currentCapture: DraftCapture,
+  ): Promise<void> => {
+    let textSegments: string[];
+    try {
+      textSegments = await event.selectedText;
+    } catch {
+      if (capture === currentCapture) {
+        capture = null;
+        publishDraft(null);
+      }
+      return;
     }
-    releaseIfCurrent(attempt);
+    const currentContext = context;
+    if (
+      disposed ||
+      !currentContext ||
+      capture !== currentCapture ||
+      contextKey(currentContext) !== currentCapture.contextKey ||
+      !documentOpen(currentContext, event.documentId) ||
+      currentContext.getViewerState().activeDocumentId !== event.documentId
+    ) {
+      return;
+    }
+    const rawSelection = buildPendingSelectionFromEmbedPdf(
+      event.documentId,
+      event.formattedSelection,
+      textSegments,
+      currentContext.getViewerState().documents[event.documentId]?.name,
+    );
+    if (!rawSelection || capture !== currentCapture) {
+      capture = null;
+      publishDraft(null);
+      return;
+    }
+    capture = null;
+    consumedRevision = null;
+    publishDraft({
+      backendDocumentId:
+        currentContext.viewerIdentity.backendDocumentIdForViewerId(
+          event.documentId,
+        ),
+      rawSelection,
+      revision: event.revision,
+      viewerDocumentId: event.documentId,
+    });
   };
 
   const controller: SelectionResolutionController = {
-    dispose: () => {
-      if (disposed) {
-        return;
-      }
-      disposed = true;
-      context = null;
-      retireActiveAttempt();
-    },
-    handleSelectionChange: async (change) => {
+    addDraftToContext: (revision) => {
       const currentContext = context;
-      if (disposed || !currentContext) {
-        return;
+      let currentDraft = draft;
+      if (
+        disposed ||
+        !currentContext ||
+        !currentDraft ||
+        currentDraft.revision !== revision ||
+        consumedRevision === revision ||
+        currentContext.getViewerState().activeDocumentId !==
+          currentDraft.viewerDocumentId
+      ) {
+        return null;
       }
 
-      const identity = selectionDocumentIdentityForViewerId(
-        change.documentId,
-        currentContext.viewerIdentity,
-      );
+      currentDraft = reconcileDraftBackendDocumentId(currentContext);
+      if (!currentDraft?.backendDocumentId) return null;
 
-      if (!change.hasSelection) {
-        if (
-          activeAttempt &&
-          selectionDocumentIdentitiesMatch(activeAttempt.identity, identity)
-        ) {
-          retireActiveAttempt();
-        }
-        if (disposed || context !== currentContext) {
-          return;
-        }
-        clearSelectionArtifacts(currentContext, identity);
-        return;
-      }
-
-      retireActiveAttempt();
-      if (disposed || context !== currentContext) {
-        return;
-      }
-      const attempt: ActiveSelectionAttempt = Object.freeze({
-        context: currentContext,
-        controller: new AbortController(),
-        identity,
+      const result = currentContext.reservePendingSelection({
+        backendDocumentId: currentDraft.backendDocumentId,
+        rawSelection: currentDraft.rawSelection,
+        highlightRegions: pendingSelectionHighlightRegions(
+          currentDraft.rawSelection,
+        ),
       });
-      activeAttempt = attempt;
-      await resolveAttempt(attempt, change.reader);
+      if (!result.ok) {
+        report({ type: "admission-rejected", reason: result.reason });
+        return result;
+      }
+
+      consumedRevision = revision;
+      capture = null;
+      if (!currentContext.clearNativeSelection(currentDraft.viewerDocumentId)) {
+        report({
+          type: "native-clear-failed",
+          viewerDocumentId: currentDraft.viewerDocumentId,
+        });
+      }
+      publishDraft(null);
+
+      const attempt: EntryAttempt = {
+        apiUrl: currentContext.apiUrl,
+        contextKey: contextKey(currentContext),
+        controller: new AbortController(),
+        entry: result.entry,
+      };
+      attempts.set(result.entry.id, attempt);
+      void resolveEntry(attempt);
+      return result;
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      capture = null;
+      draft = null;
+      attempts.forEach((attempt) => attempt.controller.abort());
+      attempts.clear();
+      context = null;
+    },
+    getDraft: () => draft,
+    handleSelectionEvent: (event) => {
+      if (disposed || !context) return;
+      if (event.type === "change") {
+        const eventDocumentActive =
+          context.getViewerState().activeDocumentId === event.documentId;
+        const affectsDraft =
+          (event.hasSelection && eventDocumentActive) ||
+          draft?.viewerDocumentId === event.documentId;
+        const affectsCapture =
+          (event.hasSelection && eventDocumentActive) ||
+          capture?.documentId === event.documentId;
+        if (affectsCapture) capture = null;
+        if (affectsDraft) publishDraft(null);
+        return;
+      }
+
+      if (context.getViewerState().activeDocumentId !== event.documentId) {
+        return;
+      }
+
+      publishDraft(null);
+      const nextCapture: DraftCapture = {
+        contextKey: contextKey(context),
+        documentId: event.documentId,
+        revision: event.revision,
+      };
+      capture = nextCapture;
+      void materializeDraft(event, nextCapture);
     },
     reconcileContext: (nextContext) => {
-      if (disposed || (context && sameContext(context, nextContext))) {
-        return;
+      if (disposed) return;
+      if (context && contextKey(context) !== contextKey(nextContext)) {
+        capture = null;
+        publishDraft(null);
+        attempts.forEach((attempt) => attempt.controller.abort());
+        attempts.clear();
       }
       context = nextContext;
-      retireActiveAttempt();
+      reconcileDraftBackendDocumentId(nextContext);
     },
     reconcileOpenDocuments: () => {
-      if (activeAttempt && !isCurrent(activeAttempt)) {
-        retireActiveAttempt();
+      if (!context) return;
+      reconcileDraftBackendDocumentId(context);
+      if (
+        draft &&
+        !documentOpen(context, draft.viewerDocumentId, draft.backendDocumentId)
+      ) {
+        publishDraft(null);
       }
+      if (capture && !documentOpen(context, capture.documentId)) {
+        capture = null;
+      }
+      attempts.forEach((attempt) => {
+        if (!attemptCurrent(attempt)) {
+          attempts.delete(attempt.entry.id);
+          attempt.controller.abort();
+        }
+      });
+    },
+    removeEntries: (entries) => {
+      const currentContext = context;
+      if (!currentContext || entries.length === 0) return;
+      entries.forEach((entry) => {
+        const attempt = attempts.get(entry.id);
+        if (attempt) {
+          attempts.delete(entry.id);
+          attempt.controller.abort();
+        }
+      });
+      currentContext.removeCapturedPendingSelections(
+        entries.map((entry) => entry.id),
+      );
+      entries.forEach((entry) => {
+        try {
+          currentContext.clearTransientHighlightOwner(
+            entry.viewerDocumentId,
+            entry.highlightOwner,
+          );
+        } catch {
+          // State cleanup is authoritative even if the viewer is already gone.
+        }
+      });
     },
   };
 

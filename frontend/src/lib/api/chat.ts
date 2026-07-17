@@ -37,7 +37,7 @@ import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import {
   decodeCitationContext,
-  decodeMessageSelection,
+  decodeMessageSelections,
   decodePersistedUiParts,
 } from "@/lib/chat/metadata";
 
@@ -50,14 +50,14 @@ export type EnsureProjectChatThreadInput = {
   workspaceState?: ChatThreadWorkspaceStateUpdate;
 };
 
-export type ChatEditSelectionMutation =
+export type ChatEditSelectionsMutation =
   | Readonly<{ kind: "preserve" }>
-  | Readonly<{ kind: "replace"; selection: ActiveSelectionRequest }>
+  | Readonly<{ kind: "replace"; selections: ActiveSelectionRequest[] }>
   | Readonly<{ kind: "clear" }>;
 
-export const PRESERVE_CHAT_EDIT_SELECTION = {
+export const PRESERVE_CHAT_EDIT_SELECTIONS = {
   kind: "preserve",
-} as const satisfies ChatEditSelectionMutation;
+} as const satisfies ChatEditSelectionsMutation;
 
 export type ChatThreadRunEvent = ObserveChatThreadEventsResponse;
 
@@ -91,14 +91,14 @@ function projectThreadListQuery(
 }
 
 function toMessage(message: ChatMessageRead): PdfChatMessage {
-  const selection = decodeMessageSelection(message);
+  const selections = decodeMessageSelections(message);
   if (message.role === "human") {
     return {
       id: message.id,
       role: "user",
       metadata: {
         backend_message_id: message.id,
-        ...(selection ? { selection } : {}),
+        ...(selections?.length ? { selections } : {}),
       },
       parts: [{ type: "text", text: message.content }],
     };
@@ -322,16 +322,16 @@ function runContextBody(context: ChatRunContext) {
   };
 }
 
-function editSelectionRequestFields(
-  mutation: ChatEditSelectionMutation,
-): Pick<ChatEditRequest, "selection"> {
+function editSelectionsRequestFields(
+  mutation: ChatEditSelectionsMutation,
+): Pick<ChatEditRequest, "selections"> {
   switch (mutation.kind) {
     case "preserve":
       return {};
     case "replace":
-      return { selection: mutation.selection };
+      return { selections: mutation.selections };
     case "clear":
-      return { selection: null };
+      return { selections: [] };
   }
 }
 
@@ -400,7 +400,7 @@ export type EditChatMessageForApiOptions = {
   context: ChatRunContext;
   humanMessageId: string;
   message: string;
-  selectionMutation?: ChatEditSelectionMutation;
+  selectionsMutation?: ChatEditSelectionsMutation;
   signal?: AbortSignal;
   threadId: string;
   workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -418,7 +418,7 @@ export async function startChatRunForApi({
   const body: ChatRunRequest = {
     ...runContextBody(context),
     message,
-    selection: context.selection,
+    selections: context.selections,
     message_id: humanMessageId,
     workspaceState,
   };
@@ -478,7 +478,7 @@ export async function editChatMessageForApi({
   context,
   humanMessageId,
   message,
-  selectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
+  selectionsMutation = PRESERVE_CHAT_EDIT_SELECTIONS,
   signal,
   threadId,
   workspaceState,
@@ -487,7 +487,7 @@ export async function editChatMessageForApi({
     ...runContextBody(context),
     message,
     workspaceState,
-    ...editSelectionRequestFields(selectionMutation),
+    ...editSelectionsRequestFields(selectionsMutation),
   };
   try {
     const admission = await editChatMessageCommand({

@@ -1,143 +1,303 @@
 import "@/test/dom-test-setup";
 
-import test from "node:test";
 import assert from "node:assert/strict";
-import { createElement, useEffect } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import test from "node:test";
+import { createElement } from "react";
+import { act, render } from "@testing-library/react";
 
+import { createPendingSelection } from "@/lib/chat/scope";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
-  createPendingSelection,
-  type PendingSelection,
-  type PendingSelectionInput,
-} from "@/lib/chat/scope";
-import { SelectionProvider, useSelection } from "./selection";
+  MAX_PENDING_SELECTION_COUNT,
+  MAX_PENDING_SELECTION_TEXT_CODE_POINTS,
+  SelectionProvider,
+  selectionTextCodePoints,
+  useSelection,
+} from "./selection";
 
-type SelectionControls = ReturnType<typeof useSelection>;
+type Controls = ReturnType<typeof useSelection>;
 
-function pendingSelectionInput(): PendingSelectionInput {
-  return {
-    identity: {
-      type: "backend",
-      backendDocumentId: "doc-1",
-      viewerDocumentId: "viewer-1",
-    },
+const region: DrawableHighlightRegion = {
+  page_index: 0,
+  bbox_2d: [0, 0, 10, 10],
+};
+
+function rawSelection(viewerDocumentId: string, text: string, pageIndex = 0) {
+  return createPendingSelection({
+    identity: { type: "viewer", viewerDocumentId },
+    document_title: `${viewerDocumentId}.pdf`,
     pages: [
       {
-        page_index: 0,
-        rects: [{ x0: 0, x1: 1, y0: 0, y1: 1 }],
+        page_index: pageIndex,
+        rects: [{ x0: 0, y0: 0, x1: 10, y1: 10 }],
       },
     ],
-    text: "Selected text",
+    text,
+  });
+}
+
+function renderHarness(ids: string[] = []): () => Controls {
+  let controls: Controls | undefined;
+  let nextId = 0;
+
+  function Probe() {
+    controls = useSelection();
+    return null;
+  }
+
+  render(
+    createElement(
+      SelectionProvider,
+      {
+        idFactory: () => ids[nextId++] ?? `entry-${nextId}`,
+        scope: { apiUrl: "http://api.test", projectId: "project-1" },
+      },
+      createElement(Probe),
+    ),
+  );
+  return () => {
+    assert.ok(controls);
+    return controls;
   };
 }
 
-async function renderSelectionHarness(
-  initialSelection: PendingSelection,
-): Promise<{
-  controls: SelectionControls;
-  snapshots: Array<PendingSelection | null>;
-}> {
-  const snapshots: Array<PendingSelection | null> = [];
-  let controls: SelectionControls | null = null;
+test("provider reserves stable ordered entries and resolves them by ID", () => {
+  const getControls = renderHarness(["a", "b"]);
+  let firstId = "";
+  let secondId = "";
 
-  function Probe() {
-    const selectionControls = useSelection();
-    controls = selectionControls;
-
-    useEffect(() => {
-      snapshots.push(selectionControls.pendingSelection);
-    }, [selectionControls.pendingSelection]);
-
-    return null;
-  }
-
-  render(createElement(SelectionProvider, null, createElement(Probe)));
-
-  await act(async () => {
-    assert.ok(controls);
-    controls.setPendingSelection(initialSelection);
+  act(() => {
+    const first = getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "first"),
+    });
+    const second = getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "second", 1),
+    });
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    if (first.ok) firstId = first.entry.id;
+    if (second.ok) secondId = second.entry.id;
   });
 
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), initialSelection);
+  assert.deepEqual(
+    getControls().pendingSelections.map(({ id, status }) => ({ id, status })),
+    [
+      { id: "a", status: "resolving" },
+      { id: "b", status: "resolving" },
+    ],
+  );
+  assert.notEqual(firstId, secondId);
+
+  act(() => {
+    const second = getControls().pendingSelections[1]!;
+    assert.equal(
+      getControls().resolvePendingSelection(secondId, {
+        highlightRegions: [region],
+        selection: { ...second.selection, text: "second resolved" },
+      }),
+      "resolved",
+    );
+    const first = getControls().pendingSelections[0]!;
+    assert.equal(
+      getControls().resolvePendingSelection(firstId, {
+        highlightRegions: [region],
+        selection: { ...first.selection, text: "first resolved" },
+      }),
+      "resolved",
+    );
   });
 
-  assert.ok(controls);
-  return { controls, snapshots };
-}
-
-test("useSelection reads and writes pending selection through the provider", async () => {
-  const selection = createPendingSelection(pendingSelectionInput());
-  const snapshots: Array<PendingSelection | null> = [];
-  let setSelection:
-    | ReturnType<typeof useSelection>["setPendingSelection"]
-    | null = null;
-
-  function Probe() {
-    const controls = useSelection();
-    setSelection = controls.setPendingSelection;
-
-    useEffect(() => {
-      snapshots.push(controls.pendingSelection);
-    }, [controls.pendingSelection]);
-
-    return null;
-  }
-
-  render(createElement(SelectionProvider, null, createElement(Probe)));
-
-  await act(async () => {
-    assert.ok(setSelection);
-    setSelection(selection);
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), selection);
-  });
-
-  await act(async () => {
-    assert.ok(setSelection);
-    setSelection((current) => (current === selection ? null : current));
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), null);
-  });
+  assert.deepEqual(
+    getControls().pendingSelections.map(({ id, selection }) => ({
+      id,
+      text: selection.text,
+    })),
+    [
+      { id: "a", text: "first resolved" },
+      { id: "b", text: "second resolved" },
+    ],
+  );
 });
 
-test("clearPendingSelectionForDocument clears matching pending selections", async () => {
-  const selection = createPendingSelection(pendingSelectionInput());
-  const { controls, snapshots } = await renderSelectionHarness(selection);
+test("provider removes only the captured IDs or matching document entries", () => {
+  const getControls = renderHarness(["a1", "a2", "b1"]);
 
   act(() => {
-    controls.clearPendingSelectionForDocument({
-      backendDocumentId: "doc-1",
-      viewerDocumentId: "other-viewer",
-    });
+    for (const [viewerDocumentId, backendDocumentId, text] of [
+      ["viewer-a", "backend-a", "a one"],
+      ["viewer-a", "backend-a", "a two"],
+      ["viewer-b", "backend-b", "b one"],
+    ] as const) {
+      getControls().reservePendingSelection({
+        backendDocumentId,
+        highlightRegions: [region],
+        rawSelection: rawSelection(viewerDocumentId, text),
+      });
+    }
   });
 
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), null);
+  act(() => getControls().removeCapturedPendingSelections(["a2"]));
+  assert.deepEqual(
+    getControls().pendingSelections.map(({ id }) => id),
+    ["a1", "b1"],
+  );
+
+  act(() =>
+    getControls().removePendingSelectionsForDocument({
+      backendDocumentId: "backend-a",
+      viewerDocumentId: "unrelated-viewer-alias",
+    }),
+  );
+  assert.deepEqual(
+    getControls().pendingSelections.map(({ id }) => id),
+    ["b1"],
+  );
+});
+
+test("provider applies count and Unicode code-point limits atomically", () => {
+  const getControls = renderHarness();
+  assert.equal(selectionTextCodePoints("a😀"), 2);
+
+  act(() => {
+    for (let index = 0; index < MAX_PENDING_SELECTION_COUNT; index += 1) {
+      assert.equal(
+        getControls().reservePendingSelection({
+          backendDocumentId: "backend-a",
+          highlightRegions: [region],
+          rawSelection: rawSelection("viewer-a", "x"),
+        }).ok,
+        true,
+      );
+    }
   });
+  const beforeRejectedCount = getControls().pendingSelections;
+  assert.deepEqual(
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "overflow"),
+    }),
+    { ok: false, reason: "count-limit" },
+  );
+  assert.equal(getControls().pendingSelections, beforeRejectedCount);
 
-  const nextSelection = createPendingSelection(pendingSelectionInput());
-
-  await act(async () => {
-    controls.setPendingSelection(nextSelection);
+  const textLimitHarness = renderHarness(["large", "emoji", "rejected"]);
+  act(() => {
+    assert.equal(
+      textLimitHarness().reservePendingSelection({
+        backendDocumentId: "backend-a",
+        highlightRegions: [region],
+        rawSelection: rawSelection(
+          "viewer-a",
+          "a".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1),
+        ),
+      }).ok,
+      true,
+    );
+    assert.equal(
+      textLimitHarness().reservePendingSelection({
+        backendDocumentId: "backend-b",
+        highlightRegions: [region],
+        rawSelection: rawSelection("viewer-b", "😀"),
+      }).ok,
+      true,
+    );
   });
+  const beforeRejectedText = textLimitHarness().pendingSelections;
+  assert.deepEqual(
+    textLimitHarness().reservePendingSelection({
+      backendDocumentId: "backend-b",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-b", "z"),
+    }),
+    { ok: false, reason: "raw-text-limit" },
+  );
+  assert.equal(textLimitHarness().pendingSelections, beforeRejectedText);
+});
 
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), nextSelection);
+test("provider admits new raw text against resolved effective text", () => {
+  const getControls = renderHarness(["large", "next"]);
+
+  act(() => {
+    assert.equal(
+      getControls().reservePendingSelection({
+        backendDocumentId: "backend-a",
+        highlightRegions: [region],
+        rawSelection: rawSelection(
+          "viewer-a",
+          "a".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1),
+        ),
+      }).ok,
+      true,
+    );
+  });
+  const largeEntry = getControls().pendingSelections[0]!;
+
+  act(() => {
+    assert.equal(
+      getControls().resolvePendingSelection(largeEntry.id, {
+        highlightRegions: [region],
+        selection: { ...largeEntry.selection, text: "x" },
+      }),
+      "resolved",
+    );
   });
 
   act(() => {
-    controls.clearPendingSelectionForDocument({
-      backendDocumentId: "other-doc",
-      viewerDocumentId: "other-viewer",
-    });
+    assert.equal(
+      getControls().reservePendingSelection({
+        backendDocumentId: "backend-b",
+        highlightRegions: [region],
+        rawSelection: rawSelection("viewer-b", "yz"),
+      }).ok,
+      true,
+    );
   });
 
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), nextSelection);
+  assert.deepEqual(
+    getControls().pendingSelections.map(({ selection }) => selection.text),
+    ["x", "yz"],
+  );
+  assert.equal(
+    getControls().pendingSelections.reduce(
+      (total, { selection }) => total + selectionTextCodePoints(selection.text),
+      0,
+    ),
+    3,
+  );
+});
+
+test("oversized resolved expansion settles as the ready raw fallback", () => {
+  const getControls = renderHarness(["entry"]);
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "raw fallback"),
+    });
   });
+  const entry = getControls().pendingSelections[0]!;
+
+  act(() => {
+    assert.equal(
+      getControls().resolvePendingSelection(entry.id, {
+        highlightRegions: [region],
+        selection: {
+          ...entry.selection,
+          text: "x".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS + 1),
+        },
+      }),
+      "limit-fallback",
+    );
+  });
+
+  assert.equal(getControls().pendingSelections[0]?.status, "ready");
+  assert.equal(
+    getControls().pendingSelections[0]?.selection.text,
+    "raw fallback",
+  );
 });

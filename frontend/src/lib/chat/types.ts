@@ -102,7 +102,7 @@ export interface StatementSearchResult {
 
 export interface PdfChatMetadata {
   backend_message_id?: string;
-  selection?: ChatMessageSelection;
+  selections?: ChatMessageSelection[];
   citation_context?: {
     current_pdf_document_id?: string | null;
   };

@@ -1,11 +1,11 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import test from "node:test";
 import { createElement, useCallback, useMemo, type ReactNode } from "react";
 import { act, render } from "@testing-library/react";
 
-import type { PdfAnnotationEvent, PdfSelectionChange } from "./types";
+import type { PdfAnnotationEvent, PdfSelectionEvent } from "./types";
 import {
   PdfAdapterEventBridgeContext,
   usePdfAdapterEventBridge,
@@ -22,193 +22,120 @@ const annotationEvent = {
   documentId: "viewer-doc",
   type: "changed",
 } satisfies PdfAnnotationEvent;
-
-const selectionChange = {
+const selectionEvent = {
   documentId: "viewer-doc",
   hasSelection: false,
-  reader: null,
-} satisfies PdfSelectionChange;
-
-const fallbackDocumentId = "fallback-doc";
+  revision: 1,
+  type: "change",
+} satisfies PdfSelectionEvent;
 
 function RuntimeProvider({
   onRuntime,
-  render,
+  children,
 }: {
-  onRuntime?: (runtime: PdfAdapterEventBridgeRuntime) => void;
-  render: (runtime: PdfAdapterEventBridgeRuntime) => ReactNode;
+  onRuntime: (runtime: PdfAdapterEventBridgeRuntime) => void;
+  children?: ReactNode;
 }) {
   const runtime = usePdfAdapterEventBridgeRuntime();
-  const eventBridge = useMemo<PdfAdapterEventBridge>(
+  const bridge = useMemo<PdfAdapterEventBridge>(
     () => ({
       registerAnnotationHandler: runtime.registerAnnotationHandler,
-      registerSelectionHandler: runtime.registerSelectionHandler,
+      registerSelectionEventHandler: runtime.registerSelectionEventHandler,
     }),
-    [runtime.registerAnnotationHandler, runtime.registerSelectionHandler],
+    [runtime.registerAnnotationHandler, runtime.registerSelectionEventHandler],
   );
-  onRuntime?.(runtime);
-  const providerProps = { value: eventBridge } as {
-    children: ReactNode;
-    value: PdfAdapterEventBridge;
-  };
-
+  onRuntime(runtime);
   return createElement(
     PdfAdapterEventBridgeContext.Provider,
-    providerProps,
-    render(runtime),
+    { value: bridge },
+    children,
   );
 }
 
-function AnnotationRegistration({
+function Registrations({
   label,
-  onEvent,
+  onAnnotation,
+  onSelection,
 }: {
   label: string;
-  onEvent: (
-    label: string,
-    event: PdfAnnotationEvent,
-    fallbackDocumentId?: string | null,
-  ) => void;
+  onAnnotation: (label: string) => void;
+  onSelection: (label: string) => void;
 }) {
-  const { registerAnnotationHandler } = usePdfAdapterEventBridge();
-  const handler = useCallback(
-    (event: PdfAnnotationEvent, currentFallbackDocumentId?: string | null) => {
-      onEvent(label, event, currentFallbackDocumentId);
-    },
-    [label, onEvent],
+  const { registerAnnotationHandler, registerSelectionEventHandler } =
+    usePdfAdapterEventBridge();
+  const annotationHandler = useCallback(
+    () => onAnnotation(label),
+    [label, onAnnotation],
   );
-
+  const selectionHandler = useCallback(
+    () => onSelection(label),
+    [label, onSelection],
+  );
   usePdfAdapterAnnotationHandlerRegistration(
     registerAnnotationHandler,
-    handler,
+    annotationHandler,
   );
-
+  usePdfAdapterSelectionHandlerRegistration(
+    registerSelectionEventHandler,
+    selectionHandler,
+  );
   return null;
 }
 
-function SelectionRegistration({
-  label,
-  onChange,
-}: {
-  label: string;
-  onChange: (label: string, change: PdfSelectionChange) => void;
-}) {
-  const { registerSelectionHandler } = usePdfAdapterEventBridge();
-  const handler = useCallback(
-    async (change: PdfSelectionChange) => {
-      onChange(label, change);
-    },
-    [label, onChange],
-  );
-
-  usePdfAdapterSelectionHandlerRegistration(registerSelectionHandler, handler);
-
-  return null;
-}
-
-async function dispatchRuntime(runtime: PdfAdapterEventBridgeRuntime) {
-  runtime.handleAnnotationEvent(annotationEvent, fallbackDocumentId);
-  await runtime.syncPendingSelection(selectionChange);
-}
-
-test("adapter event bridge delivers committed dispatch to the latest registered handlers", async () => {
-  const annotationLabels: string[] = [];
-  const selectionLabels: string[] = [];
-  const runtimeRef: { current?: PdfAdapterEventBridgeRuntime } = {};
-  const onAnnotationEvent = (
-    label: string,
-    event: PdfAnnotationEvent,
-    currentFallbackDocumentId?: string | null,
-  ) => {
-    assert.equal(event, annotationEvent);
-    assert.equal(currentFallbackDocumentId, fallbackDocumentId);
-    annotationLabels.push(label);
-  };
-  const onSelectionChange = (label: string, change: PdfSelectionChange) => {
-    assert.equal(change, selectionChange);
-    selectionLabels.push(label);
-  };
+test("event bridge dispatches to the latest committed handlers", () => {
+  const annotations: string[] = [];
+  const selections: string[] = [];
+  let runtime: PdfAdapterEventBridgeRuntime | undefined;
 
   function Harness({ label }: { label: string }) {
-    return createElement(RuntimeProvider, {
-      onRuntime: (currentRuntime) => {
-        runtimeRef.current = currentRuntime;
-      },
-      render: () =>
-        createElement(
-          "div",
-          null,
-          createElement(AnnotationRegistration, {
-            label,
-            onEvent: onAnnotationEvent,
-          }),
-          createElement(SelectionRegistration, {
-            label,
-            onChange: onSelectionChange,
-          }),
-        ),
-    });
+    return createElement(
+      RuntimeProvider,
+      { onRuntime: (value) => (runtime = value) },
+      createElement(Registrations, {
+        label,
+        onAnnotation: (value) => annotations.push(value),
+        onSelection: (value) => selections.push(value),
+      }),
+    );
   }
 
   const view = render(createElement(Harness, { label: "first" }));
-  const initialRuntime = runtimeRef.current;
-  assert.ok(initialRuntime);
-  await dispatchRuntime(initialRuntime);
-
-  assert.deepEqual(annotationLabels, ["first"]);
-  assert.deepEqual(selectionLabels, ["first"]);
-
+  assert.ok(runtime);
   act(() => {
-    view.rerender(createElement(Harness, { label: "second" }));
+    runtime!.handleAnnotationEvent(annotationEvent);
+    runtime!.handleSelectionEvent(selectionEvent);
   });
+  assert.deepEqual(annotations, ["first"]);
+  assert.deepEqual(selections, ["first"]);
 
-  const updatedRuntime = runtimeRef.current;
-  assert.ok(updatedRuntime);
-  await dispatchRuntime(updatedRuntime);
-
-  assert.deepEqual(annotationLabels, ["first", "second"]);
-  assert.deepEqual(selectionLabels, ["first", "second"]);
+  view.rerender(createElement(Harness, { label: "second" }));
+  act(() => {
+    runtime!.handleAnnotationEvent(annotationEvent);
+    runtime!.handleSelectionEvent(selectionEvent);
+  });
+  assert.deepEqual(annotations, ["first", "second"]);
+  assert.deepEqual(selections, ["first", "second"]);
 });
 
-test("adapter event bridge clears registered handlers on unmount", async () => {
-  const annotationLabels: string[] = [];
-  const selectionLabels: string[] = [];
-  const runtimeRef: { current?: PdfAdapterEventBridgeRuntime } = {};
-
-  function Harness() {
-    return createElement(RuntimeProvider, {
-      onRuntime: (currentRuntime) => {
-        runtimeRef.current = currentRuntime;
-      },
-      render: () =>
-        createElement(
-          "div",
-          null,
-          createElement(AnnotationRegistration, {
-            label: "mounted",
-            onEvent: (label) => annotationLabels.push(label),
-          }),
-          createElement(SelectionRegistration, {
-            label: "mounted",
-            onChange: (label) => selectionLabels.push(label),
-          }),
-        ),
-    });
-  }
-
-  const view = render(createElement(Harness));
-  const runtime = runtimeRef.current;
+test("event bridge unregisters handlers on unmount", () => {
+  const annotations: string[] = [];
+  const selections: string[] = [];
+  let runtime: PdfAdapterEventBridgeRuntime | undefined;
+  const view = render(
+    createElement(
+      RuntimeProvider,
+      { onRuntime: (value) => (runtime = value) },
+      createElement(Registrations, {
+        label: "mounted",
+        onAnnotation: (value) => annotations.push(value),
+        onSelection: (value) => selections.push(value),
+      }),
+    ),
+  );
   assert.ok(runtime);
-  await dispatchRuntime(runtime);
-
-  assert.deepEqual(annotationLabels, ["mounted"]);
-  assert.deepEqual(selectionLabels, ["mounted"]);
-
   view.unmount();
-
   runtime.handleAnnotationEvent(annotationEvent);
-  await runtime.syncPendingSelection(selectionChange);
-
-  assert.deepEqual(annotationLabels, ["mounted"]);
-  assert.deepEqual(selectionLabels, ["mounted"]);
+  runtime.handleSelectionEvent(selectionEvent);
+  assert.deepEqual(annotations, []);
+  assert.deepEqual(selections, []);
 });

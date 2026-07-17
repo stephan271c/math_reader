@@ -33,6 +33,7 @@ import {
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
+  type EmbedPdfSelectionCapability,
   type ExportCapability,
 } from "./embedpdf-capabilities";
 import { useViewerDocumentControls } from "./use-viewer-document-controls";
@@ -46,7 +47,8 @@ import type {
   LocalBufferOpenInput,
   PdfAdapterActions,
   PdfAnnotationEvent,
-  PdfSelectionChange,
+  PdfSelectionAdapterPort,
+  PdfSelectionEvent,
   TransientAnnotationAdapterPort,
 } from "./types";
 
@@ -71,8 +73,8 @@ interface UseEmbedPdfAdapterOptions {
     event: PdfAnnotationEvent,
     fallbackDocumentId?: string | null,
   ) => void;
+  handleSelectionEvent: (event: PdfSelectionEvent) => void;
   projectId: string;
-  syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
 }
 
 function useBackendDocumentOpen({
@@ -256,8 +258,8 @@ function useBackendDocumentOpen({
 export function useEmbedPdfAdapter({
   apiUrl,
   handleAnnotationEvent,
+  handleSelectionEvent,
   projectId,
-  syncPendingSelection,
 }: UseEmbedPdfAdapterOptions) {
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
   const annotationRef = useRef<AnnotationCapability | null>(null);
@@ -267,6 +269,7 @@ export function useEmbedPdfAdapter({
   const scrollRef = useRef<ScrollCapability | null>(null);
   const viewportRef = useRef<ViewportCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
+  const selectionRef = useRef<EmbedPdfSelectionCapability | null>(null);
   const runTokenRef = useRef(0);
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const [viewerStore] = useState(createPdfViewerRuntimeStore);
@@ -327,12 +330,13 @@ export function useEmbedPdfAdapter({
     docManagerRef,
     exportRef,
     handleAnnotationEvent,
+    handleSelectionEvent,
     handleDocumentLayoutReady,
     handleDocumentOpened,
     scrollRef,
     seedDocumentCurrentPage,
     handleDocumentPageChange,
-    syncPendingSelection,
+    selectionRef,
     removeClosedViewerDocument,
     getViewerState,
     syncAdapterManagerSnapshot,
@@ -449,6 +453,7 @@ export function useEmbedPdfAdapter({
     docManagerRef.current = null;
     annotationAutosaveRef.current = null;
     exportRef.current = null;
+    selectionRef.current = null;
     scrollRef.current = null;
     viewportRef.current = null;
     annotationRef.current = null;
@@ -464,6 +469,7 @@ export function useEmbedPdfAdapter({
     resetViewerDocuments,
     resetViewerStartup,
     scrollRef,
+    selectionRef,
     viewportRef,
   ]);
 
@@ -568,6 +574,24 @@ export function useEmbedPdfAdapter({
     [annotationRef],
   );
 
+  const selectionPort = useMemo<PdfSelectionAdapterPort>(
+    () => ({
+      clearNativeSelection: (viewerDocumentId) => {
+        const selection = selectionRef.current;
+        if (!selection) {
+          return false;
+        }
+        try {
+          selection.forDocument(viewerDocumentId).clear();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    }),
+    [selectionRef],
+  );
+
   const citationHighlightPort = useMemo<CitationHighlightAdapterPort>(
     () => ({
       activateViewerDocument: (viewerDocumentId) => {
@@ -643,6 +667,7 @@ export function useEmbedPdfAdapter({
       getViewerSnapshot,
       getViewerState,
     },
+    selectionPort,
     transientAnnotationPort,
     viewerMount,
   };

@@ -1,77 +1,99 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { createElement, StrictMode } from "react";
+import test from "node:test";
+import { createElement, createRef, StrictMode } from "react";
 import { act, render } from "@testing-library/react";
 
-import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
-import {
-  usePdfAdapterEventBridgeRuntime,
-  type PdfAdapterEventBridgeRuntime,
-} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
-import type { SelectionResolutionContext } from "./selection-resolution-controller";
+import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
+import type {
+  SelectionResolutionContext,
+  SelectionResolutionController,
+  ViewerSelectionDraft,
+} from "./selection-resolution-controller";
 import { PdfViewerSelectionControllerRuntime } from "./pdf-viewer-selection-runtime";
-import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "../highlights/transient-highlights";
 
 const viewerState = {
   activeDocumentId: "viewer-doc",
   documents: {
-    "viewer-doc": createLocalUploadViewerDocumentSnapshot({
+    "viewer-doc": {
+      backendDocumentId: "backend-doc",
       error: null,
+      id: "viewer-doc",
       name: "viewer-doc.pdf",
-      status: "loaded",
-      viewerId: "viewer-doc",
-    }),
+      source: "project" as const,
+      status: "loaded" as const,
+    },
   },
   openDocumentIds: ["viewer-doc"],
 };
 
-test("StrictMode replay registers a handler backed by a live selection controller", async () => {
-  const clearedDocuments: string[] = [];
-  const clearedPendingDocuments: string[] = [];
-  const eventBridgeRuntimeRef: { current?: PdfAdapterEventBridgeRuntime } = {};
+test("StrictMode replay leaves one live handler and selection end publishes only a draft", async () => {
+  const handlers = new Set<(event: PdfSelectionEvent) => void>();
+  const controllerRef = createRef<SelectionResolutionController | null>();
+  const drafts: ViewerSelectionDraft[] = [];
+  let reserveCount = 0;
   const selectionContext = {
     apiUrl: "http://api.test",
-    clearTransientHighlightOwner: (viewerDocumentId: string) => {
-      clearedDocuments.push(viewerDocumentId);
-      return true;
-    },
-    clearPendingSelectionForDocument: (identity) => {
-      clearedPendingDocuments.push(identity.viewerDocumentId);
-    },
+    projectId: "project-1",
+    clearNativeSelection: () => true,
+    clearTransientHighlightOwner: () => true,
+    completePendingSelectionWithRawFallback: () => true,
     getViewerState: () => viewerState,
+    publishViewerSelectionDraft: (value) => {
+      if (value) drafts.push(value);
+    },
+    removeCapturedPendingSelections: () => undefined,
     replaceTransientHighlightOwner: () => ({ status: "applied" as const }),
-    publishPendingSelection: () => undefined,
-    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    reservePendingSelection: () => {
+      reserveCount += 1;
+      return { ok: false as const, reason: "count-limit" as const };
+    },
+    resolvePendingSelection: () => "missing" as const,
     viewerIdentity: {
       backendDocumentIdForViewerId: () => "backend-doc",
       openViewerDocumentIdForBackendId: () => "viewer-doc",
     },
   } satisfies SelectionResolutionContext;
 
-  function Harness() {
-    const runtime = usePdfAdapterEventBridgeRuntime();
-    eventBridgeRuntimeRef.current = runtime;
-    return createElement(PdfViewerSelectionControllerRuntime, {
-      registerSelectionHandler: runtime.registerSelectionHandler,
-      selectionContext,
-      viewerState,
-    });
-  }
-
-  render(createElement(StrictMode, null, createElement(Harness)));
-  const currentEventBridgeRuntime = eventBridgeRuntimeRef.current;
-  assert.ok(currentEventBridgeRuntime);
+  const view = render(
+    createElement(
+      StrictMode,
+      null,
+      createElement(PdfViewerSelectionControllerRuntime, {
+        controllerRef,
+        registerSelectionEventHandler: (handler) => {
+          handlers.add(handler);
+          return () => handlers.delete(handler);
+        },
+        selectionContext,
+        viewerState,
+      }),
+    ),
+  );
+  assert.equal(handlers.size, 1);
 
   await act(async () => {
-    await currentEventBridgeRuntime.syncPendingSelection({
-      documentId: "viewer-doc",
-      hasSelection: false,
-      reader: null,
-    });
+    handlers
+      .values()
+      .next()
+      .value?.({
+        documentId: "viewer-doc",
+        formattedSelection: [
+          {
+            pageIndex: 0,
+            rect: { x: 1, y: 2, width: 10, height: 20 },
+          },
+        ],
+        revision: 1,
+        selectedText: Promise.resolve(["Selected text"]),
+        type: "end",
+      });
+    await Promise.resolve();
   });
 
-  assert.deepEqual(clearedDocuments, ["viewer-doc"]);
-  assert.deepEqual(clearedPendingDocuments, ["viewer-doc"]);
+  assert.equal(drafts.at(-1)?.revision, 1);
+  assert.equal(reserveCount, 0);
+  view.unmount();
+  assert.equal(handlers.size, 0);
 });

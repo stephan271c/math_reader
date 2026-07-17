@@ -18,17 +18,18 @@ export function PdfViewerAdapterRuntime({ children }: { children: ReactNode }) {
   const pdfAdapter = useEmbedPdfAdapter({
     apiUrl,
     handleAnnotationEvent: eventBridgeRuntime.handleAnnotationEvent,
+    handleSelectionEvent: eventBridgeRuntime.handleSelectionEvent,
     projectId,
-    syncPendingSelection: eventBridgeRuntime.syncPendingSelection,
   });
   const eventBridge = useMemo<PdfAdapterEventBridge>(
     () => ({
       registerAnnotationHandler: eventBridgeRuntime.registerAnnotationHandler,
-      registerSelectionHandler: eventBridgeRuntime.registerSelectionHandler,
+      registerSelectionEventHandler:
+        eventBridgeRuntime.registerSelectionEventHandler,
     }),
     [
       eventBridgeRuntime.registerAnnotationHandler,
-      eventBridgeRuntime.registerSelectionHandler,
+      eventBridgeRuntime.registerSelectionEventHandler,
     ],
   );
 

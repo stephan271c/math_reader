@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { createPendingSelection } from "@/lib/chat/scope";
 import {
   buildPendingSelectionFromEmbedPdf,
-  pendingSelectionFromResolutionFailure,
   pendingSelectionFromResolvedSelection,
 } from "@/lib/pdf/selection";
 
@@ -569,60 +568,5 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
         ],
       }),
     /Pending selection rect 0 on page 1 must have finite positive dimensions/,
-  );
-});
-
-test("falls back to raw pending selection when resolution fails", () => {
-  const rawSelection = createPendingSelection({
-    identity: {
-      type: "backend" as const,
-      backendDocumentId: "doc-1",
-      viewerDocumentId: "viewer-doc",
-    },
-    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
-    text: "raw pdf text",
-  });
-
-  assert.deepEqual(
-    pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
-    rawSelection,
-  );
-});
-
-test("falls back to raw pending selection with a resolved backend document id", () => {
-  const rawSelection = createPendingSelection({
-    identity: {
-      type: "viewer" as const,
-      viewerDocumentId: "viewer-doc",
-    },
-    document_title: "Active Paper.pdf",
-    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
-    raw_pdf_text: "raw pdf text",
-    selection_expansion: null,
-    text: "raw pdf text",
-    sentence_indices: [],
-    source_offsets: { start: null, end: 12 },
-    statements: [],
-    debug_metrics: null,
-  });
-
-  assert.deepEqual(
-    pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
-    {
-      identity: {
-        type: "backend",
-        backendDocumentId: "doc-1",
-        viewerDocumentId: "viewer-doc",
-      },
-      document_title: "Active Paper.pdf",
-      pages: rawSelection.pages,
-      raw_pdf_text: "raw pdf text",
-      selection_expansion: null,
-      text: "raw pdf text",
-      sentence_indices: [],
-      source_offsets: { start: null, end: 12 },
-      statements: [],
-      debug_metrics: null,
-    },
   );
 });
