@@ -5,6 +5,7 @@ import {
   applyResolvedPendingSelectionData,
   buildHumanMessage,
   buildRunContext,
+  buildRunContextFromBackendSelections,
   createPendingSelection,
   parseDocumentIds,
   pendingSelectionDocumentTitle,
@@ -77,6 +78,42 @@ test("run context includes transient selection and model settings", () => {
       agentReasoningEffort: "high",
     },
   );
+});
+
+test("run context detaches captured backend selections and PDF page state", () => {
+  const selections = [
+    {
+      document_id: "doc-a",
+      pages: [
+        {
+          page_index: 0,
+          rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+        },
+      ],
+      text: "Selection A",
+    },
+  ];
+  const currentPdfPage = {
+    document_id: "doc-a",
+    page_index: 0,
+    page_number: 1,
+  };
+
+  const context = buildRunContextFromBackendSelections(
+    "project-1",
+    selections,
+    "A.pdf",
+    "doc-a",
+    {},
+    currentPdfPage,
+  );
+  selections[0]!.text = "mutated";
+  selections[0]!.pages[0]!.rects[0]!.x1 = 99;
+  currentPdfPage.page_number = 99;
+
+  assert.equal(context.selections[0]?.text, "Selection A");
+  assert.equal(context.selections[0]?.pages[0]?.rects[0]?.x1, 1);
+  assert.equal(context.currentPdfPage?.page_number, 1);
 });
 
 test("run context keeps unknown provider strings for backend validation", () => {

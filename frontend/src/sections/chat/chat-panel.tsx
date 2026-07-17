@@ -12,7 +12,11 @@ import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
+import {
+  backendSelectionsForChat,
+  pendingSelectionDocumentTitle,
+} from "@/lib/chat/scope";
+import { logApiError } from "@/lib/frontend-logger";
 import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
@@ -102,7 +106,7 @@ export function ChatPanel() {
 
   const {
     buildCurrentRunContext,
-    buildRunContextForSelections,
+    buildRunContextForSelectionRequests,
     settingsPayload,
   } = useChatRunContext({ projectId });
   const citationMessages = chatActions.liveAssistant
@@ -154,37 +158,34 @@ export function ChatPanel() {
         return;
       }
 
-      const capturedEntries = [...pendingSelections];
-      const sourceScope = routeScopeRef.current;
+      const capturedEntryIds = pendingSelections.map(({ id }) => ({ id }));
+      const capturedSelections = backendSelectionsForChat(
+        pendingSelections.map((entry) => entry.selection),
+      );
+      const sourceScope = { ...routeScopeRef.current };
       const intentThreadId = sourceScope.threadId ?? uuidv4();
       const humanMessageId = uuidv4();
-      const context = buildRunContextForSelections(
-        capturedEntries.map((entry) => entry.selection),
-      );
+      const context = buildRunContextForSelectionRequests(capturedSelections);
       const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      const submissionIntent = {
+        context,
+        humanMessageId,
+        sourceScope,
+        text: input,
+        threadId: intentThreadId,
+        workspaceCapture,
+      } as const;
       if (
         !workspaceCapture ||
         !sameVisibleWorkspaceScope(workspaceCapture.scope, sourceScope)
       ) {
-        void chatActions.submit({
-          context,
-          humanMessageId,
-          text: input,
-          threadId: intentThreadId,
-          workspaceCapture,
-        });
+        void chatActions.submit(submissionIntent);
         return;
       }
       const draftCapture = captureAndClearDraft(input);
 
       void (async () => {
-        const outcome = await chatActions.submit({
-          context,
-          humanMessageId,
-          text: input,
-          threadId: intentThreadId,
-          workspaceCapture,
-        });
+        const outcome = await chatActions.submit(submissionIntent);
         const currentScope = routeScopeRef.current;
         const ownsCurrentProjectScope =
           currentScope.apiUrl === outcome.sourceScope.apiUrl &&
@@ -203,11 +204,18 @@ export function ChatPanel() {
         if (outcome.kind !== "admitted" || !ownsCurrentProjectScope) {
           return;
         }
-        removePendingEntries(capturedEntries);
+        try {
+          removePendingEntries(capturedEntryIds);
+        } catch (error) {
+          logApiError(
+            `Failed to clean up ${capturedEntryIds.length} admitted chat selections`,
+            error,
+          );
+        }
       })();
     },
     [
-      buildRunContextForSelections,
+      buildRunContextForSelectionRequests,
       captureAndClearDraft,
       captureWorkspaceRef,
       chatActions,

@@ -556,12 +556,30 @@ export function buildRunContext(
   settings: AgentSettingsInput = {},
   currentPdfPage: CurrentPdfPageContext | null = null,
 ): ChatRunContext {
+  return buildRunContextFromBackendSelections(
+    projectId,
+    backendSelectionsForChat(selections),
+    currentPdfName,
+    currentPdfDocumentId,
+    settings,
+    currentPdfPage,
+  );
+}
+
+export function buildRunContextFromBackendSelections(
+  projectId: string,
+  selections: readonly ActiveSelectionRequest[],
+  currentPdfName: string | null = null,
+  currentPdfDocumentId: string | null = null,
+  settings: AgentSettingsInput = {},
+  currentPdfPage: CurrentPdfPageContext | null = null,
+): ChatRunContext {
   return {
     project_id: projectId,
-    selections: backendSelectionsForChat(selections),
+    selections: structuredClone([...selections]),
     currentPdfName: blankToNull(currentPdfName),
     currentPdfDocumentId: blankToNull(currentPdfDocumentId),
-    currentPdfPage,
+    currentPdfPage: currentPdfPage ? structuredClone(currentPdfPage) : null,
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
     agentProvider: providerToNull(settings.agentProvider),

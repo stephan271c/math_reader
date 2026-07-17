@@ -82,10 +82,25 @@ function reportSelectionResolution(event: SelectionResolutionReport): void {
       toast.error("The selection highlight could not be displayed.");
       return;
     case "resolution-failed":
-      logApiError("Selection resolution failed", event.error);
+      logApiError(
+        `Selection resolution failed for pending entry ${event.entryId}`,
+        event.error,
+      );
       toast.error("Selection resolution failed", {
         description: FALLBACK_TOAST_DESCRIPTION,
       });
+      return;
+    case "pending-cleanup-failed":
+      logApiError(
+        `Failed to retire ${event.entryCount} pending selection entries`,
+        event.error,
+      );
+      return;
+    case "owner-cleanup-failed":
+      logApiError(
+        `Failed to retire pending selection owner ${event.entryId} for document ${event.backendDocumentId}`,
+        event.error,
+      );
   }
 }
 

@@ -55,6 +55,7 @@ export type SubmitOutcome = Readonly<{
 export type ChatSubmissionIntent = Readonly<{
   context: ChatRunContext;
   humanMessageId: string;
+  sourceScope: VisibleWorkspaceScope;
   text: string;
   threadId: string;
   workspaceCapture: ThreadWorkspaceCapture | null;
@@ -368,11 +369,16 @@ export function useChatActions({
 
   const submit = useCallback<ChatActions["submit"]>(
     async (intent) => {
-      const sourceScope = { ...routeScopeRef.current };
+      const sourceScope = { ...intent.sourceScope };
       let createdThreadId: string | null = null;
       let text: string;
       let workspaceState: ThreadWorkspacePayload;
       try {
+        if (!sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
+          throw new Error(
+            "The visible chat route changed before the command could be sent.",
+          );
+        }
         text = requireSubmissionIntent(intent);
         workspaceState = requireWorkspaceCapture(
           intent.workspaceCapture,

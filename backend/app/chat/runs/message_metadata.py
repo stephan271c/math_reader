@@ -93,6 +93,7 @@ def log_selection_debug_metrics(
 ) -> None:
     """Emit sanitized metrics independently for each ordered member."""
 
+    selection_count = len(selections)
     for selection_index, selection in enumerate(selections):
         metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
         if metrics is None:
@@ -100,6 +101,7 @@ def log_selection_debug_metrics(
         payload = {
             "thread_id": str(thread_id),
             "human_message_id": str(human_message_id),
+            "selection_count": selection_count,
             "selection_index": selection_index,
             "document_id": selection.get("document_id"),
             "metrics": metrics,

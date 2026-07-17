@@ -13,7 +13,9 @@ export interface PdfViewerSelectionContextValue {
   addDraftToContext: (
     revision: number,
   ) => PendingSelectionAdmissionResult | null;
-  removePendingEntries: (entries: readonly PendingSelectionEntry[]) => void;
+  removePendingEntries: (
+    entries: readonly Pick<PendingSelectionEntry, "id">[],
+  ) => void;
 }
 
 export const PdfViewerSelectionContext = createContext<

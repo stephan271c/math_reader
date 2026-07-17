@@ -43,7 +43,7 @@ test("StrictMode replay leaves one live handler and selection end publishes only
     publishViewerSelectionDraft: (value) => {
       if (value) drafts.push(value);
     },
-    removeCapturedPendingSelections: () => undefined,
+    removeCapturedPendingSelections: () => [],
     replaceTransientHighlightOwner: () => ({ status: "applied" as const }),
     reservePendingSelection: () => {
       reserveCount += 1;

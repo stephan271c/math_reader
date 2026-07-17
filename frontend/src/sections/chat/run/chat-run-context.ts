@@ -4,9 +4,11 @@ import { useCallback, useMemo } from "react";
 
 import {
   buildRunContext,
+  buildRunContextFromBackendSelections,
   type AgentSettingsInput,
   type PendingSelection,
 } from "@/lib/chat/scope";
+import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useCurrentPdfContext } from "@/sections/pdf-viewer/pdf-current-context";
 
@@ -63,9 +65,26 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     [buildRunContextForSelections],
   );
 
+  const buildRunContextForSelectionRequests = useCallback(
+    (selections: readonly ActiveSelectionRequest[]) => {
+      const { currentPdfName, currentPdfDocumentId, currentPdfPage } =
+        getCurrentPdfContext();
+      return buildRunContextFromBackendSelections(
+        projectId,
+        selections,
+        currentPdfName,
+        currentPdfDocumentId,
+        settingsPayload,
+        currentPdfPage,
+      );
+    },
+    [getCurrentPdfContext, projectId, settingsPayload],
+  );
+
   return {
     buildCurrentRunContext,
     buildRunContextForSelections,
+    buildRunContextForSelectionRequests,
     settingsPayload,
   };
 }

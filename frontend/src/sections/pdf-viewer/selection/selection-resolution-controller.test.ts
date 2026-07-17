@@ -80,12 +80,14 @@ type BackendCall = Parameters<SelectionResolutionBackendPort>[0];
 
 function createHarness({
   backendIds = { "viewer-a": "backend-a", "viewer-b": "backend-b" },
+  clearHighlightOwner = () => true,
   clearNativeSelection = () => true,
   highlightStatus = "applied",
   resolveSelection = async ({ backendDocumentId }) =>
     resolvedSelection(backendDocumentId, `${backendDocumentId} resolved`),
 }: {
   backendIds?: Record<string, string | null>;
+  clearHighlightOwner?: (viewerDocumentId: string) => boolean;
   clearNativeSelection?: (viewerDocumentId: string) => boolean;
   highlightStatus?: "applied" | "failed";
   resolveSelection?: SelectionResolutionBackendPort;
@@ -94,6 +96,7 @@ function createHarness({
   let apiUrl = "http://api.test";
   let projectId = "project-1";
   let entries: PendingSelectionEntry[] = [];
+  let rejectAdmission = false;
   let nextId = 0;
   let draft: ViewerSelectionDraft | null = null;
   const clearedNative: string[] = [];
@@ -138,7 +141,7 @@ function createHarness({
     },
     clearTransientHighlightOwner: (viewerDocumentId) => {
       clearedHighlights.push(viewerDocumentId);
-      return true;
+      return clearHighlightOwner(viewerDocumentId);
     },
     completePendingSelectionWithRawFallback: (id) => {
       const index = entries.findIndex((entry) => entry.id === id);
@@ -156,7 +159,9 @@ function createHarness({
     },
     removeCapturedPendingSelections: (ids) => {
       const capturedIds = new Set(ids);
+      const removed = entries.filter((entry) => capturedIds.has(entry.id));
       entries = entries.filter((entry) => !capturedIds.has(entry.id));
+      return removed;
     },
     replaceTransientHighlightOwner: (viewerDocumentId) => {
       installedHighlights.push(viewerDocumentId);
@@ -168,6 +173,9 @@ function createHarness({
       highlightRegions,
     }): PendingSelectionAdmissionResult => {
       operations.push("reserve");
+      if (rejectAdmission) {
+        return { ok: false, reason: "count-limit" };
+      }
       const id = `entry-${++nextId}`;
       const entry: PendingSelectionEntry = {
         backendDocumentId,
@@ -235,6 +243,9 @@ function createHarness({
       controller.reconcileContext(makeContext());
     },
     reports,
+    rejectNextAdmission() {
+      rejectAdmission = true;
+    },
     setActiveDocument(viewerDocumentId: string) {
       activeDocumentId = viewerDocumentId;
     },
@@ -499,6 +510,139 @@ test("scope reconciliation aborts an old attempt and makes its result inert", as
 
   resolution.resolve(resolvedSelection("backend-a", "stale resolved"));
   await settle();
-  assert.equal(harness.entries[0]?.status, "resolving");
+  assert.deepEqual(harness.entries, []);
+  assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
   assert.equal(harness.installedHighlights.length, 0);
+});
+
+test("active-document reconciliation clears only the live draft", async () => {
+  const harness = createHarness();
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  await settle();
+  assert.equal(harness.entries[0]?.status, "ready");
+
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 2, "new draft"));
+  await settle();
+  assert.equal(harness.draft?.revision, 2);
+  harness.setActiveDocument("viewer-b");
+  harness.controller.reconcileOpenDocuments();
+
+  assert.equal(harness.draft, null);
+  assert.deepEqual(
+    harness.entries.map(({ id }) => id),
+    ["entry-1"],
+  );
+  assert.deepEqual(harness.clearedHighlights, []);
+});
+
+test("runtime dispose retires owned resolving entries but preserves ready entries", async () => {
+  const pendingA = deferred<ResolvedSelection>();
+  let pendingASignal: AbortSignal | undefined;
+  const harness = createHarness({
+    resolveSelection: (call) => {
+      if (call.backendDocumentId === "backend-a") {
+        pendingASignal = call.signal;
+        return pendingA.promise;
+      }
+      return Promise.resolve(
+        resolvedSelection(call.backendDocumentId, "ready B"),
+      );
+    },
+  });
+
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  await settle();
+  assert.equal(harness.entries[0]?.status, "ready");
+
+  harness.setActiveDocument("viewer-a");
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 2));
+  await settle();
+  harness.controller.addDraftToContext(2);
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 3, "draft B"));
+  await settle();
+  assert.equal(harness.draft?.revision, 3);
+
+  harness.controller.dispose();
+  assert.equal(pendingASignal?.aborted, true);
+  assert.equal(harness.draft, null);
+  assert.deepEqual(
+    harness.entries.map(({ backendDocumentId, status }) => ({
+      backendDocumentId,
+      status,
+    })),
+    [{ backendDocumentId: "backend-b", status: "ready" }],
+  );
+  assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
+
+  pendingA.resolve(resolvedSelection("backend-a", "stale A"));
+  await settle();
+  assert.equal(harness.entries.length, 1);
+  assert.equal(harness.installedHighlights.length, 1);
+});
+
+test("rejected Add preserves the live draft and creates no phantom work", async () => {
+  let resolutionCalls = 0;
+  const pending = deferred<ResolvedSelection>();
+  const harness = createHarness({
+    resolveSelection: () => {
+      resolutionCalls += 1;
+      return pending.promise;
+    },
+  });
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  assert.equal(resolutionCalls, 1);
+
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 2));
+  await settle();
+  harness.rejectNextAdmission();
+  assert.deepEqual(harness.controller.addDraftToContext(2), {
+    ok: false,
+    reason: "count-limit",
+  });
+
+  assert.equal(harness.draft?.revision, 2);
+  assert.equal(harness.entries.length, 1);
+  assert.equal(resolutionCalls, 1);
+  assert.deepEqual(harness.clearedNative, ["viewer-a"]);
+  assert.deepEqual(harness.clearedHighlights, []);
+});
+
+test("unexpected proven-owner cleanup failure reports once while repeats are inert", async () => {
+  const failure = new Error("annotation removal failed");
+  const harness = createHarness({
+    clearHighlightOwner: () => {
+      throw failure;
+    },
+  });
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
+  await settle();
+  harness.controller.addDraftToContext(1);
+  await settle();
+  const entryId = harness.entries[0]!.id;
+
+  harness.controller.removeEntries([{ id: entryId }]);
+  harness.controller.removeEntries([{ id: entryId }]);
+
+  assert.deepEqual(harness.entries, []);
+  assert.equal(harness.clearedHighlights.length, 1);
+  assert.deepEqual(
+    harness.reports.filter((event) => event.type === "owner-cleanup-failed"),
+    [
+      {
+        backendDocumentId: "backend-a",
+        entryId,
+        error: failure,
+        type: "owner-cleanup-failed",
+      },
+    ],
+  );
 });

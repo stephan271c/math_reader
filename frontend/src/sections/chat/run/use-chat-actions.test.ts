@@ -67,6 +67,13 @@ function workspaceCapture(
   };
 }
 
+function submissionSourceScope(
+  capturedThreadId: string | null = threadId,
+  projectId = "project-1",
+) {
+  return { apiUrl, projectId, threadId: capturedThreadId };
+}
+
 function cachedProjectThread(
   queryClient: QueryClient,
   projectId: string,
@@ -842,6 +849,7 @@ test("accepted submit ends command pending before assistant completion", async (
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-new",
+        sourceScope: submissionSourceScope(),
         text: "Question",
         threadId,
         workspaceCapture: capture,
@@ -957,6 +965,7 @@ for (const failureMode of ["synchronous", "rejected"] as const) {
         outcome = await harness.actions.submit({
           context,
           humanMessageId: "human-new",
+          sourceScope: submissionSourceScope(),
           text: "Question",
           threadId,
           workspaceCapture: workspaceCapture(),
@@ -1035,6 +1044,7 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-stable",
+        sourceScope: submissionSourceScope(),
         text: "Question",
         threadId,
         workspaceCapture: capture,
@@ -1077,10 +1087,22 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
   }
 });
 
-test("500 submit with the exact canonical human reconciles once and refreshes selection anchors", async (t) => {
+test("500 submit with the exact canonical human refreshes every API-scoped selection anchor query", async (t) => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
-  const anchorKey = queryKeys.documentChatAnchors(apiUrl, "document-1");
+  const firstAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-1");
+  const secondAnchorKey = queryKeys.documentChatAnchors(apiUrl, "document-2");
+  const otherApiAnchorKey = queryKeys.documentChatAnchors(
+    "http://other-api.test",
+    "document-1",
+  );
+  const pluralContext = {
+    ...contextWithSelection("document-1"),
+    selections: [
+      ...contextWithSelection("document-1").selections,
+      ...contextWithSelection("document-2").selections,
+    ],
+  };
   let startCalls = 0;
   let messageReads = 0;
   globalThis.fetch = async (input, init) => {
@@ -1105,7 +1127,7 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
                 created_at: now,
                 id: "human-stable",
                 metadata_json: {
-                  selections: contextWithSelection("document-1").selections,
+                  selections: pluralContext.selections,
                 },
                 role: "human",
                 thread_id: threadId,
@@ -1117,7 +1139,9 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
-  harness.queryClient.setQueryData(anchorKey, []);
+  harness.queryClient.setQueryData(firstAnchorKey, []);
+  harness.queryClient.setQueryData(secondAnchorKey, []);
+  harness.queryClient.setQueryData(otherApiAnchorKey, []);
   t.mock.method(console, "error", () => undefined);
 
   try {
@@ -1129,8 +1153,9 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
     let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
       outcome = await harness.actions.submit({
-        context: contextWithSelection("document-1"),
+        context: pluralContext,
         humanMessageId: "human-stable",
+        sourceScope: submissionSourceScope(),
         text: "Question",
         threadId,
         workspaceCapture: workspaceCapture(),
@@ -1141,8 +1166,16 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
     assert.equal(startCalls, 1);
     assert.equal(messageReads, 1);
     assert.equal(
-      harness.queryClient.getQueryState(anchorKey)?.isInvalidated,
+      harness.queryClient.getQueryState(firstAnchorKey)?.isInvalidated,
       true,
+    );
+    assert.equal(
+      harness.queryClient.getQueryState(secondAnchorKey)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      harness.queryClient.getQueryState(otherApiAnchorKey)?.isInvalidated,
+      false,
     );
   } finally {
     harness.unmount();
@@ -1176,6 +1209,7 @@ test("unresolved new-thread transport failure remains ambiguous without a run", 
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-stable",
+        sourceScope: submissionSourceScope(null),
         text: "Question",
         threadId: "thread-stable",
         workspaceCapture: workspaceCapture(null),
@@ -1215,6 +1249,7 @@ test("mismatched ensure responses never seed caches, navigate, or start a run", 
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-stable",
+        sourceScope: submissionSourceScope(null),
         text: "Question",
         threadId: "thread-stable",
         workspaceCapture: workspaceCapture(null),
@@ -1277,6 +1312,7 @@ test("route replacement during thread ensure does not navigate the replacement r
       submission = sourceActions.submit({
         context,
         humanMessageId: "human-stable",
+        sourceScope: submissionSourceScope(null),
         text: "Question",
         threadId: newThreadId,
         workspaceCapture: workspaceCapture(null),
@@ -1370,6 +1406,7 @@ test("route-scoped command pending does not leak or let stale completion clear n
       firstSubmission = firstActions.submit({
         context,
         humanMessageId: "human-first",
+        sourceScope: submissionSourceScope(),
         text: "First question",
         threadId,
         workspaceCapture: workspaceCapture(),
@@ -1391,6 +1428,7 @@ test("route-scoped command pending does not leak or let stale completion clear n
       secondSubmission = harness.actions.submit({
         context: { ...context, project_id: "project-2" },
         humanMessageId: "human-second",
+        sourceScope: submissionSourceScope(null, "project-2"),
         text: "Second question",
         threadId: secondThreadId,
         workspaceCapture: workspaceCapture(null, "project-2"),
@@ -1466,6 +1504,7 @@ test("definitive pre-admission rejection is classified without reconciliation", 
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-rejected",
+        sourceScope: submissionSourceScope(),
         text: "Question",
         threadId,
         workspaceCapture: workspaceCapture(),

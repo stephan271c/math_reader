@@ -912,6 +912,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     logged = records[0].selection_debug_metrics
     assert logged["thread_id"] == str(thread_id)
     assert logged["human_message_id"] == str(message_id)
+    assert logged["selection_count"] == 2
     assert logged["selection_index"] == 0
     assert logged["document_id"] == str(document_id)
     assert logged["metrics"] == {
@@ -925,6 +926,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     assert records[1].selection_debug_metrics == {
         "thread_id": str(thread_id),
         "human_message_id": str(message_id),
+        "selection_count": 2,
         "selection_index": 1,
         "document_id": str(document_id),
         "metrics": {"selected_line_count": 3},

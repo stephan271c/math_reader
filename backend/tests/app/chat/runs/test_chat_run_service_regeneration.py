@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import logging
 from uuid import UUID, uuid4
@@ -282,15 +283,55 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     assert admitted.prepared.context["agentModel"] == "admitted-model"
 
     async with session_factory() as session:
-        persisted_drafts = await ChatRepository(
-            session
-        ).list_generated_context_drafts_for_human_turn(
-            thread_id=thread_id,
-            human_message_id=admitted.prepared.human_message_id,
-            turn_id=admitted.prepared.turn_id,
+        repository = ChatRepository(session)
+        persisted_drafts = (
+            await repository.list_generated_context_drafts_for_human_turn(
+                thread_id=thread_id,
+                human_message_id=admitted.prepared.human_message_id,
+                turn_id=admitted.prepared.turn_id,
+            )
+        )
+        admitted_human = await repository.get_message(
+            thread_id,
+            admitted.prepared.human_message_id,
+        )
+        admitted_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor)
+                    .where(
+                        DocumentChatAnchor.message_id
+                        == admitted.prepared.human_message_id
+                    )
+                    .order_by(DocumentChatAnchor.selection_index)
+                )
+            ).all()
         )
 
+    assert admitted_human is not None
+    admitted_metadata = deepcopy(admitted_human.metadata_json)
+    admitted_anchor_facts = [
+        (
+            UUID(str(anchor.id)),
+            UUID(str(anchor.document_id)),
+            anchor.selection_index,
+            anchor.selected_text,
+            deepcopy(anchor.pages_json),
+        )
+        for anchor in admitted_anchors
+    ]
+
     assert persisted_drafts == frozen_drafts
+    assert admitted_metadata == {
+        "selections": [frozen_selection, second_frozen_selection]
+    }
+    assert [
+        (document_id, selection_index, selected_text)
+        for _, document_id, selection_index, selected_text, _ in admitted_anchor_facts
+    ] == [
+        (original_document_id, 0, "Frozen selected theorem text"),
+        (second_document_id, 1, "Second frozen excerpt"),
+    ]
 
     later_document_id = await app_factory.add_project_document(
         project_id,
@@ -323,10 +364,38 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         workspace_after_regeneration = await ChatRepository(
             session
         ).read_thread_workspace_state(thread)
+        regenerated_human = await ChatRepository(session).get_message(
+            thread_id,
+            admitted.prepared.human_message_id,
+        )
+        regenerated_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor)
+                    .where(
+                        DocumentChatAnchor.message_id
+                        == admitted.prepared.human_message_id
+                    )
+                    .order_by(DocumentChatAnchor.selection_index)
+                )
+            ).all()
+        )
 
     assert workspace_after_regeneration.open_document_ids == (later_document_id,)
     assert workspace_after_regeneration.active_document_id == later_document_id
     assert workspace_after_regeneration.page_by_document_id == {later_document_id: 7}
+    assert regenerated_human is not None
+    assert regenerated_human.metadata_json == admitted_metadata
+    assert [
+        (
+            UUID(str(anchor.id)),
+            UUID(str(anchor.document_id)),
+            anchor.selection_index,
+            anchor.selected_text,
+            deepcopy(anchor.pages_json),
+        )
+        for anchor in regenerated_anchors
+    ] == admitted_anchor_facts
 
     assert regenerated.context["currentPdfName"] == "original.pdf"
     assert regenerated.context["currentPdfDocumentId"] == original_document_id_string

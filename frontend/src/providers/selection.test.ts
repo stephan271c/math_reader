@@ -13,6 +13,7 @@ import {
   SelectionProvider,
   selectionTextCodePoints,
   useSelection,
+  type PendingSelectionEntry,
 } from "./selection";
 
 type Controls = ReturnType<typeof useSelection>;
@@ -140,7 +141,14 @@ test("provider removes only the captured IDs or matching document entries", () =
     }
   });
 
-  act(() => getControls().removeCapturedPendingSelections(["a2"]));
+  let removed: PendingSelectionEntry[] = [];
+  act(() => {
+    removed = getControls().removeCapturedPendingSelections(["a2"]);
+  });
+  assert.deepEqual(
+    removed.map(({ id }) => id),
+    ["a2"],
+  );
   assert.deepEqual(
     getControls().pendingSelections.map(({ id }) => id),
     ["a1", "b1"],
@@ -156,6 +164,41 @@ test("provider removes only the captured IDs or matching document entries", () =
     getControls().pendingSelections.map(({ id }) => id),
     ["b1"],
   );
+});
+
+test("provider never reuses a removed ID and stale cleanup proves no ownership", () => {
+  const getControls = renderHarness(["entry-a", "entry-a", "entry-b"]);
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "first"),
+    });
+  });
+  assert.equal(getControls().pendingSelections[0]?.id, "entry-a");
+
+  let firstRemoval: PendingSelectionEntry[] = [];
+  act(() => {
+    firstRemoval = getControls().removeCapturedPendingSelections(["entry-a"]);
+  });
+  assert.deepEqual(
+    firstRemoval.map(({ id }) => id),
+    ["entry-a"],
+  );
+
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-b",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-b", "later"),
+    });
+  });
+  assert.equal(getControls().pendingSelections[0]?.id, "entry-b");
+  assert.deepEqual(
+    getControls().removeCapturedPendingSelections(["entry-a"]),
+    [],
+  );
+  assert.equal(getControls().pendingSelections[0]?.id, "entry-b");
 });
 
 test("provider applies count and Unicode code-point limits atomically", () => {

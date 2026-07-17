@@ -186,6 +186,7 @@ function renderPanel(
   initialThreadId: string | null = threadId,
   initialMessages: Message[] = [],
   clearHighlightResult = true,
+  throwDuringPendingCleanup = false,
 ) {
   installNextImageTestDouble();
   const clearedHighlightTargets: Array<{
@@ -207,6 +208,17 @@ function renderPanel(
       threadId: string | null;
     } | null;
   } = { available: true, calls: 0, scopeOverride: null };
+  const currentPdfControls = {
+    value: {
+      currentPdfDocumentId: null as string | null,
+      currentPdfName: null as string | null,
+      currentPdfPage: null as {
+        document_id: string;
+        page_index: number;
+        page_number: number;
+      } | null,
+    },
+  };
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -251,10 +263,13 @@ function renderPanel(
       PdfViewerSelectionContextValue["removePendingEntries"]
     >(
       (entries) => {
-        controls.removeCapturedPendingSelections(
+        const removed = controls.removeCapturedPendingSelections(
           entries.map((entry) => entry.id),
         );
-        entries.forEach((entry) => {
+        removed.forEach((entry) => {
+          if (throwDuringPendingCleanup) {
+            throw new Error("pending owner cleanup failed");
+          }
           clearedHighlightTargets.push({
             ownerKey: entry.highlightOwner,
             target: {
@@ -336,11 +351,7 @@ function renderPanel(
                 PdfCurrentContext.Provider,
                 {
                   value: {
-                    getCurrentPdfContext: () => ({
-                      currentPdfDocumentId: null,
-                      currentPdfName: null,
-                      currentPdfPage: null,
-                    }),
+                    getCurrentPdfContext: () => currentPdfControls.value,
                   },
                 },
                 createElement(
@@ -385,6 +396,7 @@ function renderPanel(
   return {
     clearedHighlightTargets,
     captureControls,
+    currentPdfControls,
     get pendingSelection() {
       return (
         selectionControls.current!.pendingSelections[0]?.rawSelection ?? null
@@ -392,6 +404,9 @@ function renderPanel(
     },
     get pendingEntry() {
       return selectionControls.current!.pendingSelections[0] ?? null;
+    },
+    get pendingEntries() {
+      return selectionControls.current!.pendingSelections;
     },
     queryClient,
     replaceRoute: (params: URLSearchParams) => routeControls.replace!(params),
@@ -444,6 +459,52 @@ function renderPanel(
       if (result.ok) {
         controls.completePendingSelectionWithRawFallback(result.entry.id);
       }
+    },
+    appendPendingSelection: (selection: PendingSelection) => {
+      const controls = selectionControls.current!;
+      assert.equal(selection.identity.type, "backend");
+      if (selection.identity.type !== "backend") return;
+      const result = controls.reservePendingSelection({
+        backendDocumentId: selection.identity.backendDocumentId,
+        highlightRegions: selection.pages.flatMap((page) =>
+          page.rects.map((rect) => ({
+            page_index: page.page_index,
+            bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1],
+          })),
+        ),
+        rawSelection: selection,
+      });
+      if (result.ok) {
+        controls.completePendingSelectionWithRawFallback(result.entry.id);
+      }
+    },
+    clearPendingSelectionsThroughRuntime: () => {
+      const controls = selectionControls.current!;
+      const removed = controls.removeCapturedPendingSelections(
+        controls.pendingSelections.map((entry) => entry.id),
+      );
+      removed.forEach((entry) => {
+        clearedHighlightTargets.push({
+          ownerKey: entry.highlightOwner,
+          target: {
+            type: "viewer",
+            viewerDocumentId: entry.viewerDocumentId,
+          },
+        });
+      });
+    },
+    clearPendingEntryThroughRuntime: (id: string) => {
+      const controls = selectionControls.current!;
+      const removed = controls.removeCapturedPendingSelections([id]);
+      removed.forEach((entry) => {
+        clearedHighlightTargets.push({
+          ownerKey: entry.highlightOwner,
+          target: {
+            type: "viewer",
+            viewerDocumentId: entry.viewerDocumentId,
+          },
+        });
+      });
     },
     view,
   };
@@ -692,6 +753,104 @@ test("new-thread create and admission use one identical captured workspace", asy
   }
 });
 
+test("new-thread admission uses the immutable A/B and PDF snapshot while later C remains pending", async () => {
+  const originalFetch = globalThis.fetch;
+  const ensureResponse = createDeferred<Response>();
+  let markEnsureStarted!: () => void;
+  const ensureStarted = new Promise<void>((resolve) => {
+    markEnsureStarted = resolve;
+  });
+  let createdThreadId = "";
+  let ensureWorkspaceState: Record<string, unknown> | undefined;
+  let runBody: Record<string, unknown> | undefined;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents(createdThreadId);
+    if (request.method === "PUT") {
+      createdThreadId = url.pathname.split("/").at(-1) ?? "";
+      ensureWorkspaceState = (
+        (await request.clone().json()) as {
+          workspaceState: Record<string, unknown>;
+        }
+      ).workspaceState;
+      markEnsureStarted();
+      return ensureResponse.promise;
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      runBody = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse(
+        { humanMessageId: runBody.message_id, threadId: createdThreadId },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET") return jsonResponse([]);
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel(null);
+  const user = userEvent.setup();
+  const selectionA = selectionFixture("document-1", "Selection A");
+  const selectionB = selectionFixture("document-2", "Selection B");
+  const selectionC = selectionFixture("document-1", "Later C");
+
+  try {
+    harness.currentPdfControls.value = {
+      currentPdfDocumentId: "document-1",
+      currentPdfName: "document-1.pdf",
+      currentPdfPage: {
+        document_id: "document-1",
+        page_index: 2,
+        page_number: 3,
+      },
+    };
+    act(() => harness.setPendingSelections([selectionA, selectionB]));
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Compare A and B",
+    );
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await ensureStarted;
+
+    harness.currentPdfControls.value = {
+      currentPdfDocumentId: "document-2",
+      currentPdfName: "document-2.pdf",
+      currentPdfPage: {
+        document_id: "document-2",
+        page_index: 7,
+        page_number: 8,
+      },
+    };
+    act(() => harness.appendPendingSelection(selectionC));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 3));
+
+    ensureResponse.resolve(
+      jsonResponse({
+        ...threadFixture(),
+        id: createdThreadId,
+        workspaceState: { ...ensureWorkspaceState, schemaVersion: 1 },
+      }),
+    );
+    await waitFor(() => assert.ok(runBody));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 1));
+
+    assert.deepEqual(
+      (runBody?.selections as Array<{ document_id: string; text: string }>).map(
+        ({ document_id, text }) => ({ document_id, text }),
+      ),
+      [
+        { document_id: "document-1", text: "Selection A" },
+        { document_id: "document-2", text: "Selection B" },
+      ],
+    );
+    assert.equal(runBody?.currentPdfDocumentId, "document-1");
+    assert.equal(harness.pendingEntries[0]?.selection.text, "Later C");
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 for (const captureFailure of ["unavailable", "mismatched"] as const) {
   test(`${captureFailure} workspace capture leaves the draft intact and sends no command`, async (t) => {
     const originalFetch = globalThis.fetch;
@@ -803,9 +962,12 @@ test("admitted submit clears its captured pending selection and document highlig
   }
 });
 
-test("definitive rejection preserves the captured pending selection and highlights", async (t) => {
+test("definitive backend rejection retains captured A/B, highlights, and draft", async (t) => {
   const originalFetch = globalThis.fetch;
-  const selection = selectionFixture("document-1", "Keep this selection");
+  const selections = [
+    selectionFixture("document-1", "Selection A"),
+    selectionFixture("document-2", "Selection B"),
+  ];
   t.mock.method(console, "error", () => undefined);
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -826,8 +988,8 @@ test("definitive rejection preserves the captured pending selection and highligh
   const user = userEvent.setup();
 
   try {
-    act(() => harness.setPendingSelection(selection));
-    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+    act(() => harness.setPendingSelections(selections));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 2));
 
     const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -836,7 +998,10 @@ test("definitive rejection preserves the captured pending selection and highligh
     await user.click(harness.view.getByRole("button", { name: "Send" }));
 
     await waitFor(() => assert.equal(composer.value, "Rejected selection"));
-    assert.equal(harness.pendingSelection, selection);
+    assert.deepEqual(
+      harness.pendingEntries.map(({ selection }) => selection.text),
+      ["Selection A", "Selection B"],
+    );
     assert.deepEqual(harness.clearedHighlightTargets, []);
   } finally {
     harness.view.unmount();
@@ -845,7 +1010,7 @@ test("definitive rejection preserves the captured pending selection and highligh
   }
 });
 
-test("a newer pending selection wins over an older admitted submit", async () => {
+test("a later pending selection survives an older admitted submit", async () => {
   const originalFetch = globalThis.fetch;
   const startResponse = createDeferred<Response>();
   const capturedSelection = selectionFixture("document-1", "Older selection");
@@ -889,8 +1054,8 @@ test("a newer pending selection wins over an older admitted submit", async () =>
     await user.click(harness.view.getByRole("button", { name: "Send" }));
     await waitFor(() => assert.equal(starts, 1));
 
-    act(() => harness.setPendingSelection(newerSelection));
-    await waitFor(() => assert.equal(harness.pendingSelection, newerSelection));
+    act(() => harness.appendPendingSelection(newerSelection));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 2));
 
     await act(async () => {
       const admittedMessageId = submittedMessageId;
@@ -908,13 +1073,78 @@ test("a newer pending selection wins over an older admitted submit", async () =>
     await waitFor(() =>
       assert.equal(messageReads, messageReadsBeforeSubmit + 1),
     );
-    assert.equal(harness.pendingSelection, newerSelection);
+    assert.equal(harness.pendingEntries.length, 1);
+    assert.equal(harness.pendingEntries[0]?.rawSelection, newerSelection);
     assert.deepEqual(harness.clearedHighlightTargets, [
       {
         ownerKey: capturedOwner,
         target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
       },
     ]);
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("clearing A during an A/B submit is idempotent and does not block B cleanup", async () => {
+  const originalFetch = globalThis.fetch;
+  const startResponse = createDeferred<Response>();
+  let submittedMessageId = "";
+  let starts = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      starts += 1;
+      submittedMessageId = (
+        (await request.clone().json()) as { message_id: string }
+      ).message_id;
+      return startResponse.promise;
+    }
+    if (request.method === "GET") return jsonResponse([]);
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+
+  try {
+    act(() =>
+      harness.setPendingSelections([
+        selectionFixture("document-1", "Selection A"),
+        selectionFixture("document-2", "Selection B"),
+      ]),
+    );
+    const [entryA, entryB] = harness.pendingEntries;
+    assert.ok(entryA);
+    assert.ok(entryB);
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Compare",
+    );
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(starts, 1));
+
+    act(() => harness.clearPendingEntryThroughRuntime(entryA.id));
+    assert.deepEqual(
+      harness.pendingEntries.map(({ id }) => id),
+      [entryB.id],
+    );
+    startResponse.resolve(
+      jsonResponse(
+        { humanMessageId: submittedMessageId, threadId },
+        { status: 202 },
+      ),
+    );
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 0));
+
+    assert.equal(starts, 1);
+    assert.deepEqual(
+      harness.clearedHighlightTargets.map(({ ownerKey }) => ownerKey),
+      [entryA.highlightOwner, entryB.highlightOwner],
+    );
   } finally {
     harness.view.unmount();
     harness.queryClient.clear();
@@ -973,7 +1203,7 @@ test("route replacement prevents an old admitted submit from clearing the replac
         new URLSearchParams({ apiUrl, projectId: "project-1" }),
       );
     });
-    act(() => harness.setPendingSelection(null));
+    act(() => harness.clearPendingSelectionsThroughRuntime());
     await waitFor(() => assert.equal(harness.pendingSelection, null));
     act(() => harness.setPendingSelection(capturedSelection));
     await waitFor(() =>
@@ -1026,15 +1256,15 @@ test("definitive rejection restores only the unchanged captured draft", async (t
     }
     return new Response("Unexpected request", { status: 500 });
   };
-  const { queryClient, view } = renderPanel();
+  const harness = renderPanel();
   const user = userEvent.setup();
 
   try {
-    const composer = view.getByPlaceholderText(
+    const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
     ) as HTMLTextAreaElement;
     await user.type(composer, "  Restore me  ");
-    await user.click(view.getByRole("button", { name: "Send" }));
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
     assert.equal(composer.value, "");
     await act(async () => {
       startResponse.resolve(
@@ -1047,8 +1277,8 @@ test("definitive rejection restores only the unchanged captured draft", async (t
     });
     await waitFor(() => assert.equal(composer.value, "  Restore me  "));
   } finally {
-    view.unmount();
-    queryClient.clear();
+    harness.view.unmount();
+    harness.queryClient.clear();
     globalThis.fetch = originalFetch;
   }
 });
@@ -1129,15 +1359,15 @@ test("a replacement draft wins over late definitive rejection", async (t) => {
     }
     return new Response("Unexpected request", { status: 500 });
   };
-  const { queryClient, view } = renderPanel();
+  const harness = renderPanel();
   const user = userEvent.setup();
 
   try {
-    const composer = view.getByPlaceholderText(
+    const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
     ) as HTMLTextAreaElement;
     await user.type(composer, "Old draft");
-    await user.click(view.getByRole("button", { name: "Send" }));
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
     await user.type(composer, "Replacement draft");
     await act(async () => {
       startResponse.resolve(
@@ -1150,8 +1380,8 @@ test("a replacement draft wins over late definitive rejection", async (t) => {
     });
     await waitFor(() => assert.equal(composer.value, "Replacement draft"));
   } finally {
-    view.unmount();
-    queryClient.clear();
+    harness.view.unmount();
+    harness.queryClient.clear();
     globalThis.fetch = originalFetch;
   }
 });
@@ -1175,7 +1405,7 @@ test("503 without the exact canonical human performs one post-error reconciliati
     }
     return new Response("Unexpected request", { status: 500 });
   };
-  const { queryClient, view } = renderPanel();
+  const harness = renderPanel();
   const user = userEvent.setup();
 
   try {
@@ -1184,19 +1414,144 @@ test("503 without the exact canonical human performs one post-error reconciliati
     // ambiguity-specific lookup caused by the failed command.
     await waitFor(() => assert.equal(messageReads, 1));
     const messageReadsBeforeSubmit = messageReads;
-    const composer = view.getByPlaceholderText(
+    act(() =>
+      harness.setPendingSelections([
+        selectionFixture("document-1", "Selection A"),
+        selectionFixture("document-2", "Selection B"),
+      ]),
+    );
+    const composer = harness.view.getByPlaceholderText(
       "Ask about the open PDFs...",
     ) as HTMLTextAreaElement;
     await user.type(composer, "Ambiguous prompt");
-    await user.click(view.getByRole("button", { name: "Send" }));
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       assert.equal(messageReads, messageReadsBeforeSubmit + 1),
     );
     assert.equal(starts, 1);
     assert.equal(composer.value, "");
+    assert.deepEqual(
+      harness.pendingEntries.map(({ selection }) => selection.text),
+      ["Selection A", "Selection B"],
+    );
   } finally {
-    view.unmount();
-    queryClient.clear();
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("503 reconciled by exact human ID removes the captured A/B collection once", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let starts = 0;
+  let submittedBody: Record<string, unknown> | undefined;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      starts += 1;
+      submittedBody = (await request.clone().json()) as Record<string, unknown>;
+      return jsonResponse({ detail: "service unavailable" }, { status: 503 });
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      if (!submittedBody) return jsonResponse([]);
+      return jsonResponse([
+        {
+          content: "Ambiguous prompt",
+          created_at: now,
+          id: submittedBody.message_id,
+          metadata_json: { selections: submittedBody.selections },
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel();
+  const user = userEvent.setup();
+
+  try {
+    act(() =>
+      harness.setPendingSelections([
+        selectionFixture("document-1", "Selection A"),
+        selectionFixture("document-2", "Selection B"),
+      ]),
+    );
+    const capturedOwners = harness.pendingEntries.map(
+      ({ highlightOwner }) => highlightOwner,
+    );
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Ambiguous prompt",
+    );
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 0));
+
+    assert.equal(starts, 1);
+    assert.deepEqual(
+      harness.clearedHighlightTargets.map(({ ownerKey }) => ownerKey),
+      capturedOwners,
+    );
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("unexpected admitted cleanup failure is logged without replaying the command", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let starts = 0;
+  const errorLogs: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errorLogs.push(args);
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return idleEvents();
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      starts += 1;
+      const body = (await request.clone().json()) as { message_id: string };
+      return jsonResponse(
+        { humanMessageId: body.message_id, threadId },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET") return jsonResponse([]);
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = renderPanel(threadId, [], true, true);
+  const user = userEvent.setup();
+
+  try {
+    act(() =>
+      harness.setPendingSelection(
+        selectionFixture("document-1", "Selection A"),
+      ),
+    );
+    await user.type(
+      harness.view.getByPlaceholderText("Ask about the open PDFs..."),
+      "Explain",
+    );
+    await user.click(harness.view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(harness.pendingEntries.length, 0));
+
+    assert.equal(starts, 1);
+    assert.equal(
+      errorLogs.some(
+        ([message]) =>
+          message === "Failed to clean up 1 admitted chat selections",
+      ),
+      true,
+    );
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
     globalThis.fetch = originalFetch;
   }
 });

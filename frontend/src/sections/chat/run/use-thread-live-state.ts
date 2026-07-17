@@ -286,9 +286,20 @@ export function useThreadLiveState({
                 );
               }
               await refreshCanonicalMessages();
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
-              });
+              try {
+                void queryClient
+                  .invalidateQueries({
+                    queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
+                  })
+                  .catch((error) => {
+                    logApiError(
+                      "Failed to refresh chat selection anchors",
+                      error,
+                    );
+                  });
+              } catch (error) {
+                logApiError("Failed to refresh chat selection anchors", error);
+              }
               if (projectId) {
                 void invalidateProjectThreads(queryClient, {
                   apiUrl,

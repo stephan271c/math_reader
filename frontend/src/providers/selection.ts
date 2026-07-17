@@ -80,7 +80,9 @@ interface SelectionState {
   ) => PendingSelectionResolutionResult;
   completePendingSelectionWithRawFallback: (id: string) => boolean;
   removePendingSelection: (id: string) => void;
-  removeCapturedPendingSelections: (ids: readonly string[]) => void;
+  removeCapturedPendingSelections: (
+    ids: readonly string[],
+  ) => PendingSelectionEntry[];
   removePendingSelectionsForDocument: (
     identity: SelectionDocumentIdentity,
   ) => void;
@@ -132,6 +134,7 @@ export function SelectionProvider({
     PendingSelectionEntry[]
   >([]);
   const pendingSelectionsRef = useRef(pendingSelections);
+  const issuedIdsRef = useRef(new Set<string>());
 
   const publish = useCallback((next: PendingSelectionEntry[]) => {
     pendingSelectionsRef.current = next;
@@ -163,9 +166,10 @@ export function SelectionProvider({
       }
 
       let id = idFactory();
-      while (!id || current.some((entry) => entry.id === id)) {
+      while (!id || issuedIdsRef.current.has(id)) {
         id = idFactory();
       }
+      issuedIdsRef.current.add(id);
       const entry: PendingSelectionEntry = {
         id,
         status: "resolving",
@@ -253,14 +257,15 @@ export function SelectionProvider({
   );
 
   const removeCapturedPendingSelections = useCallback(
-    (ids: readonly string[]) => {
-      if (ids.length === 0) return;
+    (ids: readonly string[]): PendingSelectionEntry[] => {
+      if (ids.length === 0) return [];
       const captured = new Set(ids);
       const current = pendingSelectionsRef.current;
+      const removed = current.filter((entry) => captured.has(entry.id));
+      if (removed.length === 0) return [];
       const next = current.filter((entry) => !captured.has(entry.id));
-      if (next.length !== current.length) {
-        publish(next);
-      }
+      publish(next);
+      return removed;
     },
     [publish],
   );

@@ -56,9 +56,10 @@ test("workspace E2E bridge replacement removes captured entries through the cont
     }, [pendingSelections]);
 
     const removePendingEntries = useCallback(
-      (entries: readonly PendingSelectionEntry[]) => {
-        removedEntries.push([...entries]);
-        removeCapturedPendingSelections(entries.map((entry) => entry.id));
+      (entries: readonly Pick<PendingSelectionEntry, "id">[]) => {
+        removedEntries.push(
+          removeCapturedPendingSelections(entries.map((entry) => entry.id)),
+        );
       },
       [removeCapturedPendingSelections],
     );

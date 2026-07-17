@@ -41,7 +41,9 @@ export type SelectionResolutionContext = Readonly<{
   completePendingSelectionWithRawFallback: (id: string) => boolean;
   getViewerState: () => ViewerState;
   publishViewerSelectionDraft: (draft: ViewerSelectionDraft | null) => void;
-  removeCapturedPendingSelections: (ids: readonly string[]) => void;
+  removeCapturedPendingSelections: (
+    ids: readonly string[],
+  ) => PendingSelectionEntry[];
   replaceTransientHighlightOwner: (
     viewerDocumentId: string,
     ownerKey: TransientHighlightOwnerKey,
@@ -83,6 +85,17 @@ export type SelectionResolutionReport =
   | Readonly<{
       type: "annotations-unavailable";
       entryId: string;
+    }>
+  | Readonly<{
+      type: "pending-cleanup-failed";
+      entryCount: number;
+      error: unknown;
+    }>
+  | Readonly<{
+      type: "owner-cleanup-failed";
+      backendDocumentId: string;
+      entryId: string;
+      error: unknown;
     }>;
 
 export type SelectionResolutionBackendPort = (input: {
@@ -99,7 +112,7 @@ export type SelectionResolutionController = Readonly<{
   handleSelectionEvent(event: PdfSelectionEvent): void;
   reconcileContext(context: SelectionResolutionContext): void;
   reconcileOpenDocuments(): void;
-  removeEntries(entries: readonly PendingSelectionEntry[]): void;
+  removeEntries(entries: readonly Pick<PendingSelectionEntry, "id">[]): void;
 }>;
 
 type DraftCapture = Readonly<{
@@ -210,6 +223,51 @@ export function createSelectionResolutionController({
     if (attempts.get(attempt.entry.id) === attempt) {
       attempts.delete(attempt.entry.id);
     }
+  };
+
+  const retireEntries = (
+    currentContext: SelectionResolutionContext,
+    entries: readonly Pick<PendingSelectionEntry, "id">[],
+  ): void => {
+    if (entries.length === 0) return;
+    const ids = [...new Set(entries.map((entry) => entry.id))];
+    ids.forEach((id) => {
+      const attempt = attempts.get(id);
+      if (!attempt) return;
+      attempts.delete(id);
+      attempt.controller.abort();
+    });
+
+    let removed: PendingSelectionEntry[];
+    try {
+      removed = currentContext.removeCapturedPendingSelections(ids);
+    } catch (error) {
+      report({
+        type: "pending-cleanup-failed",
+        entryCount: ids.length,
+        error,
+      });
+      return;
+    }
+
+    removed.forEach((entry) => {
+      try {
+        // False is an expected inert result for an already disposed/stale
+        // viewer owner. The highlight controller logs actual purge failures
+        // and retains its own cleanup debt.
+        currentContext.clearTransientHighlightOwner(
+          entry.viewerDocumentId,
+          entry.highlightOwner,
+        );
+      } catch (error) {
+        report({
+          type: "owner-cleanup-failed",
+          backendDocumentId: entry.backendDocumentId,
+          entryId: entry.id,
+          error,
+        });
+      }
+    });
   };
 
   const publishRawFallback = (attempt: EntryAttempt, error?: unknown): void => {
@@ -386,11 +444,20 @@ export function createSelectionResolutionController({
     },
     dispose: () => {
       if (disposed) return;
+      const retiringContext = context;
+      const retiringEntries = [...attempts.values()].map(
+        (attempt) => attempt.entry,
+      );
       disposed = true;
       capture = null;
-      draft = null;
-      attempts.forEach((attempt) => attempt.controller.abort());
-      attempts.clear();
+      consumedRevision = null;
+      publishDraft(null);
+      if (retiringContext) {
+        retireEntries(retiringContext, retiringEntries);
+      } else {
+        attempts.forEach((attempt) => attempt.controller.abort());
+        attempts.clear();
+      }
       context = null;
     },
     getDraft: () => draft,
@@ -426,10 +493,14 @@ export function createSelectionResolutionController({
     reconcileContext: (nextContext) => {
       if (disposed) return;
       if (context && contextKey(context) !== contextKey(nextContext)) {
+        const previousContext = context;
+        const retiringEntries = [...attempts.values()].map(
+          (attempt) => attempt.entry,
+        );
         capture = null;
+        consumedRevision = null;
         publishDraft(null);
-        attempts.forEach((attempt) => attempt.controller.abort());
-        attempts.clear();
+        retireEntries(previousContext, retiringEntries);
       }
       context = nextContext;
       reconcileDraftBackendDocumentId(nextContext);
@@ -437,45 +508,34 @@ export function createSelectionResolutionController({
     reconcileOpenDocuments: () => {
       if (!context) return;
       reconcileDraftBackendDocumentId(context);
+      const activeDocumentId = context.getViewerState().activeDocumentId;
       if (
         draft &&
-        !documentOpen(context, draft.viewerDocumentId, draft.backendDocumentId)
+        (draft.viewerDocumentId !== activeDocumentId ||
+          !documentOpen(
+            context,
+            draft.viewerDocumentId,
+            draft.backendDocumentId,
+          ))
       ) {
         publishDraft(null);
       }
-      if (capture && !documentOpen(context, capture.documentId)) {
+      if (
+        capture &&
+        (capture.documentId !== activeDocumentId ||
+          !documentOpen(context, capture.documentId))
+      ) {
         capture = null;
       }
-      attempts.forEach((attempt) => {
-        if (!attemptCurrent(attempt)) {
-          attempts.delete(attempt.entry.id);
-          attempt.controller.abort();
-        }
-      });
+      const retiredEntries = [...attempts.values()]
+        .filter((attempt) => !attemptCurrent(attempt))
+        .map((attempt) => attempt.entry);
+      retireEntries(context, retiredEntries);
     },
     removeEntries: (entries) => {
       const currentContext = context;
       if (!currentContext || entries.length === 0) return;
-      entries.forEach((entry) => {
-        const attempt = attempts.get(entry.id);
-        if (attempt) {
-          attempts.delete(entry.id);
-          attempt.controller.abort();
-        }
-      });
-      currentContext.removeCapturedPendingSelections(
-        entries.map((entry) => entry.id),
-      );
-      entries.forEach((entry) => {
-        try {
-          currentContext.clearTransientHighlightOwner(
-            entry.viewerDocumentId,
-            entry.highlightOwner,
-          );
-        } catch {
-          // State cleanup is authoritative even if the viewer is already gone.
-        }
-      });
+      retireEntries(currentContext, entries);
     },
   };
 

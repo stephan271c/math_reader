@@ -328,6 +328,21 @@ test("observed-start chunks render ephemerally and canonical change clears them"
     queryKeys.threadMessages("http://api.test", "thread-1"),
     canonical,
   );
+  const firstAnchorKey = queryKeys.documentChatAnchors(
+    "http://api.test",
+    "document-1",
+  );
+  const secondAnchorKey = queryKeys.documentChatAnchors(
+    "http://api.test",
+    "document-2",
+  );
+  const otherApiAnchorKey = queryKeys.documentChatAnchors(
+    "http://other-api.test",
+    "document-1",
+  );
+  queryClient.setQueryData(firstAnchorKey, []);
+  queryClient.setQueryData(secondAnchorKey, []);
+  queryClient.setQueryData(otherApiAnchorKey, []);
   const stream = controlledSse();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => stream.response;
@@ -421,6 +436,93 @@ test("observed-start chunks render ephemerally and canonical change clears them"
       ),
       canonical,
     );
+    assert.equal(
+      queryClient.getQueryState(firstAnchorKey)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(secondAnchorKey)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(otherApiAnchorKey)?.isInvalidated,
+      false,
+    );
+    view.unmount();
+  } finally {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  }
+});
+
+test("anchor invalidation failure is logged without interrupting live events", async (t) => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const stream = controlledSse();
+  const originalFetch = globalThis.fetch;
+  let connections = 0;
+  globalThis.fetch = async () => {
+    connections += 1;
+    return stream.response;
+  };
+  const projections: ThreadLiveProjection[] = [];
+  const logs: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logs.push(args));
+  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
+  t.mock.method(
+    queryClient,
+    "invalidateQueries",
+    (filters: Parameters<QueryClient["invalidateQueries"]>[0]) => {
+      if (
+        JSON.stringify(filters?.queryKey) ===
+        JSON.stringify(queryKeys.documentChatAnchorsRoot("http://api.test"))
+      ) {
+        return Promise.reject(new Error("anchor cache unavailable"));
+      }
+      return invalidateQueries(filters);
+    },
+  );
+
+  try {
+    const view = renderLiveState(queryClient, (projection) => {
+      projections.push(projection);
+    });
+    act(() => {
+      stream.emit({
+        type: "thread.run.status",
+        threadId: "thread-1",
+        activity: "idle",
+        activeRunId: null,
+        regeneration: { availability: "ineligible" },
+      });
+      stream.emit({
+        type: "thread.messages.changed",
+        threadId: "thread-1",
+        runId: null,
+      });
+    });
+    await waitFor(() =>
+      assert.equal(
+        logs.some(
+          ([message]) => message === "Failed to refresh chat selection anchors",
+        ),
+        true,
+      ),
+    );
+
+    act(() => {
+      stream.emit({
+        type: "thread.run.started",
+        threadId: "thread-1",
+        runId: "run-after-cache-failure",
+        assistantId: "assistant-after-cache-failure",
+      });
+    });
+    await waitFor(() =>
+      assert.equal(projections.at(-1)?.live?.activity, "running"),
+    );
+    assert.equal(connections, 1);
     view.unmount();
   } finally {
     globalThis.fetch = originalFetch;
