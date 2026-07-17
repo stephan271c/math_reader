@@ -90,6 +90,11 @@ export interface DocumentHighlightFocusPorts {
   reportFailure: (failure: DocumentHighlightFailure) => void;
 }
 
+type DocumentHighlightFocusPortIdentity = Pick<
+  DocumentHighlightFocusPorts,
+  "adapter" | "ensureBackendDocumentOpen"
+>;
+
 interface TransientHighlightControllerOptions {
   annotationPort: TransientAnnotationAdapterPort;
   initialOpenDocumentIds?: readonly string[];
@@ -201,6 +206,7 @@ export class TransientHighlightController {
   private readonly suspensionTails = new Map<string, Promise<void>>();
   private disposed = false;
   private focusCommandRevision = 0;
+  private focusPorts: DocumentHighlightFocusPortIdentity | null = null;
   private nextDocumentGeneration = 1;
 
   constructor({
@@ -403,6 +409,21 @@ export class TransientHighlightController {
     options?: { pageIndices?: number[] };
     regions: DrawableHighlightRegion[];
   }): Promise<DocumentHighlightOutcome> => {
+    const currentFocusPorts = this.focusPorts;
+    if (
+      currentFocusPorts !== null &&
+      (currentFocusPorts.adapter !== focusPorts.adapter ||
+        currentFocusPorts.ensureBackendDocumentOpen !==
+          focusPorts.ensureBackendDocumentOpen)
+    ) {
+      return { status: "stale" };
+    }
+    const commandFocusPorts = currentFocusPorts ?? {
+      adapter: focusPorts.adapter,
+      ensureBackendDocumentOpen: focusPorts.ensureBackendDocumentOpen,
+    };
+    if (currentFocusPorts === null) this.focusPorts = commandFocusPorts;
+
     const reservation =
       focusReservation ?? this.reserveDocumentHighlightFocus();
     const isCurrent = reservation.isCurrent;
@@ -428,7 +449,7 @@ export class TransientHighlightController {
       : undefined;
 
     try {
-      await focusPorts.ensureBackendDocumentOpen(backendDocumentId);
+      await commandFocusPorts.ensureBackendDocumentOpen(backendDocumentId);
     } catch (cause) {
       return fail({ kind: "document-open-failed", cause });
     }
@@ -438,11 +459,13 @@ export class TransientHighlightController {
       this.viewerIdentity.openViewerDocumentIdForBackendId(backendDocumentId);
     if (!viewerDocumentId) return fail({ kind: "viewer-document-unavailable" });
     if (!isCurrent()) return { status: "stale" };
-    if (!focusPorts.adapter.isViewerDocumentAvailable(viewerDocumentId)) {
+    if (
+      !commandFocusPorts.adapter.isViewerDocumentAvailable(viewerDocumentId)
+    ) {
       return fail({ kind: "viewer-document-unavailable" });
     }
     if (!isCurrent()) return { status: "stale" };
-    if (!focusPorts.adapter.activateViewerDocument(viewerDocumentId)) {
+    if (!commandFocusPorts.adapter.activateViewerDocument(viewerDocumentId)) {
       return fail({ kind: "viewer-document-unavailable" });
     }
     if (!isCurrent()) return { status: "stale" };
@@ -465,7 +488,7 @@ export class TransientHighlightController {
     if (!isCurrent()) return { status: "stale" };
     if (replacement.status === "failed") {
       if (firstPageIndex !== undefined && isCurrent()) {
-        focusPorts.adapter.scrollToPage(
+        commandFocusPorts.adapter.scrollToPage(
           viewerDocumentId,
           firstPageIndex,
           scrollTargetOptions,
@@ -481,7 +504,7 @@ export class TransientHighlightController {
 
     if (!regions.length) {
       if (firstPageIndex !== undefined && isCurrent()) {
-        focusPorts.adapter.scrollToPage(
+        commandFocusPorts.adapter.scrollToPage(
           viewerDocumentId,
           firstPageIndex,
           scrollTargetOptions,
@@ -509,7 +532,7 @@ export class TransientHighlightController {
       };
     }
     if (firstPageIndex !== undefined && isCurrent()) {
-      focusPorts.adapter.scrollToPage(
+      commandFocusPorts.adapter.scrollToPage(
         viewerDocumentId,
         firstPageIndex,
         scrollTargetOptions,
@@ -526,6 +549,22 @@ export class TransientHighlightController {
           !this.disposed && commandRevision === this.focusCommandRevision,
       };
     };
+
+  updateFocusPorts({
+    adapter,
+    ensureBackendDocumentOpen,
+  }: DocumentHighlightFocusPortIdentity): void {
+    const currentFocusPorts = this.focusPorts;
+    if (
+      currentFocusPorts?.adapter === adapter &&
+      currentFocusPorts.ensureBackendDocumentOpen === ensureBackendDocumentOpen
+    ) {
+      return;
+    }
+
+    this.focusPorts = { adapter, ensureBackendDocumentOpen };
+    if (currentFocusPorts !== null) this.invalidateFocusCommands();
+  }
 
   updatePorts({
     annotationPort,

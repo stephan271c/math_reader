@@ -2,6 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { renderHook } from "@testing-library/react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { toast, type ToastT } from "sonner";
@@ -584,6 +585,228 @@ test("controller disposal invalidates deferred citation focus", async () => {
 
   assert.deepEqual(await pendingFocus, { status: "stale" });
   assert.deepEqual(events, []);
+});
+
+test("citation adapter replacement stales deferred focus without settling pending highlights", async (t) => {
+  const citationDocumentId = "citation-a";
+  const selectionDocumentId = "selection-document";
+  const viewerState = openViewerState(
+    citationDocumentId,
+    selectionDocumentId,
+  );
+  const viewerIdentity = createViewerIdentityTestResolver({
+    getViewerState: () => viewerState,
+  });
+  const releaseOpen = createDeferred<void>();
+  const events: string[] = [];
+  const annotationPort: TransientAnnotationAdapterPort = {
+    createAnnotation: (viewerDocumentId) => {
+      events.push(`create:${viewerDocumentId}`);
+      return true;
+    },
+    purgeAnnotation: (viewerDocumentId) => {
+      events.push(`purge:${viewerDocumentId}`);
+      return true;
+    },
+  };
+  const oldAdapter: CitationHighlightAdapterPort = {
+    activateViewerDocument: () => {
+      events.push("old:activate");
+      return true;
+    },
+    isViewerDocumentAvailable: () => {
+      events.push("old:available");
+      return true;
+    },
+    scrollToPage: () => events.push("old:scroll"),
+  };
+  const newAdapter: CitationHighlightAdapterPort = {
+    activateViewerDocument: () => {
+      events.push("new:activate");
+      return true;
+    },
+    isViewerDocumentAvailable: () => {
+      events.push("new:available");
+      return true;
+    },
+    scrollToPage: () => events.push("new:scroll"),
+  };
+  const ensureBackendDocumentOpen = async () => await releaseOpen.promise;
+  const controller = new TransientHighlightController({
+    annotationPort,
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity,
+  });
+  const pendingOwner = pendingSelectionHighlightOwnerKey("pending-card-1");
+  assert.deepEqual(
+    controller.replaceTransientHighlightOwner(
+      selectionDocumentId,
+      pendingOwner,
+      [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+      { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+    ),
+    { status: "applied" },
+  );
+  const pendingRefs = controller.getTransientHighlightRefs(
+    selectionDocumentId,
+    pendingOwner,
+  );
+  events.length = 0;
+
+  const hook = renderHook(
+    (props: { adapter: CitationHighlightAdapterPort }) =>
+      useDocumentHighlightActions({
+        adapter: props.adapter,
+        controller,
+        ensureBackendDocumentOpen,
+      }),
+    { initialProps: { adapter: oldAdapter } },
+  );
+  t.after(() => hook.unmount());
+  const retiredHighlight = hook.result.current.highlightBackendDocumentRegions;
+  const pendingFocus = controller.highlightBackendDocumentRegions({
+    backendDocumentId: citationDocumentId,
+    focusPorts: {
+      adapter: oldAdapter,
+      ensureBackendDocumentOpen,
+      reportFailure: () => events.push("failure"),
+    },
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+
+  hook.rerender({ adapter: newAdapter });
+  assert.equal(
+    await retiredHighlight(citationDocumentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
+  );
+  assert.deepEqual(events, []);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(selectionDocumentId, pendingOwner),
+    pendingRefs,
+  );
+
+  releaseOpen.resolve();
+  assert.deepEqual(await pendingFocus, { status: "stale" });
+  assert.deepEqual(events, []);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(selectionDocumentId, pendingOwner),
+    pendingRefs,
+  );
+
+  assert.equal(
+    await hook.result.current.highlightBackendDocumentRegions(
+      citationDocumentId,
+      [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    ),
+    true,
+  );
+  assert.deepEqual(events, [
+    "new:available",
+    "new:activate",
+    `create:${citationDocumentId}`,
+    "new:scroll",
+  ]);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(selectionDocumentId, pendingOwner),
+    pendingRefs,
+  );
+});
+
+test("document-open replacement stales work blocked in the retired operation", async (t) => {
+  const documentId = "citation-a";
+  const viewerState = openViewerState(documentId);
+  const releaseOldOpen = createDeferred<void>();
+  const events: string[] = [];
+  const adapter: CitationHighlightAdapterPort = {
+    activateViewerDocument: () => {
+      events.push("activate");
+      return true;
+    },
+    isViewerDocumentAvailable: () => {
+      events.push("available");
+      return true;
+    },
+    scrollToPage: () => events.push("scroll"),
+  };
+  const oldEnsureBackendDocumentOpen = async () => {
+    events.push("old:open");
+    await releaseOldOpen.promise;
+  };
+  const newEnsureBackendDocumentOpen = async () => {
+    events.push("new:open");
+  };
+  const controller = new TransientHighlightController({
+    annotationPort: {
+      createAnnotation: () => {
+        events.push("create");
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  const hook = renderHook(
+    (props: {
+      ensureBackendDocumentOpen: (backendDocumentId: string) => Promise<void>;
+    }) =>
+      useDocumentHighlightActions({
+        adapter,
+        controller,
+        ensureBackendDocumentOpen: props.ensureBackendDocumentOpen,
+      }),
+    {
+      initialProps: {
+        ensureBackendDocumentOpen: oldEnsureBackendDocumentOpen,
+      },
+    },
+  );
+  t.after(() => hook.unmount());
+  const retiredHighlight = hook.result.current.highlightBackendDocumentRegions;
+  const pendingFocus = controller.highlightBackendDocumentRegions({
+    backendDocumentId: documentId,
+    focusPorts: {
+      adapter,
+      ensureBackendDocumentOpen: oldEnsureBackendDocumentOpen,
+      reportFailure: () => events.push("failure"),
+    },
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+  assert.deepEqual(events, ["old:open"]);
+
+  hook.rerender({
+    ensureBackendDocumentOpen: newEnsureBackendDocumentOpen,
+  });
+  assert.equal(
+    await retiredHighlight(documentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
+  );
+  assert.deepEqual(events, ["old:open"]);
+
+  releaseOldOpen.resolve();
+  assert.deepEqual(await pendingFocus, { status: "stale" });
+  assert.deepEqual(events, ["old:open"]);
+
+  assert.equal(
+    await hook.result.current.highlightBackendDocumentRegions(documentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    true,
+  );
+  assert.deepEqual(events, [
+    "old:open",
+    "new:open",
+    "available",
+    "activate",
+    "create",
+    "scroll",
+  ]);
 });
 
 test("focus command becomes stale when controller ports change during open", async () => {

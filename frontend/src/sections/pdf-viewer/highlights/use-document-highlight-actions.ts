@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect } from "react";
 import { toast } from "sonner";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
@@ -49,6 +49,10 @@ export function useDocumentHighlightActions({
   controller,
   ensureBackendDocumentOpen,
 }: UseDocumentHighlightActionsOptions) {
+  useLayoutEffect(() => {
+    controller.updateFocusPorts({ adapter, ensureBackendDocumentOpen });
+  }, [adapter, controller, ensureBackendDocumentOpen]);
+
   const highlightBackendDocumentRegions = useCallback(
     async (
       backendDocumentId: string,
