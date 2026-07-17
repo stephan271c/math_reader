@@ -23,11 +23,7 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.schemas import (
-    DocumentChatAnchorCreate,
-    DocumentChatAnchorRead,
-)
-from app.documents.serialization.documents import serialize_chat_anchor
+from app.documents.schemas import DocumentChatAnchorCreate
 
 
 class DocumentChatAnchorService:
@@ -104,7 +100,7 @@ class DocumentChatAnchorService:
         *,
         human_message: ChatMessage,
         selections: SelectionInputs,
-    ) -> list[DocumentChatAnchorRead]:
+    ) -> None:
         """Reconcile every indexed anchor for a saved human-message collection.
 
         The caller owns the transaction, so the human message and its anchor
@@ -135,11 +131,10 @@ class DocumentChatAnchorService:
                 )
             )
 
-        reconciled = await self.chat_anchors.reconcile_submitted_selection_anchors(
+        await self.chat_anchors.reconcile_submitted_selection_anchors(
             message=human_message,
             desired=desired,
         )
-        return [serialize_chat_anchor(anchor) for anchor in reconciled]
 
     async def require_anchor_for_document(
         self,

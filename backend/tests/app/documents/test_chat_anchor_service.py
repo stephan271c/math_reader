@@ -74,7 +74,7 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        created = await _service(session).reconcile_for_submitted_message_selections(
+        await _service(session).reconcile_for_submitted_message_selections(
             human_message=human_message,
             selections=[
                 duplicate,
@@ -93,14 +93,14 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
             document_id=document_a_id
         )
 
-    assert [anchor.selection_index for anchor in created] == [0, 1, 2, 3]
-    assert [anchor.document_id for anchor in created] == [
+    assert [anchor.selection_index for anchor in stored] == [0, 1, 2, 3]
+    assert [anchor.document_id for anchor in stored] == [
         document_a_id,
         document_a_id,
         document_b_id,
         document_a_id,
     ]
-    assert [anchor.selected_text for anchor in created] == [
+    assert [anchor.selected_text for anchor in stored] == [
         "exact duplicate",
         "exact duplicate",
         "document B",
@@ -108,7 +108,7 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
     ]
     assert [anchor.selection_index for anchor in stored] == [0, 1, 2, 3]
     assert [anchor.selection_index for anchor in document_a_list] == [0, 1, 3]
-    assert created[0].id != created[1].id
+    assert stored[0].id != stored[1].id
 
 
 async def test_submitted_anchor_retains_index_after_message_is_unlinked(
@@ -126,19 +126,31 @@ async def test_submitted_anchor_retains_index_after_message_is_unlinked(
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        [created] = await _service(session).reconcile_for_submitted_message_selections(
+        await _service(session).reconcile_for_submitted_message_selections(
             human_message=human_message,
             selections=[_selection(document_id)],
         )
+        [created] = await DocumentChatAnchorRepository(
+            session
+        ).list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        created_id = UUID(str(created.id))
+        await session.commit()
+
+    async with session_factory() as session:
         message = await session.get(ChatMessage, human_message_id)
         assert message is not None
         await session.delete(message)
-        await session.flush()
-        anchor = await session.get(DocumentChatAnchor, created.id)
+        await session.commit()
 
-        assert anchor is not None
-        assert anchor.message_id is None
-        assert anchor.selection_index == 0
+    async with session_factory() as session:
+        anchor = await session.get(DocumentChatAnchor, created_id)
+
+    assert anchor is not None
+    assert anchor.message_id is None
+    assert anchor.selection_index == 0
 
 
 async def test_manual_anchor_is_null_indexed_and_survives_submitted_clear(

@@ -92,7 +92,7 @@ class DocumentChatAnchorRepository:
         *,
         message: ChatMessage,
         desired: Sequence[DocumentChatAnchor],
-    ) -> list[DocumentChatAnchor]:
+    ) -> None:
         """Make one message's submitted anchors match the desired indexed rows."""
 
         thread_id = UUID(str(message.thread_id))
@@ -118,20 +118,6 @@ class DocumentChatAnchorRepository:
             await self.session.delete(stale_anchor)
 
         await self.session.flush()
-        if not desired:
-            return []
-        result = await self.session.scalars(
-            select(DocumentChatAnchor)
-            .where(
-                DocumentChatAnchor.thread_id == thread_id,
-                DocumentChatAnchor.message_id == message_id,
-                DocumentChatAnchor.source
-                == DocumentChatAnchorSource.submitted_selection,
-            )
-            .order_by(DocumentChatAnchor.selection_index.asc())
-            .execution_options(populate_existing=True)
-        )
-        return list(result.all())
 
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
         result = await self.session.scalars(

@@ -65,12 +65,18 @@ async def _create_anchored_human_message(
     async with session_factory() as session:
         human_message = await session.get(ChatMessage, human_message_id)
         assert human_message is not None
-        [created] = await DocumentChatAnchorService(
+        await DocumentChatAnchorService(
             DocumentsRepository(session),
             DocumentChatAnchorRepository(session),
         ).reconcile_for_submitted_message_selections(
             human_message=human_message,
             selections=[original_selection],
+        )
+        [created] = await DocumentChatAnchorRepository(
+            session
+        ).list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
         )
         anchor_id = created.id
         await session.commit()
