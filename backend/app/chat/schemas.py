@@ -189,6 +189,8 @@ class ActiveSelectionRequest(BaseModel):
         """Return the app-owned selection context shape consumed by chat runs."""
 
         selection = self.model_dump(exclude_none=True)
+        if self.source_offsets is not None:
+            selection["source_offsets"] = self.source_offsets.model_dump(mode="json")
         if self.selection_expansion is not None:
             selection["selection_expansion"] = (
                 self.selection_expansion.to_selection_expansion_input()

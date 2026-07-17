@@ -399,7 +399,7 @@ class ChatRunService:
             human_message_id=human_message_id,
         )
         is_initial_turn = latest_visible is None
-        await self.repository.create_message(
+        human_message = await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
             content=payload.message,
@@ -410,11 +410,8 @@ class ChatRunService:
         await DocumentChatAnchorService(
             DocumentsRepository(self.session),
             DocumentChatAnchorRepository(self.session),
-            ProjectsRepository(self.session),
-        ).create_for_submitted_message_selections(
-            project_id=loaded.project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        ).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=selections,
         )
         resolved_context = await _resolve_new_turn_context(

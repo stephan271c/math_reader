@@ -17,20 +17,22 @@ from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
     ChatWorkspaceStateInvalidError,
 )
-from app.chat.models import ChatThread
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
 from app.chat.runs.regeneration import IneligibleRegeneration
+from app.chat.runs.replacement import apply_replacement_plan
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
     ChatRunService,
     PreparedChatRun,
 )
-from app.chat.schemas import ChatRunRequest
+from app.chat.schemas import ChatRegenerateRequest, ChatRunRequest
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
+    chat_edit_request,
     chat_run_request,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
@@ -354,6 +356,89 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
     }
 
 
+async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    null_offsets = {"start": None, "end": None}
+    selection = _selection_for(document_id, text_value="offset-free selection") | {
+        "source_offsets": null_offsets
+    }
+    checkpoint_history = _FakeCheckpointHistory()
+
+    async with session_factory() as session:
+        admitted = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_run_request(
+                message="original question", selections=[selection]
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        message = await session.get(ChatMessage, admitted.human_message_id)
+        anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.message_id == admitted.human_message_id
+            )
+        )
+
+    assert message is not None
+    assert message.metadata_json is not None
+    assert message.metadata_json["selections"][0]["source_offsets"] == null_offsets
+    assert anchor is not None
+    assert anchor.source_offsets_json is None
+
+    async with session_factory() as session:
+        edited = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=admitted.human_message_id,
+            payload=chat_edit_request(
+                message="edited question",
+                selections=[selection],
+            ),
+        )
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=edited.replacement_plan,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        edited_message = await session.get(ChatMessage, admitted.human_message_id)
+        edited_anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.message_id == admitted.human_message_id
+            )
+        )
+        regenerated = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_regeneration(
+            thread_id=thread_id,
+            human_message_id=admitted.human_message_id,
+            payload=ChatRegenerateRequest(),
+        )
+
+    assert edited_message is not None
+    assert edited_message.metadata_json is not None
+    assert (
+        edited_message.metadata_json["selections"][0]["source_offsets"] == null_offsets
+    )
+    assert edited_anchor is not None
+    assert edited_anchor.source_offsets_json is None
+    assert regenerated.context["selections"][0]["source_offsets"] == null_offsets
+
+
 async def test_later_new_run_uses_latest_canonical_assistant_base(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -524,7 +609,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
         assert await session.scalar(text("select 1")) == 1
 
 
-async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
+async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -537,10 +622,16 @@ async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
         with_ocr=False,
     )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
+    document_ids = [
+        document_b_id if selection_index % 3 == 1 else document_a_id
+        for selection_index in range(32)
+    ]
     selections = [
-        _selection_for(document_a_id, text_value="A first"),
-        _selection_for(document_b_id, text_value="B only"),
-        _selection_for(document_a_id, text_value="A second"),
+        _selection_for(document_id, text_value=f"selection {selection_index:02d}")
+        for selection_index, document_id in enumerate(document_ids)
+    ]
+    expected_texts = [
+        f"selection {selection_index:02d}" for selection_index in range(32)
     ]
 
     async with session_factory() as session:
@@ -552,20 +643,14 @@ async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
         )
         await session.commit()
 
-    assert [item["text"] for item in prepared.context["selections"]] == [
-        "A first",
-        "B only",
-        "A second",
-    ]
+    assert [item["text"] for item in prepared.context["selections"]] == expected_texts
     assert [item["document_title"] for item in prepared.context["selections"]] == [
-        "Document A",
-        "Document B",
-        "Document A",
+        "Document B" if document_id == document_b_id else "Document A"
+        for document_id in document_ids
     ]
     prompt = prepared.agent_input["messages"][0].content
-    assert '<active_selections count="3">' in prompt
-    assert prompt.index("A first") < prompt.index("B only") < prompt.index("A second")
-    assert prompt.count(f"Document id: {document_a_id}") == 2
+    assert '<active_selections count="32">' in prompt
+    assert prompt.index("selection 00") < prompt.index("selection 31")
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
@@ -592,17 +677,9 @@ async def test_prepare_new_run_preserves_cross_document_and_repeated_order(
         "selections": prepared.context["selections"]
     }
     assert human_messages[0].metadata_json == {"selections": selections}
-    assert [anchor.selection_index for anchor in anchors] == [0, 1, 2]
-    assert [anchor.document_id for anchor in anchors] == [
-        document_a_id,
-        document_b_id,
-        document_a_id,
-    ]
-    assert [anchor.selected_text for anchor in anchors] == [
-        "A first",
-        "B only",
-        "A second",
-    ]
+    assert [anchor.selection_index for anchor in anchors] == list(range(32))
+    assert [anchor.document_id for anchor in anchors] == document_ids
+    assert [anchor.selected_text for anchor in anchors] == expected_texts
 
 
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(

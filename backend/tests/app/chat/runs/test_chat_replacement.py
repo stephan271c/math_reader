@@ -25,7 +25,6 @@ from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
-from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
@@ -64,14 +63,13 @@ async def _create_anchored_human_message(
         metadata_by_index={0: _selection_metadata(original_selection)},
     )
     async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_message_id)
+        assert human_message is not None
         [created] = await DocumentChatAnchorService(
             DocumentsRepository(session),
             DocumentChatAnchorRepository(session),
-            ProjectsRepository(session),
-        ).create_for_submitted_message_selections(
-            project_id=project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        ).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=[original_selection],
         )
         anchor_id = created.id
@@ -274,6 +272,10 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
 
     async with session_factory() as session:
         repository = ChatRepository(session)
+        original_anchor = await session.get(DocumentChatAnchor, original_anchor_id)
+        assert original_anchor is not None
+        original_created_at = original_anchor.created_at
+        original_updated_at = original_anchor.updated_at
         await apply_replacement_plan(
             repository=repository,
             thread_id=thread_id,
@@ -305,7 +307,13 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
             "exact duplicate",
         ]
         assert grown_ids[0] == original_anchor_id
-        assert grown_ids[2] != grown_ids[3]
+        assert len(set(grown_ids)) == 4
+        assert grown_anchors[0].created_at == original_created_at
+        assert grown_anchors[0].updated_at >= original_updated_at
+        assert all(anchor.created_at is not None for anchor in grown_anchors)
+        assert all(anchor.updated_at is not None for anchor in grown_anchors)
+        grown_created_at = [anchor.created_at for anchor in grown_anchors]
+        grown_updated_at = [anchor.updated_at for anchor in grown_anchors]
 
         reordered_and_shrunk = [
             _selection(document_b_id, text="B moved to zero"),
@@ -337,6 +345,15 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
             "A moved to one",
         ]
         assert [UUID(str(anchor.id)) for anchor in final_anchors] == grown_ids[:2]
+        assert [anchor.created_at for anchor in final_anchors] == grown_created_at[:2]
+        assert all(
+            anchor.updated_at >= previous_updated_at
+            for anchor, previous_updated_at in zip(
+                final_anchors,
+                grown_updated_at,
+                strict=False,
+            )
+        )
         assert await session.get(DocumentChatAnchor, grown_ids[2]) is None
         assert await session.get(DocumentChatAnchor, grown_ids[3]) is None
 

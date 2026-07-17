@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,11 +14,9 @@ from app.chat.repository import ChatRepository
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
-from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
-from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 
 
@@ -42,8 +40,8 @@ async def _create_human_message(
     *,
     thread_id: UUID,
     message_id: UUID,
-) -> None:
-    await ChatRepository(session).create_message(
+) -> ChatMessage:
+    return await ChatRepository(session).create_message(
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Explain this selection",
@@ -55,7 +53,6 @@ def _service(session: AsyncSession) -> DocumentChatAnchorService:
     return DocumentChatAnchorService(
         DocumentsRepository(session),
         DocumentChatAnchorRepository(session),
-        ProjectsRepository(session),
     )
 
 
@@ -72,15 +69,13 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
     duplicate = _selection(document_a_id, text="exact duplicate")
 
     async with session_factory() as session:
-        await _create_human_message(
+        human_message = await _create_human_message(
             session,
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        created = await _service(session).create_for_submitted_message_selections(
-            project_id=project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        created = await _service(session).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=[
                 duplicate,
                 duplicate,
@@ -116,61 +111,6 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
     assert created[0].id != created[1].id
 
 
-async def test_later_member_invariant_failure_rolls_back_message_and_anchor_prefix(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, thread_id = await app_factory.create_thread()
-    linked_document_id = await app_factory.create_document(title="Linked document")
-    foreign_document_id = await app_factory.create_document(title="Foreign document")
-    await app_factory.link_document(project_id, linked_document_id)
-    human_message_id = uuid4()
-
-    async with session_factory() as session:
-        await _create_human_message(
-            session,
-            thread_id=thread_id,
-            message_id=human_message_id,
-        )
-        with pytest.raises(
-            DocumentSelectionInvariantError,
-            match="outside the thread project",
-        ):
-            await _service(session).create_for_submitted_message_selections(
-                project_id=project_id,
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-                selections=[
-                    _selection(linked_document_id, text="flushed prefix"),
-                    _selection(foreign_document_id, text="failing member"),
-                ],
-            )
-        flushed_prefix = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.message_id == human_message_id
-                    )
-                )
-            ).all()
-        )
-        assert len(flushed_prefix) == 1
-        assert flushed_prefix[0].selection_index == 0
-        assert flushed_prefix[0].selected_text == "flushed prefix"
-        await session.rollback()
-
-    async with session_factory() as session:
-        message = await session.get(ChatMessage, human_message_id)
-        anchor_count = await session.scalar(
-            select(func.count())
-            .select_from(DocumentChatAnchor)
-            .where(DocumentChatAnchor.message_id == human_message_id)
-        )
-
-    assert message is None
-    assert anchor_count == 0
-
-
 async def test_submitted_anchor_retains_index_after_message_is_unlinked(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -181,15 +121,13 @@ async def test_submitted_anchor_retains_index_after_message_is_unlinked(
     human_message_id = uuid4()
 
     async with session_factory() as session:
-        await _create_human_message(
+        human_message = await _create_human_message(
             session,
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        [created] = await _service(session).create_for_submitted_message_selections(
-            project_id=project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        [created] = await _service(session).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=[_selection(document_id)],
         )
         message = await session.get(ChatMessage, human_message_id)
@@ -213,7 +151,7 @@ async def test_manual_anchor_is_null_indexed_and_survives_submitted_clear(
     human_message_id = uuid4()
 
     async with session_factory() as session:
-        await _create_human_message(
+        human_message = await _create_human_message(
             session,
             thread_id=thread_id,
             message_id=human_message_id,
@@ -235,16 +173,16 @@ async def test_manual_anchor_is_null_indexed_and_survives_submitted_clear(
         )
 
         manual = await service.create_anchor(document_id=document_id, payload=payload)
-        await _service(session).create_for_submitted_message_selections(
-            project_id=project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        await _service(session).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=[_selection(document_id)],
         )
-        await _service(session).replace_for_submitted_message_selections(
-            project_id=project_id,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        manual_after_replace = await session.get(DocumentChatAnchor, manual.id)
+        assert manual_after_replace is not None
+        assert manual_after_replace.selected_text == "manual selection"
+
+        await _service(session).reconcile_for_submitted_message_selections(
+            human_message=human_message,
             selections=[],
         )
         remaining = list(

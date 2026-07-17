@@ -7,6 +7,7 @@ returning chat context.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -86,78 +87,51 @@ class DocumentChatAnchorRepository:
         )
         return list(result.all())
 
-    async def delete_submitted_selection_anchors_from_index(
+    async def reconcile_submitted_selection_anchors(
         self,
         *,
-        thread_id: UUID,
-        message_id: UUID,
-        first_stale_index: int,
-    ) -> None:
-        """Delete a submitted collection suffix without touching manual anchors."""
+        message: ChatMessage,
+        desired: Sequence[DocumentChatAnchor],
+    ) -> list[DocumentChatAnchor]:
+        """Make one message's submitted anchors match the desired indexed rows."""
 
-        await self.session.execute(
-            delete(DocumentChatAnchor).where(
+        thread_id = UUID(str(message.thread_id))
+        message_id = UUID(str(message.id))
+        existing = await self.list_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=message_id,
+        )
+        existing_by_index = {anchor.selection_index: anchor for anchor in existing}
+
+        for desired_anchor in desired:
+            anchor = existing_by_index.pop(desired_anchor.selection_index, None)
+            if anchor is None:
+                self.session.add(desired_anchor)
+                continue
+            anchor.document_id = desired_anchor.document_id
+            anchor.selected_text = desired_anchor.selected_text
+            anchor.pages_json = desired_anchor.pages_json
+            anchor.source_offsets_json = desired_anchor.source_offsets_json
+            anchor.sentence_indices_json = desired_anchor.sentence_indices_json
+
+        for stale_anchor in existing_by_index.values():
+            await self.session.delete(stale_anchor)
+
+        await self.session.flush()
+        if not desired:
+            return []
+        result = await self.session.scalars(
+            select(DocumentChatAnchor)
+            .where(
                 DocumentChatAnchor.thread_id == thread_id,
                 DocumentChatAnchor.message_id == message_id,
                 DocumentChatAnchor.source
                 == DocumentChatAnchorSource.submitted_selection,
-                DocumentChatAnchor.selection_index >= first_stale_index,
             )
+            .order_by(DocumentChatAnchor.selection_index.asc())
+            .execution_options(populate_existing=True)
         )
-        await self.session.flush()
-
-    async def update_submitted_selection_anchor(
-        self,
-        anchor: DocumentChatAnchor,
-        *,
-        document_id: UUID,
-        selected_text: str,
-        pages_json: list[dict[str, Any]],
-        source_offsets_json: dict[str, int | None] | None,
-        sentence_indices_json: list[int] | None,
-    ) -> DocumentChatAnchor:
-        """Update one indexed submitted member without changing its identity."""
-
-        if anchor.source != DocumentChatAnchorSource.submitted_selection:
-            raise ValueError("Cannot synchronize a manual chat anchor.")
-        anchor.document_id = document_id
-        anchor.selected_text = selected_text
-        anchor.pages_json = pages_json
-        anchor.source_offsets_json = source_offsets_json
-        anchor.sentence_indices_json = sentence_indices_json
-        await self.session.flush()
-        await self.session.refresh(anchor)
-        return anchor
-
-    async def create_submitted_selection_anchor(
-        self,
-        *,
-        document_id: UUID,
-        thread_id: UUID,
-        message_id: UUID,
-        selection_index: int,
-        selected_text: str,
-        pages_json: list[dict[str, Any]],
-        source_offsets_json: dict[str, int | None] | None,
-        sentence_indices_json: list[int] | None,
-    ) -> DocumentChatAnchor:
-        """Create one submitted collection member at its server-owned index."""
-
-        anchor = DocumentChatAnchor(
-            document_id=document_id,
-            thread_id=thread_id,
-            message_id=message_id,
-            selection_index=selection_index,
-            source=DocumentChatAnchorSource.submitted_selection,
-            selected_text=selected_text,
-            pages_json=pages_json,
-            source_offsets_json=source_offsets_json,
-            sentence_indices_json=sentence_indices_json,
-        )
-        self.session.add(anchor)
-        await self.session.flush()
-        await self.session.refresh(anchor)
-        return anchor
+        return list(result.all())
 
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
         result = await self.session.scalars(

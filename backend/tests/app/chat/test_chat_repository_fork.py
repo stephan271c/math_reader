@@ -522,21 +522,25 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
             turn_id=graph.first_turn_id,
             generated_context_drafts=[plural_context],
         )
-        anchor_repository = DocumentChatAnchorRepository(session)
-        for selection_index, document_id in enumerate(document_ids_by_index):
-            await anchor_repository.create_submitted_selection_anchor(
-                document_id=document_id,
-                thread_id=graph.thread_id,
-                message_id=graph.first_human_id,
-                selection_index=selection_index,
-                selected_text=f"submitted {selection_index}",
-                pages_json=pages_by_index[selection_index],
-                source_offsets_json={
-                    "start": selection_index * 10,
-                    "end": selection_index * 10 + 5,
-                },
-                sentence_indices_json=[selection_index],
-            )
+        session.add_all(
+            [
+                DocumentChatAnchor(
+                    document_id=document_id,
+                    thread_id=graph.thread_id,
+                    message_id=graph.first_human_id,
+                    selection_index=selection_index,
+                    source=DocumentChatAnchorSource.submitted_selection,
+                    selected_text=f"submitted {selection_index}",
+                    pages_json=pages_by_index[selection_index],
+                    source_offsets_json={
+                        "start": selection_index * 10,
+                        "end": selection_index * 10 + 5,
+                    },
+                    sentence_indices_json=[selection_index],
+                )
+                for selection_index, document_id in enumerate(document_ids_by_index)
+            ]
+        )
         await session.commit()
 
     async with session_factory() as session:

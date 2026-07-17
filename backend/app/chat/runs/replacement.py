@@ -8,7 +8,6 @@ from uuid import UUID
 
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
     EditSelectionCollectionKind,
@@ -18,7 +17,6 @@ from app.chat.runs.regeneration import require_regeneration_eligibility
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.projects.repository import ProjectsRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,12 +95,20 @@ async def apply_replacement_plan(
             metadata_json=replacement_plan.human_message_update.metadata_json,
             turn_id=replacement_plan.turn_id,
         )
-        await _replace_edited_human_selection_anchors(
-            repository=repository,
-            thread_id=thread_id,
-            message=message,
-            selection_collection_kind=replacement_plan.selection_collection_kind,
-        )
+        selection_collection_kind = replacement_plan.selection_collection_kind
+        if selection_collection_kind is not EditSelectionCollectionKind.OMITTED:
+            if selection_collection_kind not in (
+                EditSelectionCollectionKind.EXPLICIT_EMPTY,
+                EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+            ):
+                raise ValueError("Unknown edit selection collection kind.")
+            await DocumentChatAnchorService(
+                DocumentsRepository(repository.session),
+                DocumentChatAnchorRepository(repository.session),
+            ).reconcile_for_submitted_message_selections(
+                human_message=message,
+                selections=stored_message_selections(message),
+            )
         delete_message_ids = replacement_plan.delete_message_ids
     elif isinstance(
         replacement_plan,
@@ -135,37 +141,3 @@ async def apply_replacement_plan(
     )
     if delete_messages:
         await repository.delete_messages(delete_messages)
-
-
-async def _replace_edited_human_selection_anchors(
-    *,
-    repository: ChatRepository,
-    thread_id: UUID,
-    message: ChatMessage,
-    selection_collection_kind: EditSelectionCollectionKind,
-) -> None:
-    """Apply explicit selection edits in the message replacement transaction."""
-
-    if selection_collection_kind is EditSelectionCollectionKind.OMITTED:
-        return
-    if selection_collection_kind not in (
-        EditSelectionCollectionKind.EXPLICIT_EMPTY,
-        EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
-    ):
-        raise ValueError("Unknown edit selection collection kind.")
-
-    thread = await repository.get_thread_basic(thread_id)
-    if thread is None:
-        raise RuntimeError(
-            f"Cannot replace chat selection anchors; thread {thread_id} not found."
-        )
-    await DocumentChatAnchorService(
-        DocumentsRepository(repository.session),
-        DocumentChatAnchorRepository(repository.session),
-        ProjectsRepository(repository.session),
-    ).replace_for_submitted_message_selections(
-        project_id=UUID(str(thread.project_id)),
-        thread_id=thread_id,
-        human_message_id=UUID(str(message.id)),
-        selections=stored_message_selections(message),
-    )
