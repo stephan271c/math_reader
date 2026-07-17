@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import Literal, cast
+from typing import Final, Literal, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,8 +36,7 @@ from doc_processing.selection.resolution import (
     SelectionResolutionMethod,
 )
 
-_OFFSET_STATEMENT_EXPANSION_THRESHOLD = 0.5
-_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD = 0.5
+STATEMENT_EXPANSION_THRESHOLD: Final = 0.5
 StatementPart = Literal["statement", "proof"]
 _STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
 
@@ -220,7 +219,6 @@ async def add_statement_context_to_selection(
     if isinstance(start, int) and isinstance(end, int) and start < end:
         # Offset scoring is the precise path: offsets are zero-based, half-open
         # markdown spans carried forward from alignment resolution.
-        expansion_threshold = _OFFSET_STATEMENT_EXPANSION_THRESHOLD
         service = StatementIndexService(session)
         candidates = await service.find_overlapping_offsets(
             document_id=document_id,
@@ -234,7 +232,6 @@ async def add_statement_context_to_selection(
     else:
         # Raw fallback or raw-edge policy can leave no source offsets. In that
         # case, statement context is a geometry overlap over app line regions.
-        expansion_threshold = _LINE_REGION_STATEMENT_EXPANSION_THRESHOLD
         line_regions = result.line_regions
         if not line_regions:
             return result.with_updated_debug_metrics()
@@ -259,12 +256,14 @@ async def add_statement_context_to_selection(
         if statement.name
     }
 
-    expanded = [item for item in scored if item.can_expand(expansion_threshold)]
+    expanded = [
+        item for item in scored if item.can_expand(STATEMENT_EXPANSION_THRESHOLD)
+    ]
     result = _apply_statement_expansion(
         result=result,
         markdown_text=markdown_text,
         expanded=expanded,
-        threshold=expansion_threshold,
+        threshold=STATEMENT_EXPANSION_THRESHOLD,
     )
 
     return replace(

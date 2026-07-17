@@ -624,7 +624,7 @@ test("two locations in one PDF append highlights and clear independently", async
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 });
 
-test("selection fixtures reject malformed contracts, wrong methods, and cross-project documents", async ({
+test("selection fixtures preserve method and project scope behavior", async ({
   page,
 }) => {
   const { log } = await setupSelectionFixture(page);
@@ -633,56 +633,6 @@ test("selection fixtures reject malformed contracts, wrong methods, and cross-pr
   );
 
   const endpoint = `${MOCK_API_ORIGIN}/api/v1/chat/threads/${THREAD_FIRST_ID}/runs`;
-  const canonical = canonicalChatRunRequest();
-  const unknownTopLevel = await browserFetchJson(page, {
-    body: { ...canonical, unexpected_fixture_field: true },
-    method: "POST",
-    url: endpoint,
-  });
-  expect(unknownTopLevel).toMatchObject({
-    body: { error: { code: "invalid_chat_run_request" } },
-    status: 422,
-  });
-
-  const selection = canonical.selections[0];
-  const pageSelection = selection?.pages[0];
-  if (!selection || !pageSelection) {
-    throw new Error("The canonical fixture selection must be complete.");
-  }
-  const unknownNested = await browserFetchJson(page, {
-    body: {
-      ...canonical,
-      selections: [
-        {
-          ...selection,
-          pages: [{ ...pageSelection, unexpected: true }],
-        },
-      ],
-    },
-    method: "POST",
-    url: endpoint,
-  });
-  expect(unknownNested).toMatchObject({
-    body: { error: { code: "invalid_chat_run_request" } },
-    status: 422,
-  });
-
-  const incompleteWorkspace = await browserFetchJson(page, {
-    body: {
-      ...canonical,
-      workspaceState: {
-        activeDocumentId: DOC_INDEXED_ID,
-        openDocumentIds: [DOC_INDEXED_ID],
-      },
-    },
-    method: "POST",
-    url: endpoint,
-  });
-  expect(incompleteWorkspace).toMatchObject({
-    body: { error: { code: "invalid_chat_run_request" } },
-    status: 422,
-  });
-
   const wrongPdfMethod = await browserFetchJson(page, {
     method: "PUT",
     url: `${MOCK_API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/pdf`,

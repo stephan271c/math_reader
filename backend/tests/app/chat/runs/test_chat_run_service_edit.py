@@ -168,7 +168,7 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             }
         ],
     ],
-    ids=["count-over-limit", "aggregate-text-over-limit"],
+    ids=["count-over-limit", "selection-text-over-limit"],
 )
 def test_stored_human_selection_collection_rejects_limit_violations(
     selections: list[dict],

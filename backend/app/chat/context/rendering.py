@@ -6,7 +6,7 @@ line windows, and statement pointers from validated context metadata.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from html import escape
 from typing import Any, cast
 
@@ -18,6 +18,7 @@ from app.chat.context.project_document_context_types import (
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
+    MAX_SELECTION_AUXILIARY_RENDER_CHARS,
     SelectionInput,
     SelectionInputs,
     SelectionPageInput,
@@ -27,6 +28,49 @@ from app.statement_index.types import MentionedStatementContext
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
+_SELECTION_AUXILIARY_TRUNCATION_MARKER = "… [truncated]"
+
+
+class _BoundedSelectionBlock:
+    """Build one prompt block without materializing oversized auxiliary text."""
+
+    def __init__(self) -> None:
+        self._parts: list[str] = []
+        self._length = 0
+        self._truncated = False
+
+    def append(self, value: str) -> bool:
+        for char in value:
+            if not self._append_atomic(char):
+                return False
+        return True
+
+    def append_escaped(self, value: str) -> bool:
+        for char in value:
+            if not self._append_atomic(escape(char, quote=True)):
+                return False
+        return True
+
+    def render(self) -> str:
+        return "".join(self._parts)
+
+    def _append_atomic(self, value: str) -> bool:
+        if self._truncated:
+            return False
+        if self._length + len(value) <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
+            self._parts.append(value)
+            self._length += len(value)
+            return True
+
+        marker_start = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(
+            _SELECTION_AUXILIARY_TRUNCATION_MARKER
+        )
+        while self._parts and self._length > marker_start:
+            self._length -= len(self._parts.pop())
+        self._parts.append(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
+        self._length += len(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
+        self._truncated = True
+        return False
 
 
 def render_project_documents_context(
@@ -147,19 +191,10 @@ def _render_selection_lines(selection: SelectionInput) -> list[str]:
     document_title = _render_selection_document_title(selection.get("document_title"))
     if document_title is not None:
         lines.append(f"Document title: {document_title}")
-    lines.append(f"Pages: {_format_selection_pages(selection['pages'])}")
-    expansion = selection.get("selection_expansion")
-    if expansion is not None:
-        expanded_names = _list_of_renderable_statement_links(
-            expansion.get("expanded_statement_names")
-        )
-        if expanded_names:
-            lines.append("Expanded statements: " + ", ".join(expanded_names))
-    statements = selection.get("statements")
-    if statements:
-        lines.append("Statements:")
-        for statement in statements:
-            lines.extend(_render_selection_statement(statement))
+    lines.append(_render_selection_pages_block(selection["pages"]))
+    statements_block = _render_selection_statements_block(selection)
+    if statements_block is not None:
+        lines.append(statements_block)
     lines.extend(
         [
             "Text:",
@@ -309,65 +344,112 @@ def _render_selection_document_title(value: object) -> str | None:
     return escape(title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS], quote=True)
 
 
-def _render_selection_statement(statement: SelectionStatementInput) -> list[str]:
-    label = statement["name"] if statement["name"] else None
-    coverage = statement.get("coverage")
-    matched_parts = statement.get("matched_parts")
-    attrs = [f"- {label}" if label else "-"]
-    if isinstance(coverage, (int, float)):
-        attrs.append(f"coverage {coverage:.2f}")
-    if matched_parts:
-        attrs.append("matched " + ", ".join(matched_parts))
-
-    lines = [" ".join(attrs)]
-    markdown_location = statement.get("markdown_location")
-    markdown_line_range = _selection_location_range(
-        markdown_location,
-        start_key="start_line",
-        end_key="end_line",
-    )
-    markdown_offset_range = _selection_location_range(
-        markdown_location,
-        start_key="start_offset",
-        end_key="end_offset",
-    )
-    proof_markdown_location = statement.get("proof_markdown_location")
-    proof_markdown_line_range = _selection_location_range(
-        proof_markdown_location,
-        start_key="start_line",
-        end_key="end_line",
-    )
-    proof_markdown_offset_range = _selection_location_range(
-        proof_markdown_location,
-        start_key="start_offset",
-        end_key="end_offset",
-    )
-    if markdown_line_range is not None:
-        lines.append(f"  markdown_lines: {markdown_line_range}")
-    if markdown_offset_range is not None:
-        lines.append(f"  markdown_offsets: {markdown_offset_range}")
-    if proof_markdown_line_range is not None:
-        lines.append(f"  proof_markdown_lines: {proof_markdown_line_range}")
-    if proof_markdown_offset_range is not None:
-        lines.append(f"  proof_markdown_offsets: {proof_markdown_offset_range}")
-    references = _list_of_renderable_statement_links(statement.get("reference_names"))
-    used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
-    if references:
-        lines.append(f"  references: {_format_statement_links(references)}")
-    if used_by:
-        lines.append(f"  used_by: {_format_statement_links(used_by)}")
-    return lines
+def _render_selection_pages_block(pages: list[SelectionPageInput]) -> str:
+    block = _BoundedSelectionBlock()
+    block.append("Pages: ")
+    page_numbers: set[int] = set()
+    unbounded_length = len("Pages: ")
+    for page in pages:
+        page_number = page["page_index"] + 1
+        if page_number in page_numbers:
+            continue
+        if page_numbers:
+            unbounded_length += len(", ")
+        unbounded_length += len(str(page_number))
+        page_numbers.add(page_number)
+        if unbounded_length > MAX_SELECTION_AUXILIARY_RENDER_CHARS:
+            break
+    if not page_numbers:
+        block.append("none")
+        return block.render()
+    for index, page_number in enumerate(sorted(page_numbers)):
+        if index > 0 and not block.append(", "):
+            break
+        if not block.append(str(page_number)):
+            break
+    return block.render()
 
 
-def _selection_location_range(
-    value: object,
-    *,
-    start_key: str,
-    end_key: str,
-) -> str | None:
-    if not isinstance(value, Mapping):
+def _render_selection_statements_block(selection: SelectionInput) -> str | None:
+    statements = selection.get("statements")
+    expansion = selection.get("selection_expansion")
+    if not statements or expansion is None:
         return None
-    return _format_line_range(value.get(start_key), value.get(end_key))
+    accepted_indices = expansion["expanded_statement_indices"]
+    if not accepted_indices:
+        return None
+
+    accepted = _accepted_selection_statements(
+        statements,
+        accepted_indices,
+    )
+    block = _BoundedSelectionBlock()
+    seen_names: set[str] = set()
+    rendered_any = False
+    for statement in accepted:
+        name = statement["name"]
+        if not name or name in seen_names:
+            continue
+        seen_names.add(name)
+        if not rendered_any:
+            block.append("Statements:")
+            rendered_any = True
+        if not block.append("\n- ") or not block.append_escaped(name):
+            break
+        if not _append_selection_relationships(block, statement):
+            break
+    return block.render() if rendered_any else None
+
+
+def _accepted_selection_statements(
+    statements: list[SelectionStatementInput],
+    accepted_indices: list[int],
+) -> Iterator[SelectionStatementInput]:
+    """Yield the resolver-accepted subsequence without rescoring coverage."""
+
+    accepted = iter(accepted_indices)
+    accepted_index = next(accepted, None)
+    seen_indices: set[int] = set()
+    for statement in statements:
+        while accepted_index in seen_indices:
+            accepted_index = next(accepted, None)
+        if accepted_index is None:
+            return
+        statement_index = statement["statement_index"]
+        if statement_index != accepted_index:
+            continue
+        seen_indices.add(statement_index)
+        yield statement
+        accepted_index = next(accepted, None)
+
+
+def _append_selection_relationships(
+    block: _BoundedSelectionBlock,
+    statement: SelectionStatementInput,
+) -> bool:
+    for field_name, label in (
+        ("reference_names", "references"),
+        ("used_by_names", "used_by"),
+    ):
+        names = statement.get(field_name)
+        if not names:
+            continue
+        seen: set[str] = set()
+        rendered_any = False
+        for name in names:
+            normalized = name.strip()
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            if not rendered_any:
+                if not block.append(f"\n  {label}: "):
+                    return False
+                rendered_any = True
+            elif not block.append("; "):
+                return False
+            if not block.append_escaped(normalized):
+                return False
+    return True
 
 
 def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:
@@ -385,15 +467,6 @@ def _format_statement_links(values: list[str]) -> str:
     if len(values) > len(rendered):
         rendered.append(f"... {len(values) - len(rendered)} more")
     return "; ".join(rendered)
-
-
-def _format_selection_pages(pages: list[SelectionPageInput]) -> str:
-    page_numbers = sorted({page["page_index"] + 1 for page in pages})
-    if not page_numbers:
-        return "none"
-    if len(page_numbers) == 1:
-        return str(page_numbers[0])
-    return ", ".join(str(page_number) for page_number in page_numbers)
 
 
 def _indent_context_block(text: str) -> str:

@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 from uuid import UUID
 from uuid import uuid4
 
 import pytest
 
-import app.documents.selection.statement_expansion as statement_expansion
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
+from app.documents.regions import AppLineRegion
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
+    STATEMENT_EXPANSION_THRESHOLD,
     StatementPart,
     StatementSelectionMatch,
     _apply_statement_expansion,
+    _score_statement_by_line_regions,
     _score_statement_by_offsets,
     add_statement_context_to_selection,
     normalize_statement_part_span,
@@ -400,8 +403,46 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
     assert scored.matched_part_names == ["statement", "proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
     assert scored.has_overlap is True
-    assert scored.can_expand(0.5) is True
+    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
     assert scored.can_expand(0.6) is False
+
+
+def test_offset_scoring_rejects_coverage_just_below_shared_threshold() -> None:
+    statement = _statement_record(markdown_start_offset=0, markdown_end_offset=100)
+
+    scored = _score_statement_by_offsets(statement, start=0, end=49)
+
+    assert scored is not None
+    assert scored.coverage == 0.49
+    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
+
+
+def test_line_region_scoring_uses_shared_threshold_boundary() -> None:
+    statement_regions = [
+        AppLineRegion(
+            page_index=0,
+            bbox_2d=None,
+            global_line_index=index,
+        )
+        for index in range(100)
+    ]
+    statement = replace(_statement_record(), line_regions=statement_regions)
+
+    below = _score_statement_by_line_regions(
+        statement,
+        selection_line_regions=statement_regions[:49],
+    )
+    exact = _score_statement_by_line_regions(
+        statement,
+        selection_line_regions=statement_regions[:50],
+    )
+
+    assert below is not None
+    assert below.coverage == 0.49
+    assert below.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
+    assert exact is not None
+    assert exact.coverage == 0.5
+    assert exact.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
 
 
 @pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
@@ -547,22 +588,10 @@ async def _seed_statement_document(
 
 async def test_statement_context_expands_statement_without_proof(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
-    statement = "Corollary 5. A standalone statement with no proof metadata."
-    selected_end = int(len(statement) * 0.6)
-    offset_threshold = selected_end / len(statement)
-    monkeypatch.setattr(
-        statement_expansion,
-        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
-        offset_threshold,
-    )
-    monkeypatch.setattr(
-        statement_expansion,
-        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
-        1.0,
-    )
+    statement = "Corollary 5. A standalone statement has no proof metadata."
+    selected_end = len(statement) // 2
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -611,7 +640,8 @@ async def test_statement_context_expands_statement_without_proof(
     assert result["text"] == statement
     assert result["source_offsets"] == {"start": 0, "end": len(statement)}
     assert result["selection_expansion"]["expanded_statement_indices"] == [5]
-    assert result["selection_expansion"]["threshold"] == offset_threshold
+    assert result["statements"][0]["coverage"] == 0.5
+    assert result["selection_expansion"]["threshold"] == (STATEMENT_EXPANSION_THRESHOLD)
     assert result["statements"][0]["name"] == "Corollary 5"
 
 
@@ -712,22 +742,11 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
 
 async def test_statement_context_scores_line_regions_and_expands_deduped_regions(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Lemma 7. A statement selected by line geometry."
     proof = "Proof. The proof line is selected too."
     markdown = f"{statement}\n{proof}"
-    monkeypatch.setattr(
-        statement_expansion,
-        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
-        1.0,
-    )
-    monkeypatch.setattr(
-        statement_expansion,
-        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
-        0.49,
-    )
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -823,7 +842,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     assert result["selection_expansion"] == {
         "original_offsets": {"start": None, "end": None},
         "expanded_offsets": {"start": 0, "end": len(markdown)},
-        "threshold": 0.49,
+        "threshold": STATEMENT_EXPANSION_THRESHOLD,
         "expanded_statement_indices": [7],
         "expanded_statement_names": ["Lemma 7"],
     }

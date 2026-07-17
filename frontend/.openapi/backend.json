@@ -190,6 +190,7 @@
             "title": "Statements"
           },
           "text": {
+            "maxLength": 50000,
             "minLength": 1,
             "title": "Text",
             "type": "string"

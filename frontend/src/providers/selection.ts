@@ -92,16 +92,18 @@ interface SelectionState {
 const SelectionContext = createContext<SelectionState | undefined>(undefined);
 
 export function selectionTextCodePoints(text: string): number {
-  return Array.from(text).length;
+  let count = 0;
+  for (const _character of text) count += 1;
+  return count;
 }
 
-function aggregateTextCodePoints(
-  selections: readonly PendingSelection[],
-): number {
-  return selections.reduce(
-    (total, selection) => total + selectionTextCodePoints(selection.text),
-    0,
-  );
+function selectionTextIsWithinLimit(text: string): boolean {
+  let count = 0;
+  for (const _character of text) {
+    count += 1;
+    if (count > MAX_PENDING_SELECTION_TEXT_CODE_POINTS) return false;
+  }
+  return true;
 }
 
 function entryMatchesDocument(
@@ -156,12 +158,7 @@ export function SelectionProvider({
           viewerDocumentId: input.rawSelection.identity.viewerDocumentId,
         },
       );
-      if (
-        aggregateTextCodePoints([
-          ...current.map((entry) => entry.selection),
-          identifiedSelection,
-        ]) > MAX_PENDING_SELECTION_TEXT_CODE_POINTS
-      ) {
+      if (!selectionTextIsWithinLimit(identifiedSelection.text)) {
         return { ok: false, reason: "raw-text-limit" };
       }
 
@@ -207,12 +204,7 @@ export function SelectionProvider({
         return "missing";
       }
 
-      const prospectiveSelections = current.map((candidate, offset) =>
-        offset === index ? input.selection : candidate.selection,
-      );
-      const withinLimit =
-        aggregateTextCodePoints(prospectiveSelections) <=
-        MAX_PENDING_SELECTION_TEXT_CODE_POINTS;
+      const withinLimit = selectionTextIsWithinLimit(input.selection.text);
       const nextEntry: PendingSelectionEntry = withinLimit
         ? {
             ...entry,

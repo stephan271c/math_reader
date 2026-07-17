@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.chat.context.selection_types import (
+    MAX_SELECTION_TEXT_CHARS,
     SelectionExpansionInput,
     SelectionInput,
     SelectionInputs,
@@ -169,7 +170,7 @@ class ActiveSelectionRequest(BaseModel):
     document_id: str = Field(min_length=1)
     document_title: str | None = None
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=MAX_SELECTION_TEXT_CHARS)
     raw_pdf_text: str | None = None
     source_offsets: SelectionOffsetRange | None = None
     sentence_indices: list[SentenceIndex] | None = None

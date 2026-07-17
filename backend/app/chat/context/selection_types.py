@@ -42,6 +42,7 @@ _SELECTION_EXPANSION_KEYS = frozenset(
 # constraining ordinary multi-document use.
 MAX_SELECTION_COUNT: Final = 32
 MAX_SELECTION_TEXT_CHARS: Final = 50_000
+MAX_SELECTION_AUXILIARY_RENDER_CHARS: Final = 1_000
 
 
 class RectInput(TypedDict):
@@ -135,11 +136,10 @@ def validate_selection_collection_limits(selection_texts: Sequence[str]) -> None
 
     if len(selection_texts) > MAX_SELECTION_COUNT:
         raise ValueError(f"selections must contain at most {MAX_SELECTION_COUNT} items")
-    aggregate_text_chars = sum(len(text) for text in selection_texts)
-    if aggregate_text_chars > MAX_SELECTION_TEXT_CHARS:
+    if any(len(text) > MAX_SELECTION_TEXT_CHARS for text in selection_texts):
         raise ValueError(
-            "selections text must contain at most "
-            f"{MAX_SELECTION_TEXT_CHARS} characters in aggregate"
+            "each selection text must contain at most "
+            f"{MAX_SELECTION_TEXT_CHARS} characters"
         )
 
 

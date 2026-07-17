@@ -16,6 +16,7 @@ from app.chat.context.events.registry import (
     build_generated_context_drafts,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.selection_types import MAX_SELECTION_AUXILIARY_RENDER_CHARS
 from app.chat.context.rendering import (
     render_active_selections_context,
     render_project_documents_context,
@@ -42,6 +43,41 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
+
+
+def _rendered_auxiliary_block(content: str, label: str) -> str:
+    lines = content.splitlines()
+    prefix = f"    {label}"
+    start = next(index for index, line in enumerate(lines) if line.startswith(prefix))
+    if label == "Pages:":
+        return lines[start][4:]
+    end = next(
+        index
+        for index in range(start + 1, len(lines))
+        if lines[index].startswith("    Text:")
+    )
+    return "\n".join(line[4:] for line in lines[start:end])
+
+
+def _selection_with_statement_name(name: str) -> dict[str, object]:
+    return {
+        "document_id": "doc-1",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+            }
+        ],
+        "text": "x",
+        "statements": [{"statement_index": 1, "name": name}],
+        "selection_expansion": {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 1},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+            "expanded_statement_names": [name],
+        },
+    }
 
 
 def test_project_scope_from_context_reads_project_id() -> None:
@@ -221,18 +257,24 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "<reading_position>" in str(messages[0].content)
     assert '<active_selections count="1">' in str(messages[0].content)
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
-    assert "Expanded statements: Theorem 2" in str(messages[0].content)
-    assert "Theorem 2" in str(messages[0].content)
-    assert "(index 2)" not in str(messages[0].content)
-    assert "markdown_lines: 10-12" in str(messages[0].content)
-    assert "markdown_offsets: 100-180" in str(messages[0].content)
-    assert "proof_markdown_lines: 13-30" in str(messages[0].content)
-    assert "proof_markdown_offsets: 181-620" in str(messages[0].content)
-    assert "references: Lemma 1" in str(messages[0].content)
-    assert "used_by: Corollary 3" in str(messages[0].content)
-    assert "references: 1" not in str(messages[0].content)
-    assert "used_by: 3" not in str(messages[0].content)
-    assert "Selected theorem text" in str(messages[0].content)
+    content = str(messages[0].content)
+    assert "Statements:\n    - Theorem 2" in content
+    assert "references: Lemma 1" in content
+    assert "used_by: Corollary 3" in content
+    assert "Selected theorem text" in content
+    for hidden_detail in (
+        "Expanded statements",
+        "coverage",
+        "matched",
+        "markdown_lines",
+        "markdown_offsets",
+        "proof_markdown_lines",
+        "proof_markdown_offsets",
+        "index 2",
+        "references: 1",
+        "used_by: 3",
+    ):
+        assert hidden_detail not in content
     assert isinstance(messages[1], HumanMessage)
     assert messages[1].content == "Explain this"
 
@@ -381,7 +423,7 @@ def test_active_selections_context_normalizes_and_escapes_document_title() -> No
     assert content.count("</active_selections>") == 1
 
 
-def test_active_selections_context_renders_partial_statement_locations() -> None:
+def test_active_selections_context_hides_unaccepted_statement_metadata() -> None:
     content = render_active_selections_context(
         [
             {
@@ -415,10 +457,212 @@ def test_active_selections_context_renders_partial_statement_locations() -> None
         ]
     )
 
-    assert "markdown_lines: 10" in content
-    assert "markdown_offsets: 100" in content
-    assert "proof_markdown_lines: 30" in content
-    assert "proof_markdown_offsets: 620" in content
+    assert "Statements:" not in content
+    assert "Theorem 2" not in content
+    assert "markdown_lines" not in content
+    assert "markdown_offsets" not in content
+
+
+def test_active_selections_context_renders_only_compact_accepted_statements() -> None:
+    content = render_active_selections_context(
+        [
+            {
+                "document_id": "doc-1",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+                "text": "Selected text",
+                "statements": [
+                    {
+                        "statement_index": 1,
+                        "name": "Hidden Lemma 1",
+                        "coverage": 0.499,
+                        "matched_parts": ["statement"],
+                    },
+                    {
+                        "statement_index": 2,
+                        "name": "Theorem & 2",
+                        "coverage": 0.5,
+                        "matched_parts": ["statement", "proof"],
+                        "references": [1, 1],
+                        "used_by": [3],
+                        "reference_names": ["Lemma <1>", "Lemma <1>"],
+                        "used_by_names": ["Corollary 3"],
+                        "markdown_location": {
+                            "start_line": 10,
+                            "end_line": 12,
+                            "start_offset": 100,
+                            "end_offset": 180,
+                        },
+                    },
+                    {
+                        "statement_index": 3,
+                        "name": "Lemma 3",
+                        "coverage": 0.75,
+                    },
+                ],
+                "selection_expansion": {
+                    "original_offsets": {"start": 0, "end": 1},
+                    "expanded_offsets": {"start": 0, "end": 20},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [2, 3, 2],
+                    "expanded_statement_names": ["Theorem & 2", "Lemma 3"],
+                },
+            }
+        ]
+    )
+
+    assert _rendered_auxiliary_block(content, "Statements:") == (
+        "Statements:\n"
+        "- Theorem &amp; 2\n"
+        "  references: Lemma &lt;1&gt;\n"
+        "  used_by: Corollary 3\n"
+        "- Lemma 3"
+    )
+    assert "Hidden Lemma 1" not in content
+    for hidden_detail in (
+        "Expanded statements",
+        "coverage",
+        "matched",
+        "markdown_lines",
+        "markdown_offsets",
+        "statement_index",
+        "references: 1",
+        "used_by: 3",
+    ):
+        assert hidden_detail not in content
+
+
+def test_selection_auxiliary_blocks_preserve_exact_boundary_and_truncate_overflow() -> (
+    None
+):
+    pages_label = "Pages: "
+    page_digits = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(pages_label)
+    boundary_page_number = 10 ** (page_digits - 1)
+    boundary_pages_content = render_active_selections_context(
+        [
+            {
+                "document_id": "doc-1",
+                "pages": [
+                    {
+                        "page_index": boundary_page_number - 1,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+                "text": "x",
+            }
+        ]
+    )
+    pages_block = _rendered_auxiliary_block(boundary_pages_content, "Pages:")
+    assert pages_block == f"{pages_label}{boundary_page_number}"
+    assert len(pages_block) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
+
+    statements_prefix = "Statements:\n- "
+    boundary_name = "s" * (
+        MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(statements_prefix)
+    )
+    boundary_statements_content = render_active_selections_context(
+        [_selection_with_statement_name(boundary_name)]  # type: ignore[list-item]
+    )
+    statements_block = _rendered_auxiliary_block(
+        boundary_statements_content,
+        "Statements:",
+    )
+    assert statements_block == statements_prefix + boundary_name
+    assert len(statements_block) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
+
+    overflowing_page_number = boundary_page_number * 10
+    overflow_selection = _selection_with_statement_name(boundary_name + "x")
+    overflow_selection["pages"] = [
+        {
+            "page_index": overflowing_page_number - 1,
+            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+        }
+    ]
+    overflow_content = render_active_selections_context(
+        [overflow_selection]  # type: ignore[list-item]
+    )
+    marker = "… [truncated]"
+    marker_start = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(marker)
+    unbounded_blocks = {
+        "Pages:": f"{pages_label}{overflowing_page_number}",
+        "Statements:": statements_prefix + boundary_name + "x",
+    }
+    for label, unbounded in unbounded_blocks.items():
+        block = _rendered_auxiliary_block(overflow_content, label)
+        assert block == unbounded[:marker_start] + marker
+        assert len(block) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
+    assert "\n    Text:\n      x\n" in overflow_content
+
+
+def test_selection_statement_escaping_counts_toward_rendered_boundary() -> None:
+    prefix = "Statements:\n- "
+    escaped_ampersand = "&amp;"
+    boundary_name = (
+        "a"
+        * (MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(prefix) - len(escaped_ampersand))
+        + "&"
+    )
+
+    boundary_content = render_active_selections_context(
+        [_selection_with_statement_name(boundary_name)]  # type: ignore[list-item]
+    )
+    boundary_block = _rendered_auxiliary_block(boundary_content, "Statements:")
+    assert len(boundary_block) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
+    assert boundary_block.endswith(escaped_ampersand)
+
+    overflow_content = render_active_selections_context(
+        [_selection_with_statement_name(boundary_name + "x")]  # type: ignore[list-item]
+    )
+    overflow_block = _rendered_auxiliary_block(overflow_content, "Statements:")
+    assert len(overflow_block) <= MAX_SELECTION_AUXILIARY_RENDER_CHARS
+    assert overflow_block.endswith("… [truncated]")
+
+
+def test_large_auxiliary_collections_stop_after_the_budget_is_exhausted() -> None:
+    class ManyPages(list[dict[str, object]]):
+        consumed = 0
+
+        def __iter__(self):
+            for index in range(10_000):
+                self.consumed += 1
+                if self.consumed > 400:
+                    raise AssertionError("pages were consumed after prompt exhaustion")
+                yield {
+                    "page_index": index,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+
+    first_statement = {"statement_index": 1, "name": "s" * 1_000_000}
+
+    class Statements(list[dict[str, object]]):
+        def __iter__(self):
+            yield first_statement
+            raise AssertionError("statements were consumed after prompt exhaustion")
+
+    selection = _selection_with_statement_name("placeholder")
+    pages = ManyPages([{"page_index": 0, "rects": []}])
+    selection["pages"] = pages
+    selection["statements"] = Statements([first_statement])
+    selection["selection_expansion"]["expanded_statement_indices"] = [1, 2]  # type: ignore[index]
+
+    content = render_active_selections_context(
+        [selection]  # type: ignore[list-item]
+    )
+
+    assert pages.consumed < 400
+    assert len(_rendered_auxiliary_block(content, "Pages:")) <= (
+        MAX_SELECTION_AUXILIARY_RENDER_CHARS
+    )
+    assert len(_rendered_auxiliary_block(content, "Statements:")) <= (
+        MAX_SELECTION_AUXILIARY_RENDER_CHARS
+    )
+    assert "… [truncated]" in content
+    assert "\n    Text:\n      x\n" in content
+    assert len(content) < 2_300
 
 
 def test_active_selections_context_renders_multiple_documents_in_append_order() -> None:

@@ -265,36 +265,50 @@ def test_chat_commands_reject_selection_count_over_limit(
         model_cls.model_validate(payload)
 
 
-def test_chat_run_request_accepts_aggregate_text_limit() -> None:
-    request = ChatRunRequest.model_validate(
-        {
-            "message": "question",
-            "message_id": str(uuid4()),
-            "selections": [
-                _selection_payload(text="a" * 25_000),
-                _selection_payload(text="b" * 25_000),
-            ],
-            "workspaceState": _workspace_payload(),
-        }
-    )
+@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
+def test_chat_commands_accept_per_selection_text_and_collection_boundaries(
+    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+) -> None:
+    payload = {
+        "message": "question",
+        "selections": [
+            _selection_payload(text=str(index % 10) * MAX_SELECTION_TEXT_CHARS)
+            for index in range(MAX_SELECTION_COUNT)
+        ],
+        "workspaceState": _workspace_payload(),
+    }
+    if model_cls is ChatRunRequest:
+        payload["message_id"] = str(uuid4())
 
+    request = model_cls.model_validate(payload)
+
+    assert len(request.selections) == MAX_SELECTION_COUNT
+    assert all(
+        len(selection.text) == MAX_SELECTION_TEXT_CHARS
+        for selection in request.selections
+    )
     assert sum(len(selection.text) for selection in request.selections) == (
-        MAX_SELECTION_TEXT_CHARS
+        MAX_SELECTION_COUNT * MAX_SELECTION_TEXT_CHARS
     )
 
 
-def test_chat_edit_request_rejects_aggregate_text_over_limit() -> None:
-    with pytest.raises(ValidationError, match="50000 characters in aggregate"):
-        ChatEditRequest.model_validate(
-            {
-                "message": "question",
-                "selections": [
-                    _selection_payload(text="a" * 25_000),
-                    _selection_payload(text="b" * 25_001),
-                ],
-                "workspaceState": _workspace_payload(),
-            }
-        )
+@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
+def test_chat_commands_reject_one_selection_over_text_limit(
+    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+) -> None:
+    payload = {
+        "message": "question",
+        "selections": [
+            _selection_payload(text="a" * MAX_SELECTION_TEXT_CHARS),
+            _selection_payload(text="b" * (MAX_SELECTION_TEXT_CHARS + 1)),
+        ],
+        "workspaceState": _workspace_payload(),
+    }
+    if model_cls is ChatRunRequest:
+        payload["message_id"] = str(uuid4())
+
+    with pytest.raises(ValidationError):
+        model_cls.model_validate(payload)
 
 
 def test_malformed_later_selection_rejects_complete_request() -> None:

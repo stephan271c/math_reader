@@ -201,7 +201,7 @@ test("provider never reuses a removed ID and stale cleanup proves no ownership",
   assert.equal(getControls().pendingSelections[0]?.id, "entry-b");
 });
 
-test("provider applies count and Unicode code-point limits atomically", () => {
+test("provider applies count and per-selection Unicode code-point limits atomically", () => {
   const getControls = renderHarness();
   assert.equal(selectionTextCodePoints("a😀"), 2);
 
@@ -228,7 +228,7 @@ test("provider applies count and Unicode code-point limits atomically", () => {
   );
   assert.equal(getControls().pendingSelections, beforeRejectedCount);
 
-  const textLimitHarness = renderHarness(["large", "emoji", "rejected"]);
+  const textLimitHarness = renderHarness(["large", "second", "rejected"]);
   act(() => {
     assert.equal(
       textLimitHarness().reservePendingSelection({
@@ -236,7 +236,7 @@ test("provider applies count and Unicode code-point limits atomically", () => {
         highlightRegions: [region],
         rawSelection: rawSelection(
           "viewer-a",
-          "a".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1),
+          `${"a".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1)}😀`,
         ),
       }).ok,
       true,
@@ -245,24 +245,31 @@ test("provider applies count and Unicode code-point limits atomically", () => {
       textLimitHarness().reservePendingSelection({
         backendDocumentId: "backend-b",
         highlightRegions: [region],
-        rawSelection: rawSelection("viewer-b", "😀"),
+        rawSelection: rawSelection(
+          "viewer-b",
+          "b".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS),
+        ),
       }).ok,
       true,
     );
   });
+  assert.equal(textLimitHarness().pendingSelections.length, 2);
   const beforeRejectedText = textLimitHarness().pendingSelections;
   assert.deepEqual(
     textLimitHarness().reservePendingSelection({
       backendDocumentId: "backend-b",
       highlightRegions: [region],
-      rawSelection: rawSelection("viewer-b", "z"),
+      rawSelection: rawSelection(
+        "viewer-b",
+        "z".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS + 1),
+      ),
     }),
     { ok: false, reason: "raw-text-limit" },
   );
   assert.equal(textLimitHarness().pendingSelections, beforeRejectedText);
 });
 
-test("provider admits new raw text against resolved effective text", () => {
+test("provider admits independently bounded selections above the former aggregate limit", () => {
   const getControls = renderHarness(["large", "next"]);
 
   act(() => {
@@ -278,39 +285,28 @@ test("provider admits new raw text against resolved effective text", () => {
       true,
     );
   });
-  const largeEntry = getControls().pendingSelections[0]!;
-
-  act(() => {
-    assert.equal(
-      getControls().resolvePendingSelection(largeEntry.id, {
-        highlightRegions: [region],
-        selection: { ...largeEntry.selection, text: "x" },
-      }),
-      "resolved",
-    );
-  });
-
   act(() => {
     assert.equal(
       getControls().reservePendingSelection({
         backendDocumentId: "backend-b",
         highlightRegions: [region],
-        rawSelection: rawSelection("viewer-b", "yz"),
+        rawSelection: rawSelection(
+          "viewer-b",
+          "b".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS),
+        ),
       }).ok,
       true,
     );
   });
 
   assert.deepEqual(
-    getControls().pendingSelections.map(({ selection }) => selection.text),
-    ["x", "yz"],
-  );
-  assert.equal(
-    getControls().pendingSelections.reduce(
-      (total, { selection }) => total + selectionTextCodePoints(selection.text),
-      0,
+    getControls().pendingSelections.map(({ selection }) =>
+      selectionTextCodePoints(selection.text),
     ),
-    3,
+    [
+      MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1,
+      MAX_PENDING_SELECTION_TEXT_CODE_POINTS,
+    ],
   );
 });
 

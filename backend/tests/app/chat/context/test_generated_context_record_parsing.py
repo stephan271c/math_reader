@@ -172,14 +172,16 @@ def test_active_selections_metadata_accepts_exact_collection_limits() -> None:
         _valid_selection(f"doc-{index}") for index in range(MAX_SELECTION_COUNT)
     ]
     for selection in selections:
-        selection["text"] = "x"
-    selections[0]["text"] = "x" * (MAX_SELECTION_TEXT_CHARS - MAX_SELECTION_COUNT + 1)
+        selection["text"] = "x" * MAX_SELECTION_TEXT_CHARS
 
     parsed = parse_active_selections_context_metadata({"selections": selections})
 
     assert len(parsed["selections"]) == MAX_SELECTION_COUNT
+    assert all(
+        len(item["text"]) == MAX_SELECTION_TEXT_CHARS for item in parsed["selections"]
+    )
     assert sum(len(item["text"]) for item in parsed["selections"]) == (
-        MAX_SELECTION_TEXT_CHARS
+        MAX_SELECTION_COUNT * MAX_SELECTION_TEXT_CHARS
     )
 
 
@@ -189,7 +191,7 @@ def test_active_selections_metadata_accepts_exact_collection_limits() -> None:
         [_valid_selection(f"doc-{index}") for index in range(MAX_SELECTION_COUNT + 1)],
         [{**_valid_selection(), "text": "x" * (MAX_SELECTION_TEXT_CHARS + 1)}],
     ],
-    ids=["count-over-limit", "aggregate-text-over-limit"],
+    ids=["count-over-limit", "selection-text-over-limit"],
 )
 def test_active_selections_metadata_rejects_collection_limit_violations(
     selections: list[dict[str, object]],
