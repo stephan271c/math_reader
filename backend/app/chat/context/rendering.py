@@ -29,6 +29,20 @@ from app.statement_index.types import MentionedStatementContext
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
 _SELECTION_AUXILIARY_TRUNCATION_MARKER = "… [truncated]"
+_SELECTION_PROMPT_INDENT = "    "
+
+
+def _rendered_selection_block_length(value: str) -> int:
+    """Return the exact length after selection-level line indentation."""
+
+    lines = value.splitlines()
+    if not lines:
+        return 0
+    return (
+        sum(len(_SELECTION_PROMPT_INDENT) + len(line) for line in lines)
+        + len(lines)
+        - 1
+    )
 
 
 class _BoundedSelectionBlock:
@@ -36,7 +50,6 @@ class _BoundedSelectionBlock:
 
     def __init__(self) -> None:
         self._parts: list[str] = []
-        self._length = 0
         self._truncated = False
 
     def append(self, value: str) -> bool:
@@ -57,18 +70,19 @@ class _BoundedSelectionBlock:
     def _append_atomic(self, value: str) -> bool:
         if self._truncated:
             return False
-        if self._length + len(value) <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
+        candidate = "".join(self._parts) + value
+        candidate_length = _rendered_selection_block_length(candidate)
+        if candidate_length <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
             self._parts.append(value)
-            self._length += len(value)
             return True
 
-        marker_start = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(
-            _SELECTION_AUXILIARY_TRUNCATION_MARKER
-        )
-        while self._parts and self._length > marker_start:
-            self._length -= len(self._parts.pop())
+        while self._parts:
+            truncated = "".join(self._parts) + _SELECTION_AUXILIARY_TRUNCATION_MARKER
+            truncated_length = _rendered_selection_block_length(truncated)
+            if truncated_length <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
+                break
+            self._parts.pop()
         self._parts.append(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
-        self._length += len(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
         self._truncated = True
         return False
 
@@ -180,7 +194,10 @@ def render_active_selections_context(selections: SelectionInputs) -> str:
     for index, selection in enumerate(selections):
         lines.append(f'  <selection index="{index}">')
         for rendered_line in _render_selection_lines(selection):
-            lines.extend(f"    {line}" for line in rendered_line.splitlines())
+            lines.extend(
+                f"{_SELECTION_PROMPT_INDENT}{line}"
+                for line in rendered_line.splitlines()
+            )
         lines.append("  </selection>")
     lines.append("</active_selections>")
     return "\n".join(lines)

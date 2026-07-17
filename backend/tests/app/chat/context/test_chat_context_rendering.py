@@ -46,17 +46,11 @@ from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
 def _rendered_auxiliary_block(content: str, label: str) -> str:
-    lines = content.splitlines()
     prefix = f"    {label}"
-    start = next(index for index, line in enumerate(lines) if line.startswith(prefix))
+    start = content.index(prefix)
     if label == "Pages:":
-        return lines[start][4:]
-    end = next(
-        index
-        for index in range(start + 1, len(lines))
-        if lines[index].startswith("    Text:")
-    )
-    return "\n".join(line[4:] for line in lines[start:end])
+        return content[start : content.index("\n", start)]
+    return content[start : content.index("\n    Text:", start)]
 
 
 def _selection_with_statement_name(name: str) -> dict[str, object]:
@@ -516,11 +510,11 @@ def test_active_selections_context_renders_only_compact_accepted_statements() ->
     )
 
     assert _rendered_auxiliary_block(content, "Statements:") == (
-        "Statements:\n"
-        "- Theorem &amp; 2\n"
-        "  references: Lemma &lt;1&gt;\n"
-        "  used_by: Corollary 3\n"
-        "- Lemma 3"
+        "    Statements:\n"
+        "    - Theorem &amp; 2\n"
+        "      references: Lemma &lt;1&gt;\n"
+        "      used_by: Corollary 3\n"
+        "    - Lemma 3"
     )
     assert "Hidden Lemma 1" not in content
     for hidden_detail in (
@@ -539,7 +533,7 @@ def test_active_selections_context_renders_only_compact_accepted_statements() ->
 def test_selection_auxiliary_blocks_preserve_exact_boundary_and_truncate_overflow() -> (
     None
 ):
-    pages_label = "Pages: "
+    pages_label = "    Pages: "
     page_digits = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(pages_label)
     boundary_page_number = 10 ** (page_digits - 1)
     boundary_pages_content = render_active_selections_context(
@@ -560,7 +554,7 @@ def test_selection_auxiliary_blocks_preserve_exact_boundary_and_truncate_overflo
     assert pages_block == f"{pages_label}{boundary_page_number}"
     assert len(pages_block) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
 
-    statements_prefix = "Statements:\n- "
+    statements_prefix = "    Statements:\n    - "
     boundary_name = "s" * (
         MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(statements_prefix)
     )
@@ -598,8 +592,48 @@ def test_selection_auxiliary_blocks_preserve_exact_boundary_and_truncate_overflo
     assert "\n    Text:\n      x\n" in overflow_content
 
 
+def test_multiline_statement_relationships_count_final_prompt_indentation() -> None:
+    statement_name = "Theorem\nContinuation"
+    relationship_prefix = "Lemma\n"
+    raw_with_one_filler = (
+        f"Statements:\n- {statement_name}\n  references: {relationship_prefix}r"
+    )
+    rendered_with_one_filler = "\n".join(
+        f"    {line}" for line in raw_with_one_filler.splitlines()
+    )
+    filler_length = (
+        MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(rendered_with_one_filler) + 1
+    )
+    relationship_name = relationship_prefix + "r" * filler_length
+    unbounded = f"Statements:\n- {statement_name}\n  references: {relationship_name}"
+    expected_boundary = "\n".join(f"    {line}" for line in unbounded.splitlines())
+    assert len(expected_boundary) == MAX_SELECTION_AUXILIARY_RENDER_CHARS
+
+    boundary_selection = _selection_with_statement_name(statement_name)
+    boundary_selection["statements"][0]["reference_names"] = [relationship_name]  # type: ignore[index]
+    boundary_content = render_active_selections_context(
+        [boundary_selection]  # type: ignore[list-item]
+    )
+    assert (
+        _rendered_auxiliary_block(boundary_content, "Statements:") == expected_boundary
+    )
+
+    overflow_selection = _selection_with_statement_name(statement_name)
+    overflow_selection["statements"][0]["reference_names"] = [  # type: ignore[index]
+        relationship_name + "x"
+    ]
+    overflow_content = render_active_selections_context(
+        [overflow_selection]  # type: ignore[list-item]
+    )
+    marker = "… [truncated]"
+    marker_start = MAX_SELECTION_AUXILIARY_RENDER_CHARS - len(marker)
+    assert _rendered_auxiliary_block(overflow_content, "Statements:") == (
+        expected_boundary[:marker_start] + marker
+    )
+
+
 def test_selection_statement_escaping_counts_toward_rendered_boundary() -> None:
-    prefix = "Statements:\n- "
+    prefix = "    Statements:\n    - "
     escaped_ampersand = "&amp;"
     boundary_name = (
         "a"
