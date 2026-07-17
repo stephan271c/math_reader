@@ -13,6 +13,10 @@ import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapt
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 
 interface CreatedAnnotation {
   annotation: { id?: string };
@@ -97,12 +101,17 @@ test("expanded selection replacement commits exactly the requested transient set
     },
   });
 
-  const highlighted = controls.highlightOpenDocumentRegions(documentId, [
-    { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-    { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-  ]);
+  const highlighted = controls.replaceTransientHighlightOwner(
+    documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+      { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+    ],
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+  );
 
-  assert.equal(highlighted, true);
+  assert.deepEqual(highlighted, { status: "applied" });
   assert.deepEqual(
     createdAnnotations.map((entry) => ({
       documentId: entry.documentId,
@@ -135,18 +144,23 @@ test("expanded selection highlights roll back successful creates after a later c
     purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
-  const highlighted = controls.highlightOpenDocumentRegions(documentId, [
-    { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-    { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-    { page_index: 2, bbox_2d: [9, 10, 11, 12] },
-  ]);
+  const highlighted = controls.replaceTransientHighlightOwner(
+    documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+      { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+      { page_index: 2, bbox_2d: [9, 10, 11, 12] },
+    ],
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+  );
 
-  assert.equal(highlighted, false);
+  assert.equal(highlighted.status, "failed");
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
   assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
 });
 
-test("expanded selection highlights roll back successful creates before rethrowing create errors", () => {
+test("expanded selection highlights roll back successful creates and report create errors", () => {
   const documentId = "backend-doc";
   const createError = new Error("create failed");
   let createAttempts = 0;
@@ -165,17 +179,16 @@ test("expanded selection highlights roll back successful creates before rethrowi
     purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
-  assert.throws(
-    () =>
-      controls.highlightOpenDocumentRegions(documentId, [
-        { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-      ]),
-    (error) => {
-      assert.equal(error, createError);
-      return true;
-    },
+  const outcome = controls.replaceTransientHighlightOwner(
+    documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+      { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+    ],
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
   );
+  assert.deepEqual(outcome, { status: "failed", cause: createError });
 
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
   assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
@@ -195,7 +208,7 @@ for (const cleanupFailure of [
     },
   },
 ]) {
-  test(`replacement rollback throws and keeps inventory truthful when cleanup ${cleanupFailure.name}`, (t) => {
+  test(`replacement rollback reports failure and keeps inventory truthful when cleanup ${cleanupFailure.name}`, (t) => {
     const documentId = "backend-doc";
     const consoleErrors = captureConsoleError(t);
     let createAttempts = 0;
@@ -212,14 +225,16 @@ for (const cleanupFailure of [
       purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
     });
 
-    assert.throws(
-      () =>
-        controls.highlightOpenDocumentRegions(documentId, [
-          { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-          { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-        ]),
-      /PDF annotations are still initializing/,
+    const outcome = controls.replaceTransientHighlightOwner(
+      documentId,
+      SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+      [
+        { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+      ],
+      { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
     );
+    assert.equal(outcome.status, "failed");
 
     const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
     assert.equal(visibleRefs.length, 1);

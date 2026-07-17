@@ -29,7 +29,7 @@ const styleModuleHooks = registerHooks({
 after(() => styleModuleHooks.deregister());
 
 const highlights: PdfViewerHighlightContextValue = {
-  clearDocumentHighlights: () => true,
+  clearTransientHighlightOwner: () => true,
   highlightBackendDocumentRegions: async () => true,
   reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
 };

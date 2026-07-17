@@ -6,10 +6,25 @@ import type { PdfAnnotationFlagName } from "@embedpdf/models";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
   buildTransientHighlightsFromRegions,
+  CITATION_FOCUS_HIGHLIGHT_OWNER,
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
   TRANSIENT_HIGHLIGHT_CONTENTS,
+  pendingSelectionHighlightOwnerKey,
 } from "@/sections/pdf-viewer/highlights/transient-highlights";
 
 const inertFlag: PdfAnnotationFlagName = "locked";
+
+test("transient highlight owner keys are explicitly namespaced", () => {
+  const firstPendingOwner = pendingSelectionHighlightOwnerKey("entry-1");
+  const samePendingOwner = pendingSelectionHighlightOwnerKey("entry-1");
+  const secondPendingOwner = pendingSelectionHighlightOwnerKey("entry-2");
+
+  assert.equal(firstPendingOwner, samePendingOwner);
+  assert.notEqual(firstPendingOwner, secondPendingOwner);
+  assert.notEqual(firstPendingOwner, CITATION_FOCUS_HIGHLIGHT_OWNER);
+  assert.notEqual(firstPendingOwner, SELECTION_PREVIEW_HIGHLIGHT_OWNER);
+  assert.throws(() => pendingSelectionHighlightOwnerKey(""));
+});
 
 function sequenceIdFactory(...ids: string[]): () => string {
   let index = 0;

@@ -33,14 +33,17 @@ const HighlightRuntimeProbe = memo(function HighlightRuntimeProbe({
 function createRuntimeMembers(): HighlightRuntimeMembers {
   const clearDocumentHighlights: HighlightRuntimeMembers["clearDocumentHighlights"] =
     () => true;
+  const clearTransientHighlightOwner: HighlightRuntimeMembers["clearTransientHighlightOwner"] =
+    () => true;
   return {
     clearDocumentHighlights,
+    clearTransientHighlightOwner,
     facade: {
-      clearDocumentHighlights,
+      clearTransientHighlightOwner,
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
-    highlightOpenDocumentRegions: () => true,
+    replaceTransientHighlightOwner: () => ({ status: "applied" }),
     withTransientHighlightsSuspended: async ({ run }) => run(),
   };
 }

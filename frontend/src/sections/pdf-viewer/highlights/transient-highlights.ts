@@ -11,8 +11,41 @@ import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-vie
 
 const TRANSIENT_HIGHLIGHT_ID_PREFIX = "math-reader-highlight-";
 const TRANSIENT_HIGHLIGHT_SOURCE = "math-reader-highlight";
+const TRANSIENT_HIGHLIGHT_OWNER_PREFIX = "math-reader-highlight-owner:";
 // EmbedPDF 2.14's React layer only treats "locked", not "readOnly", as non-interactive.
 const TRANSIENT_HIGHLIGHT_INERT_FLAG: PdfAnnotationFlagName = "locked";
+
+declare const transientHighlightOwnerKeyBrand: unique symbol;
+
+export type TransientHighlightOwnerKey = string & {
+  readonly [transientHighlightOwnerKeyBrand]: true;
+};
+
+function transientHighlightOwnerKey(
+  category: string,
+  identity: string,
+): TransientHighlightOwnerKey {
+  if (!identity) {
+    throw new Error("Transient highlight owner identity must not be empty.");
+  }
+  return `${TRANSIENT_HIGHLIGHT_OWNER_PREFIX}${category}:${identity}` as TransientHighlightOwnerKey;
+}
+
+export const CITATION_FOCUS_HIGHLIGHT_OWNER = transientHighlightOwnerKey(
+  "citation-focus",
+  "global",
+);
+
+export const SELECTION_PREVIEW_HIGHLIGHT_OWNER = transientHighlightOwnerKey(
+  "selection-preview",
+  "current",
+);
+
+export function pendingSelectionHighlightOwnerKey(
+  pendingEntryId: string,
+): TransientHighlightOwnerKey {
+  return transientHighlightOwnerKey("pending-selection", pendingEntryId);
+}
 
 export const TRANSIENT_HIGHLIGHT_CONTENTS = {
   citation: "Math Reader highlight",

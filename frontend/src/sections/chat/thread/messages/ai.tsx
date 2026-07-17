@@ -50,11 +50,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showActions =
     !isLoading &&
     Boolean(handleFork || (contentString.length > 0 && handleRegenerate));
-  const {
-    clearDocumentHighlights,
-    highlightBackendDocumentRegions,
-    reserveDocumentHighlightFocus,
-  } = usePdfViewerHighlights();
+  const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
+    usePdfViewerHighlights();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );
@@ -68,7 +65,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
       setSelectedCitationId(target.id);
-      clearDocumentHighlights({ type: "all" });
       const focusReservation = reserveDocumentHighlightFocus();
       void (async () => {
         try {
@@ -94,7 +90,6 @@ export const AssistantMessage = memo(function AssistantMessage({
       })();
     },
     [
-      clearDocumentHighlights,
       highlightBackendDocumentRegions,
       hydrateCitationTarget,
       reserveDocumentHighlightFocus,

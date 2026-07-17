@@ -5,6 +5,7 @@ import type { ResolvedSelection } from "@/lib/api/backend";
 import type { PendingSelection } from "@/lib/chat/scope";
 import { createLocalUploadViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import type { PdfSelectionChange } from "@/sections/pdf-viewer/adapter/types";
+import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import {
   createSelectionResolutionController,
   type SelectionResolutionBackendPort,
@@ -117,7 +118,7 @@ function createHarness({
       ) ?? null,
   };
   const stablePorts = {
-    clearDocumentHighlights: (viewerDocumentId: string) => {
+    clearTransientHighlightOwner: (viewerDocumentId: string) => {
       clearedDocuments.push(viewerDocumentId);
       events.push(`clear:${viewerDocumentId}`);
       return true;
@@ -150,11 +151,13 @@ function createHarness({
         openDocumentIds,
       };
     },
-    highlightOpenDocumentRegions: (viewerDocumentId: string) => {
+    replaceTransientHighlightOwner: (viewerDocumentId: string) => {
       onHighlight(viewerDocumentId);
       highlightedDocuments.push(viewerDocumentId);
       events.push(`highlight:${viewerDocumentId}`);
-      return highlightResult;
+      return highlightResult
+        ? ({ status: "applied" } as const)
+        : ({ status: "failed" } as const);
     },
     publishPendingSelection: (selection: PendingSelection) => {
       published.push(selection);
@@ -164,6 +167,7 @@ function createHarness({
   const makeContext = (): SelectionResolutionContext => ({
     apiUrl,
     ...stablePorts,
+    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
     viewerIdentity,
   });
   const controller = createSelectionResolutionController({
@@ -498,7 +502,7 @@ test("replacement started while highlighting prevents stale publication and repo
   assert.deepEqual(harness.reports, []);
 });
 
-test("unavailable expansion highlights publish fallback and report", async () => {
+test("unavailable expansion highlights preserve resolved context and report", async () => {
   const harness = createHarness({
     highlightResult: false,
     resolveSelection: async () =>
@@ -515,11 +519,11 @@ test("unavailable expansion highlights publish fallback and report", async () =>
 
   await harness.controller.handleSelectionChange(selectionChange());
 
-  assert.equal(harness.published.at(-1)?.text, "Raw PDF text");
+  assert.equal(harness.published.at(-1)?.text, "Resolved markdown");
   assert.equal(harness.reports.at(-1)?.type, "annotations-unavailable");
 });
 
-test("throwing expansion highlight reports without publishing fallback", async () => {
+test("throwing expansion highlight preserves resolved context and reports", async () => {
   const harness = createHarness({
     resolveSelection: async () =>
       resolvedSelection({
@@ -532,9 +536,10 @@ test("throwing expansion highlight reports without publishing fallback", async (
         },
       }),
   });
+  const published: PendingSelection[] = [];
   const throwingContext = {
     apiUrl: "http://api.test",
-    clearDocumentHighlights: () => true,
+    clearTransientHighlightOwner: () => true,
     clearPendingSelectionForDocument: () => undefined,
     getViewerState: () => ({
       activeDocumentId: "viewer-doc",
@@ -548,12 +553,12 @@ test("throwing expansion highlight reports without publishing fallback", async (
       },
       openDocumentIds: ["viewer-doc"],
     }),
-    highlightOpenDocumentRegions: () => {
+    replaceTransientHighlightOwner: () => {
       throw new Error("annotations initializing");
     },
-    publishPendingSelection: () => {
-      throw new Error("must not publish");
-    },
+    publishPendingSelection: (selection: PendingSelection) =>
+      published.push(selection),
+    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
     viewerIdentity: {
       backendDocumentIdForViewerId: () => "backend-doc",
       openViewerDocumentIdForBackendId: () => "viewer-doc",
@@ -563,6 +568,7 @@ test("throwing expansion highlight reports without publishing fallback", async (
 
   await harness.controller.handleSelectionChange(selectionChange());
 
+  assert.equal(published.at(-1)?.text, "Resolved markdown");
   assert.equal(harness.reports.at(-1)?.type, "annotations-unavailable");
 });
 

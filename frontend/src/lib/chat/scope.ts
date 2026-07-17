@@ -600,19 +600,3 @@ export function backendSelectionForChat(
     document_id: documentId,
   };
 }
-
-export function highlightTargetForPendingSelection(
-  selection: PendingSelection,
-):
-  | { type: "backend"; backendDocumentId: string }
-  | { type: "viewer"; viewerDocumentId: string } {
-  return selection.identity.type === "backend"
-    ? {
-        type: "backend",
-        backendDocumentId: selection.identity.backendDocumentId,
-      }
-    : {
-        type: "viewer",
-        viewerDocumentId: selection.identity.viewerDocumentId,
-      };
-}

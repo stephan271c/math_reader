@@ -4,10 +4,14 @@ import { createContext, use } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import type { DocumentHighlightFocusReservation } from "./highlights/transient-highlight-controller";
+import type { TransientHighlightOwnerKey } from "./highlights/transient-highlights";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer-facade-types";
 
 export interface PdfViewerHighlightContextValue {
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => boolean;
+  clearTransientHighlightOwner: (
+    target: ClearDocumentHighlightsTarget,
+    ownerKey: TransientHighlightOwnerKey,
+  ) => boolean;
   highlightBackendDocumentRegions: (
     backendDocumentId: string,
     regions: DrawableHighlightRegion[],

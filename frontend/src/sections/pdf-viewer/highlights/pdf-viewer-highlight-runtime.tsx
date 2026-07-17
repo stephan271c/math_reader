@@ -28,8 +28,9 @@ type TransientHighlights = ReturnType<typeof useTransientHighlights>;
 
 type PdfViewerHighlightRuntimeValue = {
   clearDocumentHighlights: TransientHighlights["clearDocumentHighlights"];
+  clearTransientHighlightOwner: TransientHighlights["clearTransientHighlightOwner"];
   facade: PdfViewerHighlightContextValue;
-  highlightOpenDocumentRegions: TransientHighlights["highlightOpenDocumentRegions"];
+  replaceTransientHighlightOwner: TransientHighlights["replaceTransientHighlightOwner"];
   withTransientHighlightsSuspended: TransientHighlights["withTransientHighlightsSuspended"];
 };
 
@@ -75,22 +76,26 @@ export function PdfViewerHighlightRuntime({
     });
   const facade = useMemo<PdfViewerHighlightContextValue>(
     () => ({
-      clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
+      clearTransientHighlightOwner:
+        transientHighlights.clearTransientHighlightOwner,
       highlightBackendDocumentRegions,
       reserveDocumentHighlightFocus,
     }),
     [
       highlightBackendDocumentRegions,
       reserveDocumentHighlightFocus,
-      transientHighlights.clearDocumentHighlights,
+      transientHighlights.clearTransientHighlightOwner,
     ],
   );
   return (
     <PdfViewerHighlightRuntimeProviders
       clearDocumentHighlights={transientHighlights.clearDocumentHighlights}
+      clearTransientHighlightOwner={
+        transientHighlights.clearTransientHighlightOwner
+      }
       facade={facade}
-      highlightOpenDocumentRegions={
-        transientHighlights.highlightOpenDocumentRegions
+      replaceTransientHighlightOwner={
+        transientHighlights.replaceTransientHighlightOwner
       }
       withTransientHighlightsSuspended={
         transientHighlights.withTransientHighlightsSuspended
@@ -104,21 +109,24 @@ export function PdfViewerHighlightRuntime({
 export function PdfViewerHighlightRuntimeProviders({
   children,
   clearDocumentHighlights,
+  clearTransientHighlightOwner,
   facade,
-  highlightOpenDocumentRegions,
+  replaceTransientHighlightOwner,
   withTransientHighlightsSuspended,
 }: PdfViewerHighlightRuntimeValue & { children?: ReactNode }) {
   const highlightController = useMemo<PdfViewerHighlightRuntimeValue>(
     () => ({
       clearDocumentHighlights,
+      clearTransientHighlightOwner,
       facade,
-      highlightOpenDocumentRegions,
+      replaceTransientHighlightOwner,
       withTransientHighlightsSuspended,
     }),
     [
       clearDocumentHighlights,
+      clearTransientHighlightOwner,
       facade,
-      highlightOpenDocumentRegions,
+      replaceTransientHighlightOwner,
       withTransientHighlightsSuspended,
     ],
   );

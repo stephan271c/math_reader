@@ -13,6 +13,10 @@ import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-vie
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 
 function viewerStateFixture(documentId: string): ViewerState {
   return {
@@ -34,14 +38,16 @@ function seedTransientHighlights(
   documentId: string,
   pageIndices: number[] = [0],
 ): ViewerHighlightAnnotationRef[] {
-  const highlighted = controls.highlightOpenDocumentRegions(
+  const highlighted = controls.replaceTransientHighlightOwner(
     documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
     pageIndices.map((pageIndex) => ({
       bbox_2d: [1 + pageIndex, 2 + pageIndex, 3 + pageIndex, 4 + pageIndex],
       page_index: pageIndex,
     })),
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
   );
-  assert.equal(highlighted, true);
+  assert.deepEqual(highlighted, { status: "applied" });
   const refs = controls.getTransientHighlightRefs(documentId);
   assert.equal(refs.length, pageIndices.length);
   return refs;
@@ -206,9 +212,12 @@ test("expanded selection highlights do not track refs when annotation create is 
 
   render(createElement(Harness));
 
-  controls.highlightOpenDocumentRegions(documentId, [
-    { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-  ]);
+  controls.replaceTransientHighlightOwner(
+    documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+  );
 
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
 });

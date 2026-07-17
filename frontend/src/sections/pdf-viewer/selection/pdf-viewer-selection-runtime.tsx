@@ -23,6 +23,10 @@ import { usePdfAdapterSelectionHandlerRegistration } from "@/sections/pdf-viewer
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   createSelectionResolutionController,
@@ -126,7 +130,7 @@ export function PdfViewerSelectionRuntime() {
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const highlightController = usePdfViewerHighlightRuntime();
-  const { clearDocumentHighlights, highlightOpenDocumentRegions } =
+  const { clearTransientHighlightOwner, replaceTransientHighlightOwner } =
     highlightController;
 
   const {
@@ -146,23 +150,34 @@ export function PdfViewerSelectionRuntime() {
   const selectionContext = useMemo(
     () => ({
       apiUrl,
-      clearDocumentHighlights: (viewerDocumentId: string) =>
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId,
-        }),
+      clearTransientHighlightOwner: (
+        viewerDocumentId: string,
+        ownerKey: Parameters<typeof clearTransientHighlightOwner>[1],
+      ) =>
+        clearTransientHighlightOwner(
+          { type: "viewer", viewerDocumentId },
+          ownerKey,
+        ),
       clearPendingSelectionForDocument,
       getViewerState: pdfAdapter.getViewerState,
-      highlightOpenDocumentRegions,
+      replaceTransientHighlightOwner: (
+        viewerDocumentId: string,
+        ownerKey: Parameters<typeof replaceTransientHighlightOwner>[1],
+        regions: Parameters<typeof replaceTransientHighlightOwner>[2],
+      ) =>
+        replaceTransientHighlightOwner(viewerDocumentId, ownerKey, regions, {
+          contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+        }),
       publishPendingSelection: setPendingSelection,
+      selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
       viewerIdentity,
     }),
     [
       apiUrl,
-      clearDocumentHighlights,
+      clearTransientHighlightOwner,
       clearPendingSelectionForDocument,
-      highlightOpenDocumentRegions,
       pdfAdapter.getViewerState,
+      replaceTransientHighlightOwner,
       setPendingSelection,
       viewerIdentity,
     ],

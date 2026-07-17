@@ -114,7 +114,6 @@ test("older citation hydration cannot focus after a newer click", async () => {
   );
   const hydratedA = deferred<CitationTarget>();
   const highlightCalls: string[] = [];
-  const clearCalls: unknown[] = [];
   let focusRevision = 0;
   const user = userEvent.setup();
   const view = render(
@@ -122,10 +121,7 @@ test("older citation hydration cannot focus after a newer click", async () => {
       PdfViewerHighlightContext.Provider,
       {
         value: {
-          clearDocumentHighlights: (target) => {
-            clearCalls.push(target);
-            return true;
-          },
+          clearTransientHighlightOwner: () => true,
           highlightBackendDocumentRegions: async (documentId) => {
             highlightCalls.push(documentId);
             return true;
@@ -163,7 +159,6 @@ test("older citation hydration cannot focus after a newer click", async () => {
   });
 
   assert.deepEqual(highlightCalls, ["document-b"]);
-  assert.deepEqual(clearCalls, [{ type: "all" }, { type: "all" }]);
   assert.equal(
     (await view.findByTitle("Citation A")).className.includes("bg-amber-500"),
     false,
@@ -194,7 +189,7 @@ test("citation intent is shared across distinct assistant messages", async () =>
   let focusRevision = 0;
   const user = userEvent.setup();
   const contextValue = {
-    clearDocumentHighlights: () => true,
+    clearTransientHighlightOwner: () => true,
     highlightBackendDocumentRegions: async (
       documentId: string,
       _regions: CitationTarget["regions"],

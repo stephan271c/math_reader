@@ -21,6 +21,10 @@ import {
   createViewerIdentityTestResolver,
 } from "@/sections/pdf-viewer/test-utils";
 import { TransientHighlightController } from "./transient-highlight-controller";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 
 function lastToast(): ToastT {
@@ -419,9 +423,12 @@ for (const newerCommand of ["clear", "selection"] as const) {
     if (newerCommand === "clear") {
       controller.clearDocumentHighlights({ type: "all" });
     } else {
-      controller.highlightOpenDocumentRegions("selection-document", [
-        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-      ]);
+      controller.replaceTransientHighlightOwner(
+        "selection-document",
+        SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+        [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+        { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+      );
     }
     releaseOpen.resolve();
 

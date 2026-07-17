@@ -12,10 +12,7 @@ import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import {
-  highlightTargetForPendingSelection,
-  pendingSelectionDocumentTitle,
-} from "@/lib/chat/scope";
+import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
 import {
   sameVisibleWorkspaceScope,
   visibleWorkspaceScopeBelongsToCommand,
@@ -37,6 +34,7 @@ import {
 } from "@/sections/chat/run/chat-surface-context";
 import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { useSelection } from "@/providers/selection";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -76,7 +74,7 @@ export function ChatPanel() {
 
   const { clearPendingSelection, pendingSelection } = useSelection();
   const pendingSelectionRef = useLatestRef(pendingSelection);
-  const { clearDocumentHighlights } = usePdfViewerHighlights();
+  const { clearTransientHighlightOwner } = usePdfViewerHighlights();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const chatActions = useChatActions({
     apiUrl,
@@ -214,8 +212,12 @@ export function ChatPanel() {
           return;
         }
         if (capturedSelection) {
-          clearDocumentHighlights(
-            highlightTargetForPendingSelection(capturedSelection),
+          clearTransientHighlightOwner(
+            {
+              type: "viewer",
+              viewerDocumentId: capturedSelection.identity.viewerDocumentId,
+            },
+            SELECTION_PREVIEW_HIGHLIGHT_OWNER,
           );
         }
         clearPendingSelection();
@@ -226,7 +228,7 @@ export function ChatPanel() {
       captureAndClearDraft,
       captureWorkspaceRef,
       chatActions,
-      clearDocumentHighlights,
+      clearTransientHighlightOwner,
       clearPendingSelection,
       input,
       pendingSelection,
@@ -315,8 +317,13 @@ export function ChatPanel() {
                 pendingSelection={pendingSelection}
                 title={pendingSelectionTitle}
                 onClear={() => {
-                  clearDocumentHighlights(
-                    highlightTargetForPendingSelection(pendingSelection),
+                  clearTransientHighlightOwner(
+                    {
+                      type: "viewer",
+                      viewerDocumentId:
+                        pendingSelection.identity.viewerDocumentId,
+                    },
+                    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
                   );
                   clearPendingSelection();
                 }}

@@ -12,6 +12,7 @@ import {
 } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import type { SelectionResolutionContext } from "./selection-resolution-controller";
 import { PdfViewerSelectionControllerRuntime } from "./pdf-viewer-selection-runtime";
+import { SELECTION_PREVIEW_HIGHLIGHT_OWNER } from "../highlights/transient-highlights";
 
 const viewerState = {
   activeDocumentId: "viewer-doc",
@@ -32,7 +33,7 @@ test("StrictMode replay registers a handler backed by a live selection controlle
   const eventBridgeRuntimeRef: { current?: PdfAdapterEventBridgeRuntime } = {};
   const selectionContext = {
     apiUrl: "http://api.test",
-    clearDocumentHighlights: (viewerDocumentId: string) => {
+    clearTransientHighlightOwner: (viewerDocumentId: string) => {
       clearedDocuments.push(viewerDocumentId);
       return true;
     },
@@ -40,8 +41,9 @@ test("StrictMode replay registers a handler backed by a live selection controlle
       clearedPendingDocuments.push(identity.viewerDocumentId);
     },
     getViewerState: () => viewerState,
-    highlightOpenDocumentRegions: () => true,
+    replaceTransientHighlightOwner: () => ({ status: "applied" as const }),
     publishPendingSelection: () => undefined,
+    selectionHighlightOwnerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
     viewerIdentity: {
       backendDocumentIdForViewerId: () => "backend-doc",
       openViewerDocumentIdForBackendId: () => "viewer-doc",

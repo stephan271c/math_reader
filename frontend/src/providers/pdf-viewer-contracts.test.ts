@@ -17,7 +17,7 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
 const stableHighlightActions = {
-  clearDocumentHighlights: () => true,
+  clearTransientHighlightOwner: () => true,
   highlightBackendDocumentRegions: async () => true,
   reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
 };

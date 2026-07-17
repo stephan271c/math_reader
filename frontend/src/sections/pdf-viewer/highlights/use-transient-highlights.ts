@@ -5,7 +5,8 @@ import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapt
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
   TransientHighlightController,
-  type ReplaceDocumentHighlights,
+  type ClearTransientHighlightOwner,
+  type ReplaceTransientHighlightOwner,
   type WithTransientHighlightsSuspended,
 } from "./transient-highlight-controller";
 
@@ -15,7 +16,11 @@ interface UseTransientHighlightsOptions {
   viewerState: ViewerState;
 }
 
-export type { ReplaceDocumentHighlights, WithTransientHighlightsSuspended };
+export type {
+  ClearTransientHighlightOwner,
+  ReplaceTransientHighlightOwner,
+  WithTransientHighlightsSuspended,
+};
 
 export function useTransientHighlights({
   annotationPort,

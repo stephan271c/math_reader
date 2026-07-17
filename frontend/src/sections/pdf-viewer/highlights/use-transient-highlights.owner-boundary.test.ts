@@ -12,6 +12,10 @@ import {
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 
 function viewerStateFixture(documentId: string): ViewerState {
   return {
@@ -32,10 +36,13 @@ function seedTransientHighlights(
   controls: ReturnType<typeof useTransientHighlights>,
   documentId: string,
 ): ViewerHighlightAnnotationRef[] {
-  const highlighted = controls.highlightOpenDocumentRegions(documentId, [
-    { bbox_2d: [1, 2, 3, 4], page_index: 0 },
-  ]);
-  assert.equal(highlighted, true);
+  const highlighted = controls.replaceTransientHighlightOwner(
+    documentId,
+    SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+    [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
+    { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+  );
+  assert.deepEqual(highlighted, { status: "applied" });
   const refs = controls.getTransientHighlightRefs(documentId);
   assert.equal(refs.length, 1);
   return refs;

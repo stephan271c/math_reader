@@ -30,6 +30,10 @@ import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import {
+  SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+  type TransientHighlightOwnerKey,
+} from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   useWorkspaceScope,
@@ -178,9 +182,13 @@ function createDeferred<T>() {
 function renderPanel(
   initialThreadId: string | null = threadId,
   initialMessages: Message[] = [],
+  clearHighlightResult = true,
 ) {
   installNextImageTestDouble();
-  const clearedHighlightTargets: ClearDocumentHighlightsTarget[] = [];
+  const clearedHighlightTargets: Array<{
+    ownerKey: TransientHighlightOwnerKey;
+    target: ClearDocumentHighlightsTarget;
+  }> = [];
   const routeControls: {
     replace?: (params: URLSearchParams) => void;
   } = {};
@@ -300,9 +308,9 @@ function renderPanel(
                   PdfViewerHighlightContext.Provider,
                   {
                     value: {
-                      clearDocumentHighlights: (target) => {
-                        clearedHighlightTargets.push(target);
-                        return true;
+                      clearTransientHighlightOwner: (target, ownerKey) => {
+                        clearedHighlightTargets.push({ ownerKey, target });
+                        return clearHighlightResult;
                       },
                       highlightBackendDocumentRegions: async () => true,
                       reserveDocumentHighlightFocus: () => ({
@@ -342,6 +350,30 @@ function renderPanel(
     view,
   };
 }
+
+test("pending selection clear is not transactional with visual cleanup", async () => {
+  const selection = selectionFixture("document-1", "Selected theorem");
+  const harness = renderPanel(threadId, [], false);
+  const user = userEvent.setup();
+
+  try {
+    act(() => harness.setPendingSelection(selection));
+    await waitFor(() => assert.equal(harness.pendingSelection, selection));
+
+    await user.click(harness.view.getByRole("button", { name: "Clear" }));
+
+    await waitFor(() => assert.equal(harness.pendingSelection, null));
+    assert.deepEqual(harness.clearedHighlightTargets, [
+      {
+        ownerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+        target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
+      },
+    ]);
+  } finally {
+    harness.view.unmount();
+    harness.queryClient.clear();
+  }
+});
 
 test("accepted atomic submit clears the captured draft and does not restore it", async () => {
   const originalFetch = globalThis.fetch;
@@ -541,7 +573,10 @@ test("admitted submit clears its captured pending selection and document highlig
 
     await waitFor(() => assert.equal(harness.pendingSelection, null));
     assert.deepEqual(harness.clearedHighlightTargets, [
-      { type: "backend", backendDocumentId: "document-1" },
+      {
+        ownerKey: SELECTION_PREVIEW_HIGHLIGHT_OWNER,
+        target: { type: "viewer", viewerDocumentId: "viewer-document-1" },
+      },
     ]);
     assert.equal(runBodies.length, 1);
     assert.deepEqual(runBodies[0]?.selection, {
