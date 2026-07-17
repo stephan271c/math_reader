@@ -18,7 +18,8 @@ from app.chat.context.project_document_context_types import (
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
-    MAX_SELECTION_AUXILIARY_RENDER_CHARS,
+    MAX_SELECTION_PAGES_BODY_CHARS,
+    MAX_SELECTION_STATEMENTS_BODY_CHARS,
     SelectionInput,
     SelectionInputs,
     SelectionPageInput,
@@ -32,27 +33,19 @@ _SELECTION_AUXILIARY_TRUNCATION_MARKER = "… [truncated]"
 _SELECTION_PROMPT_INDENT = "    "
 
 
-def _rendered_selection_block_length(value: str) -> int:
-    """Return the exact length after selection-level line indentation."""
+class _BoundedSelectionBody:
+    """Build one auxiliary body with incremental rendered-length accounting."""
 
-    lines = value.splitlines()
-    if not lines:
-        return 0
-    return (
-        sum(len(_SELECTION_PROMPT_INDENT) + len(line) for line in lines)
-        + len(lines)
-        - 1
-    )
-
-
-class _BoundedSelectionBlock:
-    """Build one prompt block without materializing oversized auxiliary text."""
-
-    def __init__(self) -> None:
-        self._parts: list[str] = []
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._parts: list[tuple[str, int]] = []
+        self._length = 0
         self._truncated = False
 
-    def append(self, value: str) -> bool:
+    def append_structure(self, value: str) -> bool:
+        return self._append_atomic(value)
+
+    def append_unescaped(self, value: str) -> bool:
         for char in value:
             if not self._append_atomic(char):
                 return False
@@ -64,25 +57,30 @@ class _BoundedSelectionBlock:
                 return False
         return True
 
+    def append_escaped_range(self, value: str, start: int, end: int) -> bool:
+        for index in range(start, end):
+            if not self._append_atomic(escape(value[index], quote=True)):
+                return False
+        return True
+
     def render(self) -> str:
-        return "".join(self._parts)
+        return "".join(value for value, _cost in self._parts)
 
     def _append_atomic(self, value: str) -> bool:
         if self._truncated:
             return False
-        candidate = "".join(self._parts) + value
-        candidate_length = _rendered_selection_block_length(candidate)
-        if candidate_length <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
-            self._parts.append(value)
+        cost = len(value)
+        if self._length + cost <= self._limit:
+            self._parts.append((value, cost))
+            self._length += cost
             return True
 
-        while self._parts:
-            truncated = "".join(self._parts) + _SELECTION_AUXILIARY_TRUNCATION_MARKER
-            truncated_length = _rendered_selection_block_length(truncated)
-            if truncated_length <= MAX_SELECTION_AUXILIARY_RENDER_CHARS:
-                break
-            self._parts.pop()
-        self._parts.append(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
+        marker_cost = len(_SELECTION_AUXILIARY_TRUNCATION_MARKER)
+        while self._parts and self._length + marker_cost > self._limit:
+            _removed, removed_cost = self._parts.pop()
+            self._length -= removed_cost
+        self._parts.append((_SELECTION_AUXILIARY_TRUNCATION_MARKER, marker_cost))
+        self._length += marker_cost
         self._truncated = True
         return False
 
@@ -362,10 +360,9 @@ def _render_selection_document_title(value: object) -> str | None:
 
 
 def _render_selection_pages_block(pages: list[SelectionPageInput]) -> str:
-    block = _BoundedSelectionBlock()
-    block.append("Pages: ")
+    body = _BoundedSelectionBody(MAX_SELECTION_PAGES_BODY_CHARS)
     page_numbers: set[int] = set()
-    unbounded_length = len("Pages: ")
+    unbounded_length = 0
     for page in pages:
         page_number = page["page_index"] + 1
         if page_number in page_numbers:
@@ -374,17 +371,17 @@ def _render_selection_pages_block(pages: list[SelectionPageInput]) -> str:
             unbounded_length += len(", ")
         unbounded_length += len(str(page_number))
         page_numbers.add(page_number)
-        if unbounded_length > MAX_SELECTION_AUXILIARY_RENDER_CHARS:
+        if unbounded_length > MAX_SELECTION_PAGES_BODY_CHARS:
             break
     if not page_numbers:
-        block.append("none")
-        return block.render()
+        body.append_structure("none")
+        return f"Pages: {body.render()}"
     for index, page_number in enumerate(sorted(page_numbers)):
-        if index > 0 and not block.append(", "):
+        if index > 0 and not body.append_structure(", "):
             break
-        if not block.append(str(page_number)):
+        if not body.append_unescaped(str(page_number)):
             break
-    return block.render()
+    return f"Pages: {body.render()}"
 
 
 def _render_selection_statements_block(selection: SelectionInput) -> str | None:
@@ -400,22 +397,26 @@ def _render_selection_statements_block(selection: SelectionInput) -> str | None:
         statements,
         accepted_indices,
     )
-    block = _BoundedSelectionBlock()
+    body = _BoundedSelectionBody(MAX_SELECTION_STATEMENTS_BODY_CHARS)
     seen_names: set[str] = set()
+    seen_name_lengths: set[int] = set()
     rendered_any = False
     for statement in accepted:
         name = statement["name"]
-        if not name or name in seen_names:
+        if not name:
             continue
+        name_length = len(name)
+        if name_length in seen_name_lengths and name in seen_names:
+            continue
+        bullet = "\n- " if rendered_any else "- "
+        rendered_any = True
+        if not body.append_structure(bullet) or not body.append_escaped(name):
+            break
         seen_names.add(name)
-        if not rendered_any:
-            block.append("Statements:")
-            rendered_any = True
-        if not block.append("\n- ") or not block.append_escaped(name):
+        seen_name_lengths.add(name_length)
+        if not _append_selection_relationships(body, statement):
             break
-        if not _append_selection_relationships(block, statement):
-            break
-    return block.render() if rendered_any else None
+    return f"Statements:\n{body.render()}" if rendered_any else None
 
 
 def _accepted_selection_statements(
@@ -441,7 +442,7 @@ def _accepted_selection_statements(
 
 
 def _append_selection_relationships(
-    block: _BoundedSelectionBlock,
+    body: _BoundedSelectionBody,
     statement: SelectionStatementInput,
 ) -> bool:
     for field_name, label in (
@@ -452,21 +453,45 @@ def _append_selection_relationships(
         if not names:
             continue
         seen: set[str] = set()
+        seen_lengths: set[int] = set()
         rendered_any = False
         for name in names:
-            normalized = name.strip()
-            if not normalized or normalized in seen:
+            bounds = _stripped_string_bounds(name)
+            if bounds is None:
                 continue
-            seen.add(normalized)
+            start, end = bounds
+            normalized_length = end - start
+            normalized: str | None = None
+            if normalized_length in seen_lengths:
+                normalized = name[start:end]
+                if normalized in seen:
+                    continue
             if not rendered_any:
-                if not block.append(f"\n  {label}: "):
+                if not body.append_structure(f"\n  {label}: "):
                     return False
                 rendered_any = True
-            elif not block.append("; "):
+            elif not body.append_structure("; "):
                 return False
-            if not block.append_escaped(normalized):
+            if not body.append_escaped_range(name, start, end):
                 return False
+            if normalized is None:
+                seen.add(name[start:end])
+            else:
+                seen.add(normalized)
+            seen_lengths.add(normalized_length)
     return True
+
+
+def _stripped_string_bounds(value: str) -> tuple[int, int] | None:
+    start = 0
+    end = len(value)
+    while start < end and value[start].isspace():
+        start += 1
+    if start == end:
+        return None
+    while end > start and value[end - 1].isspace():
+        end -= 1
+    return start, end
 
 
 def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:
