@@ -30,7 +30,7 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.context.selection_types import SelectionInput
+from app.chat.schemas import ActiveSelectionRequest
 from app.rag.models import DocumentChunk
 
 
@@ -889,16 +889,18 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
     )
     assert "theorem statement" in first["messages"][-1].content.lower()
 
-    selection: SelectionInput = {
-        "document_id": document["id"],
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
-            }
-        ],
-        "text": "Selected text",
-    }
+    selection = ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document["id"],
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
+                }
+            ],
+            "text": "Selected text",
+        }
+    ).to_chat_selection_snapshot()
     second = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use the selected snippet")]},
         config=config,

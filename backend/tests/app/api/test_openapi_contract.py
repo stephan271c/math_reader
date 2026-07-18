@@ -340,6 +340,127 @@ def test_openapi_selection_source_offsets_use_typed_schema(
     )
 
 
+def test_openapi_chat_selection_nested_models_remain_transport_owned(
+    openapi_schema: dict,
+) -> None:
+    components = openapi_schema["components"]["schemas"]
+    selection = _schema_properties(openapi_schema, "ActiveSelectionRequest")
+
+    selection_expansion = _schema_candidates(selection["selection_expansion"])
+    assert {
+        candidate.get("$ref", "").rsplit("/", 1)[-1]
+        for candidate in selection_expansion
+        if "$ref" in candidate
+    } == {"ActiveSelectionExpansionRequest"}
+
+    statement_arrays = [
+        candidate
+        for candidate in _schema_candidates(selection["statements"])
+        if candidate.get("type") == "array"
+    ]
+    assert len(statement_arrays) == 1
+    assert statement_arrays[0]["items"] == {
+        "$ref": "#/components/schemas/SelectionStatementInput"
+    }
+
+    pages = _schema_properties(openapi_schema, "ActiveSelectionPageRequest")
+    assert pages["rects"]["items"] == {
+        "$ref": "#/components/schemas/ActiveSelectionRectRequest"
+    }
+
+    expansion = _schema_properties(
+        openapi_schema,
+        "ActiveSelectionExpansionRequest",
+    )
+    assert expansion["original_offsets"] == {
+        "$ref": "#/components/schemas/SelectionOffsetRange"
+    }
+    assert expansion["expanded_offsets"] == {
+        "$ref": "#/components/schemas/SelectionOffsetRange"
+    }
+
+    assert "ChatSelectionExpansionSnapshot" not in components
+    assert "ChatSelectionOffsetSnapshot" not in components
+    assert "ChatSelectionStatementSnapshot" not in components
+
+
+def test_openapi_statement_labels_use_exact_typed_transport_schema(
+    openapi_schema: dict,
+) -> None:
+    components = openapi_schema["components"]["schemas"]
+    expected_label_ref = {"$ref": "#/components/schemas/SelectionStatementLabelInput"}
+
+    for statement_schema_name in (
+        "SelectionStatementContext",
+        "SelectionStatementInput",
+    ):
+        statement = components[statement_schema_name]
+        assert statement["properties"]["labels"]["items"] == expected_label_ref
+
+    label = components["SelectionStatementLabelInput"]
+    assert label["type"] == "object"
+    assert label["additionalProperties"] is False
+    assert set(label["required"]) == {"kind", "type", "label"}
+    assert label["properties"] == {
+        "kind": {"type": "string", "title": "Kind"},
+        "type": {"type": "string", "title": "Type"},
+        "label": {"type": "string", "title": "Label"},
+    }
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "labels",
+        "references",
+        "used_by",
+        "reference_names",
+        "used_by_names",
+        "matched_parts",
+        "markdown_location",
+        "proof_markdown_location",
+    ],
+)
+def test_openapi_statement_collections_and_locations_are_optional_but_not_nullable(
+    openapi_schema: dict,
+    field_name: str,
+) -> None:
+    statement_schema = openapi_schema["components"]["schemas"][
+        "SelectionStatementInput"
+    ]
+    field_schema = statement_schema["properties"][field_name]
+
+    assert field_name not in statement_schema["required"]
+    assert not any(
+        candidate.get("type") == "null"
+        for candidate in _schema_candidates(field_schema)
+    )
+
+
+def test_openapi_preserves_nullable_statement_and_location_scalars(
+    openapi_schema: dict,
+) -> None:
+    statement = openapi_schema["components"]["schemas"]["SelectionStatementInput"]
+    for field_name in ("statement_type", "author_label", "system_number", "coverage"):
+        assert any(
+            candidate.get("type") == "null"
+            for candidate in _schema_candidates(statement["properties"][field_name])
+        )
+
+    location = openapi_schema["components"]["schemas"]["SelectionMarkdownLocationInput"]
+    assert set(location["required"]) == {
+        "start_line",
+        "end_line",
+        "start_offset",
+        "end_offset",
+    }
+    for field_schema in location["properties"].values():
+        assert any(
+            candidate.get("type") == "null"
+            for candidate in _schema_candidates(field_schema)
+        )
+
+
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [

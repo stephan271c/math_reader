@@ -21,7 +21,7 @@ from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.parse_errors import GeneratedContextMetadataParseError
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.statement_index.types import MentionedStatementContext
 
@@ -65,7 +65,7 @@ class GeneratedContextRecord:
 
 @dataclass(frozen=True, slots=True)
 class ActiveSelectionsGeneratedContext(GeneratedContextRecord):
-    selections: SelectionInputs
+    selections: tuple[ChatSelectionSnapshot, ...]
 
 
 @dataclass(frozen=True, slots=True)

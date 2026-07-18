@@ -28,6 +28,12 @@ from app.statement_index.contracts import (
 )
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.names import (
+    STATEMENT_DISPLAY_NAME_MAX_CHARS,
+    STATEMENT_LABEL_MAX_CHARS,
+    STATEMENT_TYPE_MAX_CHARS,
+    statement_display_name_from_parts,
+)
 from app.statement_index import repository as statement_index_repository
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -139,6 +145,114 @@ def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
     return AppResolvedStatements.from_pipeline_payload(payload)
 
 
+class _PrefixOnlyDisplayString(str):
+    """Fail if ingestion operates on the original unbounded display string."""
+
+    def strip(self, *args, **kwargs):
+        raise AssertionError("display normalization stripped the unbounded value")
+
+    def replace(self, *args, **kwargs):
+        raise AssertionError("NUL sanitization traversed the unbounded value")
+
+
+def test_statement_display_components_are_bounded_before_stripping() -> None:
+    raw_type = _PrefixOnlyDisplayString(
+        "Theorem" + " " * (STATEMENT_TYPE_MAX_CHARS - len("Theorem")) + "ignored"
+    )
+    raw_label = _PrefixOnlyDisplayString(
+        "7" + " " * (STATEMENT_LABEL_MAX_CHARS - 1) + "ignored"
+    )
+
+    resolved = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": raw_type,
+                    "author_label": raw_label,
+                    "statement": "Theorem 7.",
+                }
+            ]
+        }
+    )
+
+    statement = resolved.as_dict()["statements"][0]
+    row = resolved.statement_rows()[0]
+    assert statement["type"] == "Theorem"
+    assert statement["author_label"] == "7"
+    assert row.statement_type == "Theorem"
+    assert row.author_label == "7"
+
+
+def test_statement_display_components_normalize_empty_values_and_fallback() -> None:
+    resolved = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "  Theorem  ",
+                    "author_label": "   ",
+                    "system_number": "  II  ",
+                    "statement": "Theorem II.",
+                }
+            ]
+        }
+    )
+
+    statement = resolved.as_dict()["statements"][0]
+    assert statement["type"] == "Theorem"
+    assert statement["author_label"] is None
+    assert statement["system_number"] == "II"
+    assert (
+        statement_display_name_from_parts(
+            statement["type"],
+            statement["author_label"],
+            statement["system_number"],
+        )
+        == "Theorem II"
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {
+            "index": 0,
+            "type": " " * STATEMENT_TYPE_MAX_CHARS + "Theorem",
+            "author_label": "1",
+            "statement": "Theorem 1.",
+        },
+        {
+            "index": 0,
+            "type": "Theorem",
+            "author_label": " " * STATEMENT_LABEL_MAX_CHARS + "1",
+            "statement": "Theorem 1.",
+        },
+    ],
+)
+def test_statement_display_identity_rejects_values_only_beyond_supported_prefix(
+    statement: dict[str, object],
+) -> None:
+    with pytest.raises(StatementIndexContractError, match="display metadata"):
+        _app_resolved({"statements": [statement]})
+
+
+def test_statement_display_name_normalizes_prechange_rows_idempotently() -> None:
+    raw_type = "  " + "T" * STATEMENT_TYPE_MAX_CHARS
+    raw_author = "  " + "1" * STATEMENT_LABEL_MAX_CHARS
+    expected_type = raw_type[:STATEMENT_TYPE_MAX_CHARS].strip()
+    expected_author = raw_author[:STATEMENT_LABEL_MAX_CHARS].strip()
+
+    name = statement_display_name_from_parts(raw_type, raw_author, "fallback")
+
+    assert name == f"{expected_type} {expected_author}"
+    assert name is not None
+    assert len(name) <= STATEMENT_DISPLAY_NAME_MAX_CHARS
+    assert (
+        statement_display_name_from_parts(expected_type, expected_author, None) == name
+    )
+
+
 def _canonical_json_sha256(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -158,6 +272,44 @@ async def _seed_statement_index(
             ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
+
+
+async def test_statement_index_persists_canonical_display_components_under_sqlite(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    raw_type = "  " + "T" * (STATEMENT_TYPE_MAX_CHARS + 20)
+    raw_author = "  " + "A" * (STATEMENT_LABEL_MAX_CHARS + 20)
+    raw_system = "  " + "S" * (STATEMENT_LABEL_MAX_CHARS + 20)
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": raw_type,
+                "author_label": raw_author,
+                "system_number": raw_system,
+                "statement": "Canonical display components.",
+            }
+        ],
+    )
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+
+    assert row is not None
+    assert row.statement_type == raw_type[:STATEMENT_TYPE_MAX_CHARS].strip()
+    assert row.author_label == raw_author[:STATEMENT_LABEL_MAX_CHARS].strip()
+    assert row.system_number == raw_system[:STATEMENT_LABEL_MAX_CHARS].strip()
+    assert len(row.statement_type) <= STATEMENT_TYPE_MAX_CHARS
+    assert len(row.author_label) <= STATEMENT_LABEL_MAX_CHARS
+    assert len(row.system_number) <= STATEMENT_LABEL_MAX_CHARS
 
 
 async def _seed_mention_boundary_index(session_factory):
@@ -1042,9 +1194,9 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                 DocumentStatement(
                     document_id=document_id,
                     statement_index=1,
-                    statement_type="Proposition",
-                    author_label="4.3",
-                    statement_text="Proposition 4.3.",
+                    statement_type="  Theorem  ",
+                    author_label="  4.1  ",
+                    statement_text="Historical duplicate display name.",
                     pdf_regions_json=[],
                     line_regions_json=[],
                     proof_pdf_regions_json=[],
@@ -1134,15 +1286,15 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
     assert service.requests == [[2, 1]]
     assert [item["name"] for item in contexts[(document_id, "chunk-a")]] == [
         "Lemma 4.5",
-        "Proposition 4.3",
+        "Theorem 4.1",
     ]
     assert [item["name"] for item in contexts[(document_id, "chunk-b")]] == [
-        "Proposition 4.3",
+        "Theorem 4.1",
         "Lemma 4.5",
     ]
     lemma_context = contexts[(document_id, "chunk-a")][0]
     assert lemma_context["document_title"] == "Doc"
-    assert lemma_context["reference_names"] == ["Theorem 4.1", "Proposition 4.3"]
+    assert lemma_context["reference_names"] == ["Theorem 4.1"]
     assert lemma_context["used_by_names"] == ["Corollary 4.6"]
     assert "references" not in lemma_context
     assert "used_by" not in lemma_context

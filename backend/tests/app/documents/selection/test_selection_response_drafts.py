@@ -47,7 +47,11 @@ def _statement_index_record(
         system_number=system_number,
         statement_text="Lemma 2. Every compact set is closed.",
         proof_text="Proof. Use the open cover definition.",
-        labels=labels if labels is not None else [{"label": "Lemma 2"}],
+        labels=(
+            labels
+            if labels is not None
+            else [{"kind": "author_label", "type": "lemma", "label": "2"}]
+        ),
         markdown_start_offset=10,
         markdown_end_offset=45,
         markdown_start_line=1,
@@ -135,7 +139,7 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
         statement_type="Lemma",
         author_label="2",
         system_number=None,
-        labels=[{"label": "Lemma 2"}],
+        labels=[{"kind": "author_label", "type": "lemma", "label": "2"}],
         references=[1],
         used_by=[9],
         reference_names=["Theorem 1"],
@@ -356,7 +360,7 @@ def test_resolved_selection_draft_rejects_invalid_resolution_method() -> None:
 def test_selection_statement_draft_serializes_selection_response_fields_only() -> None:
     matched_parts = ["statement"]
     statement = _statement_index_record(
-        labels=[{"label": "Lemma 2"}],
+        labels=[{"kind": "author_label", "type": "lemma", "label": "2"}],
         references=[1, 2],
         used_by=[9],
     )
@@ -383,7 +387,7 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "statement_type": "Lemma",
         "author_label": "2",
         "system_number": None,
-        "labels": [{"label": "Lemma 2"}],
+        "labels": [{"kind": "author_label", "type": "lemma", "label": "2"}],
         "references": [1, 2],
         "used_by": [9],
         "reference_names": ["Theorem 1", "Definition 2"],

@@ -8,23 +8,20 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
-    SelectionExpansionInput,
-    SelectionInput,
-    SelectionInputs,
-    SelectionStatementInput,
+    ChatSelectionSnapshot,
     validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.streaming.protocol import StreamChunk
 from app.core.schemas import ORMModel
-from app.documents.schemas import SelectionOffsetRange
+from app.documents.schemas import SelectionOffsetRange, SelectionStatementLabelInput
 from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
@@ -34,6 +31,7 @@ from app.selection.sentence_indices import SentenceIndex
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 StrictString = Annotated[str, Field(strict=True)]
+StrictStatementIndex = Annotated[int, Field(strict=True)]
 PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
 
 
@@ -130,6 +128,51 @@ class ActiveSelectionPageRequest(BaseModel):
     rects: list[ActiveSelectionRectRequest] = Field(min_length=1)
 
 
+class SelectionMarkdownLocationInput(BaseModel):
+    """One-indexed markdown lines plus zero-based source offsets."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
+def _empty_selection_markdown_location_input() -> SelectionMarkdownLocationInput:
+    return SelectionMarkdownLocationInput(
+        start_line=None,
+        end_line=None,
+        start_offset=None,
+        end_offset=None,
+    )
+
+
+class SelectionStatementInput(BaseModel):
+    """Transport-owned selected-statement context echoed by the client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    statement_index: StrictStatementIndex
+    name: str
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    labels: list[SelectionStatementLabelInput] = Field(default_factory=list)
+    references: list[StrictStatementIndex] = Field(default_factory=list)
+    used_by: list[StrictStatementIndex] = Field(default_factory=list)
+    reference_names: list[StrictString] = Field(default_factory=list)
+    used_by_names: list[StrictString] = Field(default_factory=list)
+    matched_parts: list[StrictString] = Field(default_factory=list)
+    coverage: float | None = None
+    markdown_location: SelectionMarkdownLocationInput = Field(
+        default_factory=_empty_selection_markdown_location_input
+    )
+    proof_markdown_location: SelectionMarkdownLocationInput = Field(
+        default_factory=_empty_selection_markdown_location_input
+    )
+
+
 class ActiveSelectionExpansionRequest(BaseModel):
     """Statement-expansion metadata attached to a user text selection."""
 
@@ -150,24 +193,11 @@ class ActiveSelectionExpansionRequest(BaseModel):
             raise ValueError("selection expansion threshold must be finite")
         return value
 
-    def to_selection_expansion_input(self) -> SelectionExpansionInput:
-        """Project request validation into the persisted selection context shape."""
-
-        expansion: dict[str, object] = {
-            "original_offsets": self.original_offsets.model_dump(mode="json"),
-            "expanded_offsets": self.expanded_offsets.model_dump(mode="json"),
-            "threshold": self.threshold,
-            "expanded_statement_indices": list(self.expanded_statement_indices),
-        }
-        if "expanded_statement_names" in self.model_fields_set:
-            expansion["expanded_statement_names"] = list(self.expanded_statement_names)
-        return cast(SelectionExpansionInput, expansion)
-
 
 class ActiveSelectionRequest(BaseModel):
     """Client selection payload carried into chat context generation."""
 
-    document_id: str = Field(min_length=1)
+    document_id: UUID
     document_title: str | None = None
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1, max_length=MAX_SELECTION_TEXT_CHARS)
@@ -178,24 +208,17 @@ class ActiveSelectionRequest(BaseModel):
     selection_expansion: ActiveSelectionExpansionRequest | None = None
     debug_metrics: SelectionDebugMetrics | None = None
 
-    @field_validator("document_id", "text")
+    @field_validator("text")
     @classmethod
     def reject_blank_required_text(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("selection text fields must not be blank")
         return value
 
-    def to_selection_input(self) -> SelectionInput:
-        """Return the app-owned selection context shape consumed by chat runs."""
+    def to_chat_selection_snapshot(self) -> ChatSelectionSnapshot:
+        """Freeze the validated transport model as canonical chat context."""
 
-        selection = self.model_dump(exclude_none=True)
-        if self.source_offsets is not None:
-            selection["source_offsets"] = self.source_offsets.model_dump(mode="json")
-        if self.selection_expansion is not None:
-            selection["selection_expansion"] = (
-                self.selection_expansion.to_selection_expansion_input()
-            )
-        return cast(SelectionInput, selection)
+        return ChatSelectionSnapshot.from_active_selection_request(self)
 
 
 class ChatThreadCreate(BaseModel):
@@ -255,8 +278,8 @@ class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
         validate_selection_collection_limits([selection.text for selection in value])
         return value
 
-    def to_selection_inputs(self) -> SelectionInputs:
-        return [selection.to_selection_input() for selection in self.selections]
+    def to_chat_selection_snapshots(self) -> list[ChatSelectionSnapshot]:
+        return [selection.to_chat_selection_snapshot() for selection in self.selections]
 
 
 class ChatRunRequest(_SelectionChatRuntimeContextRequest):

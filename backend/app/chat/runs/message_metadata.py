@@ -5,16 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import logging
+from collections.abc import Sequence
 from typing import Any, cast
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.selection_types import (
-    SelectionInputs,
-    selection_inputs_from_metadata,
-    selections_without_debug_metrics,
+    ChatSelectionSnapshot,
+    ChatSelectionSnapshotDecodeError,
+    chat_selection_snapshots_to_metadata,
+    hydrate_chat_selection_snapshots,
 )
 from app.chat.models import ChatMessage
+from app.chat.schemas import ActiveSelectionRequest
 from app.selection.debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.runs.service")
@@ -43,7 +46,7 @@ class EditSelectionCollectionState:
     """
 
     kind: EditSelectionCollectionKind
-    selections: SelectionInputs = field(default_factory=list)
+    selections: list[ChatSelectionSnapshot] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, EditSelectionCollectionKind):
@@ -68,7 +71,7 @@ class EditSelectionCollectionState:
 
     @classmethod
     def explicit_nonempty(
-        cls, selections: SelectionInputs
+        cls, selections: list[ChatSelectionSnapshot]
     ) -> EditSelectionCollectionState:
         return cls(
             kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
@@ -77,17 +80,20 @@ class EditSelectionCollectionState:
 
 
 def message_metadata_from_selections(
-    selections: SelectionInputs,
+    selections: Sequence[ChatSelectionSnapshot],
 ) -> ChatMessageMetadata | None:
     """Persist ordered human selections without observability details."""
 
-    selections = selections_without_debug_metrics(selections)
-    return {"selections": selections} if selections else None
+    return (
+        {"selections": chat_selection_snapshots_to_metadata(selections)}
+        if selections
+        else None
+    )
 
 
 def log_selection_debug_metrics(
     *,
-    selections: SelectionInputs,
+    selections: Sequence[ActiveSelectionRequest],
     thread_id: UUID,
     human_message_id: UUID,
 ) -> None:
@@ -95,7 +101,7 @@ def log_selection_debug_metrics(
 
     selection_count = len(selections)
     for selection_index, selection in enumerate(selections):
-        metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
+        metrics = sanitize_selection_debug_metrics(selection.debug_metrics)
         if metrics is None:
             continue
         payload = {
@@ -103,7 +109,7 @@ def log_selection_debug_metrics(
             "human_message_id": str(human_message_id),
             "selection_count": selection_count,
             "selection_index": selection_index,
-            "document_id": selection.get("document_id"),
+            "document_id": str(selection.document_id),
             "metrics": metrics,
         }
         logger.info(
@@ -120,7 +126,7 @@ def edited_message_metadata(
     """Apply collection intent while preserving unrelated message metadata."""
 
     if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
-        return coerce_chat_message_metadata(human_message.metadata_json)
+        return coerce_chat_message_metadata(human_message)
     metadata = (
         {
             key: value
@@ -131,7 +137,7 @@ def edited_message_metadata(
         else {}
     )
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
-        metadata["selections"] = selections_without_debug_metrics(
+        metadata["selections"] = chat_selection_snapshots_to_metadata(
             selection_collection_state.selections
         )
     elif (
@@ -148,37 +154,39 @@ def edit_selections_or_message_selections(
     *,
     selection_collection_state: EditSelectionCollectionState,
     human_message: ChatMessage,
-) -> SelectionInputs:
+) -> list[ChatSelectionSnapshot]:
     """Choose the collection used to rebuild edited turn context."""
 
     if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
-        return selections_without_debug_metrics(
-            stored_message_selections(human_message)
-        )
+        return stored_message_selections(human_message)
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_EMPTY:
         return []
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
-        return selections_without_debug_metrics(selection_collection_state.selections)
+        return list(selection_collection_state.selections)
     raise AssertionError(
         f"unreachable edit selection collection state: {selection_collection_state.kind!r}"
     )
 
 
-def stored_message_selections(message: ChatMessage) -> SelectionInputs:
+def stored_message_selections(message: ChatMessage) -> list[ChatSelectionSnapshot]:
     """Return stored selections, failing loudly if a present list is malformed."""
 
     if not isinstance(message.metadata_json, dict):
         return []
     if "selections" not in message.metadata_json:
         return []
-    return _required_stored_selections(message.metadata_json.get("selections"))
+    return _required_stored_selections(
+        message.metadata_json.get("selections"),
+        message_id=message.id,
+    )
 
 
 def coerce_chat_message_metadata(
-    metadata_json: dict[str, Any] | None,
+    message: ChatMessage,
 ) -> ChatMessageMetadata | None:
-    """Preserve message metadata while revalidating the selection subpayload."""
+    """Preserve message metadata while canonically reserializing selections."""
 
+    metadata_json = message.metadata_json
     if not isinstance(metadata_json, dict):
         return None
 
@@ -186,21 +194,28 @@ def coerce_chat_message_metadata(
         key: value for key, value in metadata_json.items() if key != "selections"
     }
     if "selections" in metadata_json:
-        clean["selections"] = _required_stored_selections(
-            metadata_json.get("selections")
+        clean["selections"] = chat_selection_snapshots_to_metadata(
+            _required_stored_selections(
+                metadata_json.get("selections"),
+                message_id=message.id,
+            )
         )
     if not clean:
         return None
     return cast(ChatMessageMetadata, clean)
 
 
-def _required_stored_selections(value: object) -> SelectionInputs:
-    selections = selection_inputs_from_metadata(value, require_non_empty=True)
-    if selections is None:
+def _required_stored_selections(
+    value: object,
+    *,
+    message_id: UUID,
+) -> list[ChatSelectionSnapshot]:
+    try:
+        return hydrate_chat_selection_snapshots(value, require_non_empty=True)
+    except ChatSelectionSnapshotDecodeError as exc:
         raise ChatSelectionsMetadataInvalidError(
-            "Stored chat message selections metadata is malformed."
-        )
-    return selections_without_debug_metrics(selections)
+            f"Stored chat message {message_id} selections metadata is malformed."
+        ) from exc
 
 
 def message_turn_id(message: ChatMessage) -> UUID | None:

@@ -18,7 +18,7 @@ from app.chat.context.project_documents import (
     project_document_context_diff,
     project_documents_from_turn,
 )
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     CurrentPdfPageContext,
@@ -71,7 +71,7 @@ class ResolvedTurnContext:
 def chat_context(
     *,
     project_id: UUID,
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
     current_page: CurrentPdfPageContext | None,
     baseline: PdfChatContextBaseline,
@@ -98,7 +98,7 @@ async def resolve_new_turn_context(
     project_id: UUID,
     payload: ChatRunRequest,
     human_message_id: UUID,
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
@@ -181,7 +181,7 @@ async def resolve_replay_turn_context(
     human_message_id: UUID,
     source_turn_id: UUID,
     human_content: str,
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
     """Rebuild context for an edit using persisted turn records as input."""
@@ -268,7 +268,7 @@ async def resolve_regeneration_turn_context(
     human_message,
     human_message_id: UUID,
     source_turn_id: UUID,
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
 ) -> ResolvedTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 

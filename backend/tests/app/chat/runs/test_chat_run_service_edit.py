@@ -31,7 +31,7 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
-from app.chat.schemas import ChatEditRequest
+from app.chat.schemas import ActiveSelectionRequest, ChatEditRequest
 
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -90,8 +90,8 @@ def test_chat_edit_request_rejects_invalid_selection_collection_member(
 
 
 def test_edit_selection_collection_state_controls_next_metadata() -> None:
-    selection = {
-        "document_id": "doc-1",
+    selection_metadata = {
+        "document_id": str(uuid4()),
         "text": "selected text",
         "pages": [
             {
@@ -100,8 +100,8 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             }
         ],
     }
-    explicit_selection = {
-        "document_id": "doc-2",
+    explicit_selection_metadata = {
+        "document_id": str(uuid4()),
         "text": "replacement selected text",
         "pages": [
             {
@@ -110,17 +110,23 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             }
         ],
     }
+    selection = ActiveSelectionRequest.model_validate(
+        selection_metadata
+    ).to_chat_selection_snapshot()
+    explicit_selection = ActiveSelectionRequest.model_validate(
+        explicit_selection_metadata
+    ).to_chat_selection_snapshot()
     human_message = ChatMessage(
         thread_id=uuid4(),
         role=ChatMessageRole.human,
         content="old question",
-        metadata_json={"selections": [selection], "other": "metadata"},
+        metadata_json={"selections": [selection.to_metadata()], "other": "metadata"},
     )
 
     assert edited_message_metadata(
         selection_collection_state=EditSelectionCollectionState.omitted(),
         human_message=human_message,
-    ) == {"other": "metadata", "selections": [selection]}
+    ) == {"other": "metadata", "selections": [selection.to_metadata()]}
     assert edited_message_metadata(
         selection_collection_state=EditSelectionCollectionState.explicit_empty(),
         human_message=human_message,
@@ -130,7 +136,7 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             [explicit_selection]
         ),
         human_message=human_message,
-    ) == {"other": "metadata", "selections": [explicit_selection]}
+    ) == {"other": "metadata", "selections": [explicit_selection.to_metadata()]}
 
     with pytest.raises(ValueError, match="cannot carry selections"):
         EditSelectionCollectionState(
@@ -144,7 +150,7 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
     [
         [
             {
-                "document_id": f"doc-{index}",
+                "document_id": str(uuid4()),
                 "text": "x",
                 "pages": [
                     {
@@ -157,7 +163,7 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
         ],
         [
             {
-                "document_id": "doc-1",
+                "document_id": str(uuid4()),
                 "text": "x" * (MAX_SELECTION_TEXT_CHARS + 1),
                 "pages": [
                     {
@@ -170,7 +176,7 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
     ],
     ids=["count-over-limit", "selection-text-over-limit"],
 )
-def test_stored_human_selection_collection_rejects_limit_violations(
+def test_stored_human_selection_collection_hydrates_historical_limit_violations(
     selections: list[dict],
 ) -> None:
     message = ChatMessage(
@@ -180,18 +186,22 @@ def test_stored_human_selection_collection_rejects_limit_violations(
         metadata_json={"selections": selections},
     )
 
-    with pytest.raises(ChatSelectionsMetadataInvalidError):
-        stored_message_selections(message)
+    snapshots = stored_message_selections(message)
+
+    assert len(snapshots) == len(selections)
+    assert [snapshot.text for snapshot in snapshots] == [
+        selection["text"] for selection in selections
+    ]
 
 
 @pytest.mark.parametrize(
     "location_key",
     ["markdown_location", "proof_markdown_location"],
 )
-def test_stored_human_selection_collection_rejects_later_incomplete_markdown_location(
+def test_stored_human_selection_collection_hydrates_later_partial_markdown_location(
     location_key: str,
 ) -> None:
-    malformed_selection = {
+    historical_selection = {
         **_selection(),
         "statements": [
             {
@@ -209,11 +219,19 @@ def test_stored_human_selection_collection_rejects_later_incomplete_markdown_loc
         thread_id=uuid4(),
         role=ChatMessageRole.human,
         content="question",
-        metadata_json={"selections": [_selection(), malformed_selection]},
+        metadata_json={"selections": [_selection(), historical_selection]},
     )
 
-    with pytest.raises(ChatSelectionsMetadataInvalidError):
-        stored_message_selections(message)
+    snapshots = stored_message_selections(message)
+
+    assert len(snapshots) == 2
+    assert snapshots[1].statements is not None
+    location = getattr(snapshots[1].statements[0], location_key)
+    assert location is not None
+    assert location.start_line == 1
+    assert location.end_line == 2
+    assert location.start_offset == 0
+    assert location.end_offset is None
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
@@ -693,7 +711,7 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
             ),
         )
 
-    assert [item["text"] for item in prepared.context["selections"]] == [
+    assert [item.text for item in prepared.context["selections"]] == [
         "B replacement",
         "A replacement",
     ]

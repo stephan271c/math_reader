@@ -6,14 +6,13 @@ that lets later chat turns return to the same source geometry.
 
 from __future__ import annotations
 
-from copy import deepcopy
 from uuid import UUID
 
 from app.chat.exceptions import (
     ChatMessageThreadMismatchError,
     ChatThreadNotFoundForAnchorError,
 )
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.models import ChatMessage
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
@@ -99,7 +98,7 @@ class DocumentChatAnchorService:
         self,
         *,
         human_message: ChatMessage,
-        selections: SelectionInputs,
+        selections: list[ChatSelectionSnapshot],
     ) -> None:
         """Reconcile every indexed anchor for a saved human-message collection.
 
@@ -111,23 +110,27 @@ class DocumentChatAnchorService:
         human_message_id = human_message.id
         desired: list[DocumentChatAnchor] = []
         for selection_index, selection in enumerate(selections):
-            source_offsets = selection.get("source_offsets")
+            source_offsets = selection.source_offsets
             desired.append(
                 DocumentChatAnchor(
-                    document_id=UUID(selection["document_id"]),
+                    document_id=selection.document_id,
                     thread_id=thread_id,
                     message_id=human_message_id,
                     selection_index=selection_index,
                     source=DocumentChatAnchorSource.submitted_selection,
-                    selected_text=selection["text"],
-                    pages_json=deepcopy(selection["pages"]),
+                    selected_text=selection.text,
+                    pages_json=[page.to_metadata() for page in selection.pages],
                     source_offsets_json=(
-                        deepcopy(source_offsets)
+                        source_offsets.to_metadata()
                         if source_offsets is not None
-                        and source_offsets["start"] is not None
+                        and source_offsets.start is not None
                         else None
                     ),
-                    sentence_indices_json=deepcopy(selection.get("sentence_indices")),
+                    sentence_indices_json=(
+                        list(selection.sentence_indices)
+                        if selection.sentence_indices is not None
+                        else None
+                    ),
                 )
             )
 

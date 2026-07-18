@@ -2027,9 +2027,7 @@ export type SelectionStatementContext = {
     /**
      * Labels
      */
-    labels?: Array<{
-        [key: string]: unknown;
-    }>;
+    labels?: Array<SelectionStatementLabelInput>;
     markdown_location?: SelectionMarkdownLocation;
     /**
      * Matched Parts
@@ -2072,6 +2070,8 @@ export type SelectionStatementContext = {
 
 /**
  * SelectionStatementInput
+ *
+ * Transport-owned selected-statement context echoed by the client.
  */
 export type SelectionStatementInput = {
     /**
@@ -2085,9 +2085,7 @@ export type SelectionStatementInput = {
     /**
      * Labels
      */
-    labels?: Array<{
-        [key: string]: unknown;
-    }>;
+    labels?: Array<SelectionStatementLabelInput>;
     markdown_location?: SelectionMarkdownLocationInput;
     /**
      * Matched Parts
@@ -2126,6 +2124,26 @@ export type SelectionStatementInput = {
      * Used By Names
      */
     used_by_names?: Array<string>;
+};
+
+/**
+ * SelectionStatementLabelInput
+ *
+ * Exact canonical lookup label transported through selection workflows.
+ */
+export type SelectionStatementLabelInput = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Type
+     */
+    type: string;
 };
 
 /**

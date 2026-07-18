@@ -1,41 +1,29 @@
-"""Validate app-owned selection metadata persisted with chat messages.
-
-The selection shape is narrower than the live selection API response and keeps
-only the context needed for replay, rendering, and message metadata.
-"""
+"""Canonical immutable chat selection snapshots and their JSON codec."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import math
-from typing import Any, Final, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final
+from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
-from app.chat.context.metadata_coercion import (
-    is_strict_int,
-    number_from_metadata,
-    strict_int_list_from_metadata,
-    string_list_from_metadata,
-)
-from app.documents.schemas import SelectionOffsetRange as SelectionOffsetRangeModel
-from app.selection.sentence_indices import validate_sentence_index_list
-from app.selection.debug_metrics import (
-    SelectionDebugMetrics,
-    sanitize_selection_debug_metrics,
-)
+from app.documents.schemas import SelectionMarkdownLocation, SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
-from app.statement_index.types import MARKDOWN_LOCATION_KEYS
+from app.selection.sentence_indices import SentenceIndex
 
-_SELECTION_EXPANSION_KEYS = frozenset(
-    (
-        "original_offsets",
-        "expanded_offsets",
-        "threshold",
-        "expanded_statement_indices",
-        "expanded_statement_names",
-    )
-)
+if TYPE_CHECKING:
+    from app.chat.schemas import ActiveSelectionRequest
+
 
 # A normal excerpt is small, but a user may intentionally attach context from
 # several documents. These limits keep the generated prompt bounded without
@@ -45,95 +33,521 @@ MAX_SELECTION_TEXT_CHARS: Final = 50_000
 MAX_SELECTION_PAGES_BODY_CHARS: Final = 500
 MAX_SELECTION_STATEMENTS_BODY_CHARS: Final = 2_000
 
-
-class RectInput(TypedDict):
-    x0: float
-    y0: float
-    x1: float
-    y1: float
+StrictStatementIndex = Annotated[int, Field(strict=True)]
+_STORED_METADATA_CONTEXT_KEY = "stored_chat_selection_metadata"
 
 
-class SelectionPageInput(TypedDict):
-    """Persisted selection geometry grouped by zero-based PDF page index."""
-
-    page_index: int
-    rects: list[RectInput]
+class ChatSelectionSnapshotDecodeError(ValueError):
+    """Raised when canonical stored selection metadata cannot be hydrated."""
 
 
-class SelectionOffsetRange(TypedDict):
-    """Half-open markdown source span; both endpoints are present or both null."""
+class ChatSelectionRectSnapshot(StrictSelectionRect):
+    """Immutable positive-area PDF rectangle in a selection snapshot."""
 
-    start: int | None
-    end: int | None
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-
-class SelectionMarkdownLocationInput(TypedDict):
-    """One-indexed markdown lines plus zero-based source offsets."""
-
-    start_line: int | None
-    end_line: int | None
-    start_offset: int | None
-    end_offset: int | None
+    def to_metadata(self) -> dict[str, float]:
+        return {
+            "x0": self.x0,
+            "y0": self.y0,
+            "x1": self.x1,
+            "y1": self.y1,
+        }
 
 
-class SelectionStatementInput(TypedDict):
-    statement_index: int
+class ChatSelectionPageSnapshot(BaseModel):
+    """Immutable selection geometry grouped by zero-based PDF page index."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    page_index: int = Field(strict=True, ge=0)
+    rects: tuple[ChatSelectionRectSnapshot, ...] = Field(min_length=1)
+
+    def to_metadata(self) -> dict[str, object]:
+        return {
+            "page_index": self.page_index,
+            "rects": [rect.to_metadata() for rect in self.rects],
+        }
+
+
+class ChatSelectionOffsetSnapshot(SelectionOffsetRange):
+    """Immutable nullable pair of source offsets."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    def to_metadata(self) -> dict[str, int | None]:
+        return {"start": self.start, "end": self.end}
+
+
+class ChatSelectionMarkdownLocationSnapshot(SelectionMarkdownLocation):
+    """Immutable statement/proof markdown location snapshot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The pre-snapshot canonical writer recursively excluded null values, so
+    # historical nullable locations may be stored as partial objects or `{}`.
+    start_line: int | None = None
+    end_line: int | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+    @field_validator(
+        "start_line",
+        "end_line",
+        "start_offset",
+        "end_offset",
+        mode="before",
+    )
+    @classmethod
+    def reject_coerced_locations(cls, value: object) -> object:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int)
+        ):
+            raise ValueError(
+                "selection markdown locations must be strict integers or null"
+            )
+        return value
+
+    def to_metadata(self) -> dict[str, int | None]:
+        return {
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "start_offset": self.start_offset,
+            "end_offset": self.end_offset,
+        }
+
+
+class ChatSelectionStatementLabelSnapshot(BaseModel):
+    """Immutable canonical lookup label copied into statement history."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: str
+    type: str
+    label: str
+
+    def to_metadata(self) -> dict[str, str]:
+        return {"kind": self.kind, "type": self.type, "label": self.label}
+
+
+def _reject_present_null_stored_fields(
+    value: object,
+    info: ValidationInfo,
+    *,
+    optional_fields: frozenset[str],
+) -> object:
+    if not info.context or not info.context.get(_STORED_METADATA_CONTEXT_KEY):
+        return value
+    if not isinstance(value, Mapping):
+        return value
+    null_fields = sorted(
+        field for field in optional_fields if field in value and value[field] is None
+    )
+    if null_fields:
+        raise ValueError(
+            "canonical stored optional fields must be omitted instead of null: "
+            + ", ".join(null_fields)
+        )
+    return value
+
+
+class ChatSelectionStatementSnapshot(BaseModel):
+    """Historical presentation snapshot for one selected statement."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    statement_index: StrictStatementIndex
     name: str
-    statement_type: NotRequired[str | None]
-    author_label: NotRequired[str | None]
-    system_number: NotRequired[str | None]
-    labels: NotRequired[list[dict[str, Any]]]
-    references: NotRequired[list[int]]
-    used_by: NotRequired[list[int]]
-    reference_names: NotRequired[list[str]]
-    used_by_names: NotRequired[list[str]]
-    matched_parts: NotRequired[list[str]]
-    coverage: NotRequired[float | None]
-    markdown_location: NotRequired[SelectionMarkdownLocationInput]
-    proof_markdown_location: NotRequired[SelectionMarkdownLocationInput]
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    labels: tuple[ChatSelectionStatementLabelSnapshot, ...] | None = None
+    references: tuple[StrictStatementIndex, ...] | None = None
+    used_by: tuple[StrictStatementIndex, ...] | None = None
+    reference_names: tuple[str, ...] | None = None
+    used_by_names: tuple[str, ...] | None = None
+    matched_parts: tuple[str, ...] | None = None
+    coverage: float | None = None
+    markdown_location: ChatSelectionMarkdownLocationSnapshot | None = None
+    proof_markdown_location: ChatSelectionMarkdownLocationSnapshot | None = None
+
+    @field_validator("coverage", mode="before")
+    @classmethod
+    def reject_coerced_coverage(cls, value: object) -> object:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int | float)
+        ):
+            raise ValueError("selection statement coverage must be a number or null")
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_present_null_stored_fields(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        return _reject_present_null_stored_fields(
+            value,
+            info,
+            optional_fields=frozenset(
+                {
+                    "statement_type",
+                    "author_label",
+                    "system_number",
+                    "labels",
+                    "references",
+                    "used_by",
+                    "reference_names",
+                    "used_by_names",
+                    "matched_parts",
+                    "coverage",
+                    "markdown_location",
+                    "proof_markdown_location",
+                }
+            ),
+        )
+
+    def to_metadata(self) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "statement_index": self.statement_index,
+            "name": self.name,
+        }
+        for key in ("statement_type", "author_label", "system_number"):
+            value = getattr(self, key)
+            if value is not None:
+                metadata[key] = value
+        if self.labels is not None:
+            metadata["labels"] = [label.to_metadata() for label in self.labels]
+        for key in ("references", "used_by"):
+            values = getattr(self, key)
+            if values is not None:
+                metadata[key] = list(values)
+        for key in ("reference_names", "used_by_names", "matched_parts"):
+            values = getattr(self, key)
+            if values is not None:
+                metadata[key] = list(values)
+        if self.coverage is not None:
+            metadata["coverage"] = self.coverage
+        if self.markdown_location is not None:
+            metadata["markdown_location"] = self.markdown_location.to_metadata()
+        if self.proof_markdown_location is not None:
+            metadata["proof_markdown_location"] = (
+                self.proof_markdown_location.to_metadata()
+            )
+        return metadata
 
 
-class SelectionExpansionInput(TypedDict):
-    original_offsets: SelectionOffsetRange
-    expanded_offsets: SelectionOffsetRange
+class ChatSelectionExpansionSnapshot(BaseModel):
+    """Immutable statement-expansion metadata for one selection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    original_offsets: ChatSelectionOffsetSnapshot
+    expanded_offsets: ChatSelectionOffsetSnapshot
     threshold: float
-    expanded_statement_indices: list[int]
-    expanded_statement_names: NotRequired[list[str]]
+    expanded_statement_indices: tuple[SentenceIndex, ...]
+    expanded_statement_names: tuple[str, ...] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_present_null_stored_fields(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        return _reject_present_null_stored_fields(
+            value,
+            info,
+            optional_fields=frozenset({"expanded_statement_names"}),
+        )
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def reject_invalid_threshold(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("selection expansion threshold must be a finite number")
+        if not math.isfinite(float(value)):
+            raise ValueError("selection expansion threshold must be finite")
+        return value
+
+    def to_metadata(self) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "original_offsets": self.original_offsets.to_metadata(),
+            "expanded_offsets": self.expanded_offsets.to_metadata(),
+            "threshold": self.threshold,
+            "expanded_statement_indices": list(self.expanded_statement_indices),
+        }
+        if self.expanded_statement_names is not None:
+            metadata["expanded_statement_names"] = list(self.expanded_statement_names)
+        return metadata
 
 
-# SelectionInput is the app-owned persisted chat subset of
-# documents.schemas.ResolvedSelectionResponse. Persisted metadata enters the app
-# as untrusted JSON, so selection_input_from_metadata is the single boundary that
-# validates and normalizes this subset before rendering, regeneration, edit, or replay.
-class SelectionInput(TypedDict):
-    document_id: str
-    document_title: NotRequired[str | None]
-    pages: list[SelectionPageInput]
+class ChatSelectionSnapshot(BaseModel):
+    """Canonical immutable selection-time context attached to a human message."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    document_id: UUID
+    document_title: str | None = None
+    pages: tuple[ChatSelectionPageSnapshot, ...] = Field(min_length=1)
     text: str
-    raw_pdf_text: NotRequired[str | None]
-    source_offsets: NotRequired[SelectionOffsetRange | None]
-    sentence_indices: NotRequired[list[int] | None]
-    statements: NotRequired[list[SelectionStatementInput]]
-    selection_expansion: NotRequired[SelectionExpansionInput | None]
-    debug_metrics: NotRequired[SelectionDebugMetrics | None]
+    raw_pdf_text: str | None = None
+    source_offsets: ChatSelectionOffsetSnapshot | None = None
+    sentence_indices: tuple[SentenceIndex, ...] | None = None
+    statements: tuple[ChatSelectionStatementSnapshot, ...] | None = None
+    selection_expansion: ChatSelectionExpansionSnapshot | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_present_null_stored_fields(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        return _reject_present_null_stored_fields(
+            value,
+            info,
+            optional_fields=frozenset(
+                {
+                    "document_title",
+                    "raw_pdf_text",
+                    "source_offsets",
+                    "sentence_indices",
+                    "statements",
+                    "selection_expansion",
+                }
+            ),
+        )
+
+    @classmethod
+    def from_active_selection_request(
+        cls,
+        request: ActiveSelectionRequest,
+    ) -> ChatSelectionSnapshot:
+        """Freeze one already validated HTTP selection request."""
+
+        return cls(
+            document_id=request.document_id,
+            document_title=request.document_title,
+            pages=tuple(
+                ChatSelectionPageSnapshot(
+                    page_index=page.page_index,
+                    rects=tuple(
+                        ChatSelectionRectSnapshot(
+                            x0=rect.x0,
+                            y0=rect.y0,
+                            x1=rect.x1,
+                            y1=rect.y1,
+                        )
+                        for rect in page.rects
+                    ),
+                )
+                for page in request.pages
+            ),
+            text=request.text,
+            raw_pdf_text=request.raw_pdf_text,
+            source_offsets=(
+                ChatSelectionOffsetSnapshot(
+                    start=request.source_offsets.start,
+                    end=request.source_offsets.end,
+                )
+                if request.source_offsets is not None
+                else None
+            ),
+            sentence_indices=(
+                tuple(request.sentence_indices)
+                if request.sentence_indices is not None
+                else None
+            ),
+            statements=(
+                tuple(
+                    ChatSelectionStatementSnapshot(
+                        statement_index=statement.statement_index,
+                        name=statement.name,
+                        statement_type=statement.statement_type,
+                        author_label=statement.author_label,
+                        system_number=statement.system_number,
+                        labels=(
+                            tuple(
+                                ChatSelectionStatementLabelSnapshot(
+                                    kind=label.kind,
+                                    type=label.type,
+                                    label=label.label,
+                                )
+                                for label in statement.labels
+                            )
+                            if "labels" in statement.model_fields_set
+                            else None
+                        ),
+                        references=(
+                            tuple(statement.references)
+                            if "references" in statement.model_fields_set
+                            else None
+                        ),
+                        used_by=(
+                            tuple(statement.used_by)
+                            if "used_by" in statement.model_fields_set
+                            else None
+                        ),
+                        reference_names=(
+                            tuple(statement.reference_names)
+                            if "reference_names" in statement.model_fields_set
+                            else None
+                        ),
+                        used_by_names=(
+                            tuple(statement.used_by_names)
+                            if "used_by_names" in statement.model_fields_set
+                            else None
+                        ),
+                        matched_parts=(
+                            tuple(statement.matched_parts)
+                            if "matched_parts" in statement.model_fields_set
+                            else None
+                        ),
+                        coverage=statement.coverage,
+                        markdown_location=(
+                            ChatSelectionMarkdownLocationSnapshot(
+                                start_line=statement.markdown_location.start_line,
+                                end_line=statement.markdown_location.end_line,
+                                start_offset=statement.markdown_location.start_offset,
+                                end_offset=statement.markdown_location.end_offset,
+                            )
+                            if "markdown_location" in statement.model_fields_set
+                            else None
+                        ),
+                        proof_markdown_location=(
+                            ChatSelectionMarkdownLocationSnapshot(
+                                start_line=(
+                                    statement.proof_markdown_location.start_line
+                                ),
+                                end_line=statement.proof_markdown_location.end_line,
+                                start_offset=(
+                                    statement.proof_markdown_location.start_offset
+                                ),
+                                end_offset=(
+                                    statement.proof_markdown_location.end_offset
+                                ),
+                            )
+                            if "proof_markdown_location" in statement.model_fields_set
+                            else None
+                        ),
+                    )
+                    for statement in request.statements
+                )
+                if request.statements is not None
+                else None
+            ),
+            selection_expansion=(
+                ChatSelectionExpansionSnapshot(
+                    original_offsets=ChatSelectionOffsetSnapshot(
+                        start=request.selection_expansion.original_offsets.start,
+                        end=request.selection_expansion.original_offsets.end,
+                    ),
+                    expanded_offsets=ChatSelectionOffsetSnapshot(
+                        start=request.selection_expansion.expanded_offsets.start,
+                        end=request.selection_expansion.expanded_offsets.end,
+                    ),
+                    threshold=request.selection_expansion.threshold,
+                    expanded_statement_indices=tuple(
+                        request.selection_expansion.expanded_statement_indices
+                    ),
+                    expanded_statement_names=(
+                        tuple(request.selection_expansion.expanded_statement_names)
+                        if "expanded_statement_names"
+                        in request.selection_expansion.model_fields_set
+                        else None
+                    ),
+                )
+                if request.selection_expansion is not None
+                else None
+            ),
+        )
+
+    @classmethod
+    def from_metadata(
+        cls,
+        metadata: Mapping[str, object],
+    ) -> ChatSelectionSnapshot:
+        """Mechanically hydrate one canonical stored selection mapping."""
+
+        try:
+            return cls.model_validate(
+                dict(metadata),
+                context={_STORED_METADATA_CONTEXT_KEY: True},
+            )
+        except ValidationError as exc:
+            raise ChatSelectionSnapshotDecodeError(
+                "Stored chat selection metadata is mechanically undecodable."
+            ) from exc
+
+    def with_document_title(self, document_title: str | None) -> ChatSelectionSnapshot:
+        """Return the same immutable snapshot with a trusted title projection."""
+
+        return self.model_copy(update={"document_title": document_title})
+
+    def to_metadata(self) -> dict[str, Any]:
+        """Serialize the canonical persisted/model-visible JSON representation."""
+
+        metadata: dict[str, Any] = {
+            "document_id": str(self.document_id),
+            "pages": [page.to_metadata() for page in self.pages],
+            "text": self.text,
+        }
+        if self.document_title is not None:
+            metadata["document_title"] = self.document_title
+        if self.raw_pdf_text is not None:
+            metadata["raw_pdf_text"] = self.raw_pdf_text
+        if self.source_offsets is not None:
+            metadata["source_offsets"] = self.source_offsets.to_metadata()
+        if self.sentence_indices is not None:
+            metadata["sentence_indices"] = list(self.sentence_indices)
+        if self.statements is not None:
+            metadata["statements"] = [
+                statement.to_metadata() for statement in self.statements
+            ]
+        if self.selection_expansion is not None:
+            metadata["selection_expansion"] = self.selection_expansion.to_metadata()
+        return metadata
 
 
-type SelectionInputs = list[SelectionInput]
+def hydrate_chat_selection_snapshots(
+    value: object,
+    *,
+    require_non_empty: bool = False,
+) -> list[ChatSelectionSnapshot]:
+    """Hydrate one complete canonical stored selection collection."""
+
+    if not isinstance(value, list) or (require_non_empty and not value):
+        raise ChatSelectionSnapshotDecodeError(
+            "Stored chat selection collection must be a"
+            f"{' non-empty' if require_non_empty else ''} JSON array."
+        )
+    snapshots: list[ChatSelectionSnapshot] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise ChatSelectionSnapshotDecodeError(
+                f"Stored chat selection member {index} must be a JSON object."
+            )
+        try:
+            snapshots.append(ChatSelectionSnapshot.from_metadata(item))
+        except ChatSelectionSnapshotDecodeError as exc:
+            raise ChatSelectionSnapshotDecodeError(
+                f"Stored chat selection member {index} is mechanically undecodable."
+            ) from exc
+    return snapshots
 
 
-def selections_without_debug_metrics(selections: SelectionInputs) -> SelectionInputs:
-    """Return the canonical persisted/model-visible collection shape."""
+def chat_selection_snapshots_to_metadata(
+    selections: Sequence[ChatSelectionSnapshot],
+) -> list[dict[str, Any]]:
+    """Serialize an ordered snapshot collection at a JSON boundary."""
 
-    clean_selections: list[dict[str, Any]] = []
-    for selection in selections:
-        clean = dict(selection)
-        clean.pop("debug_metrics", None)
-        clean_selections.append(clean)
-    return cast(SelectionInputs, clean_selections)
+    return [selection.to_metadata() for selection in selections]
 
 
 def validate_selection_collection_limits(selection_texts: Sequence[str]) -> None:
-    """Reject oversized ordered selection collections without truncating them."""
+    """Reject oversized ordered fresh selection collections without truncation."""
 
     if len(selection_texts) > MAX_SELECTION_COUNT:
         raise ValueError(f"selections must contain at most {MAX_SELECTION_COUNT} items")
@@ -142,287 +556,3 @@ def validate_selection_collection_limits(selection_texts: Sequence[str]) -> None
             "each selection text must contain at most "
             f"{MAX_SELECTION_TEXT_CHARS} characters"
         )
-
-
-def selection_inputs_from_metadata(
-    value: object,
-    *,
-    require_non_empty: bool = False,
-) -> SelectionInputs | None:
-    """Validate an untrusted ordered collection without accepting partial data."""
-
-    if not isinstance(value, list) or (require_non_empty and not value):
-        return None
-    selections: SelectionInputs = []
-    for raw_selection in value:
-        selection = selection_input_from_metadata(raw_selection)
-        if selection is None:
-            return None
-        selections.append(selection)
-    try:
-        validate_selection_collection_limits(
-            [selection["text"] for selection in selections]
-        )
-    except ValueError:
-        return None
-    return selections_without_debug_metrics(selections)
-
-
-def selection_input_from_metadata(value: object) -> SelectionInput | None:
-    """Validate untrusted persisted selection JSON into the app-owned subset."""
-    if not isinstance(value, Mapping):
-        return None
-
-    document_id = value.get("document_id")
-    text = value.get("text")
-    pages = value.get("pages")
-    if not isinstance(document_id, str) or not document_id.strip():
-        return None
-    if not isinstance(text, str) or not text.strip():
-        return None
-    if not isinstance(pages, list) or not pages:
-        return None
-
-    clean: dict[str, Any] = {
-        "document_id": document_id,
-        "pages": [],
-        "text": text,
-    }
-    for raw_page in pages:
-        page = _selection_page_from_metadata(raw_page)
-        if page is None:
-            return None
-        clean["pages"].append(page)
-
-    for key in ("document_title", "raw_pdf_text"):
-        if key not in value:
-            continue
-        optional_text = value.get(key)
-        if optional_text is not None and not isinstance(optional_text, str):
-            return None
-        clean[key] = optional_text
-
-    if "source_offsets" in value:
-        source_offsets = _strict_selection_offset_range_from_metadata(
-            value.get("source_offsets")
-        )
-        if source_offsets is None and value.get("source_offsets") is not None:
-            return None
-        clean["source_offsets"] = source_offsets
-
-    if "sentence_indices" in value:
-        sentence_indices = value.get("sentence_indices")
-        if sentence_indices is None:
-            clean["sentence_indices"] = None
-        else:
-            indices = _non_negative_strict_int_list_from_metadata(sentence_indices)
-            if indices is None:
-                return None
-            clean["sentence_indices"] = indices
-
-    if "statements" in value:
-        statements = _selection_statements_from_metadata(value.get("statements"))
-        if statements is None:
-            return None
-        clean["statements"] = statements
-
-    if "selection_expansion" in value:
-        expansion = _selection_expansion_from_metadata(value.get("selection_expansion"))
-        if expansion is None and value.get("selection_expansion") is not None:
-            return None
-        clean["selection_expansion"] = expansion
-
-    if "debug_metrics" in value:
-        debug_metrics = value.get("debug_metrics")
-        if debug_metrics is None:
-            clean["debug_metrics"] = None
-        else:
-            # Debug metrics are best-effort telemetry. Invalid metric fields are
-            # sanitized or dropped here, then logged and stripped from persisted
-            # human-message selection metadata by app.chat.runs.message_metadata.
-            sanitized_metrics = sanitize_selection_debug_metrics(debug_metrics)
-            if sanitized_metrics is not None:
-                clean["debug_metrics"] = sanitized_metrics
-
-    return cast(SelectionInput, clean)
-
-
-def _selection_page_from_metadata(value: object) -> SelectionPageInput | None:
-    if not isinstance(value, Mapping):
-        return None
-    page_index = value.get("page_index")
-    rects = value.get("rects")
-    if (
-        not is_strict_int(page_index)
-        or page_index < 0
-        or not isinstance(rects, list)
-        or not rects
-    ):
-        return None
-    clean_rects: list[RectInput] = []
-    for raw_rect in rects:
-        rect = _rect_from_metadata(raw_rect)
-        if rect is None:
-            return None
-        clean_rects.append(rect)
-    return {"page_index": page_index, "rects": clean_rects}
-
-
-def _rect_from_metadata(value: object) -> RectInput | None:
-    try:
-        rect = StrictSelectionRect.model_validate(value)
-    except ValidationError:
-        return None
-    return cast(RectInput, rect.model_dump(mode="json"))
-
-
-def _selection_statements_from_metadata(
-    value: object,
-) -> list[SelectionStatementInput] | None:
-    if not isinstance(value, list):
-        return None
-    statements: list[SelectionStatementInput] = []
-    for raw_statement in value:
-        statement = _selection_statement_from_metadata(raw_statement)
-        if statement is None:
-            return None
-        statements.append(statement)
-    return statements
-
-
-def _selection_statement_from_metadata(
-    value: object,
-) -> SelectionStatementInput | None:
-    if not isinstance(value, Mapping):
-        return None
-    statement_index = value.get("statement_index")
-    name = value.get("name")
-    if not is_strict_int(statement_index) or not isinstance(name, str):
-        return None
-    statement: dict[str, Any] = {
-        "statement_index": statement_index,
-        "name": name,
-    }
-    for key in ("statement_type", "author_label", "system_number"):
-        if key in value:
-            candidate = value.get(key)
-            if candidate is not None and not isinstance(candidate, str):
-                return None
-            statement[key] = candidate
-    if "labels" in value:
-        labels = value.get("labels")
-        if not isinstance(labels, list) or not all(
-            isinstance(label, Mapping) for label in labels
-        ):
-            return None
-        statement["labels"] = [dict(label) for label in labels]
-    for key in ("references", "used_by"):
-        if key in value:
-            indices = strict_int_list_from_metadata(value.get(key))
-            if indices is None:
-                return None
-            statement[key] = indices
-    for key in ("reference_names", "used_by_names", "matched_parts"):
-        if key in value:
-            strings = string_list_from_metadata(value.get(key))
-            if strings is None:
-                return None
-            statement[key] = strings
-    if "coverage" in value:
-        coverage = value.get("coverage")
-        if coverage is not None:
-            coverage = number_from_metadata(coverage)
-            if coverage is None:
-                return None
-        statement["coverage"] = coverage
-    for key in ("markdown_location", "proof_markdown_location"):
-        if key in value:
-            location = _selection_markdown_location_from_metadata(value.get(key))
-            if location is None:
-                return None
-            statement[key] = location
-    return cast(SelectionStatementInput, statement)
-
-
-def _selection_markdown_location_from_metadata(
-    value: object,
-) -> SelectionMarkdownLocationInput | None:
-    if not isinstance(value, Mapping):
-        return None
-    location: dict[str, int | None] = {}
-    for key in MARKDOWN_LOCATION_KEYS:
-        if key not in value:
-            return None
-        candidate = value.get(key)
-        if candidate is not None and not is_strict_int(candidate):
-            return None
-        location[key] = candidate
-    return cast(SelectionMarkdownLocationInput, location)
-
-
-def _selection_expansion_from_metadata(
-    value: object,
-) -> SelectionExpansionInput | None:
-    if value is None:
-        return None
-    if not isinstance(value, Mapping):
-        return None
-    if not frozenset(value).issubset(_SELECTION_EXPANSION_KEYS):
-        return None
-    original_offsets = _strict_selection_offset_range_from_metadata(
-        value.get("original_offsets")
-    )
-    expanded_offsets = _strict_selection_offset_range_from_metadata(
-        value.get("expanded_offsets")
-    )
-    threshold = _finite_number_from_metadata(value.get("threshold"))
-    expanded_indices = _non_negative_strict_int_list_from_metadata(
-        value.get("expanded_statement_indices")
-    )
-    if (
-        original_offsets is None
-        or expanded_offsets is None
-        or threshold is None
-        or expanded_indices is None
-    ):
-        return None
-    expansion: dict[str, Any] = {
-        "original_offsets": original_offsets,
-        "expanded_offsets": expanded_offsets,
-        "threshold": threshold,
-        "expanded_statement_indices": expanded_indices,
-    }
-    if "expanded_statement_names" in value:
-        names = string_list_from_metadata(value.get("expanded_statement_names"))
-        if names is None:
-            return None
-        expansion["expanded_statement_names"] = names
-    return cast(SelectionExpansionInput, expansion)
-
-
-def _strict_selection_offset_range_from_metadata(
-    value: object,
-) -> SelectionOffsetRange | None:
-    if value is None:
-        return None
-    # Reuse the API model so persisted selections keep the same half-open source
-    # offset contract as fresh selection-resolution results.
-    try:
-        offsets = SelectionOffsetRangeModel.model_validate(value)
-    except ValidationError:
-        return None
-    return cast(SelectionOffsetRange, offsets.model_dump(mode="json"))
-
-
-def _finite_number_from_metadata(value: object) -> float | None:
-    number = number_from_metadata(value)
-    if number is None or not math.isfinite(number):
-        return None
-    return number
-
-
-def _non_negative_strict_int_list_from_metadata(value: object) -> list[int] | None:
-    try:
-        return validate_sentence_index_list(value)
-    except ValidationError:
-        return None

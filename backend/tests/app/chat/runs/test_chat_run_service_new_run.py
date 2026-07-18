@@ -28,7 +28,11 @@ from app.chat.runs.service import (
     ChatRunService,
     PreparedChatRun,
 )
-from app.chat.schemas import ChatRegenerateRequest, ChatRunRequest
+from app.chat.schemas import (
+    ActiveSelectionRequest,
+    ChatRegenerateRequest,
+    ChatRunRequest,
+)
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -73,13 +77,19 @@ def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
 def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     message = HumanMessage(content="Original", id="human-1")
     context = _pdf_chat_context(project_id=str(uuid4()))
-    context["selections"] = [
+    snapshot = ActiveSelectionRequest.model_validate(
         {
-            "document_id": "document-1",
+            "document_id": str(uuid4()),
             "text": "Selected",
-            "pages": [{"page_index": 0, "rects": []}],
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+            ],
         }
-    ]
+    ).to_chat_selection_snapshot()
+    context["selections"] = [snapshot]
     prepared = PreparedChatRun(
         thread_id=uuid4(),
         human_message_id=uuid4(),
@@ -90,14 +100,20 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     )
 
     message.content = "Mutated"
-    context["selections"][0]["text"] = "Mutated"
+    context["selections"].clear()
+    context["contextBaseline"]["projectDocuments"]["total_count"] = 99
     first_input = prepared.agent_input
     first_context = prepared.context
     first_input["messages"][0].content = "Consumer mutation"
-    first_context["selections"][0]["text"] = "Consumer mutation"
+    first_context["selections"].clear()
+    first_context["contextBaseline"]["projectDocuments"]["total_count"] = 98
 
     assert prepared.agent_input["messages"][0].content == "Original"
-    assert prepared.context["selections"][0]["text"] == "Selected"
+    second_context = prepared.context
+    assert second_context["selections"][0] is snapshot
+    assert second_context["selections"][0].text == "Selected"
+    assert second_context["selections"] is not first_context["selections"]
+    assert second_context["contextBaseline"]["projectDocuments"]["total_count"] == 0
 
 
 async def test_runtime_api_key_is_process_local_not_conversation_data(
@@ -341,13 +357,16 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
     }
 
     request = chat_run_request(message="question", selections=[selection])
+    snapshot = request.selections[0].to_chat_selection_snapshot()
 
-    assert request.selections[0].to_selection_input()["source_offsets"] == {
+    assert snapshot.source_offsets is not None
+    assert snapshot.source_offsets.to_metadata() == {
         "start": 1,
         "end": 14,
     }
-    assert request.selections[0].to_selection_input()["sentence_indices"] == [0, 2]
-    assert request.selections[0].to_selection_input()["selection_expansion"] == {
+    assert snapshot.sentence_indices == (0, 2)
+    assert snapshot.selection_expansion is not None
+    assert snapshot.selection_expansion.to_metadata() == {
         "original_offsets": {"start": 1, "end": 14},
         "expanded_offsets": {"start": 1, "end": 22},
         "threshold": 0.5,
@@ -436,7 +455,9 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
     )
     assert edited_anchor is not None
     assert edited_anchor.source_offsets_json is None
-    assert regenerated.context["selections"][0]["source_offsets"] == null_offsets
+    regenerated_offsets = regenerated.context["selections"][0].source_offsets
+    assert regenerated_offsets is not None
+    assert regenerated_offsets.to_metadata() == null_offsets
 
 
 async def test_later_new_run_uses_latest_canonical_assistant_base(
@@ -517,7 +538,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context["project_id"] == str(project_id)
-    assert prepared.context["selections"] == [enriched_selection]
+    assert [
+        selection.to_metadata() for selection in prepared.context["selections"]
+    ] == [enriched_selection]
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfDocumentId"] == str(document_id)
     assert prepared.replacement_plan is None
@@ -643,8 +666,8 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
         )
         await session.commit()
 
-    assert [item["text"] for item in prepared.context["selections"]] == expected_texts
-    assert [item["document_title"] for item in prepared.context["selections"]] == [
+    assert [item.text for item in prepared.context["selections"]] == expected_texts
+    assert [item.document_title for item in prepared.context["selections"]] == [
         "Document B" if document_id == document_b_id else "Document A"
         for document_id in document_ids
     ]
@@ -674,7 +697,9 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
         "active_selections"
     ]
     assert context_messages[0].metadata_json == {
-        "selections": prepared.context["selections"]
+        "selections": [
+            selection.to_metadata() for selection in prepared.context["selections"]
+        ]
     }
     assert human_messages[0].metadata_json == {"selections": selections}
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
@@ -962,7 +987,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     finally:
         app_logger.removeHandler(caplog.handler)
 
-    assert prepared.context["selections"] == [
+    assert [snapshot.to_metadata() for snapshot in prepared.context["selections"]] == [
         expected_selection,
         expected_second_selection,
     ]

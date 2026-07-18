@@ -11,6 +11,7 @@ from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     PdfChatContextBaseline,
 )
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.baseline import (
@@ -22,6 +23,7 @@ from app.chat.runs.current_pdf import (
     current_pdf_state_from_thread,
 )
 from app.projects.snapshots import ProjectDocumentSnapshot
+from app.chat.schemas import ActiveSelectionRequest
 
 
 class _FakeBaselineSession:
@@ -195,6 +197,27 @@ def _valid_context_baseline(metadata: object | None = None):
     )
 
 
+def _selection_snapshot(
+    document_id: str,
+    *,
+    document_title: str | None = None,
+    text: str = "selected text",
+) -> ChatSelectionSnapshot:
+    return ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document_id,
+            "document_title": document_title,
+            "text": text,
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+            ],
+        }
+    ).to_chat_selection_snapshot()
+
+
 def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys() -> (
     None
 ):
@@ -212,29 +235,27 @@ def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys(
 def test_selections_with_trusted_document_titles_ignores_unmatched_baseline_snapshot() -> (
     None
 ):
-    selection = {
-        "document_id": "other-doc",
-        "text": "selected text",
-        "pages": [],
-    }
+    selection = _selection_snapshot(str(uuid4()))
     baseline = _valid_context_baseline()
 
     enriched = selections_with_trusted_document_titles([selection], baseline)
 
     assert enriched == [selection]
-    assert "document_title" not in enriched[0]
+    assert enriched[0].document_title is None
 
 
 def test_selections_with_trusted_document_titles_uses_complete_baseline_snapshot() -> (
     None
 ):
-    selection = {
-        "document_id": "doc-1",
-        "document_title": "Client title.pdf",
-        "text": "selected text",
-        "pages": [],
-    }
-    snapshot = _baseline_snapshot(title="  Complete\nsnapshot title.pdf  ")
+    document_id = str(uuid4())
+    selection = _selection_snapshot(
+        document_id,
+        document_title="Client title.pdf",
+    )
+    snapshot = _baseline_snapshot(
+        document_id,
+        title="  Complete\nsnapshot title.pdf  ",
+    )
     baseline = PdfChatContextBaseline(
         schema_version=1,
         project_documents={
@@ -243,7 +264,7 @@ def test_selections_with_trusted_document_titles_uses_complete_baseline_snapshot
             "truncated": False,
             "items": [
                 {
-                    "id": "doc-1",
+                    "id": document_id,
                     "title": snapshot.title,
                     "status": "no_ocr_markdown",
                     "is_current": False,
@@ -258,18 +279,15 @@ def test_selections_with_trusted_document_titles_uses_complete_baseline_snapshot
 
     enriched = selections_with_trusted_document_titles([selection], baseline)
 
-    assert enriched == [
-        {
-            **selection,
-            "document_title": "Complete snapshot title.pdf",
-        }
-    ]
+    assert enriched == [selection.with_document_title("Complete snapshot title.pdf")]
 
 
 def test_selections_with_trusted_titles_enriches_a_and_b_independently() -> None:
+    document_a_id = str(uuid4())
+    document_b_id = str(uuid4())
     snapshots = (
-        _baseline_snapshot("doc-a", title="Trusted A.pdf"),
-        _baseline_snapshot("doc-b", title="Trusted B.pdf"),
+        _baseline_snapshot(document_a_id, title="Trusted A.pdf"),
+        _baseline_snapshot(document_b_id, title="Trusted B.pdf"),
     )
     baseline = PdfChatContextBaseline(
         schema_version=1,
@@ -293,14 +311,17 @@ def test_selections_with_trusted_titles_enriches_a_and_b_independently() -> None
         initial_current_pdf_page=None,
     )
     selections = [
-        {"document_id": "doc-a", "pages": [], "text": "A"},
-        {"document_id": "doc-b", "pages": [], "text": "B"},
+        _selection_snapshot(document_a_id, text="A"),
+        _selection_snapshot(document_b_id, text="B"),
     ]
 
     enriched = selections_with_trusted_document_titles(selections, baseline)
 
-    assert [item["document_id"] for item in enriched] == ["doc-a", "doc-b"]
-    assert [item["document_title"] for item in enriched] == [
+    assert [str(item.document_id) for item in enriched] == [
+        document_a_id,
+        document_b_id,
+    ]
+    assert [item.document_title for item in enriched] == [
         "Trusted A.pdf",
         "Trusted B.pdf",
     ]

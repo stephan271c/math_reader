@@ -17,30 +17,8 @@ def is_strict_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def number_from_metadata(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value)
-
-
 def optional_int_from_metadata(value: object) -> int | None:
     return value if is_strict_int(value) else None
-
-
-def strict_int_list_from_metadata(value: object) -> list[int] | None:
-    if not isinstance(value, list):
-        return None
-    if not all(is_strict_int(item) for item in value):
-        return None
-    return list(value)
-
-
-def string_list_from_metadata(value: object) -> list[str] | None:
-    if not isinstance(value, list):
-        return None
-    if not all(isinstance(item, str) for item in value):
-        return None
-    return list(value)
 
 
 def filtered_string_list_from_metadata(value: object) -> list[str]:

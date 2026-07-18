@@ -62,8 +62,7 @@ from app.chat.schemas import (
     ChatRunRequest,
 )
 from app.chat.context.selection_types import (
-    SelectionInputs,
-    selections_without_debug_metrics as _selections_without_debug_metrics,
+    ChatSelectionSnapshot,
 )
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.turn_context import (
@@ -154,9 +153,11 @@ class CanonicalRunBase:
 class PreparedChatRun:
     """Detached immutable run state handed to the retained execution task.
 
-    Mutable LangGraph/context values are serialized at construction and freshly
-    materialized for each consumer.  The admitted snapshot therefore cannot be
-    changed through a request payload, ORM JSON value, or agent mutation.
+    Mutable LangGraph and non-selection context values are serialized at
+    construction and freshly materialized for each consumer. Deeply immutable
+    selection snapshots are retained as a tuple and exposed in a fresh list.
+    The admitted run therefore cannot be changed through a request payload, ORM
+    JSON value, or agent mutation.
     """
 
     thread_id: UUID
@@ -164,6 +165,7 @@ class PreparedChatRun:
     turn_id: UUID
     canonical_base: CanonicalRunBase
     _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
+    _selections: tuple[ChatSelectionSnapshot, ...] = field(repr=False)
     _context_json: str = field(repr=False)
     _replacement_plan_json: str | None = field(repr=False)
 
@@ -199,8 +201,13 @@ class PreparedChatRun:
         )
         object.__setattr__(
             self,
+            "_selections",
+            tuple(context["selections"]),
+        )
+        object.__setattr__(
+            self,
             "_context_json",
-            json.dumps(context, separators=(",", ":"), sort_keys=True),
+            _serialize_non_selection_chat_context(context),
         )
         object.__setattr__(
             self,
@@ -219,7 +226,9 @@ class PreparedChatRun:
 
     @property
     def context(self) -> PdfChatContext:
-        return cast(PdfChatContext, json.loads(self._context_json))
+        payload = _deserialize_non_selection_chat_context(self._context_json)
+        payload["selections"] = list(self._selections)
+        return cast(PdfChatContext, payload)
 
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
@@ -237,6 +246,19 @@ def _serialized_context_drafts(
         }
         for draft in drafts
     ]
+
+
+def _serialize_non_selection_chat_context(context: PdfChatContext) -> str:
+    payload: dict[str, Any] = dict(context)
+    del payload["selections"]
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def _deserialize_non_selection_chat_context(raw: str) -> dict[str, Any]:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise RuntimeError("Prepared chat context must decode to an object.")
+    return payload
 
 
 def _serialize_replacement_plan(plan: ChatReplacementPlan | None) -> str | None:
@@ -386,15 +408,14 @@ class ChatRunService:
         )
         human_message_id = payload.message_id
         turn_id = uuid4()
-        request_selections = payload.to_selection_inputs()
+        selections = payload.to_chat_selection_snapshots()
         await _require_selection_project_scope(
             projects=ProjectsRepository(self.session),
             project_id=loaded.project_id,
-            selections=request_selections,
+            selections=selections,
         )
-        selections = _selections_without_debug_metrics(request_selections)
         _log_selection_debug_metrics(
-            selections=request_selections,
+            selections=payload.selections,
             thread_id=thread_id,
             human_message_id=human_message_id,
         )
@@ -465,9 +486,7 @@ class ChatRunService:
             expected_assistant_message_id=payload.expected_assistant_message_id,
         )
         human_message = eligibility.human_message
-        selections = _selections_without_debug_metrics(
-            _stored_message_selections(human_message)
-        )
+        selections = _stored_message_selections(human_message)
         await _require_selection_project_scope(
             projects=ProjectsRepository(self.session),
             project_id=loaded.project_id,
@@ -572,7 +591,7 @@ class ChatRunService:
             is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
         ):
             _log_selection_debug_metrics(
-                selections=selection_collection_state.selections,
+                selections=payload.selections,
                 thread_id=thread_id,
                 human_message_id=human_message_id,
             )
@@ -637,7 +656,7 @@ class ChatRunService:
         thread_id: UUID,
         human_message: ChatMessage,
         payload: ChatEditRequest,
-        selections: SelectionInputs,
+        selections: list[ChatSelectionSnapshot],
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:
@@ -807,7 +826,7 @@ def _edit_selection_collection_state(
 
     if "selections" not in payload.model_fields_set:
         return EditSelectionCollectionState.omitted()
-    selections = payload.to_selection_inputs()
+    selections = payload.to_chat_selection_snapshots()
     if not selections:
         return EditSelectionCollectionState.explicit_empty()
     return EditSelectionCollectionState.explicit_nonempty(selections)
@@ -817,16 +836,13 @@ async def _require_selection_project_scope(
     *,
     projects: ProjectsRepository,
     project_id: UUID,
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
 ) -> None:
     """Reject a complete command when any member is outside the project."""
 
     checked_document_ids: set[UUID] = set()
     for selection in selections:
-        try:
-            document_id = UUID(selection["document_id"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ChatSelectionContextInvalidError() from exc
+        document_id = selection.document_id
         if document_id in checked_document_ids:
             continue
         checked_document_ids.add(document_id)

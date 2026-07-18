@@ -25,12 +25,13 @@ from app.chat.context.generated_records import (
     ReadingPositionGeneratedContext,
     required_generated_context_record_from_message,
 )
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.models import ChatMessage
 
 
-def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
+def _valid_selection(document_id: str | None = None) -> dict[str, object]:
     return {
-        "document_id": document_id,
+        "document_id": document_id or str(uuid4()),
         "document_title": "Paper.pdf",
         "pages": [
             {
@@ -398,12 +399,14 @@ def test_generated_context_record_rejects_wrong_typed_accessor() -> None:
 
 
 def test_generated_context_record_active_selections_returns_parsed_collection() -> None:
+    document_id = str(uuid4())
+    selection_metadata = _valid_selection(document_id)
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<active_selections>selected</active_selections>",
-        metadata_json={"selections": [_valid_selection()]},
+        metadata_json={"selections": [selection_metadata]},
         is_generated_context=True,
         context_event="active_selections",
         context_human_message_id=uuid4(),
@@ -413,19 +416,10 @@ def test_generated_context_record_active_selections_returns_parsed_collection() 
 
     assert record is not None
     assert isinstance(record, ActiveSelectionsGeneratedContext)
-    assert active_selections_from_generated_context_record(record) == [
-        {
-            "document_id": "doc-1",
-            "document_title": "Paper.pdf",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
-                }
-            ],
-            "text": "selected text",
-        }
-    ]
+    selections = active_selections_from_generated_context_record(record)
+    assert isinstance(selections, tuple)
+    assert isinstance(selections[0], ChatSelectionSnapshot)
+    assert selections[0].to_metadata() == selection_metadata
 
 
 def test_generated_context_record_active_selections_rejects_malformed_collection() -> (

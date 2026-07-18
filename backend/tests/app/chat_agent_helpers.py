@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.chat.agent.project_scope import ProjectScope
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     CurrentPdfPageContext,
     PdfChatContext,
@@ -34,7 +34,7 @@ _DEFAULT_OBSERVABILITY_UUID = object()
 def _pdf_chat_context(
     *,
     project_id: str,
-    selections: SelectionInputs | None = None,
+    selections: list[ChatSelectionSnapshot] | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
@@ -122,7 +122,7 @@ def _pdf_chat_context_baseline(
 def _pdf_chat_model_call_context(
     *,
     project_id: str,
-    selections: SelectionInputs | None = None,
+    selections: list[ChatSelectionSnapshot] | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,

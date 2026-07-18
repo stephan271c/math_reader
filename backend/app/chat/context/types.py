@@ -15,7 +15,7 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.projects.snapshots import (
     PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
     ProjectDocumentSnapshot,
@@ -293,7 +293,7 @@ class PdfChatContextBaseline:
 
 class PdfChatContext(TypedDict):
     project_id: str
-    selections: SelectionInputs
+    selections: list[ChatSelectionSnapshot]
     currentPdfName: str | None
     currentPdfDocumentId: str | None
     currentPdfPage: CurrentPdfPageContext | None

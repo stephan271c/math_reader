@@ -7,14 +7,15 @@ persist these shapes rather than hand-building generated-context payloads.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import (
-    SelectionInputs,
+    ChatSelectionSnapshot,
+    chat_selection_snapshots_to_metadata,
 )
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import (
@@ -29,7 +30,7 @@ class ReadingPositionMetadata(TypedDict):
 
 
 class ActiveSelectionsContextMetadata(TypedDict):
-    selections: SelectionInputs
+    selections: list[dict[str, Any]]
 
 
 class ReadingPositionContextMetadata(TypedDict):
@@ -54,9 +55,9 @@ type GeneratedContextMetadata = (
 
 
 def active_selections_context_metadata(
-    selections: SelectionInputs,
+    selections: Sequence[ChatSelectionSnapshot],
 ) -> ActiveSelectionsContextMetadata:
-    return {"selections": selections}
+    return {"selections": chat_selection_snapshots_to_metadata(selections)}
 
 
 def reading_position_context_metadata(

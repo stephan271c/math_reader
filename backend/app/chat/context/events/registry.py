@@ -37,7 +37,7 @@ from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
-from app.chat.context.selection_types import SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.statement_index.types import MentionedStatementContext
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 class GeneratedContextBuildInputs:
     """Per-turn facts that may produce generated context rows."""
 
-    selections: SelectionInputs
+    selections: Sequence[ChatSelectionSnapshot]
     current_pdf: CurrentPdfContext
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()

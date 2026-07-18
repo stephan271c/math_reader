@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -84,6 +83,16 @@ class SelectionMarkdownLocation(BaseModel):
     end_offset: int | None
 
 
+class SelectionStatementLabelInput(BaseModel):
+    """Exact canonical lookup label transported through selection workflows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(strict=True)
+    type: str = Field(strict=True)
+    label: str = Field(strict=True)
+
+
 def empty_selection_markdown_location() -> SelectionMarkdownLocation:
     return SelectionMarkdownLocation(
         start_line=None,
@@ -99,7 +108,7 @@ class SelectionStatementContext(BaseModel):
     statement_type: str | None = None
     author_label: str | None = None
     system_number: str | None = None
-    labels: list[dict[str, Any]] = Field(default_factory=list)
+    labels: list[SelectionStatementLabelInput] = Field(default_factory=list)
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)
     reference_names: list[str] = Field(default_factory=list)

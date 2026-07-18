@@ -106,7 +106,7 @@
             ]
           },
           "document_id": {
-            "minLength": 1,
+            "format": "uuid",
             "title": "Document Id",
             "type": "string"
           },
@@ -3585,6 +3585,7 @@
         "type": "object"
       },
       "SelectionMarkdownLocationInput": {
+        "additionalProperties": false,
         "description": "One-indexed markdown lines plus zero-based source offsets.",
         "properties": {
           "end_line": {
@@ -3800,8 +3801,7 @@
           },
           "labels": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/SelectionStatementLabelInput"
             },
             "title": "Labels",
             "type": "array"
@@ -3886,6 +3886,8 @@
         "type": "object"
       },
       "SelectionStatementInput": {
+        "additionalProperties": false,
+        "description": "Transport-owned selected-statement context echoed by the client.",
         "properties": {
           "author_label": {
             "anyOf": [
@@ -3911,8 +3913,7 @@
           },
           "labels": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/SelectionStatementLabelInput"
             },
             "title": "Labels",
             "type": "array"
@@ -3994,6 +3995,31 @@
           "name"
         ],
         "title": "SelectionStatementInput",
+        "type": "object"
+      },
+      "SelectionStatementLabelInput": {
+        "additionalProperties": false,
+        "description": "Exact canonical lookup label transported through selection workflows.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "label"
+        ],
+        "title": "SelectionStatementLabelInput",
         "type": "object"
       },
       "StartChunk": {

@@ -27,25 +27,29 @@ from app.chat.context.generated_records import (
     generated_context_record_order_key,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.models import ChatMessage
+from app.chat.schemas import ActiveSelectionRequest
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import (
     mentioned_statement_contexts_to_metadata,
 )
 
 
-def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
-    return {
-        "document_id": document_id,
-        "document_title": "Paper.pdf",
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2.5, "x1": 3, "y1": 4}],
-            }
-        ],
-        "text": "selected text",
-    }
+def _valid_selection(document_id: str | None = None) -> ChatSelectionSnapshot:
+    return ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document_id or str(uuid4()),
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2.5, "x1": 3, "y1": 4}],
+                }
+            ],
+            "text": "selected text",
+        }
+    ).to_chat_selection_snapshot()
 
 
 def _project_document_event_metadata(document_id: str) -> dict[str, object]:
@@ -206,16 +210,18 @@ def test_build_generated_context_drafts_rejects_mismatched_registry_draft(
 
 def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     document_id = str(uuid4())
-    selection = {
-        "document_id": document_id,
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-            }
-        ],
-        "text": "selected text",
-    }
+    selection = ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document_id,
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+            ],
+            "text": "selected text",
+        }
+    ).to_chat_selection_snapshot()
     page = {
         "document_id": document_id,
         "page_index": 1,
@@ -248,7 +254,7 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     }
 
     assert active_selections_context_metadata([selection]) == {
-        "selections": [selection]
+        "selections": [selection.to_metadata()]
     }
     assert reading_position_context_metadata(
         current_pdf_name="Paper.pdf",
@@ -356,7 +362,7 @@ def test_generated_context_record_order_key_uses_event_order() -> None:
         thread_id=thread_id,
         role=ChatMessageRole.context,
         content="<active_selections>selected</active_selections>",
-        metadata_json={"selections": [_valid_selection()]},
+        metadata_json={"selections": [_valid_selection().to_metadata()]},
         is_generated_context=True,
         context_event="active_selections",
         context_human_message_id=human_id,

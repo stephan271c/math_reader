@@ -7,11 +7,9 @@ changes from that starting point.
 
 from __future__ import annotations
 
-from typing import cast
-
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_documents import build_project_documents_context
-from app.chat.context.selection_types import SelectionInput, SelectionInputs
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     CurrentPdfPageContext,
     PdfChatContextBaseline,
@@ -60,9 +58,9 @@ async def ensure_context_baseline(
 
 
 def selections_with_trusted_document_titles(
-    selections: SelectionInputs,
+    selections: list[ChatSelectionSnapshot],
     baseline: PdfChatContextBaseline,
-) -> SelectionInputs:
+) -> list[ChatSelectionSnapshot]:
     """Enrich every ordered member independently from baseline snapshots."""
 
     return [
@@ -72,19 +70,14 @@ def selections_with_trusted_document_titles(
 
 
 def _selection_with_trusted_document_title(
-    selection: SelectionInput,
+    selection: ChatSelectionSnapshot,
     baseline: PdfChatContextBaseline,
-) -> SelectionInput:
+) -> ChatSelectionSnapshot:
     document_title = _trusted_selection_document_title(
         selection,
         baseline,
-    ) or _normalize_selection_document_title(selection.get("document_title"))
-    enriched = dict(selection)
-    if document_title is None:
-        enriched.pop("document_title", None)
-    else:
-        enriched["document_title"] = document_title
-    return cast(SelectionInput, enriched)
+    ) or _normalize_selection_document_title(selection.document_title)
+    return selection.with_document_title(document_title)
 
 
 def _normalize_selection_document_title(value: object) -> str | None:
@@ -97,10 +90,10 @@ def _normalize_selection_document_title(value: object) -> str | None:
 
 
 def _trusted_selection_document_title(
-    selection: SelectionInput,
+    selection: ChatSelectionSnapshot,
     baseline: PdfChatContextBaseline,
 ) -> str | None:
     for snapshot in baseline.project_document_snapshots:
-        if snapshot.id == selection["document_id"]:
+        if snapshot.id == str(selection.document_id):
             return _normalize_selection_document_title(snapshot.title)
     return None

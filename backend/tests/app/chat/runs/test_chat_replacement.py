@@ -8,10 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.schemas import ActiveSelectionRequest
 from app.chat.runs.replacement import (
     ChatMessageUpdatePlan,
     EditReplacementPlan,
@@ -29,23 +30,25 @@ from tests.app.factories import AppTestFactory
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
-def _selection(document_id: UUID, *, text: str) -> SelectionInput:
-    return {
-        "document_id": str(document_id),
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-            }
-        ],
-        "sentence_indices": [0],
-        "source_offsets": {"start": 2, "end": 8},
-        "text": text,
-    }
+def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
+    return ActiveSelectionRequest.model_validate(
+        {
+            "document_id": str(document_id),
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "sentence_indices": [0],
+            "source_offsets": {"start": 2, "end": 8},
+            "text": text,
+        }
+    ).to_chat_selection_snapshot()
 
 
-def _selection_metadata(selection: SelectionInput) -> ChatMessageMetadata:
-    return {"selections": [selection]}
+def _selection_metadata(selection: ChatSelectionSnapshot) -> ChatMessageMetadata:
+    return {"selections": [selection.to_metadata()]}
 
 
 async def _create_anchored_human_message(
@@ -114,7 +117,9 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
     draft = GeneratedContextMessageDraft(
         event="active_selections",
         content="ordered plural context",
-        metadata_json={"selections": selections},
+        metadata_json={
+            "selections": [selection.to_metadata() for selection in selections]
+        },
     )
     plan = EditReplacementPlan(
         human_message_id=human_message_id,
@@ -123,7 +128,10 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
-            metadata_json={"selections": selections, "empty_response": False},
+            metadata_json={
+                "selections": [selection.to_metadata() for selection in selections],
+                "empty_response": False,
+            },
         ),
         generated_context_drafts=(draft,),
     )
@@ -145,7 +153,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         EditSelectionCollectionKind.EXPLICIT_NONEMPTY
     )
     assert restored.human_message_update.metadata_json == {
-        "selections": selections,
+        "selections": [selection.to_metadata() for selection in selections],
         "empty_response": False,
     }
     assert restored.generated_context_drafts == (draft,)
@@ -287,7 +295,9 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json={"selections": grown},
+                metadata_json={
+                    "selections": [selection.to_metadata() for selection in grown]
+                },
                 selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )
@@ -330,7 +340,11 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json={"selections": reordered_and_shrunk},
+                metadata_json={
+                    "selections": [
+                        selection.to_metadata() for selection in reordered_and_shrunk
+                    ]
+                },
                 selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )
@@ -391,7 +405,11 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
             thread_id=thread_id,
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
-                metadata_json={"selections": replacement_selections},
+                metadata_json={
+                    "selections": [
+                        selection.to_metadata() for selection in replacement_selections
+                    ]
+                },
                 selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
             ),
         )

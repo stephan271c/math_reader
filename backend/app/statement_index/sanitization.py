@@ -27,7 +27,11 @@ from app.documents.regions import (
     pdf_regions_to_payload,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.names import statement_display_name_from_parts
+from app.statement_index.names import (
+    canonical_statement_label,
+    canonical_statement_type,
+    statement_display_name_from_parts,
+)
 
 
 APP_STATEMENT_FIELDS = frozenset(
@@ -169,12 +173,16 @@ def _required_statement_index(
     return value
 
 
-def _validate_display_metadata(
+def _normalize_display_metadata(
     statement: dict[str, Any],
     *,
     statement_index: int,
 ) -> None:
-    for field_name in ("type", "author_label", "system_number"):
+    for field_name, normalizer in (
+        ("type", canonical_statement_type),
+        ("author_label", canonical_statement_label),
+        ("system_number", canonical_statement_label),
+    ):
         value = statement.get(field_name)
         if value is not None and not isinstance(value, str):
             raise StatementIndexContractError(
@@ -182,6 +190,15 @@ def _validate_display_metadata(
                 f"or None for statement_index={statement_index}; "
                 f"got {type(value).__name__}."
             )
+        if field_name in statement:
+            statement[field_name] = normalizer(value)
+
+
+def _validate_display_metadata(
+    statement: dict[str, Any],
+    *,
+    statement_index: int,
+) -> None:
     statement_type = statement.get("type")
     author_label = statement.get("author_label")
     system_number = statement.get("system_number")
@@ -393,6 +410,12 @@ def _sanitize_statement(
         sanitized_statement,
         statement_member_index=statement_member_index,
     )
+    # Bound external display components before any generic string sanitizer can
+    # traverse an unsupported resolver suffix. The second normalization below
+    # handles values that become blank after the established NUL removal.
+    _normalize_display_metadata(sanitized_statement, statement_index=statement_index)
+    sanitized_statement = cast(dict[str, Any], strip_nul_chars(sanitized_statement))
+    _normalize_display_metadata(sanitized_statement, statement_index=statement_index)
     _validate_display_metadata(sanitized_statement, statement_index=statement_index)
     _validate_statement_text(sanitized_statement, statement_index=statement_index)
     _validate_location_fields(sanitized_statement, statement_index=statement_index)
@@ -408,13 +431,12 @@ def _sanitize_statement(
 def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
     """Validate and project raw resolver JSON into the app statement shape."""
 
-    sanitized = strip_nul_chars(payload)
-    if not isinstance(sanitized, dict):
+    if not isinstance(payload, dict):
         raise StatementIndexContractError(
             "Resolved statements JSON must be a dictionary."
         )
 
-    payload_dict = cast(dict[str, Any], sanitized)
+    payload_dict = cast(dict[str, Any], payload)
     if "statements" not in payload_dict:
         raise StatementIndexContractError(
             "Resolved statements JSON must include a statements list."

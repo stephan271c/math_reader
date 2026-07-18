@@ -7,10 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.schemas import ActiveSelectionRequest
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -20,19 +21,25 @@ from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPa
 from tests.app.factories import AppTestFactory
 
 
-def _selection(document_id: UUID, *, text: str = "selected text") -> SelectionInput:
-    return {
-        "document_id": str(document_id),
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-            }
-        ],
-        "sentence_indices": [0],
-        "source_offsets": {"start": 2, "end": 8},
-        "text": text,
-    }
+def _selection(
+    document_id: UUID,
+    *,
+    text: str = "selected text",
+) -> ChatSelectionSnapshot:
+    return ActiveSelectionRequest.model_validate(
+        {
+            "document_id": str(document_id),
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "sentence_indices": [0],
+            "source_offsets": {"start": 2, "end": 8},
+            "text": text,
+        }
+    ).to_chat_selection_snapshot()
 
 
 async def _create_human_message(

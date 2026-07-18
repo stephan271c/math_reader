@@ -20,10 +20,9 @@ from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
     MAX_SELECTION_PAGES_BODY_CHARS,
     MAX_SELECTION_STATEMENTS_BODY_CHARS,
-    SelectionInput,
-    SelectionInputs,
-    SelectionPageInput,
-    SelectionStatementInput,
+    ChatSelectionPageSnapshot,
+    ChatSelectionSnapshot,
+    ChatSelectionStatementSnapshot,
 )
 from app.statement_index.types import MentionedStatementContext
 
@@ -54,12 +53,6 @@ class _BoundedSelectionBody:
     def append_escaped(self, value: str) -> bool:
         for char in value:
             if not self._append_atomic(escape(char, quote=True)):
-                return False
-        return True
-
-    def append_escaped_range(self, value: str, start: int, end: int) -> bool:
-        for index in range(start, end):
-            if not self._append_atomic(escape(value[index], quote=True)):
                 return False
         return True
 
@@ -185,7 +178,9 @@ def _render_project_document_event_item(item: ProjectDocumentContextItem) -> str
     )
 
 
-def render_active_selections_context(selections: SelectionInputs) -> str:
+def render_active_selections_context(
+    selections: Sequence[ChatSelectionSnapshot],
+) -> str:
     """Render one ordered collection without exposing debug-only fields."""
 
     lines = [f'<active_selections count="{len(selections)}">']
@@ -201,19 +196,19 @@ def render_active_selections_context(selections: SelectionInputs) -> str:
     return "\n".join(lines)
 
 
-def _render_selection_lines(selection: SelectionInput) -> list[str]:
-    lines = [f"Document id: {selection['document_id']}"]
-    document_title = _render_selection_document_title(selection.get("document_title"))
+def _render_selection_lines(selection: ChatSelectionSnapshot) -> list[str]:
+    lines = [f"Document id: {selection.document_id}"]
+    document_title = _render_selection_document_title(selection.document_title)
     if document_title is not None:
         lines.append(f"Document title: {document_title}")
-    lines.append(_render_selection_pages_block(selection["pages"]))
+    lines.append(_render_selection_pages_block(selection.pages))
     statements_block = _render_selection_statements_block(selection)
     if statements_block is not None:
         lines.append(statements_block)
     lines.extend(
         [
             "Text:",
-            _indent_context_block(selection["text"]),
+            _indent_context_block(selection.text),
         ]
     )
     return lines
@@ -350,8 +345,8 @@ def _format_line_range(start: object, end: object) -> str | None:
     return None
 
 
-def _render_selection_document_title(value: object) -> str | None:
-    if not isinstance(value, str):
+def _render_selection_document_title(value: str | None) -> str | None:
+    if value is None:
         return None
     title = " ".join(value.split())
     if not title:
@@ -359,12 +354,14 @@ def _render_selection_document_title(value: object) -> str | None:
     return escape(title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS], quote=True)
 
 
-def _render_selection_pages_block(pages: list[SelectionPageInput]) -> str:
+def _render_selection_pages_block(
+    pages: Sequence[ChatSelectionPageSnapshot],
+) -> str:
     body = _BoundedSelectionBody(MAX_SELECTION_PAGES_BODY_CHARS)
     page_numbers: set[int] = set()
     unbounded_length = 0
     for page in pages:
-        page_number = page["page_index"] + 1
+        page_number = page.page_index + 1
         if page_number in page_numbers:
             continue
         if page_numbers:
@@ -384,12 +381,14 @@ def _render_selection_pages_block(pages: list[SelectionPageInput]) -> str:
     return f"Pages: {body.render()}"
 
 
-def _render_selection_statements_block(selection: SelectionInput) -> str | None:
-    statements = selection.get("statements")
-    expansion = selection.get("selection_expansion")
+def _render_selection_statements_block(
+    selection: ChatSelectionSnapshot,
+) -> str | None:
+    statements = selection.statements
+    expansion = selection.selection_expansion
     if not statements or expansion is None:
         return None
-    accepted_indices = expansion["expanded_statement_indices"]
+    accepted_indices = expansion.expanded_statement_indices
     if not accepted_indices:
         return None
 
@@ -399,30 +398,25 @@ def _render_selection_statements_block(selection: SelectionInput) -> str | None:
     )
     body = _BoundedSelectionBody(MAX_SELECTION_STATEMENTS_BODY_CHARS)
     seen_names: set[str] = set()
-    seen_name_lengths: set[int] = set()
     rendered_any = False
     for statement in accepted:
-        name = statement["name"]
-        if not name:
-            continue
-        name_length = len(name)
-        if name_length in seen_name_lengths and name in seen_names:
+        name = statement.name
+        if name in seen_names:
             continue
         bullet = "\n- " if rendered_any else "- "
         rendered_any = True
         if not body.append_structure(bullet) or not body.append_escaped(name):
             break
         seen_names.add(name)
-        seen_name_lengths.add(name_length)
         if not _append_selection_relationships(body, statement):
             break
     return f"Statements:\n{body.render()}" if rendered_any else None
 
 
 def _accepted_selection_statements(
-    statements: list[SelectionStatementInput],
-    accepted_indices: list[int],
-) -> Iterator[SelectionStatementInput]:
+    statements: Sequence[ChatSelectionStatementSnapshot],
+    accepted_indices: Sequence[int],
+) -> Iterator[ChatSelectionStatementSnapshot]:
     """Yield the resolver-accepted subsequence without rescoring coverage."""
 
     accepted = iter(accepted_indices)
@@ -433,7 +427,7 @@ def _accepted_selection_statements(
             accepted_index = next(accepted, None)
         if accepted_index is None:
             return
-        statement_index = statement["statement_index"]
+        statement_index = statement.statement_index
         if statement_index != accepted_index:
             continue
         seen_indices.add(statement_index)
@@ -443,55 +437,23 @@ def _accepted_selection_statements(
 
 def _append_selection_relationships(
     body: _BoundedSelectionBody,
-    statement: SelectionStatementInput,
+    statement: ChatSelectionStatementSnapshot,
 ) -> bool:
-    for field_name, label in (
-        ("reference_names", "references"),
-        ("used_by_names", "used_by"),
+    for names, label in (
+        (statement.reference_names, "references"),
+        (statement.used_by_names, "used_by"),
     ):
-        names = statement.get(field_name)
         if not names:
             continue
-        seen: set[str] = set()
-        seen_lengths: set[int] = set()
-        rendered_any = False
-        for name in names:
-            bounds = _stripped_string_bounds(name)
-            if bounds is None:
-                continue
-            start, end = bounds
-            normalized_length = end - start
-            normalized: str | None = None
-            if normalized_length in seen_lengths:
-                normalized = name[start:end]
-                if normalized in seen:
-                    continue
-            if not rendered_any:
+        for index, name in enumerate(names):
+            if index == 0:
                 if not body.append_structure(f"\n  {label}: "):
                     return False
-                rendered_any = True
             elif not body.append_structure("; "):
                 return False
-            if not body.append_escaped_range(name, start, end):
+            if not body.append_escaped(name):
                 return False
-            if normalized is None:
-                seen.add(name[start:end])
-            else:
-                seen.add(normalized)
-            seen_lengths.add(normalized_length)
     return True
-
-
-def _stripped_string_bounds(value: str) -> tuple[int, int] | None:
-    start = 0
-    end = len(value)
-    while start < end and value[start].isspace():
-        start += 1
-    if start == end:
-        return None
-    while end > start and value[end - 1].isspace():
-        end -= 1
-    return start, end
 
 
 def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:

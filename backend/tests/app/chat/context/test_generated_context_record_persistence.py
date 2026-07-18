@@ -16,9 +16,9 @@ from app.chat.context.generated_records import (
 from app.chat.models import ChatMessage
 
 
-def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
+def _valid_selection(document_id: str | None = None) -> dict[str, object]:
     return {
-        "document_id": document_id,
+        "document_id": document_id or str(uuid4()),
         "document_title": "Paper.pdf",
         "pages": [
             {
@@ -85,7 +85,8 @@ def _generated_context_message(
 
 def test_draft_from_persisted_context_message_reconstructs_context_draft() -> None:
     human_id = uuid4()
-    selection = _valid_selection()
+    document_id = str(uuid4())
+    selection = _valid_selection(document_id)
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -105,7 +106,7 @@ def test_draft_from_persisted_context_message_reconstructs_context_draft() -> No
     assert draft.metadata_json == {
         "selections": [
             {
-                "document_id": "doc-1",
+                "document_id": document_id,
                 "document_title": "Paper.pdf",
                 "pages": [
                     {

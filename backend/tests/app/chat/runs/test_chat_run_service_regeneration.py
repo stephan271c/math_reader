@@ -424,7 +424,9 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         "confidence": "unavailable",
     }
     assert regenerated.context["currentPdfPage"] == frozen_page_context
-    assert regenerated.context["selections"] == [
+    assert [
+        selection.to_metadata() for selection in regenerated.context["selections"]
+    ] == [
         frozen_selection,
         second_frozen_selection,
     ]
@@ -479,7 +481,6 @@ async def test_regeneration_rejects_invalid_later_selection_without_side_effects
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "debug_metrics": {"selected_line_count": 1},
         },
         {
             "document_id": str(invalid_document_id),
@@ -490,7 +491,6 @@ async def test_regeneration_rejects_invalid_later_selection_without_side_effects
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "debug_metrics": {"selected_line_count": 2},
         },
     ]
     human_id, assistant_id = await app_factory.seed_messages(

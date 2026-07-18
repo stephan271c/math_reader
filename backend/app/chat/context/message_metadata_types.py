@@ -8,7 +8,6 @@ from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
-from app.chat.context.selection_types import SelectionInputs
 from app.statement_index.types import MentionedStatementContext
 
 
@@ -53,7 +52,7 @@ class CanonicalCheckpointRefMetadata(TypedDict):
 
 
 class ChatMessageMetadata(TypedDict, total=False):
-    selections: SelectionInputs
+    selections: list[dict[str, Any]]
     ui_parts: list[PersistedUiPart]
     empty_response: bool
     citation_context: CitationContextMetadata

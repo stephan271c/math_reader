@@ -6,17 +6,29 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from app.chat.schemas import (
+    ActiveSelectionExpansionRequest,
+    ActiveSelectionRectRequest,
+    ActiveSelectionRequest,
     ChatEditRequest,
     ChatForkRequest,
     ChatRegenerateRequest,
     ChatRunRequest,
     ChatThreadCreate,
     ChatThreadWorkspaceStateUpdate,
+    SelectionMarkdownLocationInput,
+    SelectionStatementLabelInput,
+    SelectionStatementInput,
 )
 from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
     MAX_SELECTION_TEXT_CHARS,
+    ChatSelectionExpansionSnapshot,
+    ChatSelectionMarkdownLocationSnapshot,
+    ChatSelectionOffsetSnapshot,
+    ChatSelectionRectSnapshot,
+    ChatSelectionStatementSnapshot,
 )
+from app.documents.schemas import SelectionOffsetRange
 
 
 def _workspace_payload() -> dict[str, object]:
@@ -118,6 +130,184 @@ def _selection_payload(*, text: str = "selected theorem") -> dict[str, object]:
             }
         ],
     }
+
+
+def test_active_selection_nested_requests_convert_once_to_detached_domain_models() -> (
+    None
+):
+    request = ActiveSelectionRequest.model_validate(
+        _selection_payload()
+        | {
+            "source_offsets": {"start": 10, "end": 20},
+            "statements": [
+                {
+                    "statement_index": 4,
+                    "name": "Theorem 2",
+                    "labels": [
+                        {"kind": "author_label", "type": "theorem", "label": "2"}
+                    ],
+                    "references": [1],
+                    "markdown_location": {
+                        "start_line": 2,
+                        "end_line": 4,
+                        "start_offset": 10,
+                        "end_offset": 20,
+                    },
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 10, "end": 20},
+                "expanded_offsets": {"start": 10, "end": 30},
+                "threshold": 0.5,
+                "expanded_statement_indices": [4],
+                "expanded_statement_names": ["Theorem 2"],
+            },
+        }
+    )
+
+    snapshot = request.to_chat_selection_snapshot()
+
+    assert type(request.pages[0].rects[0]) is ActiveSelectionRectRequest
+    assert type(request.source_offsets) is SelectionOffsetRange
+    assert request.statements is not None
+    assert type(request.statements[0]) is SelectionStatementInput
+    assert type(request.statements[0].labels[0]) is SelectionStatementLabelInput
+    assert (
+        type(request.statements[0].markdown_location) is SelectionMarkdownLocationInput
+    )
+    assert type(request.selection_expansion) is ActiveSelectionExpansionRequest
+    assert type(request.selection_expansion.original_offsets) is SelectionOffsetRange
+
+    assert type(snapshot.pages[0].rects[0]) is ChatSelectionRectSnapshot
+    assert type(snapshot.source_offsets) is ChatSelectionOffsetSnapshot
+    assert snapshot.source_offsets is not request.source_offsets
+    assert snapshot.statements is not None
+    assert type(snapshot.statements[0]) is ChatSelectionStatementSnapshot
+    assert snapshot.statements[0].labels is not None
+    assert snapshot.statements[0].labels[0] is not request.statements[0].labels[0]
+    assert (
+        type(snapshot.statements[0].markdown_location)
+        is ChatSelectionMarkdownLocationSnapshot
+    )
+    assert snapshot.selection_expansion is not None
+    assert type(snapshot.selection_expansion) is ChatSelectionExpansionSnapshot
+    assert (
+        snapshot.selection_expansion.original_offsets
+        is not request.selection_expansion.original_offsets
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_label",
+    [
+        {"kind": "author_label", "type": "theorem"},
+        {
+            "kind": "author_label",
+            "type": "theorem",
+            "label": "2",
+            "unexpected": "value",
+        },
+        {"kind": True, "type": "theorem", "label": "2"},
+        {"kind": "author_label", "type": 1, "label": "2"},
+        {"kind": "author_label", "type": "theorem", "label": 2.0},
+    ],
+)
+def test_active_selection_rejects_malformed_statement_labels(
+    invalid_label: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        ActiveSelectionRequest.model_validate(
+            _selection_payload()
+            | {
+                "statements": [
+                    {
+                        "statement_index": 4,
+                        "name": "Theorem 2",
+                        "labels": [invalid_label],
+                    }
+                ]
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "labels",
+        "references",
+        "used_by",
+        "reference_names",
+        "used_by_names",
+        "matched_parts",
+        "markdown_location",
+        "proof_markdown_location",
+    ],
+)
+def test_active_selection_rejects_explicit_null_statement_collections_and_locations(
+    field_name: str,
+) -> None:
+    statement: dict[str, object] = {
+        "statement_index": 4,
+        "name": "Theorem 2",
+        field_name: None,
+    }
+
+    with pytest.raises(ValidationError):
+        ActiveSelectionRequest.model_validate(
+            _selection_payload() | {"statements": [statement]}
+        )
+
+
+def test_active_selection_rejects_explicit_null_expanded_statement_names() -> None:
+    with pytest.raises(ValidationError):
+        ActiveSelectionRequest.model_validate(
+            _selection_payload()
+            | {
+                "selection_expansion": {
+                    "original_offsets": {"start": 10, "end": 20},
+                    "expanded_offsets": {"start": 10, "end": 30},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [4],
+                    "expanded_statement_names": None,
+                }
+            }
+        )
+
+
+def test_active_selection_preserves_nullable_statement_and_location_scalars() -> None:
+    request = ActiveSelectionRequest.model_validate(
+        _selection_payload()
+        | {
+            "source_offsets": {"start": None, "end": None},
+            "statements": [
+                {
+                    "statement_index": 4,
+                    "name": "Theorem 2",
+                    "statement_type": None,
+                    "author_label": None,
+                    "system_number": None,
+                    "coverage": None,
+                    "markdown_location": {
+                        "start_line": None,
+                        "end_line": None,
+                        "start_offset": None,
+                        "end_offset": None,
+                    },
+                }
+            ],
+        }
+    )
+
+    snapshot = request.to_chat_selection_snapshot()
+
+    assert request.source_offsets == SelectionOffsetRange(start=None, end=None)
+    assert request.statements is not None
+    assert request.statements[0].statement_type is None
+    assert request.statements[0].markdown_location.start_line is None
+    assert snapshot.statements is not None
+    assert snapshot.statements[0].statement_type is None
+    assert snapshot.statements[0].markdown_location is not None
+    assert snapshot.statements[0].markdown_location.start_line is None
 
 
 @pytest.mark.parametrize(

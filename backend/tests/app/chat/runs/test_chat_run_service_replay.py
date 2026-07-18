@@ -389,7 +389,7 @@ async def test_prepare_edit_selection_contract(
         )
 
     _assert_selection_contract(prepared, scenario)
-    assert [selection["text"] for selection in prepared.context["selections"]] == [
+    assert [selection.text for selection in prepared.context["selections"]] == [
         "selected text",
         "second selected text",
     ]
@@ -589,7 +589,9 @@ def _assert_selection_contract(
     prepared: PreparedChatRun,
     scenario: _SelectionReplayScenario,
 ) -> None:
-    assert prepared.context["selections"] == scenario.expected_context_selections
+    assert [
+        selection.to_metadata() for selection in prepared.context["selections"]
+    ] == scenario.expected_context_selections
     assert prepared.replacement_plan is not None
     assert (
         tuple(

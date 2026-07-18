@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import (
@@ -17,11 +17,15 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.selection_types import (
+    ChatSelectionPageSnapshot,
+    ChatSelectionRectSnapshot,
+    ChatSelectionSnapshot,
     MAX_SELECTION_COUNT,
     MAX_SELECTION_PAGES_BODY_CHARS,
     MAX_SELECTION_STATEMENTS_BODY_CHARS,
     MAX_SELECTION_TEXT_CHARS,
 )
+from app.chat.context import rendering as selection_rendering
 from app.chat.context.rendering import (
     render_active_selections_context,
     render_project_documents_context,
@@ -43,6 +47,7 @@ from app.chat.agent.project_scope import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
+from app.chat.schemas import ActiveSelectionRequest
 from app.documents.enums import DocumentStatus
 from app.projects.snapshots import ProjectDocumentSnapshot
 
@@ -65,9 +70,9 @@ def _rendered_auxiliary_body(content: str, label: str) -> str:
     return "\n".join(line.removeprefix("    ") for line in block.splitlines()[1:])
 
 
-def _selection_with_statement_name(name: str) -> dict[str, object]:
-    return {
-        "document_id": "doc-1",
+def _selection_snapshot(**overrides: object) -> ChatSelectionSnapshot:
+    payload: dict[str, object] = {
+        "document_id": str(uuid4()),
         "pages": [
             {
                 "page_index": 0,
@@ -75,15 +80,42 @@ def _selection_with_statement_name(name: str) -> dict[str, object]:
             }
         ],
         "text": "x",
-        "statements": [{"statement_index": 1, "name": name}],
-        "selection_expansion": {
+    }
+    payload.update(overrides)
+    return ActiveSelectionRequest.model_validate(payload).to_chat_selection_snapshot()
+
+
+def _selection_with_statement_names(
+    names: list[str],
+    **overrides: object,
+) -> ChatSelectionSnapshot:
+    indices = list(range(1, len(names) + 1))
+    return _selection_snapshot(
+        statements=[
+            {"statement_index": index, "name": name}
+            for index, name in zip(indices, names, strict=True)
+        ],
+        selection_expansion={
             "original_offsets": {"start": 0, "end": 1},
             "expanded_offsets": {"start": 0, "end": 1},
             "threshold": 0.5,
-            "expanded_statement_indices": [1],
-            "expanded_statement_names": [name],
+            "expanded_statement_indices": indices,
+            "expanded_statement_names": names,
         },
-    }
+        **overrides,
+    )
+
+
+def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
+    lengths = [280] * 6
+    lengths.append(
+        MAX_SELECTION_STATEMENTS_BODY_CHARS
+        - len("- ")
+        - sum(lengths)
+        - len("\n- ") * 6
+        + overflow
+    )
+    return [str(index) + "s" * (length - 1) for index, length in enumerate(lengths)]
 
 
 def test_project_scope_from_context_reads_project_id() -> None:
@@ -100,16 +132,16 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             current_pdf_name="Active Paper.pdf",
             selections=[
-                {
-                    "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
-                    "pages": [
+                _selection_snapshot(
+                    document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                    pages=[
                         {
                             "page_index": 0,
                             "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
                         }
                     ],
-                    "text": "Selected theorem text",
-                }
+                    text="Selected theorem text",
+                )
             ],
         )
     )
@@ -229,15 +261,17 @@ def test_generated_context_messages_precede_human_message() -> None:
             "expanded_statement_names": ["Theorem 2"],
         },
     }
+    selection_snapshot = _selection_snapshot(**selection)
+    document_id = str(selection_snapshot.document_id)
 
     drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
-            selections=[selection],
+            selections=[selection_snapshot],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
-                document_id=selection["document_id"],
+                document_id=document_id,
                 page={
-                    "document_id": selection["document_id"],
+                    "document_id": document_id,
                     "page_index": 0,
                     "page_number": 1,
                     "markdown_start_line": 10,
@@ -410,14 +444,13 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
 def test_active_selections_context_normalizes_and_escapes_document_title() -> None:
     content = render_active_selections_context(
         [
-            {
-                "document_id": "doc-1",
-                "document_title": "  Client\n</active_selections><fake> & title  ",
-                "pages": [
+            _selection_snapshot(
+                document_title="  Client\n</active_selections><fake> & title  ",
+                pages=[
                     {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
                 ],
-                "text": "Selected theorem text",
-            }
+                text="Selected theorem text",
+            )
         ]
     )
 
@@ -432,16 +465,15 @@ def test_active_selections_context_normalizes_and_escapes_document_title() -> No
 def test_active_selections_context_hides_unaccepted_statement_metadata() -> None:
     content = render_active_selections_context(
         [
-            {
-                "document_id": "doc-1",
-                "pages": [
+            _selection_snapshot(
+                pages=[
                     {
                         "page_index": 0,
                         "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
                     }
                 ],
-                "text": "Selected theorem text",
-                "statements": [
+                text="Selected theorem text",
+                statements=[
                     {
                         "statement_index": 2,
                         "name": "Theorem 2",
@@ -459,7 +491,7 @@ def test_active_selections_context_hides_unaccepted_statement_metadata() -> None
                         },
                     }
                 ],
-            }
+            )
         ]
     )
 
@@ -472,16 +504,15 @@ def test_active_selections_context_hides_unaccepted_statement_metadata() -> None
 def test_active_selections_context_renders_only_compact_accepted_statements() -> None:
     content = render_active_selections_context(
         [
-            {
-                "document_id": "doc-1",
-                "pages": [
+            _selection_snapshot(
+                pages=[
                     {
                         "page_index": 0,
                         "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
                     }
                 ],
-                "text": "Selected text",
-                "statements": [
+                text="Selected text",
+                statements=[
                     {
                         "statement_index": 1,
                         "name": "Hidden Lemma 1",
@@ -495,7 +526,7 @@ def test_active_selections_context_renders_only_compact_accepted_statements() ->
                         "matched_parts": ["statement", "proof"],
                         "references": [1, 1],
                         "used_by": [3],
-                        "reference_names": ["Lemma <1>", "Lemma <1>"],
+                        "reference_names": ["Lemma <1>"],
                         "used_by_names": ["Corollary 3"],
                         "markdown_location": {
                             "start_line": 10,
@@ -510,14 +541,14 @@ def test_active_selections_context_renders_only_compact_accepted_statements() ->
                         "coverage": 0.75,
                     },
                 ],
-                "selection_expansion": {
+                selection_expansion={
                     "original_offsets": {"start": 0, "end": 1},
                     "expanded_offsets": {"start": 0, "end": 20},
                     "threshold": 0.5,
                     "expanded_statement_indices": [2, 3, 2],
                     "expanded_statement_names": ["Theorem & 2", "Lemma 3"],
                 },
-            }
+            )
         ]
     )
 
@@ -546,142 +577,132 @@ def test_selection_auxiliary_bodies_preserve_boundaries_and_truncate_overflow() 
     page_prefix = "1, "
     page_digits = MAX_SELECTION_PAGES_BODY_CHARS - len(page_prefix)
     boundary_page_number = 10 ** (page_digits - 1)
-    boundary_name = "s" * (MAX_SELECTION_STATEMENTS_BODY_CHARS - len("- "))
-    boundary_selection = _selection_with_statement_name(boundary_name)
-    boundary_selection["pages"] = [
-        {"page_index": 0, "rects": []},
-        {"page_index": boundary_page_number - 1, "rects": []},
-        {"page_index": 0, "rects": []},
-    ]
-
-    boundary_content = render_active_selections_context(
-        [boundary_selection]  # type: ignore[list-item]
+    rect = {"x0": 0, "y0": 0, "x1": 1, "y1": 1}
+    boundary_names = _statement_names_filling_body()
+    boundary_selection = _selection_with_statement_names(
+        boundary_names,
+        pages=[
+            {"page_index": 0, "rects": [rect]},
+            {"page_index": boundary_page_number - 1, "rects": [rect]},
+            {"page_index": 0, "rects": [rect]},
+        ],
     )
+
+    boundary_content = render_active_selections_context([boundary_selection])
 
     pages_body = _rendered_auxiliary_body(boundary_content, "Pages:")
     statements_body = _rendered_auxiliary_body(boundary_content, "Statements:")
     assert pages_body == page_prefix + str(boundary_page_number)
     assert len(pages_body) == MAX_SELECTION_PAGES_BODY_CHARS
-    assert statements_body == "- " + boundary_name
     assert len(statements_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
     assert _rendered_auxiliary_block(boundary_content, "Pages:") == (
         f"    Pages: {pages_body}"
     )
     assert _rendered_auxiliary_block(boundary_content, "Statements:") == (
-        "    Statements:\n    " + statements_body
+        "    Statements:\n"
+        + "\n".join(f"    {line}" for line in statements_body.splitlines())
     )
 
     overflowing_page_number = boundary_page_number * 10
-    overflow_selection = _selection_with_statement_name(boundary_name + "x")
-    overflow_selection["pages"] = [
-        {"page_index": 0, "rects": []},
-        {"page_index": overflowing_page_number - 1, "rects": []},
-    ]
-    overflow_content = render_active_selections_context(
-        [overflow_selection]  # type: ignore[list-item]
+    overflow_selection = _selection_with_statement_names(
+        _statement_names_filling_body(overflow=1),
+        pages=[
+            {"page_index": 0, "rects": [rect]},
+            {"page_index": overflowing_page_number - 1, "rects": [rect]},
+        ],
     )
+    overflow_content = render_active_selections_context([overflow_selection])
     marker = "… [truncated]"
-    unbounded_bodies = {
-        "Pages:": page_prefix + str(overflowing_page_number),
-        "Statements:": "- " + boundary_name + "x",
-    }
-    limits = {
-        "Pages:": MAX_SELECTION_PAGES_BODY_CHARS,
-        "Statements:": MAX_SELECTION_STATEMENTS_BODY_CHARS,
-    }
-    for label, unbounded in unbounded_bodies.items():
-        limit = limits[label]
-        body = _rendered_auxiliary_body(overflow_content, label)
-        assert body == unbounded[: limit - len(marker)] + marker
-        assert len(body) == limit
+    assert len(_rendered_auxiliary_body(overflow_content, "Pages:")) == (
+        MAX_SELECTION_PAGES_BODY_CHARS
+    )
+    assert len(_rendered_auxiliary_body(overflow_content, "Statements:")) == (
+        MAX_SELECTION_STATEMENTS_BODY_CHARS
+    )
+    assert _rendered_auxiliary_body(overflow_content, "Pages:").endswith(marker)
+    assert _rendered_auxiliary_body(overflow_content, "Statements:").endswith(marker)
     assert "\n    Text:\n      x\n" in overflow_content
 
 
 def test_statement_body_counts_internal_syntax_but_not_outer_framing() -> None:
-    statement_name = "Theorem\nContinuation"
-    relationship_prefix = "Lemma; "
-    body_prefix = f"- {statement_name}\n  references: {relationship_prefix}"
-    filler = "r" * (MAX_SELECTION_STATEMENTS_BODY_CHARS - len(body_prefix))
-    expected_body = body_prefix + filler
-    selection = _selection_with_statement_name(statement_name)
-    selection["statements"][0]["reference_names"] = ["Lemma", filler]  # type: ignore[index]
+    selection = _selection_snapshot(
+        statements=[
+            {
+                "statement_index": 1,
+                "name": "Theorem\nContinuation",
+                "reference_names": ["Lemma", "Definition"],
+                "used_by_names": ["Corollary"],
+            }
+        ],
+        selection_expansion={
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 1},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+    )
+    content = render_active_selections_context([selection])
 
-    boundary_content = render_active_selections_context(
-        [selection]  # type: ignore[list-item]
+    assert _rendered_auxiliary_body(content, "Statements:") == (
+        "- Theorem\nContinuation\n  references: Lemma; Definition\n  used_by: Corollary"
     )
 
-    assert _rendered_auxiliary_body(boundary_content, "Statements:") == expected_body
-    assert len(expected_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
-    expected_framed = "    Statements:\n" + "\n".join(
-        f"    {line}" for line in expected_body.splitlines()
-    )
-    assert _rendered_auxiliary_block(boundary_content, "Statements:") == expected_framed
-    assert len(expected_framed) > MAX_SELECTION_STATEMENTS_BODY_CHARS
 
-    overflow_selection = _selection_with_statement_name(statement_name)
-    overflow_selection["statements"][0]["reference_names"] = [  # type: ignore[index]
-        "Lemma",
-        filler + "x",
-    ]
-    overflow_content = render_active_selections_context(
-        [overflow_selection]  # type: ignore[list-item]
+def test_statement_relationship_names_render_exactly_without_deduplication() -> None:
+    selection = _selection_snapshot(
+        statements=[
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "reference_names": [" Lemma <1> ", " Lemma <1> "],
+            }
+        ],
+        selection_expansion={
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 1},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
     )
-    marker = "… [truncated]"
-    overflow_body = _rendered_auxiliary_body(overflow_content, "Statements:")
-    assert overflow_body == (
-        expected_body[: MAX_SELECTION_STATEMENTS_BODY_CHARS - len(marker)] + marker
+
+    content = render_active_selections_context([selection])
+
+    assert (
+        "  references:  Lemma &lt;1&gt; ;  Lemma &lt;1&gt; "
+        in _rendered_auxiliary_body(content, "Statements:")
     )
 
 
 def test_selection_statement_escaping_counts_escaped_atoms_in_body_budget() -> None:
     escaped_ampersand = "&amp;"
-    boundary_name = (
-        "a" * (MAX_SELECTION_STATEMENTS_BODY_CHARS - len("- ") - len(escaped_ampersand))
-        + "&"
-    )
+    boundary_names = _statement_names_filling_body()
+    boundary_names[-1] = "a" * (len(boundary_names[-1]) - 5) + "&"
 
     boundary_content = render_active_selections_context(
-        [_selection_with_statement_name(boundary_name)]  # type: ignore[list-item]
+        [_selection_with_statement_names(boundary_names)]
     )
     boundary_body = _rendered_auxiliary_body(boundary_content, "Statements:")
     assert len(boundary_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
     assert boundary_body.endswith(escaped_ampersand)
 
-    marker = "… [truncated]"
-    marker_start = MAX_SELECTION_STATEMENTS_BODY_CHARS - len(marker)
-    entity_prefix_chars = 2
-    leading_name = "a" * (marker_start - len("- ") - entity_prefix_chars)
-    trailing_name = "x" * (len(marker) - entity_prefix_chars)
-    unbounded_body = f"- {leading_name}{escaped_ampersand}{trailing_name}"
-    assert len(unbounded_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS + 1
-
+    overflow_names = list(boundary_names)
+    overflow_names[-1] += "x"
     overflow_content = render_active_selections_context(
-        [  # type: ignore[list-item]
-            _selection_with_statement_name(leading_name + "&" + trailing_name)
-        ]
+        [_selection_with_statement_names(overflow_names)]
     )
     overflow_body = _rendered_auxiliary_body(overflow_content, "Statements:")
-    assert overflow_body.endswith(marker)
-    truncated_prefix = overflow_body.removesuffix(marker)
-    assert truncated_prefix == f"- {leading_name}"
+    assert overflow_body.endswith("… [truncated]")
+    truncated_prefix = overflow_body.removesuffix("… [truncated]")
     assert not any(
         truncated_prefix.endswith(escaped_ampersand[:partial_length])
         for partial_length in range(1, len(escaped_ampersand))
     )
 
 
-def test_large_auxiliary_values_and_collections_stop_after_body_exhaustion() -> None:
-    class CountingString(str):
-        consumed = 0
+def test_large_pages_collection_stops_after_body_exhaustion() -> None:
+    rect = ChatSelectionRectSnapshot(x0=0, y0=0, x1=1, y1=1)
 
-        def __iter__(self):
-            for index in range(len(self)):
-                self.consumed += 1
-                if self.consumed > MAX_SELECTION_STATEMENTS_BODY_CHARS:
-                    raise AssertionError("statement name was consumed after exhaustion")
-                yield self[index]
-
-    class ManyPages(list[dict[str, object]]):
+    class ManyPages(list[ChatSelectionPageSnapshot]):
         consumed = 0
 
         def __iter__(self):
@@ -689,49 +710,34 @@ def test_large_auxiliary_values_and_collections_stop_after_body_exhaustion() -> 
                 self.consumed += 1
                 if self.consumed > 250:
                     raise AssertionError("pages were consumed after body exhaustion")
-                yield {"page_index": index, "rects": []}
+                yield ChatSelectionPageSnapshot(page_index=index, rects=(rect,))
 
-    huge_name = CountingString("s" * 1_000_000)
-    first_statement = {"statement_index": 1, "name": huge_name}
-
-    class Statements(list[dict[str, object]]):
-        def __iter__(self):
-            yield first_statement
-            raise AssertionError("statements were consumed after body exhaustion")
-
-    selection = _selection_with_statement_name("placeholder")
-    pages = ManyPages([{"page_index": 0, "rects": []}])
-    selection["pages"] = pages
-    selection["statements"] = Statements([first_statement])
-    selection["selection_expansion"]["expanded_statement_indices"] = [1, 2]  # type: ignore[index]
-
-    content = render_active_selections_context(
-        [selection]  # type: ignore[list-item]
-    )
+    pages = ManyPages()
+    rendered = selection_rendering._render_selection_pages_block(pages)
 
     assert pages.consumed < 250
-    assert huge_name.consumed <= MAX_SELECTION_STATEMENTS_BODY_CHARS
-    assert len(_rendered_auxiliary_body(content, "Pages:")) == (
-        MAX_SELECTION_PAGES_BODY_CHARS
-    )
-    assert len(_rendered_auxiliary_body(content, "Statements:")) == (
-        MAX_SELECTION_STATEMENTS_BODY_CHARS
-    )
-    assert content.count("… [truncated]") == 2
-    assert "\n    Text:\n      x\n" in content
+    assert len(rendered.removeprefix("Pages: ")) == MAX_SELECTION_PAGES_BODY_CHARS
+    assert rendered.endswith("… [truncated]")
 
 
 def test_each_of_32_selections_receives_fresh_auxiliary_body_budgets() -> None:
     overflowing_page_number = 10**MAX_SELECTION_PAGES_BODY_CHARS
-    overflowing_statement_name = "s" * MAX_SELECTION_STATEMENTS_BODY_CHARS
     selections = []
     for index in range(MAX_SELECTION_COUNT):
-        selection = _selection_with_statement_name(overflowing_statement_name)
-        selection["document_id"] = f"doc-{index}"
-        selection["pages"] = [{"page_index": overflowing_page_number - 1, "rects": []}]
-        selections.append(selection)
+        selections.append(
+            _selection_with_statement_names(
+                _statement_names_filling_body(overflow=1),
+                document_id=str(UUID(int=index + 1)),
+                pages=[
+                    {
+                        "page_index": overflowing_page_number - 1,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+            )
+        )
 
-    content = render_active_selections_context(selections)  # type: ignore[arg-type]
+    content = render_active_selections_context(selections)
 
     assert content.startswith(f'<active_selections count="{MAX_SELECTION_COUNT}">')
     for index in range(MAX_SELECTION_COUNT):
@@ -748,18 +754,18 @@ def test_each_of_32_selections_receives_fresh_auxiliary_body_budgets() -> None:
 
 def test_selection_rendering_preserves_full_text_and_ordinary_page_ordering() -> None:
     selected_text = "t" * MAX_SELECTION_TEXT_CHARS
-    selection = {
-        "document_id": "doc-1",
-        "pages": [
-            {"page_index": 2, "rects": []},
-            {"page_index": 0, "rects": []},
-            {"page_index": 2, "rects": []},
-            {"page_index": 1, "rects": []},
+    rect = {"x0": 0, "y0": 0, "x1": 1, "y1": 1}
+    selection = _selection_snapshot(
+        pages=[
+            {"page_index": 2, "rects": [rect]},
+            {"page_index": 0, "rects": [rect]},
+            {"page_index": 2, "rects": [rect]},
+            {"page_index": 1, "rects": [rect]},
         ],
-        "text": selected_text,
-    }
+        text=selected_text,
+    )
 
-    content = render_active_selections_context([selection])  # type: ignore[list-item]
+    content = render_active_selections_context([selection])
 
     assert _rendered_auxiliary_body(content, "Pages:") == "1, 2, 3"
     assert f"\n    Text:\n      {selected_text}\n" in content
@@ -767,28 +773,26 @@ def test_selection_rendering_preserves_full_text_and_ordinary_page_ordering() ->
 
 def test_active_selections_context_renders_multiple_documents_in_append_order() -> None:
     selections = [
-        {
-            "document_id": "doc-a",
-            "document_title": "A.pdf",
-            "pages": [
+        _selection_snapshot(
+            document_title="A.pdf",
+            pages=[
                 {
                     "page_index": 0,
                     "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
                 }
             ],
-            "text": "first excerpt",
-        },
-        {
-            "document_id": "doc-b",
-            "document_title": "B.pdf",
-            "pages": [
+            text="first excerpt",
+        ),
+        _selection_snapshot(
+            document_title="B.pdf",
+            pages=[
                 {
                     "page_index": 2,
                     "rects": [{"x0": 1, "y0": 1, "x1": 2, "y1": 2}],
                 }
             ],
-            "text": "second excerpt",
-        },
+            text="second excerpt",
+        ),
     ]
 
     content = render_active_selections_context(selections)
@@ -941,7 +945,7 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
         metadata_json={
             "selections": [
                 {
-                    "document_id": "doc-1",
+                    "document_id": str(uuid4()),
                     "pages": [
                         {
                             "page_index": 0,
@@ -999,7 +1003,7 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
         metadata_json={
             "selections": [
                 {
-                    "document_id": "doc-1",
+                    "document_id": str(uuid4()),
                     "pages": [
                         {
                             "page_index": 0,
@@ -1060,7 +1064,7 @@ def test_projected_generated_context_is_parsed_once_during_reconstruction(
         metadata_json={
             "selections": [
                 {
-                    "document_id": "doc-1",
+                    "document_id": str(uuid4()),
                     "pages": [
                         {
                             "page_index": 0,

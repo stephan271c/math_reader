@@ -22,6 +22,10 @@ from app.db.types import (
     NulStrippingText,
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+from app.statement_index.names import (
+    STATEMENT_LABEL_MAX_CHARS,
+    STATEMENT_TYPE_MAX_CHARS,
+)
 
 if TYPE_CHECKING:
     from app.documents.models import Document
@@ -50,13 +54,13 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     statement_index: Mapped[int] = mapped_column(Integer, nullable=False)
     statement_type: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
+        NulStrippingString(STATEMENT_TYPE_MAX_CHARS), nullable=True
     )
     author_label: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
+        NulStrippingString(STATEMENT_LABEL_MAX_CHARS), nullable=True
     )
     system_number: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
+        NulStrippingString(STATEMENT_LABEL_MAX_CHARS), nullable=True
     )
     statement_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     proof_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
@@ -137,10 +141,10 @@ class DocumentStatementLabel(TimestampMixin, Base):
     )
     label_kind: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
     normalized_type: Mapped[str] = mapped_column(
-        NulStrippingString(64), primary_key=True
+        NulStrippingString(STATEMENT_TYPE_MAX_CHARS), primary_key=True
     )
     normalized_label: Mapped[str] = mapped_column(
-        NulStrippingString(255), primary_key=True
+        NulStrippingString(STATEMENT_LABEL_MAX_CHARS), primary_key=True
     )
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
