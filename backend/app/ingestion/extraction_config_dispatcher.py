@@ -186,7 +186,7 @@ class ExtractionConfigHandoffDispatcher:
                     plan=plan,
                     expires_at=expires_at,
                 )
-                return _uuid_from_orm_value(record.id)
+                return record.id
 
 
 def _enqueue_document_ocr(
@@ -217,9 +217,3 @@ def _enqueue_document_statements(
         force_refresh=force_refresh,
         parent_request_id=parent_request_id,
     )
-
-
-def _uuid_from_orm_value(value: object) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    return UUID(str(value))

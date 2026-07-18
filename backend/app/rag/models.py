@@ -20,10 +20,6 @@ if TYPE_CHECKING:
     from app.documents.models import Document
 
 
-class DocumentChunkContractError(ValueError):
-    """Raised when a persisted document chunk violates the model boundary."""
-
-
 class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Persisted chunk, citation metadata, search text, and embedding vector."""
 
@@ -47,19 +43,9 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ).ddl_if(dialect="postgresql"),
     )
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
-
-    @property
-    def document_uuid(self) -> UUID:
-        value = self.document_id
-        if not isinstance(value, UUID):
-            raise DocumentChunkContractError(
-                "DocumentChunk document_id must be a UUID "
-                f"for chunk_id={self.chunk_id!r}; got {type(value).__name__}."
-            )
-        return value
 
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)

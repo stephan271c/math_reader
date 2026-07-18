@@ -79,7 +79,7 @@ def retrieval_result_from_persisted_chunk(
 
     validate_persisted_chunk_contract(chunk)
     return RetrievalResult(
-        document_id=chunk.document_uuid,
+        document_id=chunk.document_id,
         chunk_id=chunk.chunk_id,
         score=score,
         text=chunk.text,

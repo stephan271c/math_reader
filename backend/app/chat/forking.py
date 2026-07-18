@@ -72,7 +72,7 @@ class ChatForkService:
                 page_by_document_id=workspace_state.page_by_document_id,
             )
             forked_thread = clone.thread
-            forked_thread_id = UUID(str(forked_thread.id))
+            forked_thread_id = forked_thread.id
             try:
                 copied_head = await checkpoint_history.fork_thread_at_assistant_turn(
                     source_thread_id=source_thread_id,
@@ -80,14 +80,14 @@ class ChatForkService:
                     canonical_ref=source_ref,
                     message_id_map=clone.message_id_map,
                 )
-                cloned_target_id = clone.message_id_map[UUID(str(assistant_message.id))]
+                cloned_target_id = clone.message_id_map[assistant_message.id]
                 resolved_target_head = None
                 for cloned_assistant in clone.canonical_assistants:
                     resolved = await checkpoint_history.resolve_canonical_head(
                         thread_id=forked_thread_id,
                         assistant_message=cloned_assistant,
                     )
-                    if UUID(str(cloned_assistant.id)) == cloned_target_id:
+                    if cloned_assistant.id == cloned_target_id:
                         resolved_target_head = resolved
                 if resolved_target_head != copied_head:
                     raise CanonicalCheckpointError(
@@ -105,7 +105,7 @@ class ChatForkService:
             if forked_thread is not None:
                 with suppress(Exception):
                     await asyncio.shield(
-                        checkpoint_history.delete_thread(UUID(str(forked_thread.id)))
+                        checkpoint_history.delete_thread(forked_thread.id)
                     )
             raise
 

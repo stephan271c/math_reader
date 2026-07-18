@@ -7,6 +7,7 @@ table so turn ordering, deletion, and thread ownership stay in one boundary.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import Boolean, Enum, ForeignKey, Index, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -26,7 +27,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "chat_threads"
     __table_args__ = (Index("ix_chat_threads_project_id", "project_id"),)
 
-    project_id: Mapped[object] = mapped_column(
+    project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
         nullable=False,
     )
@@ -64,7 +65,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_chat_messages_context_event", "thread_id", "context_event"),
     )
 
-    thread_id: Mapped[object] = mapped_column(
+    thread_id: Mapped[UUID] = mapped_column(
         ForeignKey("chat_threads.id", ondelete="CASCADE"),
         nullable=False,
     )
@@ -79,7 +80,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     # turn_id groups the human prompt, generated context, and assistant answer
     # that belong to one replayable chat turn.
-    turn_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
+    turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     is_generated_context: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
@@ -89,7 +90,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingString(64),
         nullable=True,
     )
-    context_human_message_id: Mapped[object | None] = mapped_column(
+    context_human_message_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("chat_messages.id", ondelete="CASCADE"),
         nullable=True,
     )

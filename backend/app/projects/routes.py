@@ -208,7 +208,7 @@ async def upload_project_document(
         upload=file,
         title=title,
     )
-    document_id = _uuid_from_orm_value(document.id)
+    document_id = document.id
     # OCR workers use a separate session, so source bytes and the project link
     # must be committed before dispatch.
     await session.commit()
@@ -249,9 +249,7 @@ async def link_existing_documents(
 
     serialized: list[DocumentRead] = []
     for document in documents:
-        serialized.append(
-            await _read_document_response(session, _uuid_from_orm_value(document.id))
-        )
+        serialized.append(await _read_document_response(session, document.id))
     return serialized
 
 
@@ -273,9 +271,3 @@ async def remove_project_document(
         raise DocumentNotFoundError()
     await projects.remove_document(project_id, document_id)
     await session.commit()
-
-
-def _uuid_from_orm_value(value: object) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    return UUID(str(value))

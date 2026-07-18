@@ -246,7 +246,7 @@ class RetrievalService:
             similarity = float(np.dot(query_arr, emb))
             semantic_ranked.append((similarity, chunk))
         semantic_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_uuid), pair[1].chunk_id)
+            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
         )
 
         semantic_ranks = {
@@ -269,7 +269,7 @@ class RetrievalService:
             > 0
         ]
         keyword_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_uuid), pair[1].chunk_id)
+            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
         )
         keyword_ranks = {
             chunk.id: rank
@@ -291,7 +291,7 @@ class RetrievalService:
                 -item[0],
                 item[1] if item[1] is not None else len(chunks) + 1,
                 item[2] if item[2] is not None else len(chunks) + 1,
-                str(item[3].document_uuid),
+                str(item[3].document_id),
                 item[3].chunk_id,
             )
         )

@@ -64,7 +64,7 @@ async def list_indexable_document_ids(
             .group_by(Document.id, Document.created_at)
             .order_by(Document.created_at.asc())
         )
-        return [UUID(str(document_id)) for document_id in rows.scalars().all()]
+        return list(rows.scalars().all())
 
 
 async def run(

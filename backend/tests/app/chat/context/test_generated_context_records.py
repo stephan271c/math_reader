@@ -310,10 +310,7 @@ def test_generated_context_record_rejects_wrong_role_generated_row() -> None:
         GeneratedContextRecord.from_message(message)
 
 
-@pytest.mark.parametrize("context_human_message_id", (None, "not-a-uuid"))
-def test_generated_context_record_rejects_missing_or_invalid_human_id(
-    context_human_message_id: object,
-) -> None:
+def test_generated_context_record_rejects_missing_human_id() -> None:
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -322,12 +319,12 @@ def test_generated_context_record_rejects_missing_or_invalid_human_id(
         metadata_json={"selections": [_valid_selection()]},
         is_generated_context=True,
         context_event="active_selections",
-        context_human_message_id=context_human_message_id,
+        context_human_message_id=None,
     )
 
     with pytest.raises(
         GeneratedContextInvariantError,
-        match="invalid generated context human message id",
+        match="generated context human message id is missing",
     ):
         GeneratedContextRecord.from_message(message)
 

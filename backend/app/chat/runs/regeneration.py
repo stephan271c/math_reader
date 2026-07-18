@@ -83,21 +83,21 @@ async def resolve_regeneration_eligibility(
         )
 
     latest_human = await repository.get_latest_human_message(thread_id)
-    human_message_id = UUID(str(human_message.id))
-    if latest_human is None or UUID(str(latest_human.id)) != human_message_id:
+    human_message_id = human_message.id
+    if latest_human is None or latest_human.id != human_message_id:
         raise InvalidChatRegenerationError(
             "Only the latest user turn can be regenerated."
         )
 
-    raw_turn_id = getattr(human_message, "turn_id", None)
+    raw_turn_id = human_message.turn_id
     if raw_turn_id is None:
         raise InvalidChatRegenerationError(
             "Cannot regenerate this message because its turn history is unavailable."
         )
-    turn_id = UUID(str(raw_turn_id))
+    turn_id = raw_turn_id
     if assistant_message is not None:
-        assistant_turn_id = getattr(assistant_message, "turn_id", None)
-        if assistant_turn_id is None or UUID(str(assistant_turn_id)) != turn_id:
+        assistant_turn_id = assistant_message.turn_id
+        if assistant_turn_id is None or assistant_turn_id != turn_id:
             raise InvalidChatRegenerationError(
                 "The latest assistant does not answer the target user turn."
             )
@@ -121,7 +121,7 @@ async def resolve_regeneration_eligibility(
         target=RegenerationTarget(
             human_message_id=human_message_id,
             expected_assistant_message_id=(
-                None if assistant_message is None else UUID(str(assistant_message.id))
+                None if assistant_message is None else assistant_message.id
             ),
         ),
         turn_id=turn_id,

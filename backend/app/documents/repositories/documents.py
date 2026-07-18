@@ -202,7 +202,7 @@ class DocumentsRepository:
                 ProjectDocument.document_id == document_id
             )
         )
-        return [UUID(str(project_id)) for project_id in result.all()]
+        return list(result.all())
 
     async def delete_orphaned_documents(
         self, document_ids: Sequence[UUID]
@@ -218,7 +218,7 @@ class DocumentsRepository:
                 ProjectDocument.document_id.in_(unique_document_ids)
             )
         )
-        linked_document_ids = {UUID(str(document_id)) for document_id in linked_result}
+        linked_document_ids = set(linked_result)
         orphaned_document_ids = [
             document_id
             for document_id in unique_document_ids

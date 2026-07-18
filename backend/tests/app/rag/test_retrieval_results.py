@@ -4,7 +4,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.rag.models import DocumentChunkContractError
 from app.rag.retrieval_results import (
     RAGChunkContractError,
     retrieval_result_from_persisted_chunk,
@@ -168,21 +167,3 @@ def test_retrieval_result_from_chunk_rejects_invalid_persisted_spans(
     message = str(exc_info.value)
     assert message_fragment in message
     assert chunk_id in message
-
-
-def test_retrieval_result_from_chunk_rejects_non_uuid_document_id() -> None:
-    chunk_id = "chunk-bad-document-id"
-    chunk = persisted_chunk(
-        uuid4(),
-        chunk_id,
-        [1.0, 0.0],
-    )
-    chunk.document_id = "not-a-uuid"
-
-    with pytest.raises(DocumentChunkContractError) as exc_info:
-        retrieval_result_from_persisted_chunk(chunk, score=1.0)
-
-    message = str(exc_info.value)
-    assert "document_id" in message
-    assert chunk_id in message
-    assert "str" in message

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,7 +19,7 @@ class ExtractionPipelineConfigRecord(UUIDPrimaryKeyMixin, Base):
         Index("ix_extraction_pipeline_configs_expires_at", "expires_at"),
     )
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False,
     )

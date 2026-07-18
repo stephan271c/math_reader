@@ -608,9 +608,7 @@ class ChatRunService:
             is_initial_turn=replay.is_initial_turn,
         )
 
-        following_message_ids = tuple(
-            UUID(str(message.id)) for message in following_messages
-        )
+        following_message_ids = tuple(message.id for message in following_messages)
         prepared = PreparedChatRun(
             thread_id=thread_id,
             human_message_id=replay.human_message_id,
@@ -649,7 +647,7 @@ class ChatRunService:
         if turn_id is None:
             raise ChatTurnReplayUnavailableError()
 
-        human_message_id = UUID(str(human_message.id))
+        human_message_id = human_message.id
         preceding_message = await self.repository.get_visible_message_before(
             thread_id=thread_id,
             message=human_message,
@@ -771,7 +769,7 @@ async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedTh
     thread = await repository.get_thread_basic(thread_id)
     if thread is None:
         raise ThreadNotFoundError()
-    return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
+    return _LoadedThread(thread=thread, project_id=thread.project_id)
 
 
 def _regeneration_replacement_plan(
@@ -797,7 +795,7 @@ def _require_latest_human_message(
 ) -> ChatMessage:
     if target is None or target.role != ChatMessageRole.human:
         raise InvalidChatEditError("The target message is not a user message.")
-    if latest_human is None or UUID(str(latest_human.id)) != message_id:
+    if latest_human is None or latest_human.id != message_id:
         raise InvalidChatEditError("Only the latest user message can be edited.")
     return target
 

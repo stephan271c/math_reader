@@ -213,7 +213,7 @@ class ChatRepository:
         thread: ChatThread,
         project_id: UUID,
     ) -> ChatThreadWorkspaceRead:
-        if UUID(str(thread.project_id)) != project_id:
+        if thread.project_id != project_id:
             raise ThreadNotFoundError()
         return await self.thread_workspace_read(thread)
 
@@ -228,20 +228,20 @@ class ChatRepository:
     ) -> ChatThreadForkClone:
         """Clone persisted conversation state through one assistant message."""
 
-        source_thread_id = UUID(str(source_thread.id))
+        source_thread_id = source_thread.id
         source_messages = await self.list_messages(source_thread_id)
         visible_prefix: list[ChatMessage] = []
         for message in source_messages:
             if message.role not in VISIBLE_CHAT_ROLES:
                 continue
             visible_prefix.append(message)
-            if UUID(str(message.id)) == UUID(str(assistant_message.id)):
+            if message.id == assistant_message.id:
                 break
         else:
             raise ValueError("Assistant fork target is not in the source thread.")
 
         copied_human_ids = {
-            UUID(str(message.id))
+            message.id
             for message in visible_prefix
             if message.role == ChatMessageRole.human
         }
@@ -250,7 +250,7 @@ class ChatRepository:
             for message in source_messages
             if message.role == ChatMessageRole.context
             and message.context_human_message_id is not None
-            and UUID(str(message.context_human_message_id)) in copied_human_ids
+            and message.context_human_message_id in copied_human_ids
         ]
         messages_to_copy = [*visible_prefix, *owned_context_rows]
 
@@ -274,10 +274,8 @@ class ChatRepository:
         self.session.add(forked_thread)
         await self.session.flush()
 
-        message_id_map = {
-            UUID(str(message.id)): uuid4() for message in messages_to_copy
-        }
-        forked_thread_id = UUID(str(forked_thread.id))
+        message_id_map = {message.id: uuid4() for message in messages_to_copy}
+        forked_thread_id = forked_thread.id
         visible_clones = [
             _forked_message(
                 message,
@@ -365,7 +363,9 @@ class ChatRepository:
             .where(DocumentChatAnchor.message_id.in_(tuple(message_id_map)))
         )
         for anchor in result.all():
-            source_message_id = UUID(str(anchor.message_id))
+            source_message_id = anchor.message_id
+            if source_message_id is None:
+                raise RuntimeError("Selected message anchor has no owning message.")
             self.session.add(
                 DocumentChatAnchor(
                     document_id=anchor.document_id,
@@ -486,7 +486,7 @@ class ChatRepository:
     ) -> ThreadWorkspaceState:
         """Return a canonical workspace view without mutating stored metadata."""
 
-        project_id = UUID(str(thread.project_id))
+        project_id = thread.project_id
         valid_document_ids = (
             set(project_document_ids)
             if project_document_ids is not None
@@ -544,7 +544,7 @@ class ChatRepository:
     ) -> ThreadWorkspaceState:
         """Validate and replace workspace metadata in the caller's transaction."""
 
-        project_id = UUID(str(thread.project_id))
+        project_id = thread.project_id
         valid_document_ids = set(
             await ProjectsRepository(self.session).list_project_document_ids(project_id)
         )
@@ -578,7 +578,7 @@ class ChatRepository:
         with self.session.no_autoflush:
             thread = await self.session.scalar(statement)
         if thread is None or (
-            project_id is not None and UUID(str(thread.project_id)) != project_id
+            project_id is not None and thread.project_id != project_id
         ):
             raise ThreadNotFoundError()
         return thread
@@ -661,7 +661,7 @@ class ChatRepository:
         message = await self.session.get(ChatMessage, human_message_id)
         if message is None:
             return None
-        if UUID(str(message.thread_id)) != thread_id:
+        if message.thread_id != thread_id:
             raise ThreadNotFoundError()
         if message.role != ChatMessageRole.human:
             raise ChatTurnConflictError(
@@ -762,7 +762,7 @@ class ChatRepository:
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.id.in_(message_ids))
         )
-        messages_by_id = {UUID(str(message.id)): message for message in result.all()}
+        messages_by_id = {message.id: message for message in result.all()}
         missing_message_ids = [
             message_id for message_id in message_ids if message_id not in messages_by_id
         ]
@@ -970,7 +970,7 @@ class ChatRepository:
         message.context_human_message_id = None
         if turn_id is not None:
             message.turn_id = turn_id
-        await self._touch_thread(UUID(str(message.thread_id)))
+        await self._touch_thread(message.thread_id)
         await self.session.flush()
         await self.session.refresh(message)
         return message
@@ -982,13 +982,13 @@ class ChatRepository:
         turn_id: UUID,
     ) -> ChatMessage:
         message.turn_id = turn_id
-        await self._touch_thread(UUID(str(message.thread_id)))
+        await self._touch_thread(message.thread_id)
         await self.session.flush()
         await self.session.refresh(message)
         return message
 
     async def delete_messages(self, messages: Sequence[ChatMessage]) -> None:
-        thread_ids = {UUID(str(message.thread_id)) for message in messages}
+        thread_ids = {message.thread_id for message in messages}
         for message in messages:
             await self.session.delete(message)
         for thread_id in thread_ids:
@@ -1119,7 +1119,7 @@ class ChatRepository:
             .where(ProjectDocument.project_id == project_id)
             .where(Document.id.in_(document_ids))
         )
-        return {UUID(str(row.id)): row.title for row in result.all()}
+        return {row.id: row.title for row in result.all()}
 
     async def _touch_thread(self, thread_id: UUID) -> None:
         await self.session.execute(
@@ -1149,7 +1149,7 @@ def _forked_message(
 ) -> ChatMessage:
     """Clone one message after every fork-owned identity has been allocated."""
 
-    source_message_id = UUID(str(message.id))
+    source_message_id = message.id
     context_human_message_id = message.context_human_message_id
     return ChatMessage(
         id=message_id_map[source_message_id],
@@ -1164,7 +1164,7 @@ def _forked_message(
         is_generated_context=message.is_generated_context,
         context_event=message.context_event,
         context_human_message_id=(
-            message_id_map[UUID(str(context_human_message_id))]
+            message_id_map[context_human_message_id]
             if context_human_message_id is not None
             else None
         ),

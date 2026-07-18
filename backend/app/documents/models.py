@@ -7,6 +7,7 @@ chat. JSON columns stay close to the serialized boundary shapes they cache.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import (
     CheckConstraint,
@@ -109,7 +110,7 @@ class DocumentArtifact(TimestampMixin, Base):
 
     __tablename__ = "document_artifacts"
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
     )
@@ -159,7 +160,7 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
         ),
     )
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
     )
@@ -196,7 +197,7 @@ class DocumentAlignmentPage(TimestampMixin, Base):
 
     __tablename__ = "document_alignment_pages"
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
     )
@@ -268,15 +269,15 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
     )
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False,
     )
-    thread_id: Mapped[object] = mapped_column(
+    thread_id: Mapped[UUID] = mapped_column(
         ForeignKey("chat_threads.id", ondelete="CASCADE"),
         nullable=False,
     )
-    message_id: Mapped[object | None] = mapped_column(
+    message_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("chat_messages.id", ondelete="SET NULL"),
         nullable=True,
     )

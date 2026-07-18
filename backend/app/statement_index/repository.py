@@ -468,7 +468,7 @@ class StatementIndexRepository:
             )
             output.append(
                 StatementCatalogRecord(
-                    document_id=UUID(str(row.document_id)),
+                    document_id=row.document_id,
                     statement_index=row.statement_index,
                     name=name,
                     statement_type=row.statement_type,
@@ -539,7 +539,7 @@ def serialize_statement_index_record(
     labels = _labels_for_statement(statement)
     return StatementIndexRecord(
         id=statement.id,
-        document_id=UUID(str(statement.document_id)),
+        document_id=statement.document_id,
         statement_index=statement.statement_index,
         statement_type=statement.statement_type,
         author_label=statement.author_label,

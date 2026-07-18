@@ -95,8 +95,8 @@ class DocumentChatAnchorRepository:
     ) -> None:
         """Make one message's submitted anchors match the desired indexed rows."""
 
-        thread_id = UUID(str(message.thread_id))
-        message_id = UUID(str(message.id))
+        thread_id = message.thread_id
+        message_id = message.id
         existing = await self.list_submitted_selection_anchors_for_message(
             thread_id=thread_id,
             message_id=message_id,

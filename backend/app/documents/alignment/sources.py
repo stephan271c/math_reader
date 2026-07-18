@@ -305,4 +305,4 @@ def _required_source_hash(
 def _document_id(document: Document, *, context: str) -> UUID:
     if document.id is None:
         raise AlignmentSourceInvariantError(f"{context} requires a document id")
-    return UUID(str(document.id))
+    return document.id

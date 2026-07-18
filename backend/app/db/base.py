@@ -1,7 +1,7 @@
 """Shared SQLAlchemy base classes and app-wide persistence mixins."""
 
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, Uuid, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -34,4 +34,4 @@ class TimestampMixin:
 class UUIDPrimaryKeyMixin:
     """App-generated UUID primary key for tables without natural composite keys."""
 
-    id: Mapped[object] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)

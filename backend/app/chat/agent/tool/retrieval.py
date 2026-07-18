@@ -100,4 +100,4 @@ async def _document_titles_for_retrieval_results(
     rows = await session.execute(
         select(Document.id, Document.title).where(Document.id.in_(document_ids))
     )
-    return {UUID(str(document_id)): title for document_id, title in rows.all()}
+    return {document_id: title for document_id, title in rows.all()}

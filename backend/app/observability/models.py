@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import Boolean, DateTime, Index, Integer, Numeric, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -57,11 +58,11 @@ class ObservabilityEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     celery_task_id: Mapped[str | None] = mapped_column(
         NulStrippingString(255), nullable=True
     )
-    document_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    project_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    thread_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    chat_message_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    chat_turn_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
+    document_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    project_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    thread_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    chat_message_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    chat_turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     pipeline_phase: Mapped[str | None] = mapped_column(
         NulStrippingString(128), nullable=True
     )
@@ -104,11 +105,11 @@ class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     celery_task_id: Mapped[str | None] = mapped_column(
         NulStrippingString(255), nullable=True
     )
-    document_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    project_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    thread_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    chat_message_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
-    chat_turn_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
+    document_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    project_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    thread_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    chat_message_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    chat_turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     pipeline_phase: Mapped[str | None] = mapped_column(
         NulStrippingString(128), nullable=True
     )

@@ -7,6 +7,7 @@ through membership rows so a document can belong to multiple projects.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -42,11 +43,11 @@ class ProjectDocument(TimestampMixin, Base):
 
     __tablename__ = "project_documents"
 
-    project_id: Mapped[object] = mapped_column(
+    project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
     )

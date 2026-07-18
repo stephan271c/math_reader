@@ -598,7 +598,7 @@ async def _validate_prepared_human_identity(
     if human_message is None:
         raise RuntimeError("Prepared chat run human message does not match admission.")
     durable_turn_id = human_message.turn_id
-    if durable_turn_id is None or UUID(str(durable_turn_id)) != prepared.turn_id:
+    if durable_turn_id is None or durable_turn_id != prepared.turn_id:
         raise RuntimeError("Prepared chat run turn does not match admission.")
 
 

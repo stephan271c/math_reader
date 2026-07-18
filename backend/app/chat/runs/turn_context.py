@@ -103,7 +103,7 @@ async def resolve_new_turn_context(
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
 
-    thread_id = UUID(str(thread.id))
+    thread_id = thread.id
     thread = await repository.reload_thread_for_metadata_mutation(
         thread_id,
         project_id=project_id,
@@ -188,13 +188,13 @@ async def resolve_replay_turn_context(
 
     persisted_context_records = (
         await repository.list_generated_context_records_for_human_turn(
-            thread_id=UUID(str(thread.id)),
+            thread_id=thread.id,
             human_message_id=human_message_id,
             turn_id=source_turn_id,
         )
     )
     thread = await repository.reload_thread_for_metadata_mutation(
-        UUID(str(thread.id)),
+        thread.id,
         project_id=project_id,
     )
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
@@ -278,7 +278,7 @@ async def resolve_regeneration_turn_context(
         raise RuntimeError("Persisted chat context baseline metadata is invalid.")
 
     current_pdf = await repository.get_latest_reading_position_context_through_human(
-        thread_id=UUID(str(thread.id)),
+        thread_id=thread.id,
         human_message=human_message,
     ) or CurrentPdfContext(
         name=baseline.initial_current_pdf_name,
@@ -287,7 +287,7 @@ async def resolve_regeneration_turn_context(
     )
     selections = selections_with_trusted_document_titles(selections, baseline)
     drafts = await repository.list_generated_context_drafts_for_human_turn(
-        thread_id=UUID(str(thread.id)),
+        thread_id=thread.id,
         human_message_id=human_message_id,
         turn_id=source_turn_id,
     )

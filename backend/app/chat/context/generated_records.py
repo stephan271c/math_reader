@@ -119,25 +119,13 @@ def _projected_event(message: "ChatMessage") -> ContextEvent:
 
 
 def _projected_human_message_id(message: "ChatMessage") -> UUID:
-    raw_human_message_id = getattr(message, "context_human_message_id", None)
-    human_message_id = _parse_uuid(raw_human_message_id)
+    human_message_id = message.context_human_message_id
     if human_message_id is None:
         raise _invariant_error(
             message,
-            f"invalid generated context human message id {raw_human_message_id!r}",
+            "generated context human message id is missing",
         )
     return human_message_id
-
-
-def _parse_uuid(value: object) -> UUID | None:
-    if isinstance(value, UUID):
-        return value
-    if value is None:
-        return None
-    try:
-        return UUID(str(value))
-    except (TypeError, ValueError):
-        return None
 
 
 def _invariant_error(

@@ -107,8 +107,8 @@ class DocumentChatAnchorService:
         collection can be committed or rolled back together.
         """
 
-        thread_id = UUID(str(human_message.thread_id))
-        human_message_id = UUID(str(human_message.id))
+        thread_id = human_message.thread_id
+        human_message_id = human_message.id
         desired: list[DocumentChatAnchor] = []
         for selection_index, selection in enumerate(selections):
             source_offsets = selection.get("source_offsets")

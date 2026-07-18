@@ -8,6 +8,7 @@ store app-region payloads that are revalidated when serialized.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import ForeignKey, Index, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -43,7 +44,7 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
     )
 
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
     statement_index: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -129,7 +130,7 @@ class DocumentStatementLabel(TimestampMixin, Base):
         ),
     )
 
-    document_statement_id: Mapped[object] = mapped_column(
+    document_statement_id: Mapped[UUID] = mapped_column(
         ForeignKey("document_statements.id", ondelete="CASCADE"),
         primary_key=True,
     )
@@ -140,7 +141,7 @@ class DocumentStatementLabel(TimestampMixin, Base):
     normalized_label: Mapped[str] = mapped_column(
         NulStrippingString(255), primary_key=True
     )
-    document_id: Mapped[object] = mapped_column(
+    document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
 

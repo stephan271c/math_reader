@@ -204,5 +204,4 @@ def _required_stored_selections(value: object) -> SelectionInputs:
 
 
 def message_turn_id(message: ChatMessage) -> UUID | None:
-    turn_id = getattr(message, "turn_id", None)
-    return UUID(str(turn_id)) if turn_id is not None else None
+    return message.turn_id

@@ -601,7 +601,7 @@ def _canonical_ref_from_assistant(
         raise CanonicalCheckpointError(
             "Canonical checkpoint owner is not an assistant."
         )
-    if UUID(str(assistant_message.thread_id)) != thread_id:
+    if assistant_message.thread_id != thread_id:
         raise CanonicalCheckpointError("Canonical assistant belongs to another thread.")
     metadata = assistant_message.metadata_json
     raw_ref = (
@@ -633,11 +633,11 @@ def _canonical_ref_from_assistant(
             "Canonical checkpoint identity is invalid."
         ) from exc
     row_turn_id = assistant_message.turn_id
-    if row_turn_id is None or UUID(str(row_turn_id)) != turn_id:
+    if row_turn_id is None or row_turn_id != turn_id:
         raise CanonicalCheckpointError(
             "Canonical checkpoint reference does not match its assistant turn."
         )
-    if UUID(str(assistant_message.id)) != producer_id:
+    if assistant_message.id != producer_id:
         raise CanonicalCheckpointError(
             "Canonical checkpoint producer does not match its assistant."
         )

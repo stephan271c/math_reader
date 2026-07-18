@@ -92,7 +92,7 @@ class DocumentIngestService:
             checksum_sha256=checksum,
             status=initial_status,
         )
-        document_id = _uuid_from_orm_value(document.id)
+        document_id = document.id
         await self.artifacts.create_artifact(
             document_id=document_id, source_pdf=payload
         )
@@ -238,9 +238,3 @@ class DocumentIngestService:
 
         await self.projects.add_documents(project_id, document_ids)
         return documents
-
-
-def _uuid_from_orm_value(value: object) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    return UUID(str(value))
