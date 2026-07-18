@@ -163,21 +163,6 @@ class ObservedStageEvent:
         _validate_stage_event_token("stage", self.stage)
         _validate_stage_event_token("status", self.status)
 
-    @classmethod
-    def from_record(cls, record: ObservabilityEventRecord) -> ObservedStageEvent:
-        payload = record.payload_json
-        if not isinstance(payload, dict):
-            raise ValueError("Stage event record payload must be a mapping.")
-        stage = payload.get("stage")
-        payload_status = payload.get("status")
-        if not isinstance(stage, str):
-            raise TypeError("Stage event record payload stage must be a string.")
-        if not isinstance(payload_status, str):
-            raise TypeError("Stage event record payload status must be a string.")
-        if record.status is not None and payload_status != record.status:
-            raise ValueError("Stage event record status must match payload status.")
-        return cls(stage=stage, status=payload_status)
-
     def event_type(self, prefix: str) -> str:
         if not isinstance(prefix, str):
             raise TypeError("stage event type prefix must be a string.")

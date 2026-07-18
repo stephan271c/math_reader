@@ -43,7 +43,7 @@ def _make_pipeline_stage_recorder(session_factory, *, logger: logging.Logger):
     )
 
 
-async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
+async def test_stage_recorder_preserves_stage_identity_in_record_and_log(
     session_factory,
     monkeypatch,
     caplog,
@@ -89,14 +89,19 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
             duration_ms=12,
         )
 
-    assert calls[0].event_type == "document_pipeline.rag.chunking.completed"
-    assert calls[0].correlation.request_id == "request-1"
-    assert calls[0].correlation.document_id == document_id
-    assert calls[0].correlation.pipeline_phase == "rag"
-    assert calls[0].payload_json == {"stage": "chunking", "status": "completed"}
-    assert caplog.records[0].rag_stage == "chunking"
-    assert caplog.records[0].pipeline_status == "completed"
-    assert caplog.records[0].duration_ms == 12
+    persisted_record = calls[0]
+    log_record = caplog.records[0]
+    assert persisted_record.event_type == "document_pipeline.rag.chunking.completed"
+    assert persisted_record.correlation.request_id == "request-1"
+    assert persisted_record.correlation.document_id == document_id
+    assert persisted_record.correlation.pipeline_phase == "rag"
+    assert persisted_record.payload_json == {
+        "stage": log_record.rag_stage,
+        "status": log_record.pipeline_status,
+    }
+    assert persisted_record.status == log_record.pipeline_status == "completed"
+    assert log_record.rag_stage == "chunking"
+    assert log_record.duration_ms == 12
 
 
 async def test_stage_recorder_rejects_unknown_level_before_persistence(

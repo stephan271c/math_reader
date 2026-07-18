@@ -39,7 +39,7 @@ class EnqueuedPipelineTask:
 
     pipeline_phase: str
     document_id: UUID
-    celery_task_id: str | None
+    celery_task_id: str
     parent_request_id: str | None
 
 
@@ -74,15 +74,6 @@ def validate_optional_parent_request_id(parent_request_id: object) -> str | None
     if parent_request_id.strip() == "":
         raise ValueError("parent_request_id must be a non-empty string or None.")
     return parent_request_id
-
-
-def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
-    """Serialize parent request correlation into Celery task headers."""
-
-    validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
-    if validated_parent_request_id is None:
-        return {}
-    return {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
 
 
 def ensure_no_running_event_loop(function_name: str, *, hint: str) -> None:
@@ -150,7 +141,11 @@ class PipelineTaskDispatcher:
         validated_parent_request_id = validate_optional_parent_request_id(
             parent_request_id
         )
-        headers = pipeline_task_headers(validated_parent_request_id)
+        headers = (
+            {}
+            if validated_parent_request_id is None
+            else {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
+        )
         try:
             result = spec.task.apply_async(
                 args=args,
@@ -182,10 +177,7 @@ class PipelineTaskDispatcher:
             parent_request_id=parent_request_id,
         )
         await async_record_pipeline_enqueue_event(
-            pipeline_phase=dispatch.pipeline_phase,
-            document_id=dispatch.document_id,
-            celery_task_id=dispatch.celery_task_id,
-            parent_request_id=dispatch.parent_request_id,
+            enqueued_task=dispatch,
             settings=settings,
         )
         return dispatch
@@ -210,10 +202,7 @@ class PipelineTaskDispatcher:
             parent_request_id=parent_request_id,
         )
         record_pipeline_enqueue_event(
-            pipeline_phase=dispatch.pipeline_phase,
-            document_id=dispatch.document_id,
-            celery_task_id=dispatch.celery_task_id,
-            parent_request_id=dispatch.parent_request_id,
+            enqueued_task=dispatch,
             settings=settings,
         )
         return dispatch
@@ -343,22 +332,18 @@ async def record_pipeline_lifecycle_event(
 
 
 async def async_record_pipeline_enqueue_event(
+    enqueued_task: EnqueuedPipelineTask,
     *,
-    pipeline_phase: str,
-    document_id: UUID | str,
-    celery_task_id: str | None,
-    parent_request_id: str | None,
     retry_attempt: int | None = None,
     settings: Settings | None = None,
 ) -> None:
-    validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
     correlation = CorrelationSnapshot(
-        document_id=parse_document_uuid(document_id),
-        celery_task_id=celery_task_id,
-        parent_request_id=validated_parent_request_id,
-        pipeline_phase=pipeline_phase,
+        document_id=enqueued_task.document_id,
+        celery_task_id=enqueued_task.celery_task_id,
+        parent_request_id=enqueued_task.parent_request_id,
+        pipeline_phase=enqueued_task.pipeline_phase,
     )
-    message = f"{pipeline_phase} task enqueued."
+    message = f"{enqueued_task.pipeline_phase} task enqueued."
     logger.info(
         message,
         extra={
@@ -368,21 +353,17 @@ async def async_record_pipeline_enqueue_event(
         },
     )
     record = PipelineEventFactory(logger_name=__name__).enqueue_record(
-        pipeline_phase=pipeline_phase,
+        pipeline_phase=enqueued_task.pipeline_phase,
         message=message,
         correlation=correlation,
         retry_attempt=retry_attempt,
-        parent_request_id=validated_parent_request_id,
     )
     await _record_pipeline_event_record(record, settings=settings)
 
 
 def record_pipeline_enqueue_event(
+    enqueued_task: EnqueuedPipelineTask,
     *,
-    pipeline_phase: str,
-    document_id: UUID | str,
-    celery_task_id: str | None,
-    parent_request_id: str | None,
     retry_attempt: int | None = None,
     settings: Settings | None = None,
 ) -> None:
@@ -392,10 +373,7 @@ def record_pipeline_enqueue_event(
     )
     asyncio.run(
         async_record_pipeline_enqueue_event(
-            pipeline_phase=pipeline_phase,
-            document_id=document_id,
-            celery_task_id=celery_task_id,
-            parent_request_id=parent_request_id,
+            enqueued_task,
             retry_attempt=retry_attempt,
             settings=settings,
         )

@@ -117,10 +117,8 @@ class PipelineStageRecorder:
         )
         log_extra = {
             **correlation.to_logger_extra(),
-            **self.event_factory.log_identity(
-                record,
-                stage_log_extra_key=self.config.stage_log_extra_key,
-            ),
+            self.config.stage_log_extra_key: stage,
+            "pipeline_status": status,
             "duration_ms": duration_ms,
             "error_type": error_type,
             "error_message": error_message,

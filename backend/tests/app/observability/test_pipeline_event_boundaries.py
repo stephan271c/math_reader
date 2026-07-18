@@ -9,6 +9,7 @@ import pytest
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.observability.pipeline import (
+    EnqueuedPipelineTask,
     PipelineTaskOutcome,
     run_pipeline_task_lifecycle,
 )
@@ -25,19 +26,6 @@ async def broken_persistence_context():
 async def broken_session_context():
     raise RuntimeError("session setup failed")
     yield
-
-
-@pytest.mark.parametrize("parent_request_id", ["", "   "])
-async def test_async_enqueue_event_rejects_blank_parent_request_id(
-    parent_request_id: str,
-) -> None:
-    with pytest.raises(ValueError, match="parent_request_id"):
-        await pipeline.async_record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id=uuid4(),
-            celery_task_id="task-id",
-            parent_request_id=parent_request_id,
-        )
 
 
 async def test_async_enqueue_event_propagates_mapping_errors(
@@ -57,10 +45,12 @@ async def test_async_enqueue_event_propagates_mapping_errors(
 
     with pytest.raises(SentinelMappingError, match="pipeline enqueue mapping bug"):
         await pipeline.async_record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id=uuid4(),
-            celery_task_id="task-id",
-            parent_request_id="req_parent",
+            EnqueuedPipelineTask(
+                pipeline_phase="rag",
+                document_id=uuid4(),
+                celery_task_id="task-id",
+                parent_request_id="req_parent",
+            )
         )
 
 
@@ -151,16 +141,16 @@ async def test_lifecycle_session_setup_failure_propagates(
 
 
 async def _record_enqueue(entrypoint: str) -> None:
-    kwargs = {
-        "pipeline_phase": "rag",
-        "document_id": uuid4(),
-        "celery_task_id": "task-id",
-        "parent_request_id": "req_parent",
-    }
+    enqueued_task = EnqueuedPipelineTask(
+        pipeline_phase="rag",
+        document_id=uuid4(),
+        celery_task_id="task-id",
+        parent_request_id="req_parent",
+    )
     if entrypoint == "sync":
-        await asyncio.to_thread(pipeline.record_pipeline_enqueue_event, **kwargs)
+        await asyncio.to_thread(pipeline.record_pipeline_enqueue_event, enqueued_task)
         return
-    await pipeline.async_record_pipeline_enqueue_event(**kwargs)
+    await pipeline.async_record_pipeline_enqueue_event(enqueued_task)
 
 
 @pytest.mark.parametrize("entrypoint", ("sync", "async"))

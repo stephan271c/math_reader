@@ -55,7 +55,6 @@ class PipelineEventFactory:
         message: str,
         correlation: CorrelationSnapshot,
         retry_attempt: int | None = None,
-        parent_request_id: str | None = None,
     ) -> ObservabilityEventRecord:
         return ObservabilityEventRecord(
             event_type=self.event_type(pipeline_phase, "enqueued"),
@@ -67,7 +66,7 @@ class PipelineEventFactory:
             payload_json=self.payload(
                 status="enqueued",
                 retry_attempt=retry_attempt,
-                parent_request_id=parent_request_id,
+                parent_request_id=correlation.parent_request_id,
             ),
         )
 
@@ -130,34 +129,4 @@ class StageEventFactory:
                 payload_json=payload_json,
             ),
             correlation=correlation.merge(pipeline_phase=self.pipeline_phase),
-        )
-
-    @staticmethod
-    def log_identity(
-        record: ObservabilityEventRecord,
-        *,
-        stage_log_extra_key: str,
-    ) -> dict[str, str]:
-        stage_event = ObservedStageEvent.from_record(record)
-        return {
-            stage_log_extra_key: stage_event.stage,
-            "pipeline_status": stage_event.status,
-        }
-
-    def payload(
-        self,
-        *,
-        stage: str,
-        status: str,
-        duration_ms: int | None,
-        error_type: str | None,
-        error_message: str | None,
-        payload_json: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        return ObservedStageEvent(stage=stage, status=status).payload(
-            include_duration_and_error=self.include_duration_and_error_in_payload,
-            duration_ms=duration_ms,
-            error_type=error_type,
-            error_message=error_message,
-            payload_json=payload_json,
         )

@@ -11,8 +11,15 @@ import app.observability.pipeline as pipeline
 from app.observability.pipeline import EnqueuedPipelineTask
 
 
-def _dispatch_result(celery_result: object) -> EnqueuedPipelineTask:
+def _dispatch_result(
+    celery_result: object,
+    *,
+    parent_request_id: object = None,
+    captured_headers: list[dict[str, str]] | None = None,
+) -> EnqueuedPipelineTask:
     def apply_async(*, args, queue, headers):
+        if captured_headers is not None:
+            captured_headers.append(headers)
         return celery_result
 
     return pipeline.PipelineTaskDispatcher().dispatch(
@@ -23,8 +30,55 @@ def _dispatch_result(celery_result: object) -> EnqueuedPipelineTask:
         ),
         document_id=uuid4(),
         args=["document-id"],
-        parent_request_id=None,
+        parent_request_id=parent_request_id,  # type: ignore[arg-type]
     )
+
+
+@pytest.mark.parametrize(
+    ("parent_request_id", "error_type"),
+    [
+        (123, TypeError),
+        ("", ValueError),
+        ("   ", ValueError),
+    ],
+)
+def test_dispatch_rejects_malformed_parent_request_id_before_enqueue(
+    parent_request_id: object,
+    error_type: type[Exception],
+) -> None:
+    captured_headers: list[dict[str, str]] = []
+
+    with pytest.raises(error_type, match="parent_request_id"):
+        _dispatch_result(
+            SimpleNamespace(id="task-id"),
+            parent_request_id=parent_request_id,
+            captured_headers=captured_headers,
+        )
+
+    assert captured_headers == []
+
+
+@pytest.mark.parametrize(
+    ("parent_request_id", "expected_headers"),
+    [
+        (None, {}),
+        ("req_parent", {pipeline.PARENT_REQUEST_ID_HEADER: "req_parent"}),
+    ],
+)
+def test_dispatch_preserves_parent_request_id_in_headers_and_result(
+    parent_request_id: str | None,
+    expected_headers: dict[str, str],
+) -> None:
+    captured_headers: list[dict[str, str]] = []
+
+    dispatch = _dispatch_result(
+        SimpleNamespace(id="task-id"),
+        parent_request_id=parent_request_id,
+        captured_headers=captured_headers,
+    )
+
+    assert captured_headers == [expected_headers]
+    assert dispatch.parent_request_id == parent_request_id
 
 
 @pytest.mark.parametrize(

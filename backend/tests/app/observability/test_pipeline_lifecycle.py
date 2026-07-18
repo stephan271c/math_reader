@@ -53,36 +53,6 @@ def test_log_message_formats_error_detail_consistently(
 
 
 @pytest.mark.parametrize(
-    ("parent_request_id", "expected"),
-    (
-        (None, {}),
-        ("req_parent", {PARENT_REQUEST_ID_HEADER: "req_parent"}),
-    ),
-)
-def test_pipeline_task_headers_validates_parent_request_id(
-    parent_request_id,
-    expected,
-) -> None:
-    assert pipeline.pipeline_task_headers(parent_request_id) == expected
-
-
-@pytest.mark.parametrize(
-    ("parent_request_id", "expected_error"),
-    (
-        (123, TypeError),
-        ("", ValueError),
-        ("   ", ValueError),
-    ),
-)
-def test_pipeline_task_headers_rejects_invalid_parent_request_id(
-    parent_request_id,
-    expected_error,
-) -> None:
-    with pytest.raises(expected_error, match="parent_request_id"):
-        pipeline.pipeline_task_headers(parent_request_id)
-
-
-@pytest.mark.parametrize(
     ("celery_request", "expected_task_id", "expected_retry_attempt"),
     (
         (SimpleNamespace(id=None), None, None),
@@ -142,6 +112,40 @@ def test_celery_parent_request_id_rejects_invalid_headers(
         pipeline.celery_parent_request_id(SimpleNamespace(headers=headers))
 
 
+@pytest.mark.parametrize(
+    ("parent_request_id", "expected_error"),
+    [
+        (123, TypeError),
+        ("", ValueError),
+        ("   ", ValueError),
+    ],
+)
+async def test_lifecycle_rejects_malformed_parent_header_before_operation(
+    parent_request_id: object,
+    expected_error: type[Exception],
+) -> None:
+    operation_called = False
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        nonlocal operation_called
+        operation_called = True
+        return PipelineTaskOutcome.COMPLETED
+
+    with pytest.raises(expected_error, match="parent_request_id"):
+        await run_pipeline_task_lifecycle(
+            document_id=uuid4(),
+            pipeline_phase="ocr",
+            celery_request=SimpleNamespace(
+                id="task-id",
+                retries=0,
+                headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
+            ),
+            operation=operation,
+        )
+
+    assert operation_called is False
+
+
 async def _events_for_document(session_factory, document_id: UUID):
     async with session_factory() as session:
         return (
@@ -161,18 +165,12 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
 
     def fake_record_enqueue(
         *,
-        pipeline_phase,
-        document_id,
-        celery_task_id,
-        parent_request_id,
+        enqueued_task,
         settings,
         retry_attempt=None,
     ):
         calls.append("record_enqueue")
-        captured["pipeline_phase"] = pipeline_phase
-        captured["document_id"] = document_id
-        captured["celery_task_id"] = celery_task_id
-        captured["parent_request_id"] = parent_request_id
+        captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
 
@@ -197,10 +195,7 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
     assert result.celery_task_id == "celery-result-id"
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "ocr"
-    assert captured["document_id"] == document_id
-    assert captured["celery_task_id"] == "celery-result-id"
-    assert captured["parent_request_id"] == "req_current"
-    assert captured["pipeline_phase"] == "ocr"
+    assert captured["enqueued_task"] is result
 
 
 def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
@@ -335,10 +330,12 @@ async def test_async_enqueue_event_records_inside_running_loop(
     document_id = uuid4()
 
     await pipeline.async_record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id=document_id,
-        celery_task_id="celery-result-id",
-        parent_request_id="req_original",
+        EnqueuedPipelineTask(
+            pipeline_phase="rag",
+            document_id=document_id,
+            celery_task_id="celery-result-id",
+            parent_request_id="req_original",
+        )
     )
 
     events = await _events_for_document(session_factory, document_id)
@@ -355,10 +352,12 @@ async def test_async_enqueue_event_records_inside_running_loop(
 async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None:
     with pytest.raises(RuntimeError, match="async_record_pipeline_enqueue_event"):
         pipeline.record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id=uuid4(),
-            celery_task_id="task-id",
-            parent_request_id="req_parent",
+            EnqueuedPipelineTask(
+                pipeline_phase="rag",
+                document_id=uuid4(),
+                celery_task_id="task-id",
+                parent_request_id="req_parent",
+            )
         )
 
 
@@ -423,17 +422,11 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
 
     async def fake_async_recording(
         *,
-        pipeline_phase,
-        document_id,
-        celery_task_id,
-        parent_request_id,
+        enqueued_task,
         settings,
         retry_attempt=None,
     ):
-        captured["pipeline_phase"] = pipeline_phase
-        captured["document_id"] = document_id
-        captured["celery_task_id"] = celery_task_id
-        captured["parent_request_id"] = parent_request_id
+        captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
 
@@ -462,10 +455,7 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
     assert result.celery_task_id == "celery-result-id"
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "rag"
-    assert captured["document_id"] == document_id
-    assert captured["celery_task_id"] == "celery-result-id"
-    assert captured["parent_request_id"] == "req_current"
-    assert captured["pipeline_phase"] == "rag"
+    assert captured["enqueued_task"] is result
 
 
 async def test_async_ocr_enqueue_helper_uses_async_recording_path(
@@ -485,17 +475,11 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
 
     async def fake_async_recording(
         *,
-        pipeline_phase,
-        document_id,
-        celery_task_id,
-        parent_request_id,
+        enqueued_task,
         settings,
         retry_attempt=None,
     ):
-        captured["pipeline_phase"] = pipeline_phase
-        captured["document_id"] = document_id
-        captured["celery_task_id"] = celery_task_id
-        captured["parent_request_id"] = parent_request_id
+        captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
 
@@ -526,10 +510,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     assert result.celery_task_id == "celery-result-id"
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "ocr"
-    assert captured["document_id"] == document_id
-    assert captured["celery_task_id"] == "celery-result-id"
-    assert captured["parent_request_id"] == "req_current"
-    assert captured["pipeline_phase"] == "ocr"
+    assert captured["enqueued_task"] is result
 
 
 async def test_async_statement_enqueue_helper_preserves_force_refresh(
@@ -549,17 +530,11 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
 
     async def fake_async_recording(
         *,
-        pipeline_phase,
-        document_id,
-        celery_task_id,
-        parent_request_id,
+        enqueued_task,
         settings,
         retry_attempt=None,
     ):
-        captured["pipeline_phase"] = pipeline_phase
-        captured["document_id"] = document_id
-        captured["celery_task_id"] = celery_task_id
-        captured["parent_request_id"] = parent_request_id
+        captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
 
@@ -591,34 +566,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     assert result.celery_task_id == "celery-result-id"
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "statement_extraction"
-    assert captured["document_id"] == document_id
-    assert captured["celery_task_id"] == "celery-result-id"
-    assert captured["parent_request_id"] == "req_current"
-    assert captured["pipeline_phase"] == "statement_extraction"
-
-
-async def test_enqueue_event_rejects_malformed_document_correlation(
-    session_factory,
-) -> None:
-    with pytest.raises(ValueError, match="Invalid document_id UUID"):
-        await pipeline.async_record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id="not-a-uuid",
-            celery_task_id="task-id",
-            parent_request_id="req_parent",
-        )
-
-    async with session_factory() as session:
-        events = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type == "document_pipeline.rag.enqueued",
-                    ObservabilityEvent.celery_task_id == "task-id",
-                )
-            )
-        ).all()
-
-    assert events == []
+    assert captured["enqueued_task"] is result
 
 
 async def test_lifecycle_records_started_and_completed_events(session_factory) -> None:
