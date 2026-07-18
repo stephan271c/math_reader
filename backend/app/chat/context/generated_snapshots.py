@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal, cast
 
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfPageSnapshot
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import (
     ActiveSelectionsContextMetadata,
@@ -30,7 +30,6 @@ from app.chat.context.selection_types import (
     chat_selection_snapshots_to_metadata,
     hydrate_chat_selection_snapshots,
 )
-from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import MentionedStatementSnapshot
 
 
@@ -61,30 +60,54 @@ class ReadingPositionContextSnapshot:
     """Current PDF/page facts captured for one human turn."""
 
     event: ClassVar[Literal["reading_position"]] = "reading_position"
-    current_pdf: CurrentPdfContext
+    current_pdf_name: str | None
+    current_pdf_document_id: str | None
+    page: CurrentPdfPageSnapshot | None
 
     def __post_init__(self) -> None:
-        if self.current_pdf.page is None and not self.current_pdf.document_id:
+        if self.page is None and not self.current_pdf_document_id:
             raise ValueError("reading position context must identify a document")
+
+    @classmethod
+    def from_current_pdf(
+        cls,
+        current_pdf: CurrentPdfContext,
+    ) -> ReadingPositionContextSnapshot:
+        """Capture live current-PDF state as immutable historical facts."""
+
+        return cls(
+            current_pdf_name=current_pdf.name,
+            current_pdf_document_id=current_pdf.document_id,
+            page=(
+                CurrentPdfPageSnapshot.from_context(current_pdf.page)
+                if current_pdf.page is not None
+                else None
+            ),
+        )
+
+    def to_current_pdf_context(self) -> CurrentPdfContext:
+        """Materialize fresh live state for replay current-PDF resolution."""
+
+        return CurrentPdfContext(
+            name=self.current_pdf_name,
+            document_id=self.current_pdf_document_id,
+            page=self.page.to_metadata() if self.page is not None else None,
+        )
 
     def to_metadata(self) -> ReadingPositionContextMetadata:
         return {
             "reading_position": {
-                "current_pdf_name": self.current_pdf.name,
-                "document_id": self.current_pdf.document_id,
+                "current_pdf_name": self.current_pdf_name,
+                "document_id": self.current_pdf_document_id,
             },
-            "current_pdf_page": (
-                cast(CurrentPdfPageContext, dict(self.current_pdf.page))
-                if self.current_pdf.page is not None
-                else None
-            ),
+            "current_pdf_page": self.page.to_metadata() if self.page else None,
         }
 
     def render(self) -> str:
         content = render_reading_position_context(
-            current_pdf_name=self.current_pdf.name,
-            current_pdf_document_id=self.current_pdf.document_id,
-            page=self.current_pdf.page,
+            current_pdf_name=self.current_pdf_name,
+            current_pdf_document_id=self.current_pdf_document_id,
+            page=self.page,
         )
         if content is None:
             raise ValueError("reading position context must be renderable")
@@ -222,8 +245,8 @@ def _hydrate_reading_position_snapshot(
         page = coerce_current_pdf_page_context(raw_page)
         if page is None:
             raise TypeError("current PDF page is mechanically undecodable")
-    return ReadingPositionContextSnapshot(
-        current_pdf=CurrentPdfContext(
+    return ReadingPositionContextSnapshot.from_current_pdf(
+        CurrentPdfContext(
             name=current_pdf_name,
             document_id=document_id,
             page=page,

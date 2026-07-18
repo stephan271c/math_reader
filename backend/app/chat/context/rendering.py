@@ -10,10 +10,12 @@ from collections.abc import Iterator, Sequence
 from html import escape
 from typing import Any, cast
 
+from app.chat.context.current_pdf import CurrentPdfPageSnapshot
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.model_document_status import model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
+    ProjectDocumentContextItemSnapshot,
     ProjectDocumentsContext,
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
@@ -126,7 +128,7 @@ def render_initial_reading_position_context(
         tag="initial_reading_position",
         current_pdf_name=current_pdf_name,
         current_pdf_document_id=current_pdf_document_id,
-        page=page,
+        page=(CurrentPdfPageSnapshot.from_context(page) if page is not None else None),
         label="Initial visible page",
     )
 
@@ -135,7 +137,7 @@ def render_reading_position_context(
     *,
     current_pdf_name: str | None,
     current_pdf_document_id: str | None = None,
-    page: CurrentPdfPageContext | None = None,
+    page: CurrentPdfPageSnapshot | None = None,
 ) -> str | None:
     return _render_current_pdf_context(
         tag="reading_position",
@@ -147,7 +149,7 @@ def render_reading_position_context(
 
 
 def render_project_documents_added_context(
-    items: Sequence[ProjectDocumentContextItem],
+    items: Sequence[ProjectDocumentContextItemSnapshot],
 ) -> str:
     lines = [
         "<project_document_added>",
@@ -159,7 +161,7 @@ def render_project_documents_added_context(
 
 
 def render_project_documents_changed_context(
-    items: Sequence[ProjectDocumentContextItem],
+    items: Sequence[ProjectDocumentContextItemSnapshot],
 ) -> str:
     lines = [
         "<project_document_changed>",
@@ -170,11 +172,13 @@ def render_project_documents_changed_context(
     return "\n".join(lines)
 
 
-def _render_project_document_event_item(item: ProjectDocumentContextItem) -> str:
+def _render_project_document_event_item(
+    item: ProjectDocumentContextItemSnapshot,
+) -> str:
     return (
-        f'- title="{_xml_attr(item["title"])}" '
-        f'document_id="{_xml_attr(item["id"])}" '
-        f'status="{_xml_attr(_model_status_for_context_item(item))}"'
+        f'- title="{_xml_attr(item.title)}" '
+        f'document_id="{_xml_attr(item.id)}" '
+        f'status="{_xml_attr(item.status)}"'
     )
 
 
@@ -258,10 +262,10 @@ def _render_current_pdf_context(
     tag: str,
     current_pdf_name: str | None,
     current_pdf_document_id: str | None,
-    page: CurrentPdfPageContext | None,
+    page: CurrentPdfPageSnapshot | None,
     label: str,
 ) -> str | None:
-    document_id = page["document_id"] if page is not None else current_pdf_document_id
+    document_id = page.document_id if page is not None else current_pdf_document_id
     if page is None and not document_id:
         return None
     if page is None:
@@ -277,18 +281,18 @@ def _render_current_pdf_context(
         lines.append(f"</{tag}>")
         return "\n".join(lines)
 
-    start_line = page.get("markdown_start_line")
-    end_line = page.get("markdown_end_line")
+    start_line = page.markdown_start_line
+    end_line = page.markdown_end_line
     if isinstance(start_line, int) and isinstance(end_line, int):
-        confidence = page.get("confidence") or "unknown"
+        confidence = page.confidence or "unknown"
         line_window = f"{start_line}-{end_line} ({confidence})"
     else:
         line_window = "unavailable"
     lines = [
         f"<{tag}>",
         f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
-        f"{label}: {page['page_number']}",
-        f"Document id: {page['document_id']}",
+        f"{label}: {page.page_number}",
+        f"Document id: {page.document_id}",
         f"OCR markdown line window for this page: {line_window}",
     ]
     if isinstance(start_line, int) and isinstance(end_line, int):
@@ -296,7 +300,7 @@ def _render_current_pdf_context(
         # read_file offsets are one-indexed markdown lines; current-page
         # summaries are already in that domain.
         lines.append(
-            f'Use read_file(document_id="{page["document_id"]}", '
+            f'Use read_file(document_id="{page.document_id}", '
             f"offset={start_line}, limit={limit}) to inspect the page text "
             "before answering page-specific questions."
         )

@@ -16,7 +16,7 @@ def reading_position_draft(
 
     if not include or (current_pdf.page is None and not current_pdf.document_id):
         return None
-    snapshot = ReadingPositionContextSnapshot(current_pdf=current_pdf)
+    snapshot = ReadingPositionContextSnapshot.from_current_pdf(current_pdf)
     return GeneratedContextMessageDraft(
         snapshot=snapshot,
         content=snapshot.render(),

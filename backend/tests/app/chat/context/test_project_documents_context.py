@@ -89,7 +89,7 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
 async def test_project_document_context_diff_excludes_current_human_records() -> None:
     human_message_id = uuid4()
     document = _snapshot("current-turn-added", title="Current Turn.pdf")
-    event = ProjectDocumentContextEvent(
+    event = ProjectDocumentContextEvent.from_context_item(
         item={
             "id": document.id,
             "title": document.title,

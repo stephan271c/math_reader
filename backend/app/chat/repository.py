@@ -893,7 +893,7 @@ class ChatRepository:
             raise GeneratedContextInvariantError(
                 "Reading-position SQL query hydrated a different event snapshot."
             )
-        return record.snapshot.current_pdf
+        return record.snapshot.to_current_pdf_context()
 
     async def get_latest_reading_position_context(
         self,
@@ -913,7 +913,7 @@ class ChatRepository:
             raise GeneratedContextInvariantError(
                 "Reading-position SQL query hydrated a different event snapshot."
             )
-        return record.snapshot.current_pdf
+        return record.snapshot.to_current_pdf_context()
 
     async def list_project_document_generated_context_records(
         self,

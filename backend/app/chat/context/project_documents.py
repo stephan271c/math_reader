@@ -133,7 +133,7 @@ async def project_document_context_diff(
         else:
             continue
         events.append(
-            ProjectDocumentContextEvent(
+            ProjectDocumentContextEvent.from_context_item(
                 item=build_project_document_context_item(
                     document,
                     current_document_id=None,

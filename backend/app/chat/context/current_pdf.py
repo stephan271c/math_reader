@@ -8,8 +8,8 @@ parsers may construct this value from separately validated payload fields.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, Self
+from dataclasses import dataclass, field
+from typing import Any, Literal, Self
 
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.page_context import PageContextKey, current_page_context_key
@@ -20,6 +20,72 @@ CurrentPdfContextKey = tuple[
     str | None,
     PageContextKey,
 ]
+
+type CurrentPdfPageOptionalKey = Literal[
+    "markdown_start_line",
+    "markdown_end_line",
+    "mapping_method",
+    "confidence",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentPdfPageSnapshot:
+    """Immutable page facts captured by generated reading-position context."""
+
+    document_id: str
+    page_index: int
+    page_number: int
+    markdown_start_line: int | None = None
+    markdown_end_line: int | None = None
+    mapping_method: str | None = None
+    confidence: str | None = None
+    _present_optional_keys: frozenset[CurrentPdfPageOptionalKey] = field(
+        default_factory=frozenset,
+        repr=False,
+    )
+
+    @classmethod
+    def from_context(cls, page: CurrentPdfPageContext) -> Self:
+        """Take ownership of one page DTO while preserving omitted nullable keys."""
+
+        return cls(
+            document_id=page["document_id"],
+            page_index=page["page_index"],
+            page_number=page["page_number"],
+            markdown_start_line=page.get("markdown_start_line"),
+            markdown_end_line=page.get("markdown_end_line"),
+            mapping_method=page.get("mapping_method"),
+            confidence=page.get("confidence"),
+            _present_optional_keys=frozenset(
+                key
+                for key in (
+                    "markdown_start_line",
+                    "markdown_end_line",
+                    "mapping_method",
+                    "confidence",
+                )
+                if key in page
+            ),
+        )
+
+    def to_metadata(self) -> CurrentPdfPageContext:
+        """Materialize a fresh writable page DTO for a JSON boundary."""
+
+        page: CurrentPdfPageContext = {
+            "document_id": self.document_id,
+            "page_index": self.page_index,
+            "page_number": self.page_number,
+        }
+        if "markdown_start_line" in self._present_optional_keys:
+            page["markdown_start_line"] = self.markdown_start_line
+        if "markdown_end_line" in self._present_optional_keys:
+            page["markdown_end_line"] = self.markdown_end_line
+        if "mapping_method" in self._present_optional_keys:
+            page["mapping_method"] = self.mapping_method
+        if "confidence" in self._present_optional_keys:
+            page["confidence"] = self.confidence
+        return page
 
 
 @dataclass(frozen=True, slots=True)

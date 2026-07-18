@@ -340,7 +340,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
             selections=[],
             current_pdf=CurrentPdfContext(),
             project_documents_added=tuple(
-                ProjectDocumentContextEvent(
+                ProjectDocumentContextEvent.from_context_item(
                     item={
                         "id": document_id,
                         "title": f"Added {index}.pdf",
@@ -360,7 +360,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                 for index, document_id in enumerate(added_ids, start=1)
             ),
             project_documents_changed=tuple(
-                ProjectDocumentContextEvent(
+                ProjectDocumentContextEvent.from_context_item(
                     item={
                         "id": document_id,
                         "title": f"Changed {index}.pdf",

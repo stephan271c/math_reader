@@ -33,11 +33,54 @@ class ProjectDocumentContextEventMetadata(TypedDict):
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectDocumentContextItemSnapshot:
+    """Immutable model-facing document facts captured for one context event."""
+
+    id: str
+    title: str
+    status: ModelDocumentStatus
+    is_current: bool
+
+    @classmethod
+    def from_context_item(cls, item: ProjectDocumentContextItem) -> Self:
+        """Take ownership of a mutable project-document item DTO."""
+
+        return cls(
+            id=item["id"],
+            title=item["title"],
+            status=item["status"],
+            is_current=item["is_current"],
+        )
+
+    def to_metadata(self) -> ProjectDocumentContextItem:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "status": self.status,
+            "is_current": self.is_current,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectDocumentContextEvent:
     """Generated-context event pairing model-facing item metadata with a snapshot."""
 
-    item: ProjectDocumentContextItem
+    item: ProjectDocumentContextItemSnapshot
     snapshot: ProjectDocumentSnapshot
+
+    @classmethod
+    def from_context_item(
+        cls,
+        *,
+        item: ProjectDocumentContextItem,
+        snapshot: ProjectDocumentSnapshot,
+    ) -> Self:
+        """Capture one mutable model-facing item with its immutable snapshot."""
+
+        return cls(
+            item=ProjectDocumentContextItemSnapshot.from_context_item(item),
+            snapshot=snapshot,
+        )
 
     @classmethod
     def from_metadata(cls, raw_event: object) -> Self:
@@ -70,18 +113,18 @@ class ProjectDocumentContextEvent:
                 "project document event snapshot is mechanically undecodable"
             )
         return cls(
-            item={
-                "id": document_id,
-                "title": title,
-                "status": cast(ModelDocumentStatus, status),
-                "is_current": is_current,
-            },
+            item=ProjectDocumentContextItemSnapshot(
+                id=document_id,
+                title=title,
+                status=cast(ModelDocumentStatus, status),
+                is_current=is_current,
+            ),
             snapshot=snapshot,
         )
 
     def to_metadata(self) -> ProjectDocumentContextEventMetadata:
         return {
-            "item": _project_document_context_item_metadata(self.item),
+            "item": self.item.to_metadata(),
             "snapshot": self.snapshot.to_metadata(),
         }
 
@@ -93,14 +136,3 @@ class ProjectDocumentsContext(TypedDict):
     rendered_count: int
     truncated: bool
     items: list[ProjectDocumentContextItem]
-
-
-def _project_document_context_item_metadata(
-    item: ProjectDocumentContextItem,
-) -> ProjectDocumentContextItem:
-    return {
-        "id": item["id"],
-        "title": item["title"],
-        "status": item["status"],
-        "is_current": item["is_current"],
-    }

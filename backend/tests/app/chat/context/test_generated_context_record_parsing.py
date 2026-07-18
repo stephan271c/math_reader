@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import fields
 import inspect
+from typing import get_type_hints
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,8 @@ import app.chat.context.events.project_documents as project_documents_module
 import app.chat.context.events.reading_position as reading_position_module
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.events.mentioned_statements import mentioned_statements_draft
+from app.chat.context.generated_metadata import ActiveSelectionsContextMetadata
+from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import (
     ActiveSelectionsContextSnapshot,
@@ -25,6 +28,27 @@ from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
+from app.chat.context.selection_types import (
+    ChatSelectionExpansionSnapshot,
+    ChatSelectionExpansionSnapshotMetadata,
+    ChatSelectionMarkdownLocationSnapshot,
+    ChatSelectionMarkdownLocationSnapshotMetadata,
+    ChatSelectionOffsetSnapshot,
+    ChatSelectionOffsetSnapshotMetadata,
+    ChatSelectionPageSnapshot,
+    ChatSelectionPageSnapshotMetadata,
+    ChatSelectionRectSnapshot,
+    ChatSelectionRectSnapshotMetadata,
+    ChatSelectionSnapshot,
+    ChatSelectionSnapshotMetadata,
+    ChatSelectionStatementLabelSnapshot,
+    ChatSelectionStatementLabelSnapshotMetadata,
+    ChatSelectionStatementSnapshot,
+    ChatSelectionStatementSnapshotMetadata,
+    chat_selection_snapshots_to_metadata,
+    hydrate_chat_selection_snapshots,
+)
+from app.chat.runs.message_metadata import message_metadata_from_selections
 from app.chat.schemas import ActiveSelectionRequest
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
@@ -47,7 +71,7 @@ def _selection(document_id: str):
 
 
 def _project_event(document_id: str) -> ProjectDocumentContextEvent:
-    return ProjectDocumentContextEvent(
+    return ProjectDocumentContextEvent.from_context_item(
         item={
             "id": document_id,
             "title": "Paper.pdf",
@@ -85,8 +109,8 @@ def test_every_generated_context_variant_round_trips_canonical_metadata() -> Non
     document_id = str(uuid4())
     snapshots = (
         ActiveSelectionsContextSnapshot(selections=(_selection(document_id),)),
-        ReadingPositionContextSnapshot(
-            current_pdf=CurrentPdfContext(
+        ReadingPositionContextSnapshot.from_current_pdf(
+            CurrentPdfContext(
                 name="Paper.pdf",
                 document_id=document_id,
                 page={
@@ -200,3 +224,120 @@ def test_present_undecodable_variant_fails_as_one_snapshot() -> None:
                 ]
             },
         )
+
+
+def test_selection_serializers_expose_precise_shared_metadata_types() -> None:
+    expected_return_types = (
+        (ChatSelectionRectSnapshot, ChatSelectionRectSnapshotMetadata),
+        (ChatSelectionPageSnapshot, ChatSelectionPageSnapshotMetadata),
+        (ChatSelectionOffsetSnapshot, ChatSelectionOffsetSnapshotMetadata),
+        (
+            ChatSelectionMarkdownLocationSnapshot,
+            ChatSelectionMarkdownLocationSnapshotMetadata,
+        ),
+        (
+            ChatSelectionStatementLabelSnapshot,
+            ChatSelectionStatementLabelSnapshotMetadata,
+        ),
+        (ChatSelectionStatementSnapshot, ChatSelectionStatementSnapshotMetadata),
+        (ChatSelectionExpansionSnapshot, ChatSelectionExpansionSnapshotMetadata),
+        (ChatSelectionSnapshot, ChatSelectionSnapshotMetadata),
+    )
+
+    for snapshot_type, metadata_type in expected_return_types:
+        assert get_type_hints(snapshot_type.to_metadata)["return"] is metadata_type
+    assert (
+        get_type_hints(chat_selection_snapshots_to_metadata)["return"]
+        == list[ChatSelectionSnapshotMetadata]
+    )
+    assert (
+        get_type_hints(ActiveSelectionsContextMetadata)["selections"]
+        == list[ChatSelectionSnapshotMetadata]
+    )
+    assert (
+        get_type_hints(ChatMessageMetadata)["selections"]
+        == list[ChatSelectionSnapshotMetadata]
+    )
+
+
+def test_selection_metadata_round_trips_complete_current_writer_shape() -> None:
+    document_id = str(uuid4())
+    selection = ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document_id,
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 2,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "text": "selected text",
+            "raw_pdf_text": "raw selected text",
+            "source_offsets": {"start": None, "end": None},
+            "sentence_indices": [2, 4],
+            "statements": [
+                {
+                    "statement_index": 7,
+                    "name": "Theorem 7",
+                    "statement_type": "theorem",
+                    "author_label": "Main result",
+                    "system_number": "7",
+                    "labels": [{"kind": "latex", "type": "theorem", "label": "thm:7"}],
+                    "references": [3],
+                    "used_by": [9],
+                    "reference_names": ["Lemma 3"],
+                    "used_by_names": ["Corollary 9"],
+                    "matched_parts": ["statement", "proof"],
+                    "coverage": 0.75,
+                    "markdown_location": {
+                        "start_line": 10,
+                        "end_line": 12,
+                        "start_offset": None,
+                        "end_offset": None,
+                    },
+                    "proof_markdown_location": {
+                        "start_line": None,
+                        "end_line": None,
+                        "start_offset": 120,
+                        "end_offset": 180,
+                    },
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 5, "end": 20},
+                "expanded_offsets": {"start": 1, "end": 30},
+                "threshold": 0.5,
+                "expanded_statement_indices": [7],
+                "expanded_statement_names": ["Theorem 7"],
+            },
+        }
+    ).to_chat_selection_snapshot()
+
+    metadata = selection.to_metadata()
+    generated_metadata = ActiveSelectionsContextSnapshot(
+        selections=(selection,)
+    ).to_metadata()
+    human_metadata = message_metadata_from_selections((selection,))
+
+    assert generated_metadata == human_metadata == {"selections": [metadata]}
+    assert hydrate_chat_selection_snapshots([metadata])[0].to_metadata() == metadata
+    assert metadata["source_offsets"] == {"start": None, "end": None}
+    assert metadata["statements"][0]["markdown_location"] == {
+        "start_line": 10,
+        "end_line": 12,
+        "start_offset": None,
+        "end_offset": None,
+    }
+    assert metadata["statements"][0]["proof_markdown_location"] == {
+        "start_line": None,
+        "end_line": None,
+        "start_offset": 120,
+        "end_offset": 180,
+    }
+
+
+def test_selection_current_writer_omits_absent_optional_fields() -> None:
+    metadata = _selection(str(uuid4())).to_metadata()
+
+    assert set(metadata) == {"document_id", "pages", "text", "document_title"}

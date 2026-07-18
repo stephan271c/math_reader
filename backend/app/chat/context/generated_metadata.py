@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import TypedDict
 
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
+from app.chat.context.selection_types import ChatSelectionSnapshotMetadata
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import MentionedStatementSnapshotMetadata
 
@@ -17,7 +18,7 @@ class ReadingPositionMetadata(TypedDict):
 
 
 class ActiveSelectionsContextMetadata(TypedDict):
-    selections: list[dict[str, Any]]
+    selections: list[ChatSelectionSnapshotMetadata]
 
 
 class ReadingPositionContextMetadata(TypedDict):

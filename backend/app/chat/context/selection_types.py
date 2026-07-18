@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import math
-from typing import TYPE_CHECKING, Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Final, NotRequired, TypedDict
 from uuid import UUID
 
 from pydantic import (
@@ -37,6 +37,73 @@ StrictStatementIndex = Annotated[int, Field(strict=True)]
 _STORED_METADATA_CONTEXT_KEY = "stored_chat_selection_metadata"
 
 
+class ChatSelectionRectSnapshotMetadata(TypedDict):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class ChatSelectionPageSnapshotMetadata(TypedDict):
+    page_index: int
+    rects: list[ChatSelectionRectSnapshotMetadata]
+
+
+class ChatSelectionOffsetSnapshotMetadata(TypedDict):
+    start: int | None
+    end: int | None
+
+
+class ChatSelectionMarkdownLocationSnapshotMetadata(TypedDict):
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
+class ChatSelectionStatementLabelSnapshotMetadata(TypedDict):
+    kind: str
+    type: str
+    label: str
+
+
+class ChatSelectionStatementSnapshotMetadata(TypedDict):
+    statement_index: int
+    name: str
+    statement_type: NotRequired[str]
+    author_label: NotRequired[str]
+    system_number: NotRequired[str]
+    labels: NotRequired[list[ChatSelectionStatementLabelSnapshotMetadata]]
+    references: NotRequired[list[int]]
+    used_by: NotRequired[list[int]]
+    reference_names: NotRequired[list[str]]
+    used_by_names: NotRequired[list[str]]
+    matched_parts: NotRequired[list[str]]
+    coverage: NotRequired[float]
+    markdown_location: NotRequired[ChatSelectionMarkdownLocationSnapshotMetadata]
+    proof_markdown_location: NotRequired[ChatSelectionMarkdownLocationSnapshotMetadata]
+
+
+class ChatSelectionExpansionSnapshotMetadata(TypedDict):
+    original_offsets: ChatSelectionOffsetSnapshotMetadata
+    expanded_offsets: ChatSelectionOffsetSnapshotMetadata
+    threshold: float
+    expanded_statement_indices: list[SentenceIndex]
+    expanded_statement_names: NotRequired[list[str]]
+
+
+class ChatSelectionSnapshotMetadata(TypedDict):
+    document_id: str
+    pages: list[ChatSelectionPageSnapshotMetadata]
+    text: str
+    document_title: NotRequired[str]
+    raw_pdf_text: NotRequired[str]
+    source_offsets: NotRequired[ChatSelectionOffsetSnapshotMetadata]
+    sentence_indices: NotRequired[list[SentenceIndex]]
+    statements: NotRequired[list[ChatSelectionStatementSnapshotMetadata]]
+    selection_expansion: NotRequired[ChatSelectionExpansionSnapshotMetadata]
+
+
 class ChatSelectionSnapshotDecodeError(ValueError):
     """Raised when canonical stored selection metadata cannot be hydrated."""
 
@@ -46,7 +113,7 @@ class ChatSelectionRectSnapshot(StrictSelectionRect):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    def to_metadata(self) -> dict[str, float]:
+    def to_metadata(self) -> ChatSelectionRectSnapshotMetadata:
         return {
             "x0": self.x0,
             "y0": self.y0,
@@ -63,7 +130,7 @@ class ChatSelectionPageSnapshot(BaseModel):
     page_index: int = Field(strict=True, ge=0)
     rects: tuple[ChatSelectionRectSnapshot, ...] = Field(min_length=1)
 
-    def to_metadata(self) -> dict[str, object]:
+    def to_metadata(self) -> ChatSelectionPageSnapshotMetadata:
         return {
             "page_index": self.page_index,
             "rects": [rect.to_metadata() for rect in self.rects],
@@ -75,7 +142,7 @@ class ChatSelectionOffsetSnapshot(SelectionOffsetRange):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    def to_metadata(self) -> dict[str, int | None]:
+    def to_metadata(self) -> ChatSelectionOffsetSnapshotMetadata:
         return {"start": self.start, "end": self.end}
 
 
@@ -108,7 +175,7 @@ class ChatSelectionMarkdownLocationSnapshot(SelectionMarkdownLocation):
             )
         return value
 
-    def to_metadata(self) -> dict[str, int | None]:
+    def to_metadata(self) -> ChatSelectionMarkdownLocationSnapshotMetadata:
         return {
             "start_line": self.start_line,
             "end_line": self.end_line,
@@ -126,7 +193,7 @@ class ChatSelectionStatementLabelSnapshot(BaseModel):
     type: str
     label: str
 
-    def to_metadata(self) -> dict[str, str]:
+    def to_metadata(self) -> ChatSelectionStatementLabelSnapshotMetadata:
         return {"kind": self.kind, "type": self.type, "label": self.label}
 
 
@@ -208,25 +275,29 @@ class ChatSelectionStatementSnapshot(BaseModel):
             ),
         )
 
-    def to_metadata(self) -> dict[str, Any]:
-        metadata: dict[str, Any] = {
+    def to_metadata(self) -> ChatSelectionStatementSnapshotMetadata:
+        metadata: ChatSelectionStatementSnapshotMetadata = {
             "statement_index": self.statement_index,
             "name": self.name,
         }
-        for key in ("statement_type", "author_label", "system_number"):
-            value = getattr(self, key)
-            if value is not None:
-                metadata[key] = value
+        if self.statement_type is not None:
+            metadata["statement_type"] = self.statement_type
+        if self.author_label is not None:
+            metadata["author_label"] = self.author_label
+        if self.system_number is not None:
+            metadata["system_number"] = self.system_number
         if self.labels is not None:
             metadata["labels"] = [label.to_metadata() for label in self.labels]
-        for key in ("references", "used_by"):
-            values = getattr(self, key)
-            if values is not None:
-                metadata[key] = list(values)
-        for key in ("reference_names", "used_by_names", "matched_parts"):
-            values = getattr(self, key)
-            if values is not None:
-                metadata[key] = list(values)
+        if self.references is not None:
+            metadata["references"] = list(self.references)
+        if self.used_by is not None:
+            metadata["used_by"] = list(self.used_by)
+        if self.reference_names is not None:
+            metadata["reference_names"] = list(self.reference_names)
+        if self.used_by_names is not None:
+            metadata["used_by_names"] = list(self.used_by_names)
+        if self.matched_parts is not None:
+            metadata["matched_parts"] = list(self.matched_parts)
         if self.coverage is not None:
             metadata["coverage"] = self.coverage
         if self.markdown_location is not None:
@@ -271,8 +342,8 @@ class ChatSelectionExpansionSnapshot(BaseModel):
             raise ValueError("selection expansion threshold must be finite")
         return value
 
-    def to_metadata(self) -> dict[str, Any]:
-        metadata: dict[str, Any] = {
+    def to_metadata(self) -> ChatSelectionExpansionSnapshotMetadata:
+        metadata: ChatSelectionExpansionSnapshotMetadata = {
             "original_offsets": self.original_offsets.to_metadata(),
             "expanded_offsets": self.expanded_offsets.to_metadata(),
             "threshold": self.threshold,
@@ -486,10 +557,10 @@ class ChatSelectionSnapshot(BaseModel):
 
         return self.model_copy(update={"document_title": document_title})
 
-    def to_metadata(self) -> dict[str, Any]:
+    def to_metadata(self) -> ChatSelectionSnapshotMetadata:
         """Serialize the canonical persisted/model-visible JSON representation."""
 
-        metadata: dict[str, Any] = {
+        metadata: ChatSelectionSnapshotMetadata = {
             "document_id": str(self.document_id),
             "pages": [page.to_metadata() for page in self.pages],
             "text": self.text,
@@ -540,7 +611,7 @@ def hydrate_chat_selection_snapshots(
 
 def chat_selection_snapshots_to_metadata(
     selections: Sequence[ChatSelectionSnapshot],
-) -> list[dict[str, Any]]:
+) -> list[ChatSelectionSnapshotMetadata]:
     """Serialize an ordered snapshot collection at a JSON boundary."""
 
     return [selection.to_metadata() for selection in selections]

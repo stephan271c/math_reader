@@ -198,5 +198,5 @@ def current_pdf_from_existing_context(
         if record.human_message_id != human_message_id:
             continue
         if isinstance(record.snapshot, ReadingPositionContextSnapshot):
-            return record.snapshot.current_pdf
+            return record.snapshot.to_current_pdf_context()
     return None

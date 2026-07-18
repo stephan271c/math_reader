@@ -72,9 +72,9 @@ def test_record_exposes_reading_position_typed_facts() -> None:
     record = required_generated_context_record_from_message(message)
 
     assert isinstance(record.snapshot, ReadingPositionContextSnapshot)
-    assert record.snapshot.current_pdf.name == "Paper.pdf"
-    assert record.snapshot.current_pdf.page is not None
-    assert record.snapshot.current_pdf.page["page_number"] == 3
+    assert record.snapshot.current_pdf_name == "Paper.pdf"
+    assert record.snapshot.page is not None
+    assert record.snapshot.page.page_number == 3
 
 
 def test_record_preserves_project_event_payload_without_status_recomputation() -> None:
@@ -89,7 +89,7 @@ def test_record_preserves_project_event_payload_without_status_recomputation() -
     assert isinstance(record.snapshot, ProjectDocumentsContextSnapshot)
     assert record.snapshot.event == "project_document_changed"
     [event] = record.snapshot.project_document_events
-    assert event.item["status"] == "fully_indexed"
+    assert event.item.status == "fully_indexed"
     assert event.snapshot.status == "indexed"
     assert record.snapshot.to_metadata() == {
         "project_document_events": [_project_event_metadata(document_id)]

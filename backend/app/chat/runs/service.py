@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -27,8 +28,6 @@ from app.chat.exceptions import (
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
-from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.generated_snapshots import hydrate_generated_context_snapshot
 from app.chat.runs.message_metadata import (
     EditSelectionCollectionKind,
     EditSelectionCollectionState,
@@ -168,7 +167,7 @@ class PreparedChatRun:
     _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
     _selections: tuple[ChatSelectionSnapshot, ...] = field(repr=False)
     _context_json: str = field(repr=False)
-    _replacement_plan_json: str | None = field(repr=False)
+    _replacement_plan: ChatReplacementPlan | None = field(repr=False)
 
     def __init__(
         self,
@@ -212,8 +211,8 @@ class PreparedChatRun:
         )
         object.__setattr__(
             self,
-            "_replacement_plan_json",
-            _serialize_replacement_plan(replacement_plan),
+            "_replacement_plan",
+            _copy_replacement_plan(replacement_plan),
         )
 
     @property
@@ -233,20 +232,7 @@ class PreparedChatRun:
 
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
-        return _deserialize_replacement_plan(self._replacement_plan_json)
-
-
-def _serialized_context_drafts(
-    drafts: tuple[GeneratedContextMessageDraft, ...],
-) -> list[dict[str, Any]]:
-    return [
-        {
-            "event": draft.event,
-            "content": draft.content,
-            "metadata_json": draft.metadata_json,
-        }
-        for draft in drafts
-    ]
+        return _copy_replacement_plan(self._replacement_plan)
 
 
 def _serialize_non_selection_chat_context(context: PdfChatContext) -> str:
@@ -262,93 +248,31 @@ def _deserialize_non_selection_chat_context(raw: str) -> dict[str, Any]:
     return payload
 
 
-def _serialize_replacement_plan(plan: ChatReplacementPlan | None) -> str | None:
+def _copy_replacement_plan(
+    plan: ChatReplacementPlan | None,
+) -> ChatReplacementPlan | None:
+    """Detach editable metadata while retaining deeply immutable typed facts."""
+
     if plan is None:
         return None
-    payload: dict[str, Any] = {
-        "human_message_id": str(plan.human_message_id),
-        "turn_id": str(plan.turn_id),
-    }
-    if isinstance(plan, AnsweredRegenerationReplacementPlan):
-        payload.update(
-            kind="regenerate_answered",
-            expected_assistant_message_id=str(plan.expected_assistant_message_id),
-        )
-    elif isinstance(plan, UnansweredRegenerationReplacementPlan):
-        payload.update(
-            kind="regenerate_unanswered",
-        )
-    elif isinstance(plan, EditReplacementPlan):
-        payload.update(
-            kind="edit",
-            generated_context_drafts=_serialized_context_drafts(
-                plan.generated_context_drafts
-            ),
-            delete_message_ids=[str(value) for value in plan.delete_message_ids],
-            selection_collection_kind=plan.selection_collection_kind.value,
-            human_message_update={
-                "content": plan.human_message_update.content,
-                "metadata_json": plan.human_message_update.metadata_json,
-            },
-        )
-    else:
-        raise RuntimeError("Prepared chat replacement plan type is invalid.")
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _deserialize_context_drafts(
-    values: list[dict[str, Any]],
-) -> tuple[GeneratedContextMessageDraft, ...]:
-    return tuple(
-        GeneratedContextMessageDraft(
-            snapshot=hydrate_generated_context_snapshot(
-                value["event"],
-                value["metadata_json"],
-            ),
-            content=value["content"],
-        )
-        for value in values
-    )
-
-
-def _deserialize_replacement_plan(raw: str | None) -> ChatReplacementPlan | None:
-    if raw is None:
-        return None
-    payload = json.loads(raw)
-    human_message_id = UUID(payload["human_message_id"])
-    turn_id = UUID(payload["turn_id"])
-    if payload["kind"] == "regenerate_answered":
-        return AnsweredRegenerationReplacementPlan(
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            expected_assistant_message_id=UUID(
-                payload["expected_assistant_message_id"]
-            ),
-        )
-    if payload["kind"] == "regenerate_unanswered":
-        return UnansweredRegenerationReplacementPlan(
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-        )
-    if payload["kind"] == "edit":
-        drafts = _deserialize_context_drafts(payload["generated_context_drafts"])
-        update = payload["human_message_update"]
+    if isinstance(
+        plan,
+        (AnsweredRegenerationReplacementPlan, UnansweredRegenerationReplacementPlan),
+    ):
+        return plan
+    if isinstance(plan, EditReplacementPlan):
         return EditReplacementPlan(
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            delete_message_ids=tuple(
-                UUID(value) for value in payload["delete_message_ids"]
-            ),
-            selection_collection_kind=EditSelectionCollectionKind(
-                payload["selection_collection_kind"]
-            ),
+            human_message_id=plan.human_message_id,
+            turn_id=plan.turn_id,
+            delete_message_ids=plan.delete_message_ids,
+            selection_collection_kind=plan.selection_collection_kind,
             human_message_update=ChatMessageUpdatePlan(
-                content=update["content"],
-                metadata_json=update["metadata_json"],
+                content=plan.human_message_update.content,
+                metadata_json=deepcopy(plan.human_message_update.metadata_json),
             ),
-            generated_context_drafts=drafts,
+            generated_context_drafts=plan.generated_context_drafts,
         )
-    raise RuntimeError("Prepared chat replacement plan kind is invalid.")
+    raise RuntimeError("Prepared chat replacement plan type is invalid.")
 
 
 @dataclass(slots=True)

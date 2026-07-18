@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from app.chat.context.project_document_context_types import (
@@ -51,7 +53,10 @@ def _event_metadata() -> ProjectDocumentContextEventMetadata:
 
 
 def test_project_document_context_event_round_trips_fresh_metadata() -> None:
-    event = ProjectDocumentContextEvent(item=_item(), snapshot=_snapshot())
+    event = ProjectDocumentContextEvent.from_context_item(
+        item=_item(),
+        snapshot=_snapshot(),
+    )
 
     first = event.to_metadata()
     hydrated = ProjectDocumentContextEvent.from_metadata(first)
@@ -72,7 +77,7 @@ def test_project_document_context_event_hydration_preserves_stored_status() -> N
 
     event = ProjectDocumentContextEvent.from_metadata(metadata)
 
-    assert event.item["status"] == "fully_indexed"
+    assert event.item.status == "fully_indexed"
     assert event.snapshot.status == "indexed"
 
 
@@ -97,3 +102,22 @@ def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
 
     assert snapshot.has_ocr is True
     assert "has_ocr" not in snapshot.to_metadata()
+
+
+def test_project_document_context_event_owns_source_item_and_exposes_frozen_facts() -> (
+    None
+):
+    item = _item()
+    event = ProjectDocumentContextEvent.from_context_item(
+        item=item,
+        snapshot=_snapshot(),
+    )
+
+    item["title"] = "Mutated source.pdf"
+    first = event.to_metadata()
+    first["item"]["title"] = "Mutated materialization.pdf"
+
+    assert event.item.title == "Paper.pdf"
+    assert event.to_metadata() == _event_metadata()
+    with pytest.raises(FrozenInstanceError):
+        event.item.title = "Cannot mutate.pdf"  # type: ignore[misc]

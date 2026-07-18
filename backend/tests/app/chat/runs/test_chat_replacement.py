@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import inspect
 from uuid import UUID, uuid4
 
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.service as chat_run_service_module
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
@@ -121,6 +123,10 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
             "selections": [selection.to_metadata() for selection in selections]
         },
     )
+    source_metadata: ChatMessageMetadata = {
+        "selections": [selection.to_metadata() for selection in selections],
+        "empty_response": False,
+    }
     plan = EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
@@ -128,10 +134,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
-            metadata_json={
-                "selections": [selection.to_metadata() for selection in selections],
-                "empty_response": False,
-            },
+            metadata_json=source_metadata,
         ),
         generated_context_drafts=(draft,),
     )
@@ -146,6 +149,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         replacement_plan=plan,
     )
 
+    source_metadata["selections"][0]["text"] = "mutated source metadata"
     restored = prepared.replacement_plan
 
     assert isinstance(restored, EditReplacementPlan)
@@ -157,6 +161,32 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         "empty_response": False,
     }
     assert restored.generated_context_drafts == (draft,)
+    assert restored.generated_context_drafts[0] is draft
+
+    assert restored.human_message_update.metadata_json is not None
+    restored.human_message_update.metadata_json["selections"][0]["text"] = (
+        "mutated materialized metadata"
+    )
+    materialized_again = prepared.replacement_plan
+    assert isinstance(materialized_again, EditReplacementPlan)
+    assert materialized_again.human_message_update.metadata_json == {
+        "selections": [selection.to_metadata() for selection in selections],
+        "empty_response": False,
+    }
+    assert materialized_again.generated_context_drafts[0] is draft
+
+
+def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() -> None:
+    source = inspect.getsource(chat_run_service_module.PreparedChatRun)
+
+    assert "hydrate_generated_context_snapshot" not in source
+    for removed_name in (
+        "_serialized_context_drafts",
+        "_serialize_replacement_plan",
+        "_deserialize_context_drafts",
+        "_deserialize_replacement_plan",
+    ):
+        assert not hasattr(chat_run_service_module, removed_name)
 
 
 async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
