@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+import math
 from types import MappingProxyType
 from typing import Any
 from typing import Self
@@ -23,7 +24,10 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.config import get_settings
 from app.rag.chunk_contracts import (
+    RagSourceOffsetsPayload,
+    require_non_blank_search_text,
     strict_int as _contract_strict_int,
     strict_nonnegative_int as _contract_strict_nonnegative_int,
     strict_optional_nonnegative_int as _contract_strict_optional_nonnegative_int,
@@ -33,6 +37,16 @@ from app.rag.chunk_contracts import (
     validate_chunk_location_spans,
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+
+
+class RagSourceHashSnapshot(BaseModel):
+    """Source revision used to build a complete RAG indexing result."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ocr_markdown_sha256: str | None
+    ocr_blocks_sha256: str | None
+    source_pdf_sha256: str | None
 
 
 class RagSourceOffsets(BaseModel):
@@ -217,7 +231,27 @@ class RagChunkDraft(BaseModel):
 class RagEmbeddedChunk(RagChunkDraft):
     """Persistable chunk payload with its embedding vector."""
 
+    search_text: str = Field(default="", validate_default=True)
     embedding: tuple[float, ...]
+
+    @field_validator("search_text")
+    @classmethod
+    def _validate_persisted_search_text(cls, value: str, info) -> str:
+        chunk_id = info.data.get("chunk_id", "<unknown>")
+        return require_non_blank_search_text(
+            value,
+            chunk_id=chunk_id,
+            owner=cls.__name__,
+        )
+
+    @field_validator("embedding", mode="before")
+    @classmethod
+    def _validate_configured_embedding(cls, value: object, info) -> tuple[float, ...]:
+        return _validated_embedding(
+            value,
+            expected_dimensions=get_settings().pgvector_dimensions,
+            chunk_id=info.data.get("chunk_id", "<unknown>"),
+        )
 
     @classmethod
     def from_chunk(
@@ -225,12 +259,28 @@ class RagEmbeddedChunk(RagChunkDraft):
         *,
         chunk: RagChunkDraft,
         embedding: Sequence[float],
+        expected_dimensions: int,
     ) -> Self:
-        return cls.model_validate(
-            {
-                **chunk.model_dump(mode="json"),
-                "embedding": tuple(embedding),
-            }
+        """Trust canonical draft fields and validate newly introduced facts."""
+
+        search_text = require_non_blank_search_text(
+            chunk.search_text,
+            chunk_id=chunk.chunk_id,
+            owner=cls.__name__,
+        )
+        validated_embedding = _validated_embedding(
+            embedding,
+            expected_dimensions=expected_dimensions,
+            chunk_id=chunk.chunk_id,
+        )
+        canonical_fields = {
+            field_name: getattr(chunk, field_name)
+            for field_name in RagChunkDraft.model_fields
+        }
+        canonical_fields["search_text"] = search_text
+        return cls.model_construct(
+            **canonical_fields,
+            embedding=validated_embedding,
         )
 
 
@@ -238,13 +288,19 @@ def rag_embedded_chunks_from_embeddings(
     *,
     chunks: Sequence[RagChunkDraft],
     embeddings: Sequence[Sequence[float]],
+    expected_dimensions: int,
 ) -> tuple[RagEmbeddedChunk, ...]:
     """Attach embeddings to chunks without reordering either sequence."""
 
+    _require_positive_embedding_dimensions(expected_dimensions)
     if len(chunks) != len(embeddings):
         raise ValueError("Chunk and embedding counts must match.")
     return tuple(
-        RagEmbeddedChunk.from_chunk(chunk=chunk, embedding=embedding)
+        RagEmbeddedChunk.from_chunk(
+            chunk=chunk,
+            embedding=embedding,
+            expected_dimensions=expected_dimensions,
+        )
         for chunk, embedding in zip(chunks, embeddings)
     )
 
@@ -257,20 +313,26 @@ class RagIndexingDraft(BaseModel):
     chunk_count: int = Field(ge=0)
     oversized_chunk_count: int | None = Field(default=None, ge=0)
     rag_manifest: Mapping[str, Any]
+    source_hashes: RagSourceHashSnapshot
     chunks: tuple[RagChunkDraft, ...]
 
     def with_embeddings(
         self,
         embeddings: Sequence[Sequence[float]],
+        *,
+        expected_dimensions: int,
     ) -> RagEmbeddedIndexingDraft:
-        return RagEmbeddedIndexingDraft(
+        embedded_chunks = rag_embedded_chunks_from_embeddings(
+            chunks=self.chunks,
+            embeddings=embeddings,
+            expected_dimensions=expected_dimensions,
+        )
+        return RagEmbeddedIndexingDraft.model_construct(
             chunk_count=self.chunk_count,
             oversized_chunk_count=self.oversized_chunk_count,
             rag_manifest=self.rag_manifest,
-            chunks=rag_embedded_chunks_from_embeddings(
-                chunks=self.chunks,
-                embeddings=embeddings,
-            ),
+            source_hashes=self.source_hashes,
+            chunks=embedded_chunks,
         )
 
     @field_validator("chunk_count", mode="before")
@@ -321,6 +383,23 @@ class RagIndexingDraft(BaseModel):
                     "rag_manifest oversized_chunk_count must match oversized chunks."
                 )
 
+        expected_hashes = (
+            self.source_hashes.ocr_markdown_sha256,
+            self.source_hashes.ocr_blocks_sha256,
+            self.source_hashes.source_pdf_sha256,
+        )
+        for chunk in self.chunks:
+            chunk_hashes = (
+                chunk.source_ocr_markdown_sha256,
+                chunk.source_ocr_blocks_sha256,
+                chunk.source_pdf_sha256,
+            )
+            if chunk_hashes != expected_hashes:
+                raise ValueError(
+                    "Chunk source hashes must match the indexing source snapshot "
+                    f"for chunk_id={chunk.chunk_id!r}."
+                )
+
         return self
 
 
@@ -365,11 +444,15 @@ def rag_line_regions_to_payload(
     return payloads
 
 
-def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
-    """Canonicalize raw chunker output before embedding or persistence."""
+def rag_indexing_draft_from_chunking_result(
+    value: object,
+    *,
+    source_hashes: RagSourceHashSnapshot,
+) -> RagIndexingDraft:
+    """Canonicalize raw chunker output against an explicit source snapshot."""
 
     if not isinstance(value, Mapping):
-        return RagIndexingDraft.model_validate(value)
+        raise ValueError("RAG chunking output must be a mapping.")
 
     raw_chunks = value.get("chunks")
     if not isinstance(raw_chunks, list):
@@ -381,9 +464,24 @@ def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
             "chunk_count": value.get("chunk_count"),
             "oversized_chunk_count": value.get("oversized_chunk_count"),
             "rag_manifest": value.get("rag_manifest"),
+            "source_hashes": source_hashes,
             "chunks": chunks,
         }
     )
+
+
+def rag_source_offsets_to_payload(
+    offsets: RagSourceOffsets,
+) -> RagSourceOffsetsPayload:
+    """Serialize canonical source offsets for the repository mapping."""
+
+    return {"start": offsets.start, "end": offsets.end}
+
+
+def rag_json_mapping_to_payload(value: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy an immutable canonical JSON mapping into a writable JSON payload."""
+
+    return _json_payload(value)
 
 
 def _canonical_chunk_payload(value: object) -> object:
@@ -514,3 +612,42 @@ def _json_payload(value: Any) -> Any:
     if isinstance(value, list):
         return [_json_payload(item) for item in value]
     return value
+
+
+def _validated_embedding(
+    value: object,
+    *,
+    expected_dimensions: int,
+    chunk_id: str,
+) -> tuple[float, ...]:
+    _require_positive_embedding_dimensions(expected_dimensions)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"Embedding for chunk_id={chunk_id!r} must be a list or tuple."
+        )
+    if len(value) != expected_dimensions:
+        raise ValueError(
+            f"Embedding for chunk_id={chunk_id!r} must contain exactly "
+            f"{expected_dimensions} values; got {len(value)}."
+        )
+
+    embedding: list[float] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            raise ValueError(
+                f"Embedding for chunk_id={chunk_id!r} contains a non-numeric "
+                f"value at index {index}."
+            )
+        numeric = float(item)
+        if not math.isfinite(numeric):
+            raise ValueError(
+                f"Embedding for chunk_id={chunk_id!r} contains a non-finite "
+                f"value at index {index}."
+            )
+        embedding.append(numeric)
+    return tuple(embedding)
+
+
+def _require_positive_embedding_dimensions(value: object) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError("Expected embedding dimensions must be a positive integer.")

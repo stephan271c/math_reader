@@ -36,6 +36,7 @@ from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.rag.models import DocumentChunk
+from app.rag.repository import RAGIndexingSourceStaleError
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -673,6 +674,53 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.indexing_failed
+
+
+@pytest.mark.parametrize(
+    "newer_status",
+    [
+        DocumentStatus.ocr_ready,
+        DocumentStatus.indexing_pending,
+        DocumentStatus.indexed,
+    ],
+)
+async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
+    session_factory,
+    monkeypatch,
+    newer_status: DocumentStatus,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.statements_ready,
+    )
+
+    class _StaleService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
+            async with self.session_factory() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                document.status = newer_status
+                await session.commit()
+            raise RAGIndexingSourceStaleError("older source snapshot")
+
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _StaleService)
+
+    outcome = await process_document_rag(str(document_id))
+
+    assert outcome == pipeline.PipelineTaskOutcome.SKIPPED
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+
+    assert document is not None
+    assert document.status == newer_status
 
 
 async def test_process_document_rag_task_noops_when_document_was_deleted(

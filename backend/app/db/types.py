@@ -20,8 +20,8 @@ def embedding_vector_type() -> TypeEngine[object]:
 
     dimensions = get_settings().pgvector_dimensions
     if Vector is None:
-        return JSON()
-    return Vector(dimensions).with_variant(JSON(), "sqlite")
+        return JSON(none_as_null=True)
+    return Vector(dimensions).with_variant(JSON(none_as_null=True), "sqlite")
 
 
 class NulStrippingString(TypeDecorator[str]):

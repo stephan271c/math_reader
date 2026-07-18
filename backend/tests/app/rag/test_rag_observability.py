@@ -13,6 +13,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
+from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -46,12 +47,12 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
         statement_records = kwargs["statement_records"]
         assert [record.statement_index for record in statement_records] == [0]
         assert statement_records[0].statement_text == "Theorem 1. A compact statement."
-        return _rag_chunking_result(document_id=document_id)
+        return _rag_chunking_result(document_id=document_id, source_hashes=kwargs)
 
     def fake_embed_texts(texts, *, model_name):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
         assert model_name == "test-embedding-model"
-        return [[0.1, 0.0], [0.0, 0.1]]
+        return [[0.1] * 1024, [0.0] * 1024]
 
     monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
     monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
@@ -126,14 +127,17 @@ async def test_rag_embedding_observability_reports_executed_model(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
     )
     executed_models: list[str] = []
 
     def fake_embed_texts(texts, *, model_name="global-model"):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
         executed_models.append(model_name)
-        return [[0.1, 0.0], [0.0, 0.1]]
+        return [[0.1] * 1024, [0.0] * 1024]
 
     monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
     service = RAGIndexingService(
@@ -243,11 +247,14 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
     )
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1, 0.0], [0.0, 0.1]],
+        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     service = RAGIndexingService(
@@ -349,11 +356,14 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1, 0.0], [0.0, 0.1]],
+        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     class _MissingDocumentRepository:
@@ -399,6 +409,65 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     ]
 
 
+async def test_rag_vector_write_stale_source_records_skipped_not_failed(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    monkeypatch.setattr(
+        "app.rag.indexing.run_rag_chunking",
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.rag.indexing.embed_texts",
+        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
+    )
+
+    class _StaleSourceRepository:
+        def __init__(self, session) -> None:
+            pass
+
+        async def store_rag_result(
+            self,
+            *,
+            document_id,
+            result,
+        ) -> None:
+            raise RAGIndexingSourceStaleError("older source snapshot")
+
+    monkeypatch.setattr("app.rag.indexing.RAGRepository", _StaleSourceRepository)
+    service = RAGIndexingService(
+        session_factory,
+        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+    )
+
+    with pytest.raises(RAGIndexingSourceStaleError, match="older source snapshot"):
+        await service.run_rag_chunking(
+            document_id=document_id,
+            config=RAGChunkingConfig(max_chars=120),
+        )
+
+    events = await _events_for_document(session_factory, document_id)
+    event_by_type = {event.event_type: event for event in events}
+    skipped = event_by_type["document_pipeline.rag.vector_write.skipped"]
+    assert skipped.level == "info"
+    assert skipped.status == "skipped"
+    assert skipped.error_type is None
+    assert skipped.error_message is None
+    assert skipped.payload_json["stale_source"] is True
+    assert skipped.payload_json["vector_write_count"] == 2
+    assert not [
+        event
+        for event in events
+        if event.event_type.startswith("document_pipeline.rag.")
+        and event.status == "failed"
+    ]
+
+
 async def test_rag_vector_write_failure_records_stage_error(
     session_factory,
     monkeypatch,
@@ -407,11 +476,14 @@ async def test_rag_vector_write_failure_records_stage_error(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1, 0.0], [0.0, 0.1]],
+        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     class _FailingRepository:
@@ -460,11 +532,14 @@ async def test_rag_observability_db_failure_does_not_break_indexing(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+        lambda **kwargs: _rag_chunking_result(
+            document_id=document_id,
+            source_hashes=kwargs,
+        ),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1, 0.0], [0.0, 0.1]],
+        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     async def fail_record_event(self, **kwargs):
@@ -561,7 +636,17 @@ async def _seed_document(
         await session.commit()
 
 
-def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
+def _rag_chunking_result(
+    *,
+    document_id: UUID,
+    source_hashes: dict[str, object] | None = None,
+) -> dict[str, object]:
+    source_hashes = source_hashes or {}
+    chunk_source_hashes = {
+        "source_ocr_markdown_sha256": source_hashes.get("source_ocr_markdown_sha256"),
+        "source_ocr_blocks_sha256": source_hashes.get("source_ocr_blocks_sha256"),
+        "source_pdf_sha256": source_hashes.get("source_pdf_sha256"),
+    }
     return {
         "chunk_count": 2,
         "oversized_chunk_count": 1,
@@ -577,6 +662,7 @@ def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
                 "search_text": "first persisted chunk",
                 "pdf_regions": [],
                 "line_regions": [],
+                **chunk_source_hashes,
             },
             {
                 "chunk_id": "chunk_002",
@@ -585,6 +671,7 @@ def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
                 "pdf_regions": [],
                 "line_regions": [],
                 "oversized": True,
+                **chunk_source_hashes,
             },
         ],
     }

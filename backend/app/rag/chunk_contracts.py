@@ -7,6 +7,14 @@ one-based citation metadata, and page indices are zero-based PDF page indices.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypedDict
+
+
+class RagSourceOffsetsPayload(TypedDict):
+    """Canonical JSON payload for a chunk's optional source offsets."""
+
+    start: int | None
+    end: int | None
 
 
 class RAGChunkContractError(ValueError):

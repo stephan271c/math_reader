@@ -16,8 +16,10 @@ from sqlalchemy import Integer, cast, false, func, literal_column, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import get_settings
+from app.documents.models import DocumentArtifact
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
 from app.rag.embeddings import embed_query
@@ -25,7 +27,6 @@ from app.rag.models import DocumentChunk
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from app.rag.retrieval_results import (
     retrieval_result_from_persisted_chunk,
-    validate_persisted_chunk_contract,
 )
 from doc_processing.retrieval.search_normalization import (
     normalize_search_query,
@@ -71,6 +72,9 @@ class RetrievalService:
     ) -> list[retrieval_results.RetrievalResult]:
         """Return ranked chunk read models for a project-scoped user query."""
 
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            raise ValueError("Retrieval limit must be a positive integer.")
+
         if not self._is_pg and not self._allow_non_postgres_fallback:
             raise RetrievalDatabaseBoundaryError(
                 "RetrievalService requires PostgreSQL/pgvector unless "
@@ -115,9 +119,14 @@ class RetrievalService:
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
             )
+            .join(
+                DocumentArtifact,
+                DocumentArtifact.document_id == DocumentChunk.document_id,
+            )
             .where(
                 ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
+                *_current_source_predicates(),
             )
         )
         if document_id is not None:
@@ -147,9 +156,14 @@ class RetrievalService:
                     ProjectDocument,
                     ProjectDocument.document_id == DocumentChunk.document_id,
                 )
+                .join(
+                    DocumentArtifact,
+                    DocumentArtifact.document_id == DocumentChunk.document_id,
+                )
                 .where(
                     ProjectDocument.project_id == project_id,
                     DocumentChunk.embedding.is_not(None),
+                    *_current_source_predicates(),
                     DocumentChunk.search_text.is_not(None),
                     search_vector.op("@@")(search_query),
                 )
@@ -230,9 +244,14 @@ class RetrievalService:
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
             )
+            .join(
+                DocumentArtifact,
+                DocumentArtifact.document_id == DocumentChunk.document_id,
+            )
             .where(
                 ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
+                *_current_source_predicates(),
             )
         )
         if document_id is not None:
@@ -254,16 +273,13 @@ class RetrievalService:
             for rank, (_score, chunk) in enumerate(semantic_ranked, start=1)
         }
         query_tokens = _token_counts(normalize_search_query(query))
-        chunk_search_text = {
-            chunk.id: validate_persisted_chunk_contract(chunk) for chunk in chunks
-        }
         keyword_ranked = [
             (score, chunk)
             for chunk in chunks
             if (
                 score := _keyword_overlap_score(
                     query_tokens,
-                    chunk_search_text[chunk.id],
+                    chunk.search_text,
                 )
             )
             > 0
@@ -318,6 +334,24 @@ class RetrievalService:
 
 def _rrf_candidate_limit(limit: int) -> int:
     return max(limit, 1) * RRF_CANDIDATE_MULTIPLIER + RRF_MIN_CANDIDATES
+
+
+def _current_source_predicates() -> tuple[
+    ColumnElement[bool],
+    ColumnElement[bool],
+    ColumnElement[bool],
+]:
+    return (
+        DocumentChunk.source_ocr_markdown_sha256.is_not_distinct_from(
+            DocumentArtifact.ocr_markdown_sha256
+        ),
+        DocumentChunk.source_ocr_blocks_sha256.is_not_distinct_from(
+            DocumentArtifact.ocr_blocks_sha256
+        ),
+        DocumentChunk.source_pdf_sha256.is_not_distinct_from(
+            DocumentArtifact.source_pdf_sha256
+        ),
+    )
 
 
 def _is_postgresql_session(session: AsyncSession) -> bool:

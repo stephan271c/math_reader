@@ -1,14 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagIndexingDraft,
+    RagSourceHashSnapshot,
+)
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
+from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.models import DocumentStatement
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
@@ -160,6 +170,9 @@ async def test_rag_chunking_allows_empty_statement_rows(
                     "pdf_regions": [],
                     "line_regions": [],
                     "statement_indices": [],
+                    "source_ocr_markdown_sha256": kwargs["source_ocr_markdown_sha256"],
+                    "source_ocr_blocks_sha256": kwargs["source_ocr_blocks_sha256"],
+                    "source_pdf_sha256": kwargs["source_pdf_sha256"],
                 }
             ],
         }
@@ -329,3 +342,94 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         "chunk_count": 1,
     }
     assert chunk.text == "Persisted chunk text."
+
+
+async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_result(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    old_source_hashes = RagSourceHashSnapshot(
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+        source_pdf_sha256=None,
+    )
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown="Old OCR source.",
+        blocks=canonical_ocr_payload("Old OCR source."),
+        source_pdf=default_ocr_source_pdf(),
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_pending
+        await session.commit()
+
+    draft = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        source_hashes=old_source_hashes,
+        chunks=[
+            RagChunkDraft(
+                chunk_id="stale_chunk",
+                text="Stale chunk text.",
+                search_text="stale chunk text",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
+    )
+    stale_result = draft.with_embeddings(
+        [[0.1] * 1024],
+        expected_dimensions=1024,
+    )
+    replacement_source = AlignmentSourceSnapshot(
+        markdown_text="New OCR source.",
+        ocr_blocks=canonical_ocr_payload("New OCR source."),
+        source_pdf=default_ocr_source_pdf(),
+    )
+    service = RAGIndexingService(session_factory)
+
+    async with session_factory() as replacement_session:
+        await DocumentPipelineStateService(replacement_session).store_ocr_success(
+            document_id=document_id,
+            source=replacement_source,
+        )
+
+        stale_persistence = asyncio.create_task(
+            service._persist_chunks_mark_indexed_and_commit(
+                document_id=document_id,
+                result=stale_result,
+            )
+        )
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(stale_persistence), timeout=0.1)
+
+        await replacement_session.commit()
+
+    with pytest.raises(RAGIndexingSourceStaleError, match="current OCR source hashes"):
+        await asyncio.wait_for(stale_persistence, timeout=5)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.ocr_ready
+    assert artifact.rag_manifest_json is None
+    assert artifact.ocr_markdown_sha256 == (
+        replacement_source.source_hashes.ocr_markdown_sha256
+    )
+    assert chunks == []

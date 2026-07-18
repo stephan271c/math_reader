@@ -40,6 +40,7 @@ from app.observability.pipeline import (
 )
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
+from app.rag.repository import RAGIndexingSourceStaleError
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig as StatementPipelineContractConfig,
@@ -269,10 +270,11 @@ async def process_document_rag(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
-    """Run RAG indexing and mark indexing_failed before surfacing errors.
+    """Run RAG indexing and mark authoritative failures before surfacing them.
 
     The helper makes indexing_pending visible before delegation. Missing
-    documents return SKIPPED because there is no user-visible state to update.
+    documents and stale-source work return SKIPPED because neither owns a
+    user-visible failure transition.
     """
 
     # Public service helper: direct callers may omit lifecycle correlation.
@@ -297,6 +299,8 @@ async def process_document_rag(
             correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
+        return PipelineTaskOutcome.SKIPPED
+    except RAGIndexingSourceStaleError:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
         # Re-raise after status marking so lifecycle logs keep the root cause.

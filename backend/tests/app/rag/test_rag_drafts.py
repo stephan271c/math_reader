@@ -8,11 +8,23 @@ from app.rag.drafts import (
     RagEmbeddedChunk,
     RagIndexingDraft,
     RagLineRegionDraft,
+    RagSourceHashSnapshot,
     RagSourceOffsets,
     rag_embedded_chunks_from_embeddings,
-    rag_indexing_draft_from_chunking_result,
+    rag_indexing_draft_from_chunking_result as _canonicalize_chunking_result,
     rag_line_regions_to_payload,
 )
+
+
+_NULL_SOURCE_HASHES = RagSourceHashSnapshot(
+    ocr_markdown_sha256=None,
+    ocr_blocks_sha256=None,
+    source_pdf_sha256=None,
+)
+
+
+def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
+    return _canonicalize_chunking_result(value, source_hashes=_NULL_SOURCE_HASHES)
 
 
 def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
@@ -196,12 +208,14 @@ def test_rag_embedded_chunks_bind_chunks_to_embeddings() -> None:
         RagChunkDraft(
             chunk_id="chunk_001",
             text="First chunk.",
+            search_text="first chunk",
             pdf_regions=[],
             line_regions=[],
         ),
         RagChunkDraft(
             chunk_id="chunk_002",
             text="Second chunk.",
+            search_text="second chunk",
             pdf_regions=[],
             line_regions=[],
         ),
@@ -210,6 +224,7 @@ def test_rag_embedded_chunks_bind_chunks_to_embeddings() -> None:
     embedded_chunks = rag_embedded_chunks_from_embeddings(
         chunks=chunks,
         embeddings=[[0.1, 0.0], [0.0, 0.1]],
+        expected_dimensions=2,
     )
 
     assert [embedded.chunk_id for embedded in embedded_chunks] == [
@@ -227,6 +242,7 @@ def test_rag_embedded_chunks_reject_count_mismatch() -> None:
     chunk = RagChunkDraft(
         chunk_id="chunk_001",
         text="A chunk.",
+        search_text="a chunk",
         pdf_regions=[],
         line_regions=[],
     )
@@ -235,6 +251,69 @@ def test_rag_embedded_chunks_reject_count_mismatch() -> None:
         rag_embedded_chunks_from_embeddings(
             chunks=[chunk],
             embeddings=[],
+            expected_dimensions=2,
+        )
+
+
+def test_empty_embedding_transition_still_requires_positive_dimensions() -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        rag_embedded_chunks_from_embeddings(
+            chunks=[],
+            embeddings=[],
+            expected_dimensions=0,
+        )
+
+
+@pytest.mark.parametrize("search_text", [None, " \n\t"])
+def test_embedding_transition_requires_persistable_search_text(
+    search_text: str | None,
+) -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        search_text=search_text,
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    with pytest.raises(ValueError, match="search_text"):
+        RagEmbeddedChunk.from_chunk(
+            chunk=chunk,
+            embedding=[0.1, 0.2],
+            expected_dimensions=2,
+        )
+
+
+@pytest.mark.parametrize(
+    ("embedding", "message"),
+    [
+        (None, "list or tuple"),
+        ([], "exactly 2"),
+        ([0.1], "exactly 2"),
+        ([0.1, 0.2, 0.3], "exactly 2"),
+        ([0.1, "0.2"], "non-numeric"),
+        ([0.1, True], "non-numeric"),
+        ([0.1, float("nan")], "non-finite"),
+        ([0.1, float("inf")], "non-finite"),
+    ],
+)
+def test_embedding_transition_rejects_invalid_provider_vectors(
+    embedding: object,
+    message: str,
+) -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        search_text="a chunk",
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    with pytest.raises(ValueError, match=message):
+        RagEmbeddedChunk.from_chunk(
+            chunk=chunk,
+            embedding=embedding,  # type: ignore[arg-type]
+            expected_dimensions=2,
         )
 
 
@@ -632,6 +711,7 @@ def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -
             "chunker_version": "test",
             "source_hashes": {"ocr_markdown_sha256": None},
         },
+        source_hashes=_NULL_SOURCE_HASHES,
         chunks=[
             RagChunkDraft(
                 chunk_id="chunk_001",
@@ -698,20 +778,45 @@ def test_rag_indexing_draft_with_embeddings_returns_embedded_draft() -> None:
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        source_hashes=_NULL_SOURCE_HASHES,
         chunks=[
             RagChunkDraft(
                 chunk_id="chunk_001",
                 text="one",
+                search_text="one",
                 pdf_regions=[],
                 line_regions=[],
             )
         ],
     )
 
-    embedded = draft.with_embeddings([[0.1, 0.0]])
+    embedded = draft.with_embeddings([[0.1, 0.0]], expected_dimensions=2)
 
     assert embedded.chunk_count == 1
     assert embedded.chunks[0].chunk_id == "chunk_001"
     assert embedded.chunks[0].embedding == (0.1, 0.0)
     with pytest.raises(ValidationError):
         embedded.chunks[0].embedding = (0.0, 0.1)
+
+
+def test_rag_indexing_draft_rejects_chunk_outside_source_snapshot() -> None:
+    with pytest.raises(ValidationError, match="source hashes must match"):
+        RagIndexingDraft(
+            chunk_count=1,
+            oversized_chunk_count=0,
+            rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+            source_hashes=RagSourceHashSnapshot(
+                ocr_markdown_sha256="a" * 64,
+                ocr_blocks_sha256=None,
+                source_pdf_sha256=None,
+            ),
+            chunks=[
+                RagChunkDraft(
+                    chunk_id="chunk_001",
+                    text="one",
+                    search_text="one",
+                    pdf_regions=[],
+                    line_regions=[],
+                )
+            ],
+        )

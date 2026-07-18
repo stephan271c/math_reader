@@ -28,6 +28,7 @@ from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
     RagEmbeddedIndexingDraft,
     RagIndexingDraft,
+    RagSourceHashSnapshot,
     rag_indexing_draft_from_chunking_result,
 )
 from app.observability.stage_recorder import (
@@ -36,7 +37,7 @@ from app.observability.stage_recorder import (
     run_observed_stage,
 )
 from app.rag.observability import rag_stage_recorder
-from app.rag.repository import RAGRepository
+from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
 from app.statement_index.service import StatementIndexService
 from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -158,7 +159,14 @@ class RAGIndexingService:
                 source_pdf_sha256=ocr_source.source_pdf_sha256,
                 config=config,
             )
-            return rag_indexing_draft_from_chunking_result(chunking_result)
+            return rag_indexing_draft_from_chunking_result(
+                chunking_result,
+                source_hashes=RagSourceHashSnapshot(
+                    ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
+                    ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
+                    source_pdf_sha256=ocr_source.source_pdf_sha256,
+                ),
+            )
 
         return await run_observed_stage(
             recorder=recorder,
@@ -240,6 +248,14 @@ class RAGIndexingService:
                     message="RAG vector write skipped because the document is missing.",
                     payload=lambda _exc: {**payload, "missing_document": True},
                 ),
+                ObservedStageExceptionStatus(
+                    exception_type=RAGIndexingSourceStaleError,
+                    status="skipped",
+                    message=(
+                        "RAG vector write skipped because its OCR source is stale."
+                    ),
+                    payload=lambda _exc: {**payload, "stale_source": True},
+                ),
             ),
         )
 
@@ -257,7 +273,10 @@ class RAGIndexingService:
             if texts
             else []
         )
-        return result.with_embeddings(embeddings)
+        return result.with_embeddings(
+            embeddings,
+            expected_dimensions=self.settings.pgvector_dimensions,
+        )
 
     async def _persist_chunks_mark_indexed_and_commit(
         self,

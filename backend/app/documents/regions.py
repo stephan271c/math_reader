@@ -261,6 +261,8 @@ def line_regions_to_payload(
 
 
 def _bbox_2d_from_canonical_payload(value: list[float]) -> BBox2D:
+    if not isinstance(value, list):
+        raise TypeError("Canonical bbox_2d payload must decode to a list.")
     x0, y0, x1, y1 = value
     return x0, y0, x1, y1
 

@@ -15,6 +15,8 @@ from app.db.types import (
     NulStrippingText,
     embedding_vector_type,
 )
+from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+from app.rag.chunk_contracts import RagSourceOffsetsPayload
 
 if TYPE_CHECKING:
     from app.documents.models import Document
@@ -50,7 +52,7 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
-    source_offsets: Mapped[dict[str, Any] | None] = mapped_column(
+    source_offsets: Mapped[RagSourceOffsetsPayload | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )
@@ -64,11 +66,11 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
-    pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    pdf_regions_json: Mapped[list[AppPdfRegionPayload] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )
-    line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )

@@ -4,15 +4,15 @@ from uuid import uuid4
 
 import pytest
 
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.rag.retrieval_results import (
-    RAGChunkContractError,
+    CanonicalRagChunkHydrationError,
     retrieval_result_from_persisted_chunk,
 )
-from app.documents.regions import AppLineRegion, AppPdfRegion
 from tests.app.rag.chunk_helpers import persisted_chunk
 
 
-def test_retrieval_result_from_chunk_returns_explicit_citation_fields() -> None:
+def test_retrieval_result_mechanically_hydrates_canonical_fields_exactly() -> None:
     document_id = uuid4()
     chunk = persisted_chunk(
         document_id,
@@ -22,33 +22,26 @@ def test_retrieval_result_from_chunk_returns_explicit_citation_fields() -> None:
         markdown_end_offset=40,
         markdown_start_line=3,
         markdown_end_line=5,
-        page_indices_json=[1],
+        page_indices_json=[2, 1, 2],
         pdf_regions_json=[
-            {
-                "page_index": 1,
-                "page_number": 2,
-                "bbox_2d": [1, 2, 3, 4],
-                "x0": 1,
-                "y0": 2,
-                "x1": 3,
-                "y1": 4,
-                "source": "ocr_block",
-            }
+            {"page_index": 1, "bbox_2d": [1, 2, 3, 4]},
+            {"page_index": 1, "bbox_2d": [1, 2, 3, 4]},
         ],
         line_regions_json=[
             {
                 "page_index": 1,
-                "page_number": 2,
                 "bbox_2d": [5, 6, 7, 8],
-                "x0": 5,
-                "y0": 6,
-                "x1": 7,
-                "y1": 8,
-                "source": "alignment",
-            }
+                "global_line_index": 9,
+            },
+            {
+                "page_index": 1,
+                "bbox_2d": None,
+                "block_index": 2,
+                "line_index": 3,
+            },
         ],
-        statement_indices_json=[7],
-        math_spans_json=["inline_math"],
+        statement_indices_json=[7, 3, 7],
+        math_spans_json=["inline_math", "inline_math"],
     )
 
     result = retrieval_result_from_persisted_chunk(chunk, score=1.0)
@@ -57,113 +50,62 @@ def test_retrieval_result_from_chunk_returns_explicit_citation_fields() -> None:
     assert result.markdown_end_offset == 40
     assert result.markdown_start_line == 3
     assert result.markdown_end_line == 5
-    assert result.page_indices == [1]
+    assert result.page_indices == [2, 1, 2]
     assert result.pdf_regions == [
-        AppPdfRegion(page_index=1, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+        AppPdfRegion(page_index=1, bbox_2d=(1, 2, 3, 4)),
+        AppPdfRegion(page_index=1, bbox_2d=(1, 2, 3, 4)),
     ]
     assert result.line_regions == [
-        AppLineRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
-    ]
-    assert result.statement_indices == [7]
-    assert result.math_spans == ["inline_math"]
-
-
-@pytest.mark.parametrize(
-    ("field_name", "value", "message_fragment"),
-    (
-        ("statement_indices_json", ["7"], "strict integer"),
-        ("pdf_regions_json", {"bad": 1}, "region geometry contract"),
-        (
-            "line_regions_json",
-            [{"page_index": 0, "line_index": 1}],
-            "region geometry contract",
+        AppLineRegion(
+            page_index=1,
+            bbox_2d=(5, 6, 7, 8),
+            global_line_index=9,
         ),
-        ("page_indices_json", {"bad": 1}, "list or None"),
-        ("page_indices_json", [True], "strict integer"),
-        ("math_spans_json", ["ok", 123], "must be a string"),
-    ),
-)
-def test_retrieval_result_from_chunk_raises_for_malformed_persisted_payloads(
-    field_name: str,
-    value: object,
-    message_fragment: str,
-) -> None:
-    document_id = uuid4()
-    chunk_id = f"chunk-bad-{field_name}"
-    chunk = persisted_chunk(
-        document_id,
-        chunk_id,
-        [1.0, 0.0],
-        **{field_name: value},
-    )
-
-    with pytest.raises(RAGChunkContractError) as exc_info:
-        retrieval_result_from_persisted_chunk(chunk, score=1.0)
-
-    message = str(exc_info.value)
-    assert field_name in message
-    assert chunk_id in message
-    assert message_fragment in message
+        AppLineRegion(
+            page_index=1,
+            bbox_2d=None,
+            block_index=2,
+            line_index=3,
+        ),
+    ]
+    assert result.statement_indices == [7, 3, 7]
+    assert result.math_spans == ["inline_math", "inline_math"]
 
 
-@pytest.mark.parametrize("search_text", ["", " \n\t"])
-def test_retrieval_result_from_chunk_rejects_blank_persisted_search_text(
-    search_text: str,
-) -> None:
-    chunk_id = "chunk-blank-persisted-search-text"
+def test_retrieval_result_uses_established_null_collection_semantics() -> None:
     chunk = persisted_chunk(
         uuid4(),
-        chunk_id,
+        "chunk-null-collections",
         [1.0, 0.0],
-        text="PostgreSQL retrieval must not return this invalid chunk.",
-        search_text=search_text,
+        page_indices_json=None,
+        pdf_regions_json=None,
+        line_regions_json=None,
+        statement_indices_json=None,
+        math_spans_json=None,
     )
 
-    with pytest.raises(RAGChunkContractError) as exc_info:
-        retrieval_result_from_persisted_chunk(chunk, score=1.0)
+    result = retrieval_result_from_persisted_chunk(chunk, score=1.0)
 
-    message = str(exc_info.value)
-    assert "search_text" in message
-    assert chunk_id in message
+    assert result.page_indices == []
+    assert result.pdf_regions == []
+    assert result.line_regions == []
+    assert result.statement_indices == []
+    assert result.math_spans == []
 
 
-@pytest.mark.parametrize(
-    ("field_kwargs", "message_fragment"),
-    [
-        (
-            {"markdown_start_offset": 40, "markdown_end_offset": 10},
-            "markdown_start_offset/markdown_end_offset",
-        ),
-        (
-            {"markdown_start_line": 5, "markdown_end_line": 3},
-            "markdown_start_line/markdown_end_line",
-        ),
-        (
-            {"page_start_index": 4, "page_end_index": 2},
-            "page_start_index/page_end_index",
-        ),
-        ({"markdown_start_offset": True}, "markdown_start_offset"),
-        ({"markdown_end_offset": "10"}, "markdown_end_offset"),
-        ({"markdown_start_line": 0}, "markdown_start_line"),
-        ({"page_end_index": 2.0}, "page_end_index"),
-    ],
-)
-def test_retrieval_result_from_chunk_rejects_invalid_persisted_spans(
-    field_kwargs: dict[str, object],
-    message_fragment: str,
-) -> None:
+def test_retrieval_result_fails_loudly_for_undecodable_present_region() -> None:
     document_id = uuid4()
-    chunk_id = "chunk-bad-span"
+    chunk_id = "chunk-bad-region"
     chunk = persisted_chunk(
         document_id,
         chunk_id,
         [1.0, 0.0],
-        **field_kwargs,
+        pdf_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3]}],
     )
 
-    with pytest.raises(RAGChunkContractError) as exc_info:
+    with pytest.raises(CanonicalRagChunkHydrationError) as exc_info:
         retrieval_result_from_persisted_chunk(chunk, score=1.0)
 
     message = str(exc_info.value)
-    assert message_fragment in message
+    assert str(document_id) in message
     assert chunk_id in message

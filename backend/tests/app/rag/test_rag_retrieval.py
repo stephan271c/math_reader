@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from uuid import UUID, uuid4
 
 import pytest
@@ -9,9 +10,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
-from app.rag.chunk_contracts import RAGChunkContractError
+from app.rag import repository as rag_repository
+from app.rag import retrieval_results as retrieval_results_module
 from app.rag.retrieval import RetrievalDatabaseBoundaryError, RetrievalService
 from tests.app.rag.chunk_helpers import persisted_chunk
 
@@ -41,6 +43,13 @@ async def test_retrieval_fallback_searches_project_documents_only(
                     project_id=project_id,
                     document_id=higher_document_id,
                 ),
+            ]
+        )
+        session.add_all(
+            [
+                _artifact(lower_document_id),
+                _artifact(higher_document_id),
+                _artifact(unlinked_document_id),
             ]
         )
         session.add_all(
@@ -115,6 +124,7 @@ async def test_retrieval_fallback_limits_equal_similarity_by_document_and_chunk_
                 persisted_chunk(lower_document_id, "chunk-a", [1.0, 0.0]),
             ]
         )
+        session.add_all([_artifact(lower_document_id), _artifact(higher_document_id)])
         await session.commit()
 
     async with session_factory() as session:
@@ -139,8 +149,21 @@ async def test_retrieval_fallback_limits_equal_similarity_by_document_and_chunk_
 
 async def test_retrieval_returns_no_results_for_blank_query(
     session_factory,
+    monkeypatch,
 ) -> None:
+    embed_calls = 0
+
+    def track_embed(query: str) -> list[float]:
+        nonlocal embed_calls
+        embed_calls += 1
+        return [1.0, 0.0]
+
+    async def execute_forbidden(*args, **kwargs):
+        raise AssertionError("blank retrieval must not execute SQL")
+
+    monkeypatch.setattr("app.rag.retrieval.embed_query", track_embed)
     async with session_factory() as session:
+        monkeypatch.setattr(session, "execute", execute_forbidden)
         results = await RetrievalService(
             session,
             allow_non_postgres_fallback=True,
@@ -151,9 +174,10 @@ async def test_retrieval_returns_no_results_for_blank_query(
         )
 
     assert results == []
+    assert embed_calls == 0
 
 
-async def test_retrieval_fallback_rejects_blank_persisted_search_text(
+async def test_retrieval_fallback_excludes_chunks_from_a_stale_source(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -164,27 +188,69 @@ async def test_retrieval_fallback_rejects_blank_persisted_search_text(
     async with session_factory() as session:
         session.add(Project(id=project_id, name="Retrieval Project"))
         session.add(_document(document_id, checksum_char="a"))
+        session.add(_artifact(document_id))
         session.add(ProjectDocument(project_id=project_id, document_id=document_id))
         session.add(
             persisted_chunk(
                 document_id,
-                "chunk-blank-search",
+                "chunk-stale-source",
                 [1.0, 0.0],
-                search_text=" \n\t",
+                source_ocr_markdown_sha256="a" * 64,
+            )
+        )
+        session.add(
+            persisted_chunk(
+                document_id,
+                "chunk-current-without-vector",
+                None,  # type: ignore[arg-type]
             )
         )
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(RAGChunkContractError, match="search_text"):
+        results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
+            query="ranking query",
+            project_id=project_id,
+            limit=3,
+        )
+
+    assert results == []
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2"])
+async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
+    session_factory,
+    monkeypatch,
+    limit: object,
+) -> None:
+    embed_calls = 0
+
+    def track_embed(query: str) -> list[float]:
+        nonlocal embed_calls
+        embed_calls += 1
+        return [1.0, 0.0]
+
+    async def execute_forbidden(*args, **kwargs):
+        raise AssertionError("invalid retrieval limit must not execute SQL")
+
+    monkeypatch.setattr("app.rag.retrieval.embed_query", track_embed)
+
+    async with session_factory() as session:
+        monkeypatch.setattr(session, "execute", execute_forbidden)
+        with pytest.raises(ValueError, match="positive integer"):
             await RetrievalService(
                 session,
                 allow_non_postgres_fallback=True,
             ).retrieve(
-                query="ranking query",
-                project_id=project_id,
-                limit=3,
+                query="query",
+                project_id=uuid4(),
+                limit=limit,  # type: ignore[arg-type]
             )
+
+    assert embed_calls == 0
 
 
 async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
@@ -269,6 +335,8 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     assert "project_documents" in compiled
     assert "project_documents.project_id" in compiled
     assert "document_chunks.document_id" in compiled
+    assert "document_artifacts" in compiled
+    assert compiled.count("IS NOT DISTINCT FROM") >= 6
 
 
 async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
@@ -290,25 +358,96 @@ async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
     assert "CAST(NULL AS INTEGER)" in compiled
 
 
-async def test_retrieval_pg_rejects_blank_persisted_search_text(
+async def test_retrieval_pg_hydrates_selected_canonical_row(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
     chunk = persisted_chunk(
         document_id,
-        "chunk-blank-pg-search",
+        "chunk-canonical-pg",
         [0.1, 0.2],
-        search_text=" \n\t",
+        page_indices_json=[2, 1, 2],
     )
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
     session = _CapturedPostgresSession(rows=[(chunk, 0.25)])
 
-    with pytest.raises(RAGChunkContractError, match="search_text"):
-        await RetrievalService(session).retrieve(
-            query="semantic query",
-            project_id=uuid4(),
-            limit=3,
+    results = await RetrievalService(session).retrieve(
+        query="semantic query",
+        project_id=uuid4(),
+        limit=3,
+    )
+
+    assert [result.chunk_id for result in results] == ["chunk-canonical-pg"]
+    assert results[0].page_indices == [2, 1, 2]
+
+
+async def test_primary_and_fallback_share_exact_canonical_hydration(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_kwargs = {
+        "text": "Canonical retrieval text.",
+        "search_text": "canonical retrieval text",
+        "markdown_start_offset": 10,
+        "markdown_end_offset": 40,
+        "markdown_start_line": 3,
+        "markdown_end_line": 5,
+        "page_indices_json": [2, 1, 2],
+        "pdf_regions_json": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+        "line_regions_json": [
+            {"page_index": 2, "bbox_2d": None, "global_line_index": 7}
+        ],
+        "statement_indices_json": [7, 3, 7],
+        "math_spans_json": ["x", "x"],
+    }
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Retrieval Project"))
+        session.add(_document(document_id, checksum_char="a"))
+        session.add(_artifact(document_id))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            persisted_chunk(
+                document_id,
+                "chunk-canonical",
+                [1.0, 0.0],
+                **chunk_kwargs,
+            )
         )
+        await session.commit()
+
+    async with session_factory() as session:
+        fallback = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(query="canonical", project_id=project_id, limit=1)
+
+    pg_chunk = persisted_chunk(
+        document_id,
+        "chunk-canonical",
+        [1.0, 0.0],
+        **chunk_kwargs,
+    )
+    primary = await RetrievalService(
+        _CapturedPostgresSession(rows=[(pg_chunk, 0.25)])
+    ).retrieve(query="canonical", project_id=project_id, limit=1)
+
+    fallback_payload = asdict(fallback[0])
+    primary_payload = asdict(primary[0])
+    fallback_payload.pop("score")
+    primary_payload.pop("score")
+    assert fallback_payload == primary_payload
+
+
+def test_duplicate_persistence_and_retrieval_validators_are_removed() -> None:
+    assert not hasattr(rag_repository, "_validate_persistable_chunks")
+    assert not hasattr(
+        retrieval_results_module,
+        "validate_persisted_chunk_contract",
+    )
 
 
 class _Rows:
@@ -346,4 +485,13 @@ def _document(document_id: UUID, *, checksum_char: str) -> Document:
         file_size=10,
         checksum_sha256=checksum_char * 64,
         status=DocumentStatus.indexed,
+    )
+
+
+def _artifact(document_id: UUID) -> DocumentArtifact:
+    return DocumentArtifact(
+        document_id=document_id,
+        source_pdf=b"%PDF-1.4 source",
+        ocr_markdown="OCR markdown",
+        ocr_blocks_json=[],
     )
