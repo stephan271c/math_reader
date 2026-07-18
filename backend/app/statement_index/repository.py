@@ -80,6 +80,16 @@ def _labels_for_statement(statement: DocumentStatement) -> list[dict[str, str]]:
     ]
 
 
+def _hydrate_canonical_list[T](value: list[T] | None) -> list[T]:
+    """Reconstruct one nullable canonical SQL collection as a detached list."""
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise TypeError("Canonical stored collection must decode to a list.")
+    return value.copy()
+
+
 def _aliases_from_parts(
     *,
     display_name: str,
@@ -447,39 +457,23 @@ def serialize_statement_index_record(
 
     labels = _labels_for_statement(statement)
     try:
-        page_indices = (
-            []
-            if statement.page_indices_json is None
-            else statement.page_indices_json.copy()
-        )
+        page_indices = _hydrate_canonical_list(statement.page_indices_json)
         pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-            []
-            if statement.pdf_regions_json is None
-            else statement.pdf_regions_json.copy()
+            _hydrate_canonical_list(statement.pdf_regions_json)
         )
         line_regions = hydrate_line_regions_from_canonical_payload(
-            []
-            if statement.line_regions_json is None
-            else statement.line_regions_json.copy()
+            _hydrate_canonical_list(statement.line_regions_json)
         )
-        proof_page_indices = (
-            []
-            if statement.proof_page_indices_json is None
-            else statement.proof_page_indices_json.copy()
-        )
+        proof_page_indices = _hydrate_canonical_list(statement.proof_page_indices_json)
         proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-            []
-            if statement.proof_pdf_regions_json is None
-            else statement.proof_pdf_regions_json.copy()
+            _hydrate_canonical_list(statement.proof_pdf_regions_json)
         )
         proof_line_regions = hydrate_line_regions_from_canonical_payload(
-            []
-            if statement.proof_line_regions_json is None
-            else statement.proof_line_regions_json.copy()
+            _hydrate_canonical_list(statement.proof_line_regions_json)
         )
-        equations = [] if statement.equations is None else statement.equations.copy()
-        references = [] if statement.references is None else statement.references.copy()
-        used_by = [] if statement.used_by is None else statement.used_by.copy()
+        equations = _hydrate_canonical_list(statement.equations)
+        references = _hydrate_canonical_list(statement.references)
+        used_by = _hydrate_canonical_list(statement.used_by)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise StatementIndexStorageInvariantError(
             "DocumentStatement durable invariant failed while hydrating canonical "

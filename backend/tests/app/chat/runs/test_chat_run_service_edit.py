@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -23,6 +24,7 @@ from app.chat.runs.message_metadata import (
     ChatSelectionsMetadataInvalidError,
     EditSelectionCollectionKind,
     EditSelectionCollectionState,
+    coerce_chat_message_metadata,
     edited_message_metadata,
     stored_message_selections,
 )
@@ -143,6 +145,66 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
             selections=[selection],
         )
+
+
+@pytest.mark.parametrize(
+    ("metadata_json", "expected_metadata"),
+    [
+        (None, None),
+        ({}, None),
+        ({"other": "metadata"}, {"other": "metadata"}),
+    ],
+)
+def test_selection_metadata_helpers_preserve_absent_selection_behavior(
+    metadata_json: dict[str, Any] | None,
+    expected_metadata: dict[str, Any] | None,
+) -> None:
+    message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="question",
+        metadata_json=metadata_json,
+    )
+
+    assert stored_message_selections(message) == []
+    assert coerce_chat_message_metadata(message) == expected_metadata
+
+
+def test_selection_metadata_helpers_reject_present_non_object_with_identity() -> None:
+    selection = ActiveSelectionRequest.model_validate(
+        _selection()
+    ).to_chat_selection_snapshot()
+    message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="question",
+        metadata_json=None,
+    )
+    message.metadata_json = cast(Any, ["not", "an", "object"])
+
+    operations = (
+        lambda: stored_message_selections(message),
+        lambda: coerce_chat_message_metadata(message),
+        lambda: edited_message_metadata(
+            selection_collection_state=EditSelectionCollectionState.omitted(),
+            human_message=message,
+        ),
+        lambda: edited_message_metadata(
+            selection_collection_state=EditSelectionCollectionState.explicit_empty(),
+            human_message=message,
+        ),
+        lambda: edited_message_metadata(
+            selection_collection_state=EditSelectionCollectionState.explicit_nonempty(
+                [selection]
+            ),
+            human_message=message,
+        ),
+    )
+
+    for operation in operations:
+        with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
+            operation()
+        assert str(message.id) in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -798,6 +860,47 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
     assert messages[0].metadata_json == malformed_metadata
+
+
+@pytest.mark.parametrize("explicit_empty", [False, True], ids=["omitted", "explicit"])
+async def test_prepare_edit_rejects_present_non_object_message_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    explicit_empty: bool,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_id)
+        assert human_message is not None
+        human_message.metadata_json = cast(Any, ["not", "an", "object"])
+        await session.commit()
+
+    payload = (
+        chat_edit_request(message="new question", selections=[])
+        if explicit_empty
+        else chat_edit_request(message="new question")
+    )
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(
+                    checkpoint_history=_FakeCheckpointHistory()
+                ),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=payload,
+            )
+
+    assert str(human_id) in str(exc_info.value)
 
 
 async def test_prepare_edit_omitted_selections_rejects_empty_rects(

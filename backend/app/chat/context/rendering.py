@@ -8,13 +8,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from html import escape
-from typing import Any, cast
 
 from app.chat.context.current_pdf import CurrentPdfPageSnapshot
 from app.chat.context.types import CurrentPdfPageContext
-from app.chat.context.model_document_status import model_document_status
 from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextItem,
     ProjectDocumentContextItemSnapshot,
     ProjectDocumentsContext,
 )
@@ -103,7 +100,7 @@ def render_project_documents_context(
         attrs = [
             f'title="{_xml_attr(item["title"])}"',
             f'document_id="{_xml_attr(item["id"])}"',
-            f'status="{_xml_attr(_model_status_for_context_item(item))}"',
+            f'status="{_xml_attr(item["status"])}"',
         ]
         if item["is_current"]:
             attrs.append('current="true"')
@@ -322,14 +319,6 @@ def _clean_text(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
-
-
-def _model_status_for_context_item(item: ProjectDocumentContextItem) -> str:
-    raw_item = cast(dict[str, Any], item)
-    raw_status = raw_item.get("status")
-    return model_document_status(
-        raw_status if isinstance(raw_status, str) else None,
-    )
 
 
 def _render_mention_document_title(value: object) -> str:

@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
+from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
@@ -70,15 +71,33 @@ def test_project_document_context_event_round_trips_fresh_metadata() -> None:
     assert second["snapshot"] is not first["snapshot"]
 
 
-def test_project_document_context_event_hydration_preserves_stored_status() -> None:
+@pytest.mark.parametrize(
+    "status",
+    [
+        "no_ocr_markdown",
+        "ocr_markdown_no_rag_chunks",
+        "fully_indexed",
+    ],
+)
+def test_project_document_context_event_hydration_preserves_stored_status(
+    status: ModelDocumentStatus,
+) -> None:
     metadata = _event_metadata()
-    metadata["item"]["status"] = "fully_indexed"
+    metadata["item"]["status"] = status
     metadata["snapshot"]["status"] = "indexed"
 
     event = ProjectDocumentContextEvent.from_metadata(metadata)
 
-    assert event.item.status == "fully_indexed"
+    assert event.item.status == status
     assert event.snapshot.status == "indexed"
+
+
+def test_project_document_context_event_rejects_unknown_stored_status() -> None:
+    metadata = _event_metadata()
+    metadata["item"]["status"] = "uploaded"  # type: ignore[typeddict-item]
+
+    with pytest.raises(TypeError, match="mechanically undecodable"):
+        ProjectDocumentContextEvent.from_metadata(metadata)
 
 
 def test_project_document_context_event_missing_canonical_field_fails() -> None:

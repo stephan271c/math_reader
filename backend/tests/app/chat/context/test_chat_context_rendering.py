@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -16,6 +17,7 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_snapshots import ActiveSelectionsContextSnapshot
+from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
     ChatSelectionPageSnapshot,
     ChatSelectionRectSnapshot,
@@ -179,7 +181,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         {
                             "id": "doc-1",
                             "title": "Paper.pdf",
-                            "status": "ocr_ready",
+                            "status": "ocr_markdown_no_rag_chunks",
                             "is_current": True,
                         }
                     ],
@@ -344,7 +346,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     item={
                         "id": document_id,
                         "title": f"Added {index}.pdf",
-                        "status": "uploaded",
+                        "status": "no_ocr_markdown",
                         "is_current": False,
                     },
                     snapshot=ProjectDocumentSnapshot(
@@ -364,7 +366,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     item={
                         "id": document_id,
                         "title": f"Changed {index}.pdf",
-                        "status": "uploaded",
+                        "status": "no_ocr_markdown",
                         "is_current": False,
                     },
                     snapshot=ProjectDocumentSnapshot(
@@ -843,6 +845,37 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
     assert "ocr_markdown_sha256" not in rendered
     assert "has_ocr" not in rendered
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "no_ocr_markdown",
+        "ocr_markdown_no_rag_chunks",
+        "fully_indexed",
+    ],
+)
+def test_project_document_manifest_renders_typed_status_directly(
+    status: ModelDocumentStatus,
+) -> None:
+    rendered = render_project_documents_context(
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [
+                {
+                    "id": "doc-1",
+                    "title": "Paper.pdf",
+                    "status": status,
+                    "is_current": False,
+                }
+            ],
+        }
+    )
+
+    assert rendered is not None
+    assert f'status="{status}"' in rendered
 
 
 def test_model_document_status_maps_internal_document_state() -> None:

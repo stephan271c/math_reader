@@ -363,6 +363,37 @@ def test_pdf_chat_context_baseline_round_trips_exactly() -> None:
     assert baseline.to_metadata() == metadata
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        "no_ocr_markdown",
+        "ocr_markdown_no_rag_chunks",
+        "fully_indexed",
+    ],
+)
+def test_pdf_chat_context_baseline_round_trips_model_document_status(
+    status: str,
+) -> None:
+    metadata = _copied_valid_context_baseline_metadata()
+    metadata["projectDocuments"]["items"][0]["status"] = status
+
+    baseline = PdfChatContextBaseline.from_metadata(metadata)
+
+    assert baseline.project_documents["items"][0]["status"] == status
+    assert baseline.to_metadata() == metadata
+
+
+def test_pdf_chat_context_baseline_rejects_unknown_model_document_status() -> None:
+    metadata = _copied_valid_context_baseline_metadata()
+    metadata["projectDocuments"]["items"][0]["status"] = "uploaded"
+
+    with pytest.raises(
+        ChatContextBaselineInvalidError,
+        match="version 1 is mechanically undecodable",
+    ):
+        PdfChatContextBaseline.from_metadata(metadata)
+
+
 def test_pdf_chat_context_baseline_hydrates_nested_runtime_values() -> None:
     metadata = _valid_truncated_context_baseline_metadata()
 

@@ -24,7 +24,7 @@ logger = logging.getLogger("app.chat.runs.service")
 
 
 class ChatSelectionsMetadataInvalidError(RuntimeError):
-    """Raised when persisted human-message selections metadata is malformed."""
+    """Raised when persisted human-message metadata cannot hydrate selections."""
 
     pass
 
@@ -127,13 +127,10 @@ def edited_message_metadata(
 
     if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
         return coerce_chat_message_metadata(human_message)
+    stored_metadata = _stored_message_metadata(human_message)
     metadata = (
-        {
-            key: value
-            for key, value in human_message.metadata_json.items()
-            if key != "selections"
-        }
-        if isinstance(human_message.metadata_json, dict)
+        {key: value for key, value in stored_metadata.items() if key != "selections"}
+        if stored_metadata is not None
         else {}
     )
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
@@ -171,12 +168,13 @@ def edit_selections_or_message_selections(
 def stored_message_selections(message: ChatMessage) -> list[ChatSelectionSnapshot]:
     """Return stored selections, failing loudly if a present list is malformed."""
 
-    if not isinstance(message.metadata_json, dict):
+    metadata_json = _stored_message_metadata(message)
+    if metadata_json is None:
         return []
-    if "selections" not in message.metadata_json:
+    if "selections" not in metadata_json:
         return []
     return _required_stored_selections(
-        message.metadata_json.get("selections"),
+        metadata_json.get("selections"),
         message_id=message.id,
     )
 
@@ -186,8 +184,8 @@ def coerce_chat_message_metadata(
 ) -> ChatMessageMetadata | None:
     """Preserve message metadata while canonically reserializing selections."""
 
-    metadata_json = message.metadata_json
-    if not isinstance(metadata_json, dict):
+    metadata_json = _stored_message_metadata(message)
+    if metadata_json is None:
         return None
 
     clean: dict[str, Any] = {
@@ -203,6 +201,17 @@ def coerce_chat_message_metadata(
     if not clean:
         return None
     return cast(ChatMessageMetadata, clean)
+
+
+def _stored_message_metadata(message: ChatMessage) -> dict[str, Any] | None:
+    metadata_json = message.metadata_json
+    if metadata_json is None:
+        return None
+    if not isinstance(metadata_json, dict):
+        raise ChatSelectionsMetadataInvalidError(
+            f"Stored chat message {message.id} metadata must be an object or null."
+        )
+    return metadata_json
 
 
 def _required_stored_selections(

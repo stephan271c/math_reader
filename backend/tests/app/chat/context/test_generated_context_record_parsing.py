@@ -226,6 +226,21 @@ def test_present_undecodable_variant_fails_as_one_snapshot() -> None:
         )
 
 
+def test_unknown_project_document_status_fails_as_one_generated_snapshot() -> None:
+    event = _project_event(str(uuid4()))
+    metadata = event.to_metadata()
+    metadata["item"]["status"] = "uploaded"  # type: ignore[typeddict-item]
+
+    with pytest.raises(
+        GeneratedContextSnapshotDecodeError,
+        match="project_document_added",
+    ):
+        hydrate_generated_context_snapshot(
+            "project_document_added",
+            {"project_document_events": [metadata]},
+        )
+
+
 def test_selection_serializers_expose_precise_shared_metadata_types() -> None:
     expected_return_types = (
         (ChatSelectionRectSnapshot, ChatSelectionRectSnapshotMetadata),

@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -35,7 +35,10 @@ from app.statement_index.names import (
     statement_display_name_from_parts,
 )
 from app.statement_index import repository as statement_index_repository
-from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.repository import (
+    StatementIndexRepository,
+    serialize_statement_index_record,
+)
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 
@@ -1481,6 +1484,21 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert stored_lemma.equations == ["1.1"]
     assert stored_lemma.references == []
     assert stored_lemma.used_by == [1]
+    assert payload_statement.page_indices is not stored_lemma.page_indices_json
+    assert payload_statement.pdf_regions is not stored_lemma.pdf_regions_json
+    assert payload_statement.line_regions is not stored_lemma.line_regions_json
+    assert (
+        payload_statement.proof_page_indices is not stored_lemma.proof_page_indices_json
+    )
+    assert (
+        payload_statement.proof_pdf_regions is not stored_lemma.proof_pdf_regions_json
+    )
+    assert (
+        payload_statement.proof_line_regions is not stored_lemma.proof_line_regions_json
+    )
+    assert payload_statement.equations is not stored_lemma.equations
+    assert payload_statement.references is not stored_lemma.references
+    assert payload_statement.used_by is not stored_lemma.used_by
 
 
 async def test_statement_index_lists_catalog_names_and_labels(session_factory) -> None:
@@ -1601,7 +1619,7 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
     ("field_name", "malformed_value"),
     [
         ("pdf_regions_json", [{"page_index": 0}]),
-        ("page_indices_json", 1),
+        ("page_indices_json", {"unexpected": 1}),
     ],
 )
 async def test_statement_index_hydration_failure_reports_canonical_row_identity(
@@ -1638,6 +1656,41 @@ async def test_statement_index_hydration_failure_reports_canonical_row_identity(
     assert "durable invariant" in message
     assert str(document_id) in message
     assert "statement_index=0" in message
+
+
+def test_statement_index_hydration_does_not_revalidate_or_repair_members() -> None:
+    page_indices = cast(list[int], [3, 1, 3, True, "page"])
+    proof_page_indices = cast(list[int], [5, 2, 5, False, "proof-page"])
+    equations = cast(list[str], ["2.1", "1.1", "2.1", 7])
+    references = cast(list[int], [4, 2, 4, False, "reference"])
+    used_by = cast(list[int], [8, 1, 8, True, "used-by"])
+    statement = DocumentStatement(
+        document_id=uuid4(),
+        statement_index=7,
+        statement_text="Trusted stored statement.",
+        page_indices_json=page_indices,
+        pdf_regions_json=[],
+        line_regions_json=[],
+        proof_page_indices_json=proof_page_indices,
+        proof_pdf_regions_json=[],
+        proof_line_regions_json=[],
+        equations=equations,
+        references=references,
+        used_by=used_by,
+    )
+
+    record = serialize_statement_index_record(statement)
+
+    assert record.page_indices == page_indices
+    assert record.proof_page_indices == proof_page_indices
+    assert record.equations == equations
+    assert record.references == references
+    assert record.used_by == used_by
+    assert record.page_indices is not page_indices
+    assert record.proof_page_indices is not proof_page_indices
+    assert record.equations is not equations
+    assert record.references is not references
+    assert record.used_by is not used_by
 
 
 def test_statement_index_read_hydration_has_no_pointer_repair_helpers() -> None:

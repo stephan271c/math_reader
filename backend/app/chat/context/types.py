@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Literal, NotRequired, TypedDict, cast
+from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from app.chat.context.metadata_coercion import (
     coerce_current_pdf_page_context,
     is_strict_int,
 )
-from app.chat.context.model_document_status import ModelDocumentStatus
+from app.chat.context.model_document_status import is_model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
@@ -182,9 +182,10 @@ class PdfChatContextBaseline:
                     raise TypeError(
                         f"projectDocuments.items[{index}].title must be a string"
                     )
-                if not isinstance(status, str):
+                if not is_model_document_status(status):
                     raise TypeError(
-                        f"projectDocuments.items[{index}].status must be a string"
+                        f"projectDocuments.items[{index}].status must be a "
+                        "model document status"
                     )
                 if not isinstance(is_current, bool):
                     raise TypeError(
@@ -194,7 +195,7 @@ class PdfChatContextBaseline:
                     {
                         "id": document_id,
                         "title": title,
-                        "status": cast(ModelDocumentStatus, status),
+                        "status": status,
                         "is_current": is_current,
                     }
                 )

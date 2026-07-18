@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self, TypedDict, cast
+from typing import Self, TypedDict
 
-from app.chat.context.model_document_status import ModelDocumentStatus
+from app.chat.context.model_document_status import (
+    ModelDocumentStatus,
+    is_model_document_status,
+)
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -98,12 +101,7 @@ class ProjectDocumentContextEvent:
         if (
             not isinstance(document_id, str)
             or not isinstance(title, str)
-            or status
-            not in {
-                "no_ocr_markdown",
-                "ocr_markdown_no_rag_chunks",
-                "fully_indexed",
-            }
+            or not is_model_document_status(status)
             or not isinstance(is_current, bool)
         ):
             raise TypeError("project document event item is mechanically undecodable")
@@ -116,7 +114,7 @@ class ProjectDocumentContextEvent:
             item=ProjectDocumentContextItemSnapshot(
                 id=document_id,
                 title=title,
-                status=cast(ModelDocumentStatus, status),
+                status=status,
                 is_current=is_current,
             ),
             snapshot=snapshot,
