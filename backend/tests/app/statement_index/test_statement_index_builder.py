@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
@@ -212,31 +210,6 @@ def test_link_statement_graph_derives_used_by() -> None:
     assert by_index[0].references == []
     assert by_index[0].used_by == [1]
     assert by_index[1].references == [0]
-    assert by_index[1].used_by == []
-
-
-def test_link_statement_graph_ignores_supplied_used_by_when_deriving_canonical_graph() -> (
-    None
-):
-    drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    _valid_statement(index=0),
-                    _valid_statement(index=1, type="Theorem", author_label="2"),
-                ]
-            }
-        )
-    )
-    drafts = [
-        replace(drafts[0], used_by=[1]),
-        replace(drafts[1], used_by=[0]),
-    ]
-
-    linked = link_statement_graph(drafts)
-    by_index = {draft.statement_index: draft for draft in linked}
-
-    assert by_index[0].used_by == []
     assert by_index[1].used_by == []
 
 

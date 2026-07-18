@@ -6,6 +6,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import re
+from typing import cast
 
 from app.documents.regions import (
     AppLineRegion,
@@ -16,7 +17,6 @@ from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     AppStatementRow,
-    ordered_unique_ints,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -83,12 +83,11 @@ class StatementLabelDraft:
 def build_statement_row_drafts(
     statement_input: StatementIndexInput,
 ) -> list[StatementRowDraft]:
-    """Project sanitized app rows into unique statement drafts for storage."""
+    """Project canonical app rows into statement drafts for storage."""
 
     statement_rows = statement_input.app_resolved_statements.statement_rows()
     line_starts = _line_starts(statement_input.ocr_markdown)
     drafts: list[StatementRowDraft] = []
-    seen_indexes: set[int] = set()
     for row in statement_rows:
         draft = _build_statement_row_draft(
             statement=row,
@@ -96,12 +95,6 @@ def build_statement_row_drafts(
             ocr_markdown=statement_input.ocr_markdown,
             source_payload_hash=statement_input.source_payload_hash,
         )
-        if draft.statement_index in seen_indexes:
-            raise StatementIndexContractError(
-                f"Duplicate statement index {draft.statement_index} in "
-                "statement row draft input."
-            )
-        seen_indexes.add(draft.statement_index)
         drafts.append(draft)
     return drafts
 
@@ -143,18 +136,12 @@ def link_statement_graph(
 ) -> list[StatementRowDraft]:
     """Resolve stored reference pointers and derive inverse `used_by` pointers."""
 
-    draft_by_index = {draft.statement_index: draft for draft in drafts}
-    known_indices = set(draft_by_index)
-
-    for draft in drafts:
-        _assert_trusted_reference_indices(draft)
-
-    linked_drafts = [replace(draft, used_by=[]) for draft in drafts]
+    known_indices = {draft.statement_index for draft in drafts}
     used_by_by_index: dict[int, list[int]] = {
-        draft.statement_index: [] for draft in linked_drafts
+        draft.statement_index: [] for draft in drafts
     }
 
-    for source in linked_drafts:
+    for source in drafts:
         for target_index in source.references:
             if target_index not in known_indices:
                 raise StatementIndexContractError(
@@ -162,13 +149,11 @@ def link_statement_graph(
                     f"source_statement_index={source.statement_index}, "
                     f"target_statement_index={target_index}."
                 )
-            used_by_by_index[target_index] = ordered_unique_ints(
-                [*used_by_by_index.get(target_index, []), source.statement_index]
-            )
+            used_by_by_index[target_index].append(source.statement_index)
 
     return [
-        replace(draft, used_by=used_by_by_index.get(draft.statement_index, []))
-        for draft in linked_drafts
+        replace(draft, used_by=used_by_by_index[draft.statement_index])
+        for draft in drafts
     ]
 
 
@@ -265,11 +250,9 @@ def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
 def _span_line_numbers(
     *,
     line_starts: list[int],
-    start: int | None,
-    end: int | None,
-) -> tuple[int | None, int | None]:
-    if start is None or end is None:
-        return None, None
+    start: int,
+    end: int,
+) -> tuple[int, int]:
     start_line = _line_number_for_offset(line_starts, start)
     end_line = _line_number_for_offset(line_starts, max(start, end - 1))
     return start_line, end_line
@@ -285,17 +268,9 @@ def _offset_and_line_span(
     line_starts: list[int],
     ocr_markdown: str,
 ) -> tuple[int | None, int | None, int | None, int | None]:
-    """Validate trusted half-open offsets and derive one-based line numbers."""
+    """Check OCR bounds and derive lines from canonical half-open offsets."""
 
-    if (start is None) != (end is None):
-        missing_field = (
-            end_field if start is not None else end_field.replace("_end_", "_start_")
-        )
-        raise StatementIndexContractError(
-            "Statement row draft offset span has mismatched trusted values; "
-            f"missing {missing_field}."
-        )
-    if start is None and end is None:
+    if start is None:
         return (
             None,
             None,
@@ -303,12 +278,7 @@ def _offset_and_line_span(
             end_line,
         )
 
-    assert start is not None and end is not None
-    if start < 0 or end < 0 or start > end:
-        raise StatementIndexContractError(
-            "Statement row draft offset span contains invalid trusted bounds; "
-            f"got start={start}, end={end}."
-        )
+    end = cast(int, end)
     if end > len(ocr_markdown):
         raise StatementIndexContractError(
             f"Statement row draft field {end_field} must be within OCR markdown "
@@ -327,13 +297,3 @@ def _page_bounds(page_indices: list[int]) -> tuple[int | None, int | None]:
         page_indices[0] if page_indices else None,
         page_indices[-1] if page_indices else None,
     )
-
-
-def _assert_trusted_reference_indices(draft: StatementRowDraft) -> None:
-    for member_index, item in enumerate(draft.references):
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise StatementIndexContractError(
-                f"Statement row draft references[{member_index}] for "
-                f"statement_index={draft.statement_index} must be a strict "
-                f"integer; got {type(item).__name__}."
-            )

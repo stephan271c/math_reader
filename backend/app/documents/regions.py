@@ -260,6 +260,53 @@ def line_regions_to_payload(
     return [region.to_payload() for region in regions]
 
 
+def _bbox_2d_from_canonical_payload(value: list[float]) -> BBox2D:
+    x0, y0, x1, y1 = value
+    return x0, y0, x1, y1
+
+
+def hydrate_pdf_regions_from_canonical_payload(
+    payloads: list[AppPdfRegionPayload],
+) -> list[AppPdfRegion]:
+    """Mechanically hydrate app-written PDF region payloads."""
+
+    if not isinstance(payloads, list):
+        raise TypeError("Canonical PDF region payloads must decode to a list.")
+    return [
+        AppPdfRegion(
+            page_index=payload["page_index"],
+            bbox_2d=_bbox_2d_from_canonical_payload(payload["bbox_2d"]),
+        )
+        for payload in payloads
+    ]
+
+
+def hydrate_line_regions_from_canonical_payload(
+    payloads: list[AppLineRegionPayload],
+) -> list[AppLineRegion]:
+    """Mechanically hydrate app-written line region payloads."""
+
+    if not isinstance(payloads, list):
+        raise TypeError("Canonical line region payloads must decode to a list.")
+    rows: list[AppLineRegion] = []
+    for payload in payloads:
+        bbox_payload = payload["bbox_2d"]
+        rows.append(
+            AppLineRegion(
+                page_index=payload["page_index"],
+                bbox_2d=(
+                    None
+                    if bbox_payload is None
+                    else _bbox_2d_from_canonical_payload(bbox_payload)
+                ),
+                global_line_index=payload.get("global_line_index"),
+                block_index=payload.get("block_index"),
+                line_index=payload.get("line_index"),
+            )
+        )
+    return rows
+
+
 def page_indices_from_app_regions(
     *region_groups: Iterable[AppPdfRegion | AppLineRegion],
 ) -> list[int]:

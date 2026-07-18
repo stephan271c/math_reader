@@ -22,9 +22,13 @@ from app.statement_index.context import (
     statement_context,
     statement_contexts_for_retrieval_results,
 )
-from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.contracts import (
+    StatementIndexContractError,
+    StatementIndexStorageInvariantError,
+)
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index import repository as statement_index_repository
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
@@ -1233,6 +1237,12 @@ async def test_statement_index_replace_persists_locations_and_relationships(
             statement_index=0,
         )
         listed_statements = await service.list_by_document(document_id=document_id)
+        stored_lemma = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
 
     payload_statement = listed_statements[0]
     assert [item.statement_index for item in listed_statements] == [0, 1]
@@ -1248,6 +1258,12 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     ]
     assert payload_statement.proof_markdown_start_offset == 12
     assert payload_statement.proof_page_indices == [0]
+    assert payload_statement.proof_pdf_regions == [
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
+    ]
+    assert payload_statement.proof_line_regions == [
+        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
+    ]
     assert payload_statement.equations == ["1.1"]
     assert payload_statement.references == []
     assert payload_statement.used_by == [1]
@@ -1273,6 +1289,8 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert lemma.proof_markdown_start_line == 2
     assert lemma.proof_markdown_end_line == 2
     assert lemma.proof_page_indices == [0]
+    assert lemma.proof_page_start_index == 0
+    assert lemma.proof_page_end_index == 0
     assert lemma.proof_pdf_regions == [
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
     ]
@@ -1280,7 +1298,37 @@ async def test_statement_index_replace_persists_locations_and_relationships(
         AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
     ]
     assert lemma.equations == ["1.1"]
+    assert lemma.references == []
     assert lemma.used_by == [1]
+
+    assert stored_lemma is not None
+    assert stored_lemma.page_indices_json == [0]
+    assert stored_lemma.pdf_regions_json == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert stored_lemma.line_regions_json == [
+        {
+            "page_index": 0,
+            "bbox_2d": None,
+            "block_index": 0,
+            "line_index": 1,
+        }
+    ]
+    assert stored_lemma.proof_page_indices_json == [0]
+    assert stored_lemma.proof_pdf_regions_json == [
+        {"page_index": 0, "bbox_2d": [1.0, 5.0, 3.0, 6.0]}
+    ]
+    assert stored_lemma.proof_line_regions_json == [
+        {
+            "page_index": 0,
+            "bbox_2d": None,
+            "block_index": 0,
+            "line_index": 2,
+        }
+    ]
+    assert stored_lemma.equations == ["1.1"]
+    assert stored_lemma.references == []
+    assert stored_lemma.used_by == [1]
 
 
 async def test_statement_index_lists_catalog_names_and_labels(session_factory) -> None:
@@ -1397,119 +1445,52 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
     assert proof_adjacent == []
 
 
-async def test_statement_index_serialization_raises_for_malformed_pdf_regions_json(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=_resolved_payload()["statements"],
-    )
-
-    async with session_factory() as session:
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        assert row is not None
-        row.pdf_regions_json = {"bad": 1}  # type: ignore[assignment]
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(RegionGeometryContractError) as exc_info:
-            await StatementIndexService(session).get_statement(
-                document_id=document_id,
-                statement_index=0,
-            )
-
-    message = str(exc_info.value)
-    assert "pdf_regions_json" in message
-    assert str(document_id) in message
-    assert "statement_index=0" in message
-
-
-async def test_statement_index_serialization_raises_for_malformed_line_regions_json(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=_resolved_payload()["statements"],
-    )
-
-    async with session_factory() as session:
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        assert row is not None
-        row.line_regions_json = [{"page_index": 0, "line_index": 1}]
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(RegionGeometryContractError) as exc_info:
-            await StatementIndexService(session).get_statement(
-                document_id=document_id,
-                statement_index=0,
-            )
-
-    message = str(exc_info.value)
-    assert "line_regions_json" in message
-    assert str(document_id) in message
-    assert "statement_index=0" in message
-
-
 @pytest.mark.parametrize(
-    "field_name,value,member_context",
+    ("field_name", "malformed_value"),
     [
-        ("page_indices_json", {"bad": 1}, None),
-        ("proof_page_indices_json", [True], "[0]"),
-        ("references", [True, "1"], "[0]"),
-        ("used_by", {"bad": 1}, None),
+        ("pdf_regions_json", [{"page_index": 0}]),
+        ("page_indices_json", 1),
     ],
 )
-async def test_statement_index_persisted_list_contract_errors_include_context(
+async def test_statement_index_hydration_failure_reports_canonical_row_identity(
     session_factory,
     field_name: str,
-    value: object,
-    member_context: str | None,
+    malformed_value: object,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=_resolved_payload()["statements"],
+    )
+
     async with session_factory() as session:
-        statement = DocumentStatement(
-            document_id=document_id,
-            statement_index=0,
-            statement_type="Lemma",
-            author_label="1",
-            statement_text="Lemma 1.",
-            pdf_regions_json=[],
-            line_regions_json=[],
-            proof_pdf_regions_json=[],
-            proof_line_regions_json=[],
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
         )
-        setattr(statement, field_name, value)
-        session.add(statement)
+        assert row is not None
+        setattr(row, field_name, malformed_value)
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(StatementIndexContractError) as exc_info:
-            await StatementIndexService(session).list_by_document(
-                document_id=document_id
+        with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
+            await StatementIndexService(session).get_statement(
+                document_id=document_id,
+                statement_index=0,
             )
 
     message = str(exc_info.value)
-    assert field_name in message
+    assert "durable invariant" in message
     assert str(document_id) in message
     assert "statement_index=0" in message
-    if member_context is not None:
-        assert member_context in message
+
+
+def test_statement_index_read_hydration_has_no_pointer_repair_helpers() -> None:
+    assert "ordered_unique_ints" not in statement_index_repository.__dict__
+    assert "_stored_pointer_indices" not in statement_index_repository.__dict__
 
 
 async def test_statement_index_round_trips_valid_pointer_payload(
@@ -1571,6 +1552,9 @@ async def test_statement_index_round_trips_valid_pointer_payload(
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
+        await session.commit()
+
+    async with session_factory() as session:
         rows = (
             await session.scalars(
                 select(DocumentStatement)
@@ -1580,11 +1564,17 @@ async def test_statement_index_round_trips_valid_pointer_payload(
         ).all()
         service = StatementIndexService(session)
         first_export = await service.list_by_document(document_id=document_id)
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
+        await session.commit()
+
+    async with session_factory() as session:
         rows_after_replace = (
             await session.scalars(
                 select(DocumentStatement)
@@ -1592,8 +1582,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 .order_by(DocumentStatement.statement_index.asc())
             )
         ).all()
+        service = StatementIndexService(session)
         second_export = await service.list_by_document(document_id=document_id)
-        await session.commit()
 
     rows_by_index = {row.statement_index: row for row in rows}
     rows_after_replace_by_index = {

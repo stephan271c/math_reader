@@ -9,6 +9,8 @@ from app.documents.regions import (
     AppPdfRegion,
     RegionGeometryContractError,
     bbox_overlap_ratio,
+    hydrate_line_regions_from_canonical_payload,
+    hydrate_pdf_regions_from_canonical_payload,
     line_regions_to_payload,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
@@ -87,6 +89,40 @@ def test_app_region_normalizers_accept_valid_payloads() -> None:
         {"page_index": 0, "bbox_2d": None, "global_line_index": 7},
         {"page_index": 1, "bbox_2d": None, "block_index": 2, "line_index": 3},
         {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
+    ]
+
+
+def test_canonical_region_payload_hydration_reconstructs_exact_runtime_values() -> None:
+    pdf_payloads = [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+    line_payloads = [
+        {
+            "page_index": 3,
+            "bbox_2d": [5.0, 6.0, 7.0, 8.0],
+            "global_line_index": 9,
+        },
+        {
+            "page_index": 4,
+            "bbox_2d": None,
+            "block_index": 10,
+            "line_index": 11,
+        },
+    ]
+
+    assert hydrate_pdf_regions_from_canonical_payload(pdf_payloads) == [
+        AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+    ]
+    assert hydrate_line_regions_from_canonical_payload(line_payloads) == [
+        AppLineRegion(
+            page_index=3,
+            bbox_2d=(5.0, 6.0, 7.0, 8.0),
+            global_line_index=9,
+        ),
+        AppLineRegion(
+            page_index=4,
+            bbox_2d=None,
+            block_index=10,
+            line_index=11,
+        ),
     ]
 
 

@@ -10,7 +10,7 @@ from app.documents.regions import AppLineRegion, AppPdfRegion
 
 @dataclass(slots=True, frozen=True)
 class StatementIndexRecord:
-    """Validated statement row detached from ORM state for service responses."""
+    """Mechanically hydrated statement row detached from ORM state."""
 
     id: object
     document_id: UUID

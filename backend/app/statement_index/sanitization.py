@@ -16,8 +16,11 @@ from typing import Any, cast
 from app.db.sanitization import strip_nul_chars
 from app.documents.regions import (
     AppLineRegion,
+    AppLineRegionPayload,
     AppPdfRegion,
-    BBox2D,
+    AppPdfRegionPayload,
+    hydrate_line_regions_from_canonical_payload,
+    hydrate_pdf_regions_from_canonical_payload,
     line_regions_to_payload,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
@@ -464,49 +467,6 @@ def _mutable_json(value: Any) -> Any:
     return deepcopy(value)
 
 
-def _bbox_from_projected_payload(value: list[float]) -> BBox2D:
-    return (
-        float(value[0]),
-        float(value[1]),
-        float(value[2]),
-        float(value[3]),
-    )
-
-
-def _pdf_region_rows_from_projected_payload(
-    value: list[dict[str, Any]],
-) -> tuple[AppPdfRegion, ...]:
-    return tuple(
-        AppPdfRegion(
-            page_index=cast(int, item["page_index"]),
-            bbox_2d=_bbox_from_projected_payload(cast(list[float], item["bbox_2d"])),
-        )
-        for item in value
-    )
-
-
-def _line_region_rows_from_projected_payload(
-    value: list[dict[str, Any]],
-) -> tuple[AppLineRegion, ...]:
-    rows: list[AppLineRegion] = []
-    for item in value:
-        bbox = item.get("bbox_2d")
-        rows.append(
-            AppLineRegion(
-                page_index=cast(int, item["page_index"]),
-                bbox_2d=(
-                    _bbox_from_projected_payload(cast(list[float], bbox))
-                    if bbox is not None
-                    else None
-                ),
-                global_line_index=cast(int | None, item.get("global_line_index")),
-                block_index=cast(int | None, item.get("block_index")),
-                line_index=cast(int | None, item.get("line_index")),
-            )
-        )
-    return tuple(rows)
-
-
 def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRow:
     return AppStatementRow(
         statement_index=cast(int, statement["index"]),
@@ -519,11 +479,15 @@ def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRo
         markdown_end_offset=cast(int | None, statement.get("markdown_end_offset")),
         markdown_start_line=cast(int | None, statement.get("markdown_start_line")),
         markdown_end_line=cast(int | None, statement.get("markdown_end_line")),
-        pdf_regions=_pdf_region_rows_from_projected_payload(
-            cast(list[dict[str, Any]], statement.get("pdf_regions", []))
+        pdf_regions=tuple(
+            hydrate_pdf_regions_from_canonical_payload(
+                cast(list[AppPdfRegionPayload], statement.get("pdf_regions", []))
+            )
         ),
-        line_regions=_line_region_rows_from_projected_payload(
-            cast(list[dict[str, Any]], statement.get("line_regions", []))
+        line_regions=tuple(
+            hydrate_line_regions_from_canonical_payload(
+                cast(list[AppLineRegionPayload], statement.get("line_regions", []))
+            )
         ),
         proof_markdown_start_offset=cast(
             int | None, statement.get("proof_markdown_start_offset")
@@ -537,11 +501,21 @@ def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRo
         proof_markdown_end_line=cast(
             int | None, statement.get("proof_markdown_end_line")
         ),
-        proof_pdf_regions=_pdf_region_rows_from_projected_payload(
-            cast(list[dict[str, Any]], statement.get("proof_pdf_regions", []))
+        proof_pdf_regions=tuple(
+            hydrate_pdf_regions_from_canonical_payload(
+                cast(
+                    list[AppPdfRegionPayload],
+                    statement.get("proof_pdf_regions", []),
+                )
+            )
         ),
-        proof_line_regions=_line_region_rows_from_projected_payload(
-            cast(list[dict[str, Any]], statement.get("proof_line_regions", []))
+        proof_line_regions=tuple(
+            hydrate_line_regions_from_canonical_payload(
+                cast(
+                    list[AppLineRegionPayload],
+                    statement.get("proof_line_regions", []),
+                )
+            )
         ),
         equations=(
             tuple(cast(list[str], statement["equations"]))

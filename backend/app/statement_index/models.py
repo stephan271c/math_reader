@@ -2,12 +2,12 @@
 
 Rows mirror sanitized resolved-statement payloads. Statement identity is stable
 within a document by `(document_id, statement_index)`, while region JSON columns
-store app-region payloads that are revalidated when serialized.
+store canonical app-region payloads for mechanical hydration.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import ForeignKey, Index, Integer, UniqueConstraint
@@ -21,6 +21,7 @@ from app.db.types import (
     NulStrippingStringList,
     NulStrippingText,
 )
+from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 if TYPE_CHECKING:
     from app.documents.models import Document
@@ -69,10 +70,10 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     page_indices_json: Mapped[list[int] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    pdf_regions_json: Mapped[list[AppPdfRegionPayload] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
 
@@ -91,10 +92,10 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     proof_page_indices_json: Mapped[list[int] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    proof_pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    proof_pdf_regions_json: Mapped[list[AppPdfRegionPayload] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    proof_line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    proof_line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     equations: Mapped[list[str] | None] = mapped_column(

@@ -1,8 +1,8 @@
 """Persistence boundary for the app-owned statement index.
 
 The repository stores one full replacement set per document. JSON region and
-pointer columns are treated as persisted contracts and are validated again when
-rows are serialized into app read models.
+pointer columns are canonical application-written contracts that are projected
+or mechanically hydrated into app read models.
 """
 
 from __future__ import annotations
@@ -17,12 +17,9 @@ from sqlalchemy.orm import selectinload
 
 from core.digests import canonical_json_sha256
 from app.documents.regions import (
-    AppLineRegion,
-    AppPdfRegion,
-    RegionGeometryContractError,
+    hydrate_line_regions_from_canonical_payload,
+    hydrate_pdf_regions_from_canonical_payload,
     line_regions_to_payload,
-    normalize_line_regions_for_app,
-    normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
 from app.documents.models import Document
@@ -33,13 +30,10 @@ from app.statement_index.builder import (
     build_statement_row_drafts,
     link_statement_graph,
 )
-from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.contracts import StatementIndexStorageInvariantError
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.names import require_statement_display_name_from_parts
-from app.statement_index.sanitization import (
-    AppResolvedStatements,
-    ordered_unique_ints,
-)
+from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementCatalogRecord,
@@ -55,44 +49,6 @@ def _canonical_json_sha256(payload: Any) -> str | None:
     if payload is None:
         return None
     return canonical_json_sha256(payload)
-
-
-def _nullable_list(
-    value: object,
-    *,
-    field_name: str,
-    statement: DocumentStatement,
-) -> list[object]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise StatementIndexContractError(
-            f"DocumentStatement {field_name} must be a list or None for "
-            f"document_id={statement.document_id!s}, "
-            f"statement_index={statement.statement_index}; "
-            f"got {type(value).__name__}."
-        )
-    return value
-
-
-def _list_of_ints(
-    value: object,
-    *,
-    field_name: str,
-    statement: DocumentStatement,
-) -> list[int]:
-    items = _nullable_list(value, field_name=field_name, statement=statement)
-    output: list[int] = []
-    for member_index, item in enumerate(items):
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise StatementIndexContractError(
-                f"DocumentStatement {field_name}[{member_index}] must be a "
-                f"strict integer for document_id={statement.document_id!s}, "
-                f"statement_index={statement.statement_index}; "
-                f"got {type(item).__name__}."
-            )
-        output.append(item)
-    return output
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
@@ -136,53 +92,6 @@ def _aliases_from_parts(
         if isinstance(value, str) and value:
             values.append(value)
     return _dedupe_names(values)
-
-
-def _stored_pointer_indices(
-    value: object,
-    *,
-    field_name: str,
-    statement: DocumentStatement,
-) -> list[int]:
-    return ordered_unique_ints(
-        _list_of_ints(value, field_name=field_name, statement=statement)
-    )
-
-
-def _pdf_regions_for_statement(
-    statement: DocumentStatement,
-    field_name: str,
-) -> list[AppPdfRegion]:
-    try:
-        value = getattr(statement, field_name)
-        return normalize_pdf_regions_for_app(
-            value,
-            field_name=field_name,
-        )
-    except RegionGeometryContractError as exc:
-        raise RegionGeometryContractError(
-            f"DocumentStatement {field_name} violates the region geometry contract "
-            f"for document_id={statement.document_id!s}, "
-            f"statement_index={statement.statement_index}: {exc}"
-        ) from exc
-
-
-def _line_regions_for_statement(
-    statement: DocumentStatement,
-    field_name: str,
-) -> list[AppLineRegion]:
-    try:
-        value = getattr(statement, field_name)
-        return normalize_line_regions_for_app(
-            value,
-            field_name=field_name,
-        )
-    except RegionGeometryContractError as exc:
-        raise RegionGeometryContractError(
-            f"DocumentStatement {field_name} violates the region geometry contract "
-            f"for document_id={statement.document_id!s}, "
-            f"statement_index={statement.statement_index}: {exc}"
-        ) from exc
 
 
 def _non_empty_text_column(column: Any):
@@ -534,9 +443,50 @@ class StatementIndexRepository:
 def serialize_statement_index_record(
     statement: DocumentStatement,
 ) -> StatementIndexRecord:
-    """Validate stored JSON columns and detach a statement read model."""
+    """Mechanically hydrate canonical stored JSON into a detached read model."""
 
     labels = _labels_for_statement(statement)
+    try:
+        page_indices = (
+            []
+            if statement.page_indices_json is None
+            else statement.page_indices_json.copy()
+        )
+        pdf_regions = hydrate_pdf_regions_from_canonical_payload(
+            []
+            if statement.pdf_regions_json is None
+            else statement.pdf_regions_json.copy()
+        )
+        line_regions = hydrate_line_regions_from_canonical_payload(
+            []
+            if statement.line_regions_json is None
+            else statement.line_regions_json.copy()
+        )
+        proof_page_indices = (
+            []
+            if statement.proof_page_indices_json is None
+            else statement.proof_page_indices_json.copy()
+        )
+        proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
+            []
+            if statement.proof_pdf_regions_json is None
+            else statement.proof_pdf_regions_json.copy()
+        )
+        proof_line_regions = hydrate_line_regions_from_canonical_payload(
+            []
+            if statement.proof_line_regions_json is None
+            else statement.proof_line_regions_json.copy()
+        )
+        equations = [] if statement.equations is None else statement.equations.copy()
+        references = [] if statement.references is None else statement.references.copy()
+        used_by = [] if statement.used_by is None else statement.used_by.copy()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise StatementIndexStorageInvariantError(
+            "DocumentStatement durable invariant failed while hydrating canonical "
+            f"collections for document_id={statement.document_id!s}, "
+            f"statement_index={statement.statement_index}."
+        ) from exc
+
     return StatementIndexRecord(
         id=statement.id,
         document_id=statement.document_id,
@@ -553,43 +503,21 @@ def serialize_statement_index_record(
         markdown_end_line=statement.markdown_end_line,
         page_start_index=statement.page_start_index,
         page_end_index=statement.page_end_index,
-        page_indices=_list_of_ints(
-            statement.page_indices_json,
-            field_name="page_indices_json",
-            statement=statement,
-        ),
-        pdf_regions=_pdf_regions_for_statement(statement, "pdf_regions_json"),
-        line_regions=_line_regions_for_statement(statement, "line_regions_json"),
+        page_indices=page_indices,
+        pdf_regions=pdf_regions,
+        line_regions=line_regions,
         proof_markdown_start_offset=statement.proof_markdown_start_offset,
         proof_markdown_end_offset=statement.proof_markdown_end_offset,
         proof_markdown_start_line=statement.proof_markdown_start_line,
         proof_markdown_end_line=statement.proof_markdown_end_line,
         proof_page_start_index=statement.proof_page_start_index,
         proof_page_end_index=statement.proof_page_end_index,
-        proof_page_indices=_list_of_ints(
-            statement.proof_page_indices_json,
-            field_name="proof_page_indices_json",
-            statement=statement,
-        ),
-        proof_pdf_regions=_pdf_regions_for_statement(
-            statement,
-            "proof_pdf_regions_json",
-        ),
-        proof_line_regions=_line_regions_for_statement(
-            statement,
-            "proof_line_regions_json",
-        ),
-        equations=statement.equations or [],
-        references=_stored_pointer_indices(
-            statement.references,
-            field_name="references",
-            statement=statement,
-        ),
-        used_by=_stored_pointer_indices(
-            statement.used_by,
-            field_name="used_by",
-            statement=statement,
-        ),
+        proof_page_indices=proof_page_indices,
+        proof_pdf_regions=proof_pdf_regions,
+        proof_line_regions=proof_line_regions,
+        equations=equations,
+        references=references,
+        used_by=used_by,
     )
 
 

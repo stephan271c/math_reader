@@ -5,3 +5,7 @@ from __future__ import annotations
 
 class StatementIndexContractError(ValueError):
     """Raised when statement-index data violates an app boundary invariant."""
+
+
+class StatementIndexStorageInvariantError(RuntimeError):
+    """Raised when a canonical stored statement row cannot be hydrated."""
