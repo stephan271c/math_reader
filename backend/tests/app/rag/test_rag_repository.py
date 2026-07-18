@@ -145,7 +145,7 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
     chunk = _chunk(
         source_hashes=source_hashes,
         text="The rendered inequality α ≤ beta appears here.",
-        search_text="chunker supplied retrieval text",
+        search_text="chunker\x00 supplied retrieval text",
         source_offsets={"start": 10, "end": 40},
         markdown_start_offset=10,
         markdown_end_offset=40,
@@ -177,6 +177,7 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
             "source_hashes": {"diagnostic": "not-used-for-freshness"},
         },
     )
+    assert result.chunks[0].search_text == "chunker supplied retrieval text"
 
     async with session_factory() as session:
         session.add(_document(document_id))
@@ -200,7 +201,7 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
         "oversized_chunk_count": 1,
         "source_hashes": {"diagnostic": "not-used-for-freshness"},
     }
-    assert persisted.search_text == "chunker supplied retrieval text"
+    assert persisted.search_text == result.chunks[0].search_text
     assert persisted.source_offsets == {"start": 10, "end": 40}
     assert (
         persisted.markdown_start_offset,

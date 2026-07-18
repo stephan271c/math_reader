@@ -13,7 +13,7 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.enums import ChatMessageRole
 from app.db.base import Base
 from app.projects.models import Project
-from app.db.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars, strip_nul_chars_from_string
 from app.db.types import NulStrippingIntegerList, NulStrippingStringList
 
 
@@ -37,6 +37,10 @@ def test_strip_nul_chars_removes_nested_string_nuls() -> None:
         ],
         "unchanged": False,
     }
+
+
+def test_strip_nul_chars_from_string_preserves_non_nul_content() -> None:
+    assert strip_nul_chars_from_string(" alpha\x00 beta ") == " alpha beta "
 
 
 def test_string_text_and_json_types_strip_nul_chars_on_persist(

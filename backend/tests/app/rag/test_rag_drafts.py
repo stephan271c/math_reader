@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.core.config import get_settings
 from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedChunk,
@@ -21,6 +22,7 @@ _NULL_SOURCE_HASHES = RagSourceHashSnapshot(
     ocr_blocks_sha256=None,
     source_pdf_sha256=None,
 )
+_EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
 
 
 def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
@@ -264,7 +266,7 @@ def test_empty_embedding_transition_still_requires_positive_dimensions() -> None
         )
 
 
-@pytest.mark.parametrize("search_text", [None, " \n\t"])
+@pytest.mark.parametrize("search_text", [None, " \n\t", "\x00", "\x00 \n\t\x00"])
 def test_embedding_transition_requires_persistable_search_text(
     search_text: str | None,
 ) -> None:
@@ -282,6 +284,58 @@ def test_embedding_transition_requires_persistable_search_text(
             embedding=[0.1, 0.2],
             expected_dimensions=2,
         )
+
+
+@pytest.mark.parametrize("search_text", ["\x00", "\x00 \n\t\x00"])
+def test_direct_embedded_chunk_rejects_search_text_blank_after_nul_stripping(
+    search_text: str,
+) -> None:
+    with pytest.raises(ValueError, match="search_text"):
+        RagEmbeddedChunk(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            search_text=search_text,
+            pdf_regions=[],
+            line_regions=[],
+            embedding=[0.1] * _EMBEDDING_DIMENSIONS,
+        )
+
+
+@pytest.mark.parametrize(
+    ("search_text", "expected"),
+    [
+        ("alpha\x00beta", "alphabeta"),
+        ("already canonical", "already canonical"),
+    ],
+)
+def test_embedded_chunk_construction_paths_share_canonical_search_text(
+    search_text: str,
+    expected: str,
+) -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        search_text=search_text,
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    transitioned = RagEmbeddedChunk.from_chunk(
+        chunk=chunk,
+        embedding=[0.1, 0.2],
+        expected_dimensions=2,
+    )
+    direct = RagEmbeddedChunk(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        search_text=search_text,
+        pdf_regions=[],
+        line_regions=[],
+        embedding=[0.1] * _EMBEDDING_DIMENSIONS,
+    )
+
+    assert transitioned.search_text == expected
+    assert direct.search_text == expected
 
 
 @pytest.mark.parametrize(

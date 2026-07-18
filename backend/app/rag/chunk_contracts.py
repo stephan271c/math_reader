@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
+from app.db.sanitization import strip_nul_chars_from_string
+
 
 class RagSourceOffsetsPayload(TypedDict):
     """Canonical JSON payload for a chunk's optional source offsets."""
@@ -27,14 +29,16 @@ def require_non_blank_search_text(
     chunk_id: str,
     owner: str,
 ) -> str:
-    """Require search text at the storage boundary so retrieval can rank chunks."""
+    """Canonicalize required search text at the RAG storage boundary."""
 
-    if not isinstance(value, str) or not value.strip():
-        raise RAGChunkContractError(
-            f"{owner} search_text must be a non-empty persisted value "
-            f"for chunk_id={chunk_id!r}."
-        )
-    return value
+    if isinstance(value, str):
+        normalized = strip_nul_chars_from_string(value)
+        if normalized.strip():
+            return normalized
+    raise RAGChunkContractError(
+        f"{owner} search_text must be a non-empty persisted value "
+        f"for chunk_id={chunk_id!r}."
+    )
 
 
 @dataclass(frozen=True, slots=True)
