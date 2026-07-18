@@ -27,6 +27,7 @@ from app.db.types import (
 )
 from app.documents.enums import DocumentChatAnchorSource, DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
+from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 
 if TYPE_CHECKING:
@@ -176,7 +177,7 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
         NulStrippingString(64),
         nullable=False,
     )
-    payload_json: Mapped[dict[str, Any]] = mapped_column(
+    payload_json: Mapped[NormalizedExtractionPayload] = mapped_column(
         NulStrippingJSON(),
         nullable=False,
     )

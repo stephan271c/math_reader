@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.document_pipeline.state import DocumentPipelineStateService
@@ -13,7 +16,10 @@ from app.documents.models import (
     DocumentArtifact,
     DocumentStatementExtractionPart,
 )
-from app.ingestion.extraction_cache import DocumentStatementExtractionCache
+from app.ingestion.extraction_cache import (
+    DocumentStatementExtractionCache,
+    DocumentStatementExtractionCacheInvariantError,
+)
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
@@ -24,7 +30,10 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.chunks import MarkdownChunk
-from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.contracts import (
+    NormalizedExtractionPayload,
+    StatementPipelineConfig,
+)
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
@@ -36,13 +45,15 @@ def _canonical_json_sha256(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _normalized_extraction_payload(statement_text: str) -> dict:
+def _normalized_extraction_payload(
+    statement_text: str,
+) -> NormalizedExtractionPayload:
     return {
         "source_file": "chunk_001.md",
         "model": "test-model",
-        "usage": {},
+        "usage": {"prompt_tokens": 13, "completion_tokens": 8},
         "finish_reason": "stop",
-        "reasoning": [],
+        "reasoning": [{"text": "checked"}],
         "raw_response_chars": len(statement_text),
         "response": [
             {
@@ -53,10 +64,36 @@ def _normalized_extraction_payload(statement_text: str) -> dict:
                 "statement": statement_text,
                 "proof": None,
                 "equations": [],
-                "references": [],
+                "references": [
+                    {
+                        "raw": "Lemma 1",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "1",
+                    }
+                ],
             }
         ],
     }
+
+
+def test_statement_extraction_cache_has_no_normalization_parser_dependency() -> None:
+    cache_path = (
+        Path(__file__).resolve().parents[3]
+        / "app"
+        / "ingestion"
+        / "extraction_cache.py"
+    )
+    tree = ast.parse(cache_path.read_text(encoding="utf-8"), filename=str(cache_path))
+
+    assert not any(
+        (isinstance(node, ast.Name) and node.id == "as_normalized_extraction_payload")
+        or (
+            isinstance(node, ast.Attribute)
+            and node.attr == "as_normalized_extraction_payload"
+        )
+        for node in ast.walk(tree)
+    )
 
 
 async def test_document_pipeline_service_stores_statement_outputs(
@@ -404,12 +441,96 @@ async def test_statement_extraction_cache_ignores_stale_chunk_source(
     await cache.store_part(
         run_key="b" * 64,
         chunk=original_chunk,
-        payload={"source_file": "chunk_001.md", "response": []},
+        payload=_normalized_extraction_payload("Statement text."),
     )
 
     cached = await cache.load_parts(run_key="b" * 64, chunks=[changed_chunk])
 
     assert cached == {}
+
+
+async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydration(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    original_chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+    changed_chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=8,
+        end=23,
+        metadata={},
+    )
+    run_key = "c" * 64
+    await cache.store_part(
+        run_key=run_key,
+        chunk=original_chunk,
+        payload=_normalized_extraction_payload("Statement text."),
+    )
+    async with session_factory() as session:
+        row = await session.get(
+            DocumentStatementExtractionPart,
+            (document_id, run_key, "chunk_001"),
+        )
+        assert row is not None
+        row.payload_json = ["not", "an", "object"]  # type: ignore[assignment]
+        await session.commit()
+
+    cached = await cache.load_parts(run_key=run_key, chunks=[changed_chunk])
+
+    assert cached == {}
+
+
+async def test_statement_extraction_cache_rejects_non_object_matching_payload(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+    run_key = "d" * 64
+    await cache.store_part(
+        run_key=run_key,
+        chunk=chunk,
+        payload=_normalized_extraction_payload("Statement text."),
+    )
+    async with session_factory() as session:
+        row = await session.get(
+            DocumentStatementExtractionPart,
+            (document_id, run_key, "chunk_001"),
+        )
+        assert row is not None
+        row.payload_json = ["not", "an", "object"]  # type: ignore[assignment]
+        await session.commit()
+
+    with pytest.raises(
+        DocumentStatementExtractionCacheInvariantError,
+        match=(
+            rf"document_id={document_id}, run_key={'d' * 64}, "
+            r"chunk_id=chunk_001.*must decode to an object; got list"
+        ),
+    ):
+        await cache.load_parts(run_key=run_key, chunks=[chunk])
 
 
 async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(

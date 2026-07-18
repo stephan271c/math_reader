@@ -7,8 +7,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
-from doc_processing.extraction.parts import flatten_statement_payloads_strict
+from doc_processing.extraction.contracts import (
+    FlattenedStatementPayload,
+    NormalizedExtractionPayload,
+)
+from doc_processing.extraction.normalization import as_normalized_extraction_payload
+from doc_processing.extraction.parts import (
+    ExtractionPartPayloadError,
+    flatten_statement_payloads_strict,
+)
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
     normalize_type,
@@ -71,7 +78,7 @@ def load_flattened_statements(
 ) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
     """Read part files and return flattened statements plus ingestion counts."""
     skipped = 0
-    payloads: list[tuple[str, dict[str, Any]]] = []
+    payloads: list[tuple[str, NormalizedExtractionPayload]] = []
 
     for part_file in part_files:
         try:
@@ -85,7 +92,14 @@ def load_flattened_statements(
             skipped += 1
             continue
 
-        payloads.append((part_file.name, payload))
+        try:
+            normalized_payload = as_normalized_extraction_payload(payload)
+        except ValueError as exc:
+            raise ExtractionPartPayloadError(
+                f"Extraction part {part_file.name} violates normalized "
+                f"extraction contract: {exc}"
+            ) from exc
+        payloads.append((part_file.name, normalized_payload))
 
     flattened = flatten_statement_payloads_strict(payloads)
     return (

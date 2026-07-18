@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
-import pytest
-
+from doc_processing.extraction.contracts import (
+    ExtractedStatementPayload,
+    NormalizedExtractionPayload,
+)
 from doc_processing.extraction.parts import (
-    ExtractionPartPayloadError,
     attach_part_metadata,
     flatten_statement_payloads_strict,
 )
 
 
-def _statement(**overrides: Any) -> dict[str, Any]:
+def _statement(**overrides: Any) -> ExtractedStatementPayload:
     payload: dict[str, Any] = {
         "type": "Theorem",
         "author_label": "1",
@@ -30,7 +31,23 @@ def _statement(**overrides: Any) -> dict[str, Any]:
         ],
     }
     payload.update(overrides)
-    return payload
+    return cast(ExtractedStatementPayload, payload)
+
+
+def _normalized_payload(
+    *,
+    source_file: str,
+    response: list[ExtractedStatementPayload],
+) -> NormalizedExtractionPayload:
+    return {
+        "source_file": source_file,
+        "model": "fixture-model",
+        "usage": {},
+        "finish_reason": None,
+        "reasoning": [],
+        "raw_response_chars": 0,
+        "response": response,
+    }
 
 
 def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
@@ -57,17 +74,17 @@ def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
         [
             (
                 "part_001.json",
-                {
-                    "source_file": "chapter1.md",
-                    "response": [statement_a, statement_b],
-                },
+                _normalized_payload(
+                    source_file="chapter1.md",
+                    response=[statement_a, statement_b],
+                ),
             ),
             (
                 "part_002.json",
-                {
-                    "source_file": "chapter2.md",
-                    "response": [statement_c],
-                },
+                _normalized_payload(
+                    source_file="chapter2.md",
+                    response=[statement_c],
+                ),
             ),
         ]
     )
@@ -110,67 +127,6 @@ def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
             "part_statement_index": 0,
         },
     ]
-
-
-@pytest.mark.parametrize(
-    ("part_name", "payload", "message"),
-    [
-        (
-            "missing_response.json",
-            {"source_file": "missing.md"},
-            r"missing_response\.json.*payload\['response'\].*got missing",
-        ),
-        (
-            "object_response.json",
-            {"source_file": "object.md", "response": {}},
-            r"object_response\.json.*payload\['response'\].*got dict",
-        ),
-    ],
-)
-def test_strict_flattening_rejects_missing_or_non_list_response(
-    part_name: str,
-    payload: dict[str, Any],
-    message: str,
-) -> None:
-    with pytest.raises(ExtractionPartPayloadError, match=message):
-        flatten_statement_payloads_strict([(part_name, payload)])
-
-
-def test_strict_flattening_rejects_non_object_response_items() -> None:
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json response\[1\].*got str",
-    ):
-        flatten_statement_payloads_strict(
-            [
-                (
-                    "chunk_001.json",
-                    {"source_file": "chunk_001.md", "response": [_statement(), "bad"]},
-                )
-            ]
-        )
-
-
-def test_strict_flattening_qualifies_malformed_statement_payload_errors() -> None:
-    malformed_statement = {"type": "Theorem", "statement": "Missing required keys."}
-
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json response\[0\].*statement payload contract",
-    ) as exc_info:
-        flatten_statement_payloads_strict(
-            [
-                (
-                    "chunk_001.json",
-                    {
-                        "source_file": "chunk_001.md",
-                        "response": [malformed_statement],
-                    },
-                )
-            ]
-        )
-
-    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:

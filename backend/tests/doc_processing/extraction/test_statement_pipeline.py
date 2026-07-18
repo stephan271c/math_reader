@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -15,8 +16,10 @@ from doc_processing.extraction.contracts import (
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.extraction_runner import (
     _run_llm_extraction,
+    _run_extraction_async,
     build_extraction_run_key,
 )
+from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
 )
@@ -252,6 +255,111 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
     assert captured["request_model"] == "glm-5.1"
     assert captured["closed"] is True
     assert len(parts) == 1
+
+
+async def test_malformed_provider_payload_fails_before_cache_insertion(
+    monkeypatch,
+) -> None:
+    cache_writes: list[str] = []
+    malformed_statement = _statement_payload(statement="Theorem 1. Invalid.")
+    del malformed_statement["inferred"]
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            cache_writes.append(chunk.chunk_id)
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {
+            "model": "provider-model",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            "choices": [
+                {
+                    "message": {"content": json.dumps([malformed_statement])},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+
+    with pytest.raises(ValueError, match=r"Statement 0 keys mismatch"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="Theorem 1. Invalid.",
+            chunk_limit=30_000,
+            extraction_cache=_FakeCache(),
+        )
+
+    assert cache_writes == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            _normalized_payload(source_file="chunk_001.md", response={}),
+            r"payload\['response'\] must be a list; got dict",
+        ),
+        (
+            _normalized_payload(source_file="chunk_001.md", response=["bad"]),
+            r"response\[0\] must be an object; got str",
+        ),
+        (
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[{"type": "Theorem", "statement": "Missing fields."}],
+            ),
+            r"violates normalized extraction contract.*Statement 0 keys mismatch",
+        ),
+    ],
+)
+async def test_malformed_fixture_payload_fails_before_cache_use(
+    payload,
+    message: str,
+) -> None:
+    class _FailIfUsedCache:
+        async def load_parts(self, *, run_key, chunks):
+            raise AssertionError("fixture validation must happen before cache use")
+
+        async def clear_parts(self, *, run_key, chunks):
+            raise AssertionError("fixture validation must happen before cache use")
+
+        async def store_part(self, *, run_key, chunk, payload):
+            raise AssertionError("fixture validation must happen before cache use")
+
+    with pytest.raises(ExtractionPartPayloadError, match=message):
+        await _run_extraction_async(
+            [MarkdownChunk("chunk_001", "Statement text.", 0, 15, {})],
+            ExtractionConfig(),
+            markdown_text="Statement text.",
+            chunk_limit=30_000,
+            extraction_payloads=[payload],
+            extraction_cache=_FailIfUsedCache(),
+        )
 
 
 async def test_llm_extraction_stores_successful_parts_before_later_failure(

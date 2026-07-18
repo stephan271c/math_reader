@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -13,17 +14,47 @@ from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.extraction.extraction_runner import (
     extraction_source_text_sha256,
 )
-from doc_processing.extraction.normalization import as_normalized_extraction_payload
+
+
+class DocumentStatementExtractionCacheInvariantError(RuntimeError):
+    """Raised when matching app-written cache state cannot be hydrated."""
+
+
+def _serialize_normalized_extraction_payload(
+    payload: NormalizedExtractionPayload,
+) -> NormalizedExtractionPayload:
+    """Copy the canonical payload for JSON persistence without reparsing it."""
+
+    return payload.copy()
+
+
+def _hydrate_normalized_extraction_payload(
+    payload_json: object,
+    *,
+    document_id: UUID,
+    run_key: str,
+    chunk_id: str,
+) -> NormalizedExtractionPayload:
+    """Narrow mechanically decoded app-written JSON at the repository boundary."""
+
+    if not isinstance(payload_json, dict):
+        raise DocumentStatementExtractionCacheInvariantError(
+            "Document statement extraction cache durable invariant failed for "
+            f"document_id={document_id}, run_key={run_key}, chunk_id={chunk_id}: "
+            "payload_json must decode to an object; "
+            f"got {type(payload_json).__name__}."
+        )
+    return cast(NormalizedExtractionPayload, payload_json)
 
 
 class DocumentStatementExtractionCache:
     """Cache normalized per-chunk LLM extraction outputs for a document.
 
     Parts are keyed by run key and chunk id, then guarded by source offsets and
-    the source text hash. Loaded payloads are revalidated as
-    ``NormalizedExtractionPayload`` values. They are not guaranteed to satisfy
-    final app statement-index validation; that happens after all chunks are
-    collected, enriched, and reference-resolved.
+    the source text hash. Matching app-written JSON is mechanically hydrated as
+    ``NormalizedExtractionPayload``. It is not guaranteed to satisfy final app
+    statement-index validation; that happens after all chunks are collected,
+    enriched, and reference-resolved.
     """
 
     def __init__(
@@ -66,8 +97,11 @@ class DocumentStatementExtractionCache:
                 chunk.source_text
             ):
                 continue
-            payloads[row.chunk_id] = as_normalized_extraction_payload(
-                dict(row.payload_json)
+            payloads[row.chunk_id] = _hydrate_normalized_extraction_payload(
+                row.payload_json,
+                document_id=self.document_id,
+                run_key=run_key,
+                chunk_id=row.chunk_id,
             )
         return payloads
 
@@ -104,7 +138,7 @@ class DocumentStatementExtractionCache:
             "source_start": chunk.start,
             "source_end": chunk.end,
             "source_text_sha256": source_text_sha256,
-            "payload_json": dict(payload),
+            "payload_json": _serialize_normalized_extraction_payload(payload),
         }
         async with self.session_factory() as session:
             statement = dialect_upsert_insert(

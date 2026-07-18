@@ -204,7 +204,7 @@ def normalize_extraction_completion(
 def as_normalized_extraction_payload(
     payload: Mapping[str, Any],
 ) -> NormalizedExtractionPayload:
-    """Validate a cached or fixture extraction payload before enrichment."""
+    """Admit a raw fixture or file artifact as a normalized extraction payload."""
 
     if "raw_completion" in payload or "choices" in payload:
         raise ValueError("Raw provider completions are not cached extraction payloads")

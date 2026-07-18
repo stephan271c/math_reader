@@ -13,15 +13,32 @@ from doc_processing.references.resolver import (
 )
 
 
+def _normalized_part_payload(
+    response: Any,
+    *,
+    include_response: bool = True,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "source_file": "paper.md",
+        "model": "fixture-model",
+        "usage": {},
+        "finish_reason": None,
+        "reasoning": [],
+        "raw_response_chars": 0,
+    }
+    if include_response:
+        payload["response"] = response
+    return payload
+
+
 def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
     tmp_path,
 ) -> None:
     part_file = tmp_path / "paper_part_001.json"
     part_file.write_text(
         json.dumps(
-            {
-                "source_file": "paper.md",
-                "response": [
+            _normalized_part_payload(
+                [
                     {
                         "type": "Theorem",
                         "author_label": "1",
@@ -31,8 +48,8 @@ def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
                         "equations": [],
                         "references": [],
                     }
-                ],
-            }
+                ]
+            )
         ),
         encoding="utf-8",
     )
@@ -50,19 +67,21 @@ def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
     valid_part.write_text(
         json.dumps(
             {
+                **_normalized_part_payload(
+                    [
+                        {
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "system_number": "1",
+                            "inferred": False,
+                            "statement": "Theorem 1. Valid.",
+                            "proof": None,
+                            "equations": [],
+                            "references": [],
+                        }
+                    ]
+                ),
                 "source_file": "valid.md",
-                "response": [
-                    {
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "inferred": False,
-                        "statement": "Theorem 1. Valid.",
-                        "proof": None,
-                        "equations": [],
-                        "references": [],
-                    }
-                ],
             }
         ),
         encoding="utf-8",
@@ -83,16 +102,16 @@ def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
     ("payload", "message"),
     [
         (
-            {"source_file": "missing.md"},
-            r"paper_part_001\.json.*payload\['response'\].*got missing",
+            _normalized_part_payload([], include_response=False),
+            r"paper_part_001\.json.*keys mismatch",
         ),
         (
-            {"source_file": "object.md", "response": {}},
-            r"paper_part_001\.json.*payload\['response'\].*got dict",
+            _normalized_part_payload({}),
+            r"paper_part_001\.json.*response must be a statement list",
         ),
         (
-            {"source_file": "bad_item.md", "response": ["bad"]},
-            r"paper_part_001\.json response\[0\].*got str",
+            _normalized_part_payload(["bad"]),
+            r"paper_part_001\.json.*Statement 0 is not an object",
         ),
     ],
 )
@@ -190,9 +209,8 @@ def test_resolver_preserves_validated_resolver_statement_fields(
     part_file = tmp_path / "paper_part_001.json"
     part_file.write_text(
         json.dumps(
-            {
-                "source_file": "paper.md",
-                "response": [
+            _normalized_part_payload(
+                [
                     {
                         "type": "Theorem",
                         "author_label": "1",
@@ -210,8 +228,8 @@ def test_resolver_preserves_validated_resolver_statement_fields(
                             }
                         ],
                     }
-                ],
-            }
+                ]
+            )
         ),
         encoding="utf-8",
     )
