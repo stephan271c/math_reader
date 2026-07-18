@@ -6,6 +6,7 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.repository import ChatRepository
+from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
 from app.chat.runs.service import ChatRunService
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -94,7 +95,9 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
 
     assert [record.event for record in records] == ["mentioned_statements"]
-    assert records[0].metadata_json["mentioned_statements"][0] == {
+    snapshot = records[0].snapshot
+    assert isinstance(snapshot, MentionedStatementsContextSnapshot)
+    assert snapshot.mentioned_statements[0].to_metadata() == {
         "document_id": str(document_id),
         "document_title": "OCR document",
         "statement_index": 1,

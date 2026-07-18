@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-import pytest
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -16,6 +15,7 @@ from app.chat.context.events.registry import (
     build_generated_context_drafts,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.generated_snapshots import ActiveSelectionsContextSnapshot
 from app.chat.context.selection_types import (
     ChatSelectionPageSnapshot,
     ChatSelectionRectSnapshot,
@@ -33,7 +33,6 @@ from app.chat.context.rendering import (
 from app.chat.context.persisted_generated import (
     persisted_chat_messages_to_langchain_messages,
 )
-from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.model_document_status import model_document_status
@@ -403,24 +402,22 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
 
 def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
     human_message_id = uuid4()
+    selection = ActiveSelectionRequest.model_validate(
+        {
+            "document_id": str(uuid4()),
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                }
+            ],
+            "text": "Selected theorem text",
+        }
+    ).to_chat_selection_snapshot()
     generated_context_drafts = (
         GeneratedContextMessageDraft(
-            event="active_selections",
+            snapshot=ActiveSelectionsContextSnapshot(selections=(selection,)),
             content="<active_selections>\nSelected theorem text\n</active_selections>",
-            metadata_json={
-                "selections": [
-                    {
-                        "document_id": "doc-1",
-                        "pages": [
-                            {
-                                "page_index": 0,
-                                "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                            }
-                        ],
-                        "text": "Selected theorem text",
-                    }
-                ]
-            },
         ),
     )
 
@@ -1033,77 +1030,3 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
     assert "<reading_position>" in messages[0].content
     assert "<active_selections>" in messages[0].content
     assert messages[1].content == "Typed text"
-
-
-def test_projected_generated_context_is_parsed_once_during_reconstruction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    thread_id = uuid4()
-    human_message_id = uuid4()
-    reading_position = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<reading_position>\nPage 2\n</reading_position>",
-        metadata_json={
-            "reading_position": {
-                "current_pdf_name": "paper.pdf",
-                "document_id": "doc-1",
-            },
-            "current_pdf_page": None,
-        },
-        is_generated_context=True,
-        context_event="reading_position",
-        context_human_message_id=human_message_id,
-    )
-    active_selections = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<active_selections>\nText\n</active_selections>",
-        metadata_json={
-            "selections": [
-                {
-                    "document_id": str(uuid4()),
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                        }
-                    ],
-                    "text": "Text",
-                }
-            ]
-        },
-        is_generated_context=True,
-        context_event="active_selections",
-        context_human_message_id=human_message_id,
-    )
-    human_message = ChatMessage(
-        id=human_message_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.human,
-        content="Typed text",
-    )
-    calls: list[object] = []
-    original_from_message = GeneratedContextRecord.from_message
-
-    def spy_from_message(
-        cls: type[GeneratedContextRecord],
-        message: ChatMessage,
-    ) -> GeneratedContextRecord | None:
-        calls.append(message.id)
-        return original_from_message(message)
-
-    monkeypatch.setattr(
-        GeneratedContextRecord,
-        "from_message",
-        classmethod(spy_from_message),
-    )
-
-    messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, active_selections, reading_position]
-    )
-
-    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert calls == [human_message.id, active_selections.id, reading_position.id]

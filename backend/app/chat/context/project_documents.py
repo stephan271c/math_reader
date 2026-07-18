@@ -9,12 +9,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.context.events.project_documents import (
-    project_document_events_from_generated_context_record,
-)
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextRecord
+from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.model_document_status import model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
@@ -154,11 +152,14 @@ def project_documents_from_turn(
 ) -> tuple[ProjectDocumentContextEvent, ...]:
     events: list[ProjectDocumentContextEvent] = []
     for record in generated_context_records:
-        if record.event != event:
-            continue
         if record.human_message_id != human_message_id:
             continue
-        events.extend(project_document_events_from_generated_context_record(record))
+        snapshot = record.snapshot
+        if (
+            isinstance(snapshot, ProjectDocumentsContextSnapshot)
+            and snapshot.event == event
+        ):
+            events.extend(snapshot.project_document_events)
     return tuple(events)
 
 
@@ -171,12 +172,10 @@ def _latest_project_document_snapshots(
         snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
     }
     for record in generated_context_records:
-        if record.event not in {
-            "project_document_added",
-            "project_document_changed",
-        }:
+        snapshot = record.snapshot
+        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
             continue
-        for event in project_document_events_from_generated_context_record(record):
+        for event in snapshot.project_document_events:
             snapshots[event.snapshot.id] = event.snapshot
     return snapshots
 

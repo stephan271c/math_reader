@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 import app.chat.runs.turn_context as turn_context_module
-from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
@@ -34,6 +33,7 @@ from tests.app.chat_request_helpers import (
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
+from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 @dataclass(frozen=True)
@@ -217,7 +217,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         "proof_markdown_end_line": 18,
     }
     frozen_drafts = (
-        GeneratedContextMessageDraft(
+        generated_context_draft(
             event="mentioned_statements",
             content=(
                 f'<mentioned_statements document_id="{original_document_id_string}" '
@@ -232,7 +232,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             ),
             metadata_json={"mentioned_statements": [frozen_statement]},
         ),
-        GeneratedContextMessageDraft(
+        generated_context_draft(
             event="active_selections",
             content=(
                 '<active_selections count="2">\n'

@@ -7,7 +7,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -28,6 +27,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from tests.app.factories import AppTestFactory
 from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
@@ -114,7 +114,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
     ]
     human_message_id = uuid4()
     turn_id = uuid4()
-    draft = GeneratedContextMessageDraft(
+    draft = generated_context_draft(
         event="active_selections",
         content="ordered plural context",
         metadata_json={

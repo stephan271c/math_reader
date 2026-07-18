@@ -16,13 +16,13 @@ from app.chat.context.current_pdf import (
 )
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
-from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.chat.thread_workspace_state import ThreadWorkspaceStateInvariantError
 from app.projects.models import Project
 from tests.app.factories import AppTestFactory
+from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 async def _seed_thread(
@@ -121,7 +121,7 @@ def _project_document_events_metadata(document_id: str) -> dict[str, object]:
                 "item": {
                     "id": document_id,
                     "title": "Paper.pdf",
-                    "status": "uploaded",
+                    "status": "no_ocr_markdown",
                     "is_current": False,
                 },
                 "snapshot": {
@@ -522,7 +522,7 @@ async def test_update_message_clears_generated_context_columns(
             human_message_id=human_id,
             turn_id=uuid4(),
             generated_context_drafts=[
-                GeneratedContextMessageDraft(
+                generated_context_draft(
                     event="active_selections",
                     content="<active_selections>selected text</active_selections>",
                     metadata_json={"selections": [_selection("selected text")]},
@@ -566,7 +566,7 @@ async def test_replace_context_messages_for_human_persists_generated_context_col
             human_message_id=human_id,
             turn_id=uuid4(),
             generated_context_drafts=[
-                GeneratedContextMessageDraft(
+                generated_context_draft(
                     event="active_selections",
                     content="<active_selections>selected text</active_selections>",
                     metadata_json={"selections": [_selection("selected text")]},
@@ -677,7 +677,7 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
     old_turn_id = uuid4()
     new_turn_id = uuid4()
     document_id = str(uuid4())
-    old_draft = GeneratedContextMessageDraft(
+    old_draft = generated_context_draft(
         event="active_selections",
         content="old context",
         metadata_json={
@@ -696,7 +696,7 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
         },
     )
     drafts = (
-        GeneratedContextMessageDraft(
+        generated_context_draft(
             event="reading_position",
             content="<reading_position>Current visible page: 2</reading_position>",
             metadata_json={
@@ -711,7 +711,7 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
                 },
             },
         ),
-        GeneratedContextMessageDraft(
+        generated_context_draft(
             event="active_selections",
             content="<active_selections>new selected text</active_selections>",
             metadata_json={
@@ -792,7 +792,7 @@ async def test_generated_context_rows_cascade_with_deleted_human_message(
     _, thread_id = await app_factory.create_thread()
     human_id = uuid4()
     turn_id = uuid4()
-    draft = GeneratedContextMessageDraft(
+    draft = generated_context_draft(
         event="active_selections",
         content="<active_selections>selected text</active_selections>",
         metadata_json={"selections": [_selection("selected text")]},
@@ -950,7 +950,7 @@ async def test_list_generated_context_records_for_human_ignores_metadata_only_ro
         )
 
     assert [record.event for record in records] == ["active_selections"]
-    assert [record.metadata_json for record in records] == [
+    assert [record.snapshot.to_metadata() for record in records] == [
         {"selections": [_selection("selected text")]}
     ]
 
@@ -1062,7 +1062,7 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
         )
 
     assert [record.event for record in records] == ["active_selections"]
-    assert [record.metadata_json for record in records] == [
+    assert [record.snapshot.to_metadata() for record in records] == [
         {"selections": [_selection("source selected text")]}
     ]
 
@@ -1121,7 +1121,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
             human_message_id=human_id,
             turn_id=uuid4(),
             generated_context_drafts=[
-                GeneratedContextMessageDraft(
+                generated_context_draft(
                     event="active_selections",
                     content="new context",
                     metadata_json={"selections": [_selection("new selected text")]},
@@ -1139,7 +1139,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
         )
 
     assert [record.event for record in records] == ["active_selections"]
-    assert [record.metadata_json for record in records] == [
+    assert [record.snapshot.to_metadata() for record in records] == [
         {"selections": [_selection("new selected text")]}
     ]
 
@@ -1224,7 +1224,7 @@ async def test_list_project_document_generated_context_records_rejects_null_huma
     async with session_factory() as session:
         with pytest.raises(
             GeneratedContextInvariantError,
-            match="invalid generated context human message id None",
+            match="generated context human message id is missing",
         ):
             await ChatRepository(
                 session
@@ -1334,7 +1334,7 @@ async def test_list_project_document_generated_context_records_returns_parsed_ca
     assert [
         event["item"]["id"]
         for record in records
-        for event in record.metadata_json["project_document_events"]
+        for event in record.snapshot.to_metadata()["project_document_events"]
     ] == ["doc-prior", "doc-current"]
 
 
@@ -1402,6 +1402,6 @@ async def test_get_latest_reading_position_context_rejects_malformed_latest_cont
     async with session_factory() as session:
         with pytest.raises(
             GeneratedContextInvariantError,
-            match="metadata is malformed",
+            match="metadata is undecodable",
         ):
             await ChatRepository(session).get_latest_reading_position_context(thread_id)

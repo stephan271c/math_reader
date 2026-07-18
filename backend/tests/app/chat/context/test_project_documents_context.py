@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from app.chat.context.generated_metadata import project_document_events_context_metadata
-from app.chat.context.generated_records import ProjectDocumentGeneratedContext
+from app.chat.context.generated_records import GeneratedContextRecord
+from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import project_document_context_diff
 from app.chat.context.types import PdfChatContextBaseline
@@ -93,16 +93,17 @@ async def test_project_document_context_diff_excludes_current_human_records() ->
         item={
             "id": document.id,
             "title": document.title,
-            "status": "uploaded",
+            "status": "no_ocr_markdown",
             "is_current": False,
         },
         snapshot=document,
     )
-    generated_record = ProjectDocumentGeneratedContext(
-        event="project_document_added",
+    generated_record = GeneratedContextRecord(
         human_message_id=human_message_id,
-        metadata_json=project_document_events_context_metadata((event,)),
-        project_document_events=(event,),
+        snapshot=ProjectDocumentsContextSnapshot(
+            event="project_document_added",
+            project_document_events=(event,),
+        ),
     )
     loader = CountingProjectDocumentLoader([document])
     baseline = _baseline()

@@ -124,7 +124,7 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
     async with session_factory() as session:
         with pytest.raises(
             GeneratedContextInvariantError,
-            match="metadata is malformed",
+            match="metadata is undecodable",
         ):
             await ChatRunService(
                 session,

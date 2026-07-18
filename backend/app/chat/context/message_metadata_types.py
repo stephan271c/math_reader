@@ -8,7 +8,7 @@ from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
-from app.statement_index.types import MentionedStatementContext
+from app.statement_index.types import MentionedStatementSnapshotMetadata
 
 
 class PersistedStepStartPart(TypedDict):
@@ -59,5 +59,5 @@ class ChatMessageMetadata(TypedDict, total=False):
     reading_position: dict[str, Any]
     current_pdf_page: CurrentPdfPageContext | None
     project_document_events: list[ProjectDocumentContextEventMetadata]
-    mentioned_statements: list[MentionedStatementContext]
+    mentioned_statements: list[MentionedStatementSnapshotMetadata]
     canonical_checkpoint: CanonicalCheckpointRefMetadata

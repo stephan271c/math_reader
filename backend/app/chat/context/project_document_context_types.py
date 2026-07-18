@@ -4,12 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Self, TypedDict, cast
 
-from app.chat.context.model_document_status import (
-    ModelDocumentStatus,
-    model_document_status,
-)
+from app.chat.context.model_document_status import ModelDocumentStatus
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -42,6 +39,46 @@ class ProjectDocumentContextEvent:
     item: ProjectDocumentContextItem
     snapshot: ProjectDocumentSnapshot
 
+    @classmethod
+    def from_metadata(cls, raw_event: object) -> Self:
+        """Mechanically hydrate one canonical stored document event."""
+
+        if not isinstance(raw_event, Mapping):
+            raise TypeError("project document event metadata must be an object")
+        raw_item = raw_event["item"]
+        if not isinstance(raw_item, Mapping):
+            raise TypeError("project document event item must be an object")
+        document_id = raw_item["id"]
+        title = raw_item["title"]
+        status = raw_item["status"]
+        is_current = raw_item["is_current"]
+        if (
+            not isinstance(document_id, str)
+            or not isinstance(title, str)
+            or status
+            not in {
+                "no_ocr_markdown",
+                "ocr_markdown_no_rag_chunks",
+                "fully_indexed",
+            }
+            or not isinstance(is_current, bool)
+        ):
+            raise TypeError("project document event item is mechanically undecodable")
+        snapshot = ProjectDocumentSnapshot.from_metadata(raw_event["snapshot"])
+        if snapshot is None:
+            raise TypeError(
+                "project document event snapshot is mechanically undecodable"
+            )
+        return cls(
+            item={
+                "id": document_id,
+                "title": title,
+                "status": cast(ModelDocumentStatus, status),
+                "is_current": is_current,
+            },
+            snapshot=snapshot,
+        )
+
     def to_metadata(self) -> ProjectDocumentContextEventMetadata:
         return {
             "item": _project_document_context_item_metadata(self.item),
@@ -56,55 +93,6 @@ class ProjectDocumentsContext(TypedDict):
     rendered_count: int
     truncated: bool
     items: list[ProjectDocumentContextItem]
-
-
-def project_document_context_item_from_metadata(
-    raw_item: object,
-    *,
-    snapshot: ProjectDocumentSnapshot | None,
-) -> ProjectDocumentContextItem | None:
-    if not isinstance(raw_item, Mapping):
-        return None
-    document_id = raw_item.get("id")
-    title = raw_item.get("title")
-    status = raw_item.get("status")
-    is_current = raw_item.get("is_current")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(title, str)
-        or not isinstance(status, str)
-        or not isinstance(is_current, bool)
-    ):
-        return None
-    # Recalculate model-visible status from the snapshot so older simplified
-    # statuses stay comparable with current pipeline statuses.
-    has_ocr_markdown = snapshot is not None and bool(snapshot.ocr_markdown_sha256)
-    return {
-        "id": document_id,
-        "title": title,
-        "status": model_document_status(
-            status,
-            has_ocr_markdown=has_ocr_markdown,
-        ),
-        "is_current": is_current,
-    }
-
-
-def project_document_context_event_from_metadata(
-    raw_event: object,
-) -> ProjectDocumentContextEvent | None:
-    if not isinstance(raw_event, Mapping):
-        return None
-    snapshot = ProjectDocumentSnapshot.from_metadata(raw_event.get("snapshot"))
-    if snapshot is None:
-        return None
-    item = project_document_context_item_from_metadata(
-        raw_event.get("item"),
-        snapshot=snapshot,
-    )
-    if item is None:
-        return None
-    return ProjectDocumentContextEvent(item=item, snapshot=snapshot)
 
 
 def _project_document_context_item_metadata(

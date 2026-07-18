@@ -38,14 +38,13 @@ from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.context.events.reading_position import (
-    current_pdf_from_generated_context_record,
-)
 from app.chat.context.generated_records import (
+    GeneratedContextInvariantError,
     GeneratedContextRecord,
     generated_context_record_order_key,
     required_generated_context_record_from_message,
 )
+from app.chat.context.generated_snapshots import ReadingPositionContextSnapshot
 from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
 )
@@ -860,9 +859,8 @@ class ChatRepository:
         )
         return tuple(
             GeneratedContextMessageDraft(
-                event=record.event,
+                snapshot=record.snapshot,
                 content=message.content,
-                metadata_json=deepcopy(record.metadata_json),
             )
             for message, record in ordered
         )
@@ -891,7 +889,11 @@ class ChatRepository:
         if message is None:
             return None
         record = required_generated_context_record_from_message(message)
-        return current_pdf_from_generated_context_record(record)
+        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
+            raise GeneratedContextInvariantError(
+                "Reading-position SQL query hydrated a different event snapshot."
+            )
+        return record.snapshot.current_pdf
 
     async def get_latest_reading_position_context(
         self,
@@ -907,7 +909,11 @@ class ChatRepository:
         if message is None:
             return None
         record = required_generated_context_record_from_message(message)
-        return current_pdf_from_generated_context_record(record)
+        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
+            raise GeneratedContextInvariantError(
+                "Reading-position SQL query hydrated a different event snapshot."
+            )
+        return record.snapshot.current_pdf
 
     async def list_project_document_generated_context_records(
         self,

@@ -1,726 +1,202 @@
 from __future__ import annotations
 
+from dataclasses import fields
+import inspect
 from uuid import uuid4
 
 import pytest
 
-from app.chat.context.events.registry import (
-    parse_generated_context_record,
+import app.chat.context.events.active_selections as active_selections_module
+import app.chat.context.events.mentioned_statements as mentioned_statements_module
+import app.chat.context.events.project_documents as project_documents_module
+import app.chat.context.events.reading_position as reading_position_module
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.events.mentioned_statements import mentioned_statements_draft
+from app.chat.context.generated_records import GeneratedContextRecord
+from app.chat.context.generated_snapshots import (
+    ActiveSelectionsContextSnapshot,
+    GeneratedContextSnapshotDecodeError,
+    MentionedStatementsContextSnapshot,
+    ProjectDocumentsContextSnapshot,
+    ReadingPositionContextSnapshot,
+    hydrate_generated_context_snapshot,
 )
-from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
-from app.chat.context.events.active_selections import (
-    active_selections_draft,
-    parse_active_selections_context_metadata,
+from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.project_document_context_types import (
+    ProjectDocumentContextEvent,
 )
-from app.chat.context.events.mentioned_statements import (
-    parse_mentioned_statements_context_metadata,
-)
-from app.chat.context.events.project_documents import (
-    parse_project_document_events_context_metadata,
-    parse_project_document_events_context_payload_strict,
-)
-from app.chat.context.events.reading_position import (
-    parse_reading_position_context_metadata,
-)
-from app.chat.context.parse_errors import GeneratedContextMetadataParseError
-from app.chat.context.generated_records import (
-    ActiveSelectionsGeneratedContext,
-    GeneratedContextRecord,
-    MentionedStatementsGeneratedContext,
-    ProjectDocumentGeneratedContext,
-    ReadingPositionGeneratedContext,
-)
-from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.schemas import ActiveSelectionRequest
-from app.statement_index.types import (
-    mentioned_statement_context_from_metadata,
-)
+from app.projects.snapshots import ProjectDocumentSnapshot
+from app.statement_index.types import MentionedStatementSnapshot
 
 
-def _valid_selection(document_id: str | None = None) -> dict[str, object]:
-    return {
-        "document_id": document_id or str(uuid4()),
-        "document_title": "Paper.pdf",
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2.5, "x1": 3, "y1": 4}],
-            }
-        ],
-        "text": "selected text",
-    }
+def _selection(document_id: str):
+    return ActiveSelectionRequest.model_validate(
+        {
+            "document_id": document_id,
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "text": "selected text",
+        }
+    ).to_chat_selection_snapshot()
 
 
-def _valid_mentioned_statement(document_id: str = "doc-1") -> dict[str, object]:
-    return {
-        "document_id": document_id,
-        "document_title": "Paper.pdf",
-        "statement_index": 1,
-        "name": "Theorem 1",
-        "reference_names": ["Lemma 1"],
-        "used_by_names": [],
-        "markdown_start_line": 1,
-        "markdown_end_line": 2,
-        "proof_markdown_start_line": None,
-        "proof_markdown_end_line": None,
-    }
-
-
-def _project_document_event_metadata(document_id: str) -> dict[str, object]:
-    return {
-        "item": {
+def _project_event(document_id: str) -> ProjectDocumentContextEvent:
+    return ProjectDocumentContextEvent(
+        item={
             "id": document_id,
             "title": "Paper.pdf",
             "status": "no_ocr_markdown",
             "is_current": False,
         },
-        "snapshot": {
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "uploaded",
-            "checksum_sha256": None,
-            "source_pdf_sha256": None,
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    ("event", "metadata", "expected_type"),
-    [
-        (
-            "project_document_added",
-            lambda document_id: {
-                "project_document_events": [
-                    _project_document_event_metadata(document_id)
-                ]
-            },
-            ProjectDocumentGeneratedContext,
+        snapshot=ProjectDocumentSnapshot(
+            id=document_id,
+            title="Paper.pdf",
+            status="uploaded",
+            checksum_sha256=None,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
         ),
-        (
-            "project_document_changed",
-            lambda document_id: {
-                "project_document_events": [
-                    _project_document_event_metadata(document_id)
-                ]
-            },
-            ProjectDocumentGeneratedContext,
-        ),
-        (
-            "reading_position",
-            lambda document_id: {
-                "reading_position": {
-                    "current_pdf_name": "Paper.pdf",
-                    "document_id": document_id,
-                },
-                "current_pdf_page": {
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
-            },
-            ReadingPositionGeneratedContext,
-        ),
-        (
-            "mentioned_statements",
-            lambda document_id: {
-                "mentioned_statements": [_valid_mentioned_statement(document_id)]
-            },
-            MentionedStatementsGeneratedContext,
-        ),
-        (
-            "active_selections",
-            lambda document_id: {"selections": [_valid_selection(document_id)]},
-            ActiveSelectionsGeneratedContext,
-        ),
-    ],
-)
-def test_parse_generated_context_record_parses_typed_record(
-    event: str,
-    metadata,
-    expected_type: type[GeneratedContextRecord],
-) -> None:
-    document_id = str(uuid4())
-    human_id = uuid4()
-
-    record = parse_generated_context_record(
-        event,
-        human_id,
-        metadata(document_id),
     )
 
-    assert isinstance(record, expected_type)
-    assert record.event == event
-    assert record.human_message_id == human_id
+
+def _mentioned_statement(document_id: str) -> MentionedStatementSnapshot:
+    return MentionedStatementSnapshot(
+        document_id=document_id,
+        document_title="Paper.pdf",
+        statement_index=1,
+        name="Theorem 1",
+        reference_names=("Lemma 1",),
+        used_by_names=("Corollary 2",),
+        markdown_start_line=10,
+        markdown_end_line=12,
+        proof_markdown_start_line=14,
+        proof_markdown_end_line=18,
+    )
 
 
-def test_parse_generated_context_record_rejects_unknown_events() -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match="unknown"):
-        parse_generated_context_record("unknown", uuid4(), {})
+def test_every_generated_context_variant_round_trips_canonical_metadata() -> None:
+    document_id = str(uuid4())
+    snapshots = (
+        ActiveSelectionsContextSnapshot(selections=(_selection(document_id),)),
+        ReadingPositionContextSnapshot(
+            current_pdf=CurrentPdfContext(
+                name="Paper.pdf",
+                document_id=document_id,
+                page={
+                    "document_id": document_id,
+                    "page_index": 1,
+                    "page_number": 2,
+                    "markdown_start_line": 8,
+                },
+            )
+        ),
+        ProjectDocumentsContextSnapshot(
+            event="project_document_added",
+            project_document_events=(_project_event(document_id),),
+        ),
+        ProjectDocumentsContextSnapshot(
+            event="project_document_changed",
+            project_document_events=(_project_event(document_id),),
+        ),
+        MentionedStatementsContextSnapshot(
+            mentioned_statements=(_mentioned_statement(document_id),)
+        ),
+    )
+
+    for snapshot in snapshots:
+        metadata = snapshot.to_metadata()
+        hydrated = hydrate_generated_context_snapshot(snapshot.event, metadata)
+
+        assert hydrated == snapshot
+        assert hydrated.to_metadata() == metadata
 
 
-def test_active_selections_metadata_rejects_empty_collection() -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match="malformed"):
-        parse_active_selections_context_metadata({"selections": []})
+def test_active_selection_variant_reuses_canonical_selection_snapshot() -> None:
+    selection = _selection(str(uuid4()))
+
+    hydrated = hydrate_generated_context_snapshot(
+        "active_selections",
+        {"selections": [selection.to_metadata()]},
+    )
+
+    assert isinstance(hydrated, ActiveSelectionsContextSnapshot)
+    assert hydrated.selections == (selection,)
+    assert hydrated.selections[0] is not selection
 
 
-def test_active_selections_metadata_rejects_a_malformed_later_member_atomically() -> (
-    None
-):
-    with pytest.raises(GeneratedContextMetadataParseError, match="malformed"):
-        parse_active_selections_context_metadata(
+def test_draft_and_record_have_only_one_event_snapshot_representation() -> None:
+    assert [field.name for field in fields(GeneratedContextMessageDraft)] == [
+        "snapshot",
+        "content",
+    ]
+    assert [field.name for field in fields(GeneratedContextRecord)] == [
+        "human_message_id",
+        "snapshot",
+    ]
+    for snapshot_type in (
+        ActiveSelectionsContextSnapshot,
+        ReadingPositionContextSnapshot,
+        MentionedStatementsContextSnapshot,
+    ):
+        assert "event" not in inspect.signature(snapshot_type).parameters
+
+
+def test_record_owns_the_single_generated_context_hydration_call() -> None:
+    source = inspect.getsource(GeneratedContextRecord.from_message)
+
+    assert source.count("hydrate_generated_context_snapshot") == 1
+
+
+def test_draft_event_and_metadata_are_derived_from_snapshot() -> None:
+    snapshot = MentionedStatementsContextSnapshot(
+        mentioned_statements=(_mentioned_statement(str(uuid4())),)
+    )
+    draft = GeneratedContextMessageDraft(snapshot=snapshot, content="frozen content")
+
+    assert draft.event == snapshot.event
+    assert draft.metadata_json == snapshot.to_metadata()
+    assert draft.content == "frozen content"
+
+
+def test_mentioned_statement_write_path_has_no_metadata_hydration() -> None:
+    source = inspect.getsource(mentioned_statements_draft)
+
+    assert "from_metadata" not in source
+    assert "hydrate" not in source
+
+
+def test_event_modules_no_longer_define_record_parsers_or_payload_accessors() -> None:
+    for module in (
+        active_selections_module,
+        reading_position_module,
+        project_documents_module,
+        mentioned_statements_module,
+    ):
+        public_names = {name for name in vars(module) if not name.startswith("_")}
+        assert not any(name.startswith("parse_") for name in public_names)
+        assert not any(
+            name.endswith("_from_generated_context_record") for name in public_names
+        )
+
+
+def test_present_undecodable_variant_fails_as_one_snapshot() -> None:
+    with pytest.raises(
+        GeneratedContextSnapshotDecodeError,
+        match="active_selections",
+    ):
+        hydrate_generated_context_snapshot(
+            "active_selections",
             {
                 "selections": [
-                    _valid_selection(),
-                    {**_valid_selection(), "pages": []},
-                ]
-            }
-        )
-
-
-@pytest.mark.parametrize(
-    ("parser", "metadata"),
-    [
-        pytest.param(
-            parse_project_document_events_context_metadata,
-            lambda document_id: {
-                "project_document_events": [
-                    _project_document_event_metadata(document_id)
+                    _selection(str(uuid4())).to_metadata(),
+                    {"text": "missing canonical fields"},
                 ]
             },
-            id="project_document_added",
-        ),
-        pytest.param(
-            parse_project_document_events_context_metadata,
-            lambda document_id: {
-                "project_document_events": [
-                    _project_document_event_metadata(document_id)
-                ]
-            },
-            id="project_document_changed",
-        ),
-        pytest.param(
-            parse_reading_position_context_metadata,
-            lambda document_id: {
-                "reading_position": {
-                    "current_pdf_name": "Paper.pdf",
-                    "document_id": document_id,
-                },
-                "current_pdf_page": {
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
-            },
-            id="reading_position",
-        ),
-        pytest.param(
-            parse_mentioned_statements_context_metadata,
-            lambda document_id: {
-                "mentioned_statements": [_valid_mentioned_statement(document_id)]
-            },
-            id="mentioned_statements",
-        ),
-        pytest.param(
-            parse_active_selections_context_metadata,
-            lambda document_id: {"selections": [_valid_selection(document_id)]},
-            id="active_selections",
-        ),
-    ],
-)
-def test_event_specific_strict_parser_rejects_extra_top_level_keys(
-    parser,
-    metadata,
-) -> None:
-    document_id = str(uuid4())
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="invalid keys",
-    ):
-        parser({**metadata(document_id), "extra": "value"})
-
-
-def test_current_pdf_page_coercion_rejects_boolean_integers() -> None:
-    assert (
-        coerce_current_pdf_page_context(
-            {
-                "document_id": "doc-1",
-                "page_index": True,
-                "page_number": 2,
-            }
-        )
-        is None
-    )
-
-    assert (
-        coerce_current_pdf_page_context(
-            {
-                "document_id": "doc-1",
-                "page_index": 1,
-                "page_number": 2,
-                "markdown_start_line": False,
-                "markdown_end_line": 12,
-            }
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize(
-    "invalid_optional",
-    [
-        {"markdown_start_line": False},
-        {"markdown_end_line": True},
-        {"mapping_method": 1},
-        {"confidence": 0.5},
-    ],
-)
-def test_current_pdf_page_coercion_rejects_invalid_optional_fields(
-    invalid_optional: dict[str, object],
-) -> None:
-    assert (
-        coerce_current_pdf_page_context(
-            {
-                "document_id": "doc-1",
-                "page_index": 1,
-                "page_number": 2,
-                **invalid_optional,
-            }
-        )
-        is None
-    )
-
-
-def test_current_pdf_page_coercion_ignores_extra_keys() -> None:
-    assert coerce_current_pdf_page_context(
-        {
-            "document_id": "doc-1",
-            "page_index": 1,
-            "page_number": 2,
-            "legacy": "ignored",
-        }
-    ) == {
-        "document_id": "doc-1",
-        "page_index": 1,
-        "page_number": 2,
-    }
-
-
-def test_strict_reading_position_parser_accepts_null_page() -> None:
-    metadata = {
-        "reading_position": {
-            "current_pdf_name": "paper.pdf",
-            "document_id": "doc-1",
-        },
-        "current_pdf_page": None,
-    }
-
-    assert parse_reading_position_context_metadata(metadata) == metadata
-
-
-@pytest.mark.parametrize(
-    ("metadata", "match"),
-    [
-        ({"reading_position": "bad", "current_pdf_page": None}, "reading_position"),
-        (
-            {
-                "reading_position": {
-                    "current_pdf_name": "paper.pdf",
-                    "document_id": "doc-1",
-                },
-            },
-            "current_pdf_page",
-        ),
-        (
-            {
-                "reading_position": {
-                    "current_pdf_name": "paper.pdf",
-                    "document_id": "doc-1",
-                },
-                "current_pdf_page": {
-                    "document_id": "doc-1",
-                    "page_index": True,
-                    "page_number": 3,
-                },
-            },
-            "current_pdf_page",
-        ),
-        (
-            {
-                "reading_position": {"document_id": "doc-1"},
-                "current_pdf_page": None,
-            },
-            "reading_position",
-        ),
-        (
-            {
-                "reading_position": {"current_pdf_name": "paper.pdf"},
-                "current_pdf_page": None,
-            },
-            "reading_position",
-        ),
-        (
-            {
-                "reading_position": {"current_pdf_name": 7, "document_id": "doc-1"},
-                "current_pdf_page": None,
-            },
-            "reading_position",
-        ),
-        (
-            {
-                "reading_position": {
-                    "current_pdf_name": "Paper.pdf",
-                    "document_id": False,
-                },
-                "current_pdf_page": None,
-            },
-            "reading_position",
-        ),
-    ],
-)
-def test_strict_reading_position_parser_rejects_malformed_payloads(
-    metadata: dict[str, object],
-    match: str,
-) -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match=match):
-        parse_reading_position_context_metadata(metadata)
-
-
-def test_generated_context_metadata_parses_active_selections() -> None:
-    document_id = str(uuid4())
-    metadata = {
-        "selections": [
-            {
-                **_valid_selection(document_id),
-                "statements": [
-                    {
-                        "statement_index": 1,
-                        "name": "Theorem 1",
-                        "references": [2],
-                        "reference_names": ["Lemma 1"],
-                        "coverage": 0.75,
-                    }
-                ],
-                "selection_expansion": {
-                    "original_offsets": {"start": 1, "end": 5},
-                    "expanded_offsets": {"start": 1, "end": 8},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [1, 2],
-                    "expanded_statement_names": ["Theorem 1"],
-                },
-            }
-        ],
-    }
-
-    parsed = parse_active_selections_context_metadata(metadata)
-
-    assert len(parsed) == 1
-    assert isinstance(parsed[0], ChatSelectionSnapshot)
-    assert str(parsed[0].document_id) == document_id
-    assert parsed[0].text == "selected text"
-    assert parsed[0].statements is not None
-    assert parsed[0].statements[0].reference_names == ("Lemma 1",)
-    assert parsed[0].selection_expansion is not None
-    assert parsed[0].selection_expansion.expanded_statement_indices == (1, 2)
-    assert parsed[0].to_metadata() == metadata["selections"][0]
-
-
-def test_active_selections_draft_serializes_already_typed_snapshots() -> None:
-    requests = [
-        ActiveSelectionRequest.model_validate(
-            {
-                **_valid_selection(),
-                "debug_metrics": {"selected_line_count": index + 1},
-            }
-        )
-        for index in range(2)
-    ]
-    selections = [request.to_chat_selection_snapshot() for request in requests]
-
-    draft = active_selections_draft(selections)
-
-    assert draft is not None
-    assert draft.metadata_json == {
-        "selections": [selection.to_metadata() for selection in selections]
-    }
-    assert "debug_metrics" not in draft.content
-
-
-def test_project_document_strict_payload_parser_parses_raw_payload_once() -> None:
-    document_id = str(uuid4())
-    event_metadata = _project_document_event_metadata(document_id)
-
-    parsed = parse_project_document_events_context_payload_strict(
-        {"project_document_events": [event_metadata]}
-    )
-
-    assert [event.item["id"] for event in parsed.events] == [document_id]
-    assert parsed.events[0].to_metadata() == event_metadata
-    assert parsed.metadata == {"project_document_events": [event_metadata]}
-
-
-@pytest.mark.parametrize(
-    "event_metadata",
-    [
-        {**_project_document_event_metadata("doc-1"), "extra": "legacy"},
-        {
-            **_project_document_event_metadata("doc-1"),
-            "item": {
-                **_project_document_event_metadata("doc-1")["item"],
-                "extra": "legacy",
-            },
-        },
-        {
-            **_project_document_event_metadata("doc-1"),
-            "snapshot": {
-                **_project_document_event_metadata("doc-1")["snapshot"],
-                "extra": "legacy",
-            },
-        },
-    ],
-)
-def test_project_document_strict_payload_parser_normalizes_legacy_nested_keys(
-    event_metadata: dict[str, object],
-) -> None:
-    parsed = parse_project_document_events_context_payload_strict(
-        {"project_document_events": [event_metadata]}
-    )
-
-    assert parsed.metadata == {
-        "project_document_events": [_project_document_event_metadata("doc-1")]
-    }
-
-
-def test_project_document_strict_payload_parser_rejects_non_object_payload() -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match="must be an object"):
-        parse_project_document_events_context_payload_strict("bad")
-
-
-def test_project_document_strict_payload_parser_rejects_missing_events_key() -> None:
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="missing project_document_events",
-    ):
-        parse_project_document_events_context_payload_strict({})
-
-
-def test_project_document_strict_payload_parser_rejects_extra_top_level_keys() -> None:
-    metadata = {
-        "project_document_events": [_project_document_event_metadata("doc-1")],
-        "extra": True,
-    }
-
-    with pytest.raises(GeneratedContextMetadataParseError, match="invalid keys"):
-        parse_project_document_events_context_payload_strict(metadata)
-
-
-@pytest.mark.parametrize("events", ["bad"], ids=["non-list-events"])
-def test_project_document_strict_payload_parser_rejects_bad_event_containers(
-    events: object,
-) -> None:
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="malformed project_document_events",
-    ):
-        parse_project_document_events_context_payload_strict(
-            {"project_document_events": events}
-        )
-
-
-def test_project_document_strict_payload_parser_rejects_empty_events() -> None:
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="malformed project_document_events",
-    ):
-        parse_project_document_events_context_payload_strict(
-            {"project_document_events": []}
-        )
-
-
-@pytest.mark.parametrize(
-    "event_metadata",
-    [
-        {"item": {"id": "doc-1", "title": "Paper.pdf"}},
-    ],
-    ids=["missing-snapshot"],
-)
-def test_project_document_strict_payload_parser_rejects_malformed_event_shapes(
-    event_metadata: object,
-) -> None:
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="malformed project_document_events",
-    ):
-        parse_project_document_events_context_payload_strict(
-            {"project_document_events": [event_metadata]}
-        )
-
-
-@pytest.mark.parametrize(
-    ("line_field", "invalid_value"),
-    [
-        ("markdown_start_line", False),
-        ("markdown_end_line", True),
-        ("proof_markdown_start_line", False),
-        ("proof_markdown_end_line", "12"),
-    ],
-)
-def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines(
-    line_field: str,
-    invalid_value: object,
-) -> None:
-    document_id = str(uuid4())
-    statement = {
-        "document_id": document_id,
-        "document_title": "Paper.pdf",
-        "statement_index": 1,
-        "name": "Theorem 1",
-        "reference_names": ["Lemma 1"],
-        "used_by_names": [],
-        "markdown_start_line": 1,
-        "markdown_end_line": 2,
-        "proof_markdown_start_line": None,
-        "proof_markdown_end_line": None,
-    }
-    malformed_statement = {
-        **statement,
-        "statement_index": 2,
-        "name": "Theorem 2",
-        line_field: invalid_value,
-    }
-    metadata = {"mentioned_statements": [statement, malformed_statement]}
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(metadata)
-
-
-def test_mentioned_statement_parser_rejects_bool_statement_index() -> None:
-    statement = _valid_mentioned_statement(str(uuid4()))
-    statement["statement_index"] = True
-
-    assert mentioned_statement_context_from_metadata(statement) is None
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(
-            {"mentioned_statements": [statement]}
-        )
-
-
-@pytest.mark.parametrize(
-    "line_field",
-    [
-        "markdown_start_line",
-        "markdown_end_line",
-        "proof_markdown_start_line",
-        "proof_markdown_end_line",
-    ],
-)
-def test_generated_metadata_rejects_mentioned_statement_items_with_missing_lines(
-    line_field: str,
-) -> None:
-    document_id = str(uuid4())
-    statement = _valid_mentioned_statement(document_id)
-    malformed_statement = {
-        **statement,
-        "statement_index": 2,
-        "name": "Theorem 2",
-    }
-    malformed_statement.pop(line_field)
-    metadata = {"mentioned_statements": [statement, malformed_statement]}
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(metadata)
-
-
-@pytest.mark.parametrize(
-    ("relationship_field", "invalid_value"),
-    [
-        ("reference_names", "Lemma 1"),
-        ("reference_names", ["Lemma 1", 3]),
-        ("used_by_names", "Theorem 2"),
-        ("used_by_names", ["Theorem 2", 3]),
-    ],
-)
-def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
-    relationship_field: str,
-    invalid_value: object,
-) -> None:
-    document_id = str(uuid4())
-    statement = _valid_mentioned_statement(document_id)
-    malformed_statement = {
-        **statement,
-        "statement_index": 2,
-        "name": "Theorem 2",
-        relationship_field: invalid_value,
-    }
-    metadata = {"mentioned_statements": [statement, malformed_statement]}
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(metadata)
-
-
-@pytest.mark.parametrize("relationship_field", ["reference_names", "used_by_names"])
-def test_generated_metadata_rejects_absent_mentioned_statement_relationship_lists(
-    relationship_field: str,
-) -> None:
-    statement = _valid_mentioned_statement(str(uuid4()))
-    statement.pop(relationship_field)
-    metadata = {"mentioned_statements": [statement]}
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(metadata)
-
-
-def test_generated_metadata_rejects_empty_mentioned_statements() -> None:
-    metadata = {"mentioned_statements": []}
-
-    with pytest.raises(
-        GeneratedContextMetadataParseError,
-        match="mentioned_statements",
-    ):
-        parse_mentioned_statements_context_metadata(metadata)
-
-
-@pytest.mark.parametrize(
-    "event_metadata",
-    [
-        {"item": {"id": "doc-1", "title": "Paper.pdf"}, "snapshot": {}},
-        {
-            "item": {
-                "id": "doc-1",
-                "title": "Paper.pdf",
-                "status": "uploaded",
-                "is_current": False,
-            },
-            "snapshot": {
-                "id": "doc-1",
-                "title": "Paper.pdf",
-                "status": "uploaded",
-            },
-        },
-    ],
-)
-def test_generated_context_metadata_rejects_malformed_project_document_event(
-    event_metadata: object,
-) -> None:
-    with pytest.raises(GeneratedContextMetadataParseError, match="project-document"):
-        parse_project_document_events_context_metadata(
-            {"project_document_events": [event_metadata]},
         )

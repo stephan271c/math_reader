@@ -4,12 +4,20 @@ from dataclasses import dataclass
 
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import GeneratedContextMetadata
+from app.chat.context.generated_snapshots import GeneratedContextSnapshot
 
 
 @dataclass(frozen=True, slots=True)
 class GeneratedContextMessageDraft:
-    """Rendered content and canonical metadata queued for a context row."""
+    """One typed event snapshot plus its frozen model-visible rendering."""
 
-    event: ContextEvent
+    snapshot: GeneratedContextSnapshot
     content: str
-    metadata_json: GeneratedContextMetadata
+
+    @property
+    def event(self) -> ContextEvent:
+        return self.snapshot.event
+
+    @property
+    def metadata_json(self) -> GeneratedContextMetadata:
+        return self.snapshot.to_metadata()

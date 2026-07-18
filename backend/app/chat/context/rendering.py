@@ -24,7 +24,7 @@ from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
     ChatSelectionStatementSnapshot,
 )
-from app.statement_index.types import MentionedStatementContext
+from app.statement_index.types import MentionedStatementSnapshot
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
@@ -215,36 +215,36 @@ def _render_selection_lines(selection: ChatSelectionSnapshot) -> list[str]:
 
 
 def render_mentioned_statements_context(
-    statements: Sequence[MentionedStatementContext],
+    statements: Sequence[MentionedStatementSnapshot],
 ) -> str:
     first = statements[0]
     lines = [
         (
-            f'<mentioned_statements document_id="{escape(first["document_id"], quote=True)}" '
-            f'document_title="{_render_mention_document_title(first["document_title"])}">'
+            f'<mentioned_statements document_id="{escape(first.document_id, quote=True)}" '
+            f'document_title="{_render_mention_document_title(first.document_title)}">'
         ),
         "Statements explicitly mentioned by the user:",
     ]
     for statement in statements:
-        lines.append(f"- {escape(statement['name'], quote=True)}")
+        lines.append(f"- {escape(statement.name, quote=True)}")
         line_range = _format_line_range(
-            statement["markdown_start_line"],
-            statement["markdown_end_line"],
+            statement.markdown_start_line,
+            statement.markdown_end_line,
         )
         if line_range is not None:
             lines.append(f"  markdown_lines: {line_range}")
         proof_line_range = _format_line_range(
-            statement["proof_markdown_start_line"],
-            statement["proof_markdown_end_line"],
+            statement.proof_markdown_start_line,
+            statement.proof_markdown_end_line,
         )
         if proof_line_range is not None:
             lines.append(f"  proof_markdown_lines: {proof_line_range}")
-        references = _list_of_renderable_statement_links(statement["reference_names"])
+        references = _list_of_renderable_statement_links(statement.reference_names)
         if references:
             lines.append(
                 f"  references: {escape(_format_statement_links(references), quote=True)}"
             )
-        used_by = _list_of_renderable_statement_links(statement["used_by_names"])
+        used_by = _list_of_renderable_statement_links(statement.used_by_names)
         if used_by:
             lines.append(
                 f"  used_by: {escape(_format_statement_links(used_by), quote=True)}"
@@ -456,7 +456,9 @@ def _append_selection_relationships(
     return True
 
 
-def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:
+def _list_of_renderable_statement_links(
+    value: Sequence[str] | None,
+) -> list[str]:
     if value is None:
         return []
     rendered: list[str] = []

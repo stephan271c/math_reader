@@ -123,7 +123,7 @@ async def test_prepare_edit_rejects_malformed_persisted_reading_position(
     async with session_factory() as session:
         with pytest.raises(
             GeneratedContextInvariantError,
-            match="metadata is malformed",
+            match="metadata is undecodable",
         ):
             await _prepare_replay(
                 session=session,

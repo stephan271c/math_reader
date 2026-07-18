@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.types import PdfChatContextBaseline
+from app.chat.context.generated_snapshots import ActiveSelectionsContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -17,6 +17,7 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.factories import AppTestFactory
+from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 _SOURCE_THREAD_TITLE = "Fork source"
@@ -250,7 +251,7 @@ async def _create_source_graph(
             human_message_id=first_human_id,
             turn_id=first_turn_id,
             generated_context_drafts=[
-                GeneratedContextMessageDraft(
+                generated_context_draft(
                     event="active_selections",
                     content="<active_selections>prefix context</active_selections>",
                     metadata_json={"selections": [_selection("prefix context")]},
@@ -283,7 +284,7 @@ async def _create_source_graph(
             human_message_id=second_human_id,
             turn_id=second_turn_id,
             generated_context_drafts=[
-                GeneratedContextMessageDraft(
+                generated_context_draft(
                     event="active_selections",
                     content="<active_selections>later context</active_selections>",
                     metadata_json={"selections": [_selection("later context")]},
@@ -544,7 +545,7 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
         }
         for selection_index, document_id in enumerate(document_ids_by_index)
     ]
-    plural_context = GeneratedContextMessageDraft(
+    plural_context = generated_context_draft(
         event="active_selections",
         content='<active_selections count="3">plural context</active_selections>',
         metadata_json={"selections": selections},
@@ -621,6 +622,15 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
         assert copied_context[0].metadata_json == {"selections": selections}
         assert copied_context[0].context_human_message_id == copied_human.id
         assert copied_human.metadata_json == {"selections": selections}
+        copied_records = await repository.list_generated_context_records_for_human(
+            thread_id=fork_thread_id,
+            human_message_id=copied_human.id,
+        )
+        assert len(copied_records) == 1
+        copied_snapshot = copied_records[0].snapshot
+        assert isinstance(copied_snapshot, ActiveSelectionsContextSnapshot)
+        assert copied_snapshot == plural_context.snapshot
+        assert copied_context[0].content == plural_context.content
 
         copied_submitted = sorted(
             (

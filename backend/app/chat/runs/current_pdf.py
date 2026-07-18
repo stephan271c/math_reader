@@ -16,12 +16,10 @@ from app.chat.context.current_pdf import (
     CurrentPdfStateInvariantError,
     current_pdf_state_from_metadata,
 )
-from app.chat.context.events.reading_position import (
-    current_pdf_from_generated_context_record,
-)
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
 )
+from app.chat.context.generated_snapshots import ReadingPositionContextSnapshot
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.models import ChatThread
@@ -197,10 +195,8 @@ def current_pdf_from_existing_context(
     """Recover a replay fallback from the turn's persisted reading-position row."""
 
     for record in generated_context_records:
-        if (
-            record.human_message_id != human_message_id
-            or record.event != "reading_position"
-        ):
+        if record.human_message_id != human_message_id:
             continue
-        return current_pdf_from_generated_context_record(record)
+        if isinstance(record.snapshot, ReadingPositionContextSnapshot):
+            return record.snapshot.current_pdf
     return None

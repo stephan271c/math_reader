@@ -353,7 +353,7 @@ async def _mention_statement_indices(session, *, document_id, text: str) -> list
         document_id=document_id,
         text=text,
     )
-    return [mention["statement_index"] for mention in mentions]
+    return [mention.statement_index for mention in mentions]
 
 
 def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
@@ -1923,7 +1923,7 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
             text="How does Lemma 4.5 depend on previous results?",
         )
 
-    assert mentions == (
+    assert [mention.to_metadata() for mention in mentions] == [
         {
             "document_id": str(document_id),
             "document_title": "Doc",
@@ -1935,8 +1935,8 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
             "markdown_end_line": 128,
             "proof_markdown_start_line": 129,
             "proof_markdown_end_line": 160,
-        },
-    )
+        }
+    ]
 
 
 async def test_mentioned_statement_resolver_rejects_dangling_relationships(
@@ -2098,13 +2098,11 @@ async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
             text="Use Lemma 4.5(i)'s proof.",
         )
 
-    assert [mention["statement_index"] for mention in subpart_mentions] == [1]
+    assert [mention.statement_index for mention in subpart_mentions] == [1]
     assert [
-        mention["statement_index"] for mention in arbitrary_parenthesized_mentions
+        mention.statement_index for mention in arbitrary_parenthesized_mentions
     ] == [2]
-    assert [mention["statement_index"] for mention in possessive_subpart_mentions] == [
-        1
-    ]
+    assert [mention.statement_index for mention in possessive_subpart_mentions] == [1]
 
 
 async def _seed_statement_search_index(session_factory):

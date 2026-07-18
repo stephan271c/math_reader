@@ -20,7 +20,7 @@ from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementIndexRecord,
 )
-from app.statement_index.types import MentionedStatementContext
+from app.statement_index.types import MentionedStatementSnapshot
 
 MAX_MENTIONED_STATEMENTS = 5
 _MENTION_RE = re.compile(
@@ -66,7 +66,7 @@ async def resolve_mentioned_statement_context(
     document_id: UUID,
     text: str,
     limit: int = MAX_MENTIONED_STATEMENTS,
-) -> tuple[MentionedStatementContext, ...]:
+) -> tuple[MentionedStatementSnapshot, ...]:
     """Return canonical statement contexts mentioned in document-local prose."""
 
     if limit <= 0 or not text.strip():
@@ -273,30 +273,34 @@ def _mentioned_statement_context(
     record: DocumentStatementIndexRecord,
     *,
     by_index: dict[int, StatementIndexRecord],
-) -> MentionedStatementContext:
+) -> MentionedStatementSnapshot:
     statement = record.statement
-    return {
-        "document_id": str(statement.document_id),
-        "document_title": record.document_title,
-        "statement_index": statement.statement_index,
-        "name": statement_display_name(statement),
-        "reference_names": _relationship_names(
-            statement.references,
-            by_index=by_index,
-            source_statement=statement,
-            field_name="references",
+    return MentionedStatementSnapshot(
+        document_id=str(statement.document_id),
+        document_title=record.document_title,
+        statement_index=statement.statement_index,
+        name=statement_display_name(statement),
+        reference_names=tuple(
+            _relationship_names(
+                statement.references,
+                by_index=by_index,
+                source_statement=statement,
+                field_name="references",
+            )
         ),
-        "used_by_names": _relationship_names(
-            statement.used_by,
-            by_index=by_index,
-            source_statement=statement,
-            field_name="used_by",
+        used_by_names=tuple(
+            _relationship_names(
+                statement.used_by,
+                by_index=by_index,
+                source_statement=statement,
+                field_name="used_by",
+            )
         ),
-        "markdown_start_line": statement.markdown_start_line,
-        "markdown_end_line": statement.markdown_end_line,
-        "proof_markdown_start_line": statement.proof_markdown_start_line,
-        "proof_markdown_end_line": statement.proof_markdown_end_line,
-    }
+        markdown_start_line=statement.markdown_start_line,
+        markdown_end_line=statement.markdown_end_line,
+        proof_markdown_start_line=statement.proof_markdown_start_line,
+        proof_markdown_end_line=statement.proof_markdown_end_line,
+    )
 
 
 def _relationship_names(

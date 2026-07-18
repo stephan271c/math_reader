@@ -28,6 +28,7 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.generated_snapshots import hydrate_generated_context_snapshot
 from app.chat.runs.message_metadata import (
     EditSelectionCollectionKind,
     EditSelectionCollectionState,
@@ -300,9 +301,11 @@ def _deserialize_context_drafts(
 ) -> tuple[GeneratedContextMessageDraft, ...]:
     return tuple(
         GeneratedContextMessageDraft(
-            event=value["event"],
+            snapshot=hydrate_generated_context_snapshot(
+                value["event"],
+                value["metadata_json"],
+            ),
             content=value["content"],
-            metadata_json=value["metadata_json"],
         )
         for value in values
     )
