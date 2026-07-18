@@ -20,6 +20,7 @@ from app.chat.context.project_documents import (
 )
 from app.chat.context.selection_types import SelectionInputs
 from app.chat.context.types import (
+    ChatContextBaselineInvalidError,
     CurrentPdfPageContext,
     PdfChatContext,
     PdfChatContextBaseline,
@@ -29,7 +30,6 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.baseline import (
     ensure_context_baseline,
-    pdf_chat_context_baseline_from_metadata,
     selections_with_trusted_document_titles,
 )
 from app.chat.runs.current_pdf import (
@@ -273,9 +273,11 @@ async def resolve_regeneration_turn_context(
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
-    baseline = pdf_chat_context_baseline_from_metadata(metadata.get("context_baseline"))
-    if baseline is None:
-        raise RuntimeError("Persisted chat context baseline metadata is invalid.")
+    if "context_baseline" not in metadata:
+        raise ChatContextBaselineInvalidError(
+            "Persisted chat context baseline metadata is missing for regeneration."
+        )
+    baseline = PdfChatContextBaseline.from_metadata(metadata["context_baseline"])
 
     current_pdf = await repository.get_latest_reading_position_context_through_human(
         thread_id=thread.id,

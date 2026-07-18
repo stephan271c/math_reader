@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -19,7 +20,44 @@ from tests.app.factories import AppTestFactory
 
 
 _SOURCE_THREAD_TITLE = "Fork source"
-_SOURCE_THREAD_METADATA = {"durable_marker": {"value": "source"}}
+_SOURCE_CONTEXT_BASELINE = {
+    "schemaVersion": 1,
+    "projectDocuments": {
+        "total_count": 1,
+        "rendered_count": 1,
+        "truncated": False,
+        "items": [
+            {
+                "id": "doc-baseline",
+                "title": "Baseline.pdf",
+                "status": "no_ocr_markdown",
+                "is_current": True,
+            }
+        ],
+    },
+    "projectDocumentSnapshots": [
+        {
+            "id": "doc-baseline",
+            "title": "Baseline.pdf",
+            "status": "uploaded",
+            "checksum_sha256": "baseline-checksum",
+            "source_pdf_sha256": None,
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+        }
+    ],
+    "initialCurrentPdfName": "Baseline.pdf",
+    "initialCurrentPdfDocumentId": "doc-baseline",
+    "initialCurrentPdfPage": {
+        "document_id": "doc-baseline",
+        "page_index": 0,
+        "page_number": 1,
+    },
+}
+_SOURCE_THREAD_METADATA = {
+    "durable_marker": {"value": "source"},
+    "context_baseline": _SOURCE_CONTEXT_BASELINE,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +377,14 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
             page_by_document_id={graph.document_id: 5},
         )
         fork_thread_id = UUID(str(clone.thread.id))
+        assert isinstance(clone.thread.metadata_json, dict)
+        copied_baseline_metadata = clone.thread.metadata_json["context_baseline"]
+        assert copied_baseline_metadata == _SOURCE_CONTEXT_BASELINE
+        assert copied_baseline_metadata is not _SOURCE_CONTEXT_BASELINE
+        assert (
+            PdfChatContextBaseline.from_metadata(copied_baseline_metadata).to_metadata()
+            == _SOURCE_CONTEXT_BASELINE
+        )
         assert set(clone.message_id_map) == {
             graph.prefix_context_id,
             graph.first_human_id,

@@ -109,18 +109,3 @@ class ProjectDocumentSnapshot:
 
     def changed_from(self, previous: "ProjectDocumentSnapshot") -> bool:
         return self.to_metadata() != previous.to_metadata()
-
-
-def project_document_snapshots_from_metadata(
-    value: object,
-) -> list[ProjectDocumentSnapshot] | None:
-    """Parse a snapshot list atomically from persisted chat metadata."""
-    if not isinstance(value, list):
-        return None
-    snapshots: list[ProjectDocumentSnapshot] = []
-    for raw_snapshot in value:
-        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-        if snapshot is None:
-            return None
-        snapshots.append(snapshot)
-    return snapshots

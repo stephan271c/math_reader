@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,7 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.baseline import ChatContextBaselineInvalidError
+from app.chat.context.types import ChatContextBaselineInvalidError
 from app.chat.runs.service import ChatRunService
 from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
@@ -192,7 +193,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
     async with session_factory() as session:
         with pytest.raises(
             GeneratedContextInvariantError,
-            match="invalid generated context human message id None",
+            match="generated context human message id is missing",
         ):
             await ChatRunService(
                 session, checkpoint_history_dependency()
@@ -350,6 +351,10 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=first.turn_id
         )
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+        assert thread is not None
+        assert isinstance(thread.metadata_json, dict)
+        frozen_baseline_metadata = deepcopy(thread.metadata_json["context_baseline"])
     added_id = await app_factory.add_project_document(
         project_id,
         title="New Pending Paper",
@@ -397,7 +402,14 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     assert "has_ocr" not in changed_context.content
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        repository = ChatRepository(session)
+        messages = await repository.list_messages(thread_id)
+        thread = await repository.get_thread_basic(thread_id)
+    assert thread is not None
+    assert isinstance(thread.metadata_json, dict)
+    assert thread.metadata_json["context_baseline"] == frozen_baseline_metadata
+    assert added.context["contextBaseline"] == frozen_baseline_metadata
+    assert changed.context["contextBaseline"] == frozen_baseline_metadata
     added_events = [
         message
         for message in messages

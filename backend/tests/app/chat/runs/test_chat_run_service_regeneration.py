@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.runs.service as chat_run_service_module
 import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -295,6 +296,13 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             thread_id,
             admitted.prepared.human_message_id,
         )
+        admitted_thread = await repository.get_thread_basic(thread_id)
+        assert admitted_thread is not None
+        assert isinstance(admitted_thread.metadata_json, dict)
+        frozen_baseline_metadata = deepcopy(
+            admitted_thread.metadata_json["context_baseline"]
+        )
+        frozen_baseline = PdfChatContextBaseline.from_metadata(frozen_baseline_metadata)
         admitted_anchors = list(
             (
                 await session.scalars(
@@ -386,6 +394,13 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     assert workspace_after_regeneration.page_by_document_id == {later_document_id: 7}
     assert regenerated_human is not None
     assert regenerated_human.metadata_json == admitted_metadata
+    assert isinstance(thread.metadata_json, dict)
+    assert thread.metadata_json["context_baseline"] == frozen_baseline_metadata
+    assert (
+        PdfChatContextBaseline.from_metadata(thread.metadata_json["context_baseline"])
+        == frozen_baseline
+    )
+    assert regenerated.context["contextBaseline"] == frozen_baseline_metadata
     assert [
         (
             UUID(str(anchor.id)),
