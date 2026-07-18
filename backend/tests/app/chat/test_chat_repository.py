@@ -10,13 +10,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfStateInvariantError,
+)
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
+from app.chat.thread_workspace_state import ThreadWorkspaceStateInvariantError
 from app.projects.models import Project
 from tests.app.factories import AppTestFactory
 
@@ -192,6 +196,142 @@ async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
             "page_by_document_id": {str(document_id): 7},
         },
     }
+
+
+async def test_read_thread_workspace_state_uses_empty_legacy_default_when_absent(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        state = await repository.read_thread_workspace_state(thread)
+
+    assert state.schema_version == 1
+    assert state.open_document_ids == ()
+    assert state.active_document_id is None
+    assert state.page_by_document_id == {}
+
+
+async def test_read_thread_workspace_state_rejects_present_undecodable_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {"thread_workspace_state": None}
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        with pytest.raises(
+            ThreadWorkspaceStateInvariantError,
+            match=rf"invalid for chat thread {thread_id}",
+        ):
+            await repository.read_thread_workspace_state(thread)
+
+
+async def test_workspace_update_replaces_valid_stale_current_pdf_for_active_page(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, first_document_id = await app_factory.create_project_with_document(
+        title="First.pdf"
+    )
+    second_document_id = await app_factory.add_project_document(
+        project_id,
+        title="Second.pdf",
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[first_document_id, second_document_id],
+            active_document_id=first_document_id,
+            page_by_document_id={first_document_id: 2, second_document_id: 7},
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[first_document_id, second_document_id],
+            active_document_id=second_document_id,
+            page_by_document_id={first_document_id: 2, second_document_id: 7},
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["current_pdf_state"] == {
+        "name": "Second.pdf",
+        "document_id": str(second_document_id),
+        "page": {
+            "document_id": str(second_document_id),
+            "page_index": 6,
+            "page_number": 7,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "malformed_current_pdf_state",
+    [
+        None,
+        {},
+        {"document_id": None, "page": None},
+        {"name": None, "page": None},
+        {"name": None, "document_id": None},
+    ],
+)
+async def test_workspace_update_rejects_present_undecodable_current_pdf_state(
+    malformed_current_pdf_state: object,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    original_metadata = {
+        "current_pdf_state": malformed_current_pdf_state,
+        "retained": {"unchanged": True},
+    }
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = original_metadata
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            CurrentPdfStateInvariantError,
+            match=rf"current PDF state metadata is invalid for chat thread {thread_id}",
+        ):
+            await ChatRepository(session).update_thread_workspace_state(
+                thread_id,
+                open_document_ids=[document_id],
+                active_document_id=document_id,
+                page_by_document_id={document_id: 3},
+            )
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json == original_metadata
 
 
 async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_copies(

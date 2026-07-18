@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from app.chat.routes import delete_project_chat_thread
 from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project
+from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 
 from tests.app.chat_streaming_helpers import (
@@ -287,35 +289,35 @@ async def test_chat_thread_creation_rejects_inconsistent_workspace_payloads(
         assert response.status_code == 422, payload
 
 
-async def test_chat_thread_list_normalizes_stale_workspace_without_writing_metadata(
+async def test_chat_thread_list_reconciles_unlinked_workspace_without_writing_metadata(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
+    unlinked_document_id = await app_factory.add_project_document(
+        project_id,
+        title="Unlinked.pdf",
+    )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    stale_document_id = uuid4()
     async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id, unlinked_document_id],
+            active_document_id=unlinked_document_id,
+            page_by_document_id={document_id: 2, unlinked_document_id: 9},
+        )
+        await session.commit()
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
-        original_metadata = {
-            "context_baseline": {"stable": True},
-            "current_pdf_state": {
-                "name": "Stale.pdf",
-                "document_id": str(stale_document_id),
-                "page": None,
-            },
-            "thread_workspace_state": {
-                "schema_version": 1,
-                "open_document_ids": [str(document_id), str(stale_document_id)],
-                "active_document_id": str(stale_document_id),
-                "page_by_document_id": {
-                    str(document_id): 2,
-                    str(stale_document_id): 9,
-                },
-            },
-        }
-        thread.metadata_json = original_metadata
+        original_metadata = deepcopy(thread.metadata_json)
+
+    async with session_factory() as session:
+        await ProjectsRepository(session).remove_document(
+            project_id,
+            unlinked_document_id,
+        )
         await session.commit()
 
     threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
@@ -334,35 +336,35 @@ async def test_chat_thread_list_normalizes_stale_workspace_without_writing_metad
     assert persisted.metadata_json == original_metadata
 
 
-async def test_get_chat_thread_normalizes_stale_workspace_without_writing_metadata(
+async def test_get_chat_thread_reconciles_unlinked_workspace_without_writing_metadata(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
+    unlinked_document_id = await app_factory.add_project_document(
+        project_id,
+        title="Unlinked.pdf",
+    )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    stale_document_id = uuid4()
     async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id, unlinked_document_id],
+            active_document_id=unlinked_document_id,
+            page_by_document_id={document_id: 4, unlinked_document_id: 11},
+        )
+        await session.commit()
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
-        original_metadata = {
-            "context_baseline": {"stable": True},
-            "current_pdf_state": {
-                "name": "Stale.pdf",
-                "document_id": str(stale_document_id),
-                "page": None,
-            },
-            "thread_workspace_state": {
-                "schema_version": 1,
-                "open_document_ids": [str(document_id), str(stale_document_id)],
-                "active_document_id": str(stale_document_id),
-                "page_by_document_id": {
-                    str(document_id): 4,
-                    str(stale_document_id): 11,
-                },
-            },
-        }
-        thread.metadata_json = original_metadata
+        original_metadata = deepcopy(thread.metadata_json)
+
+    async with session_factory() as session:
+        await ProjectsRepository(session).remove_document(
+            project_id,
+            unlinked_document_id,
+        )
         await session.commit()
 
     response = await client.get(f"/api/v1/chat/threads/{thread_id}")

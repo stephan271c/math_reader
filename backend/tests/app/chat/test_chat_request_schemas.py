@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -11,6 +11,7 @@ from app.chat.schemas import (
     ChatRegenerateRequest,
     ChatRunRequest,
     ChatThreadCreate,
+    ChatThreadWorkspaceStateUpdate,
 )
 from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
@@ -25,6 +26,50 @@ def _workspace_payload() -> dict[str, object]:
         "activeDocumentId": document_id,
         "pageByDocumentId": {document_id: 2},
     }
+
+
+def test_workspace_schema_types_request_scalars_once() -> None:
+    document_id = uuid4()
+
+    workspace = ChatThreadWorkspaceStateUpdate.model_validate(
+        {
+            "openDocumentIds": [str(document_id)],
+            "activeDocumentId": str(document_id),
+            "pageByDocumentId": {str(document_id): 2},
+        }
+    )
+
+    assert workspace.open_document_ids == [document_id]
+    assert workspace.active_document_id == document_id
+    assert all(isinstance(value, UUID) for value in workspace.page_by_document_id)
+    assert workspace.page_by_document_id == {document_id: 2}
+
+
+@pytest.mark.parametrize("page_number", [0, -1, True, 1.5, "2"])
+def test_workspace_schema_rejects_non_positive_or_non_strict_pages(
+    page_number: object,
+) -> None:
+    document_id = str(uuid4())
+
+    with pytest.raises(ValidationError):
+        ChatThreadWorkspaceStateUpdate.model_validate(
+            {
+                "openDocumentIds": [document_id],
+                "activeDocumentId": document_id,
+                "pageByDocumentId": {document_id: page_number},
+            }
+        )
+
+
+def test_workspace_schema_rejects_invalid_document_id_scalars() -> None:
+    with pytest.raises(ValidationError):
+        ChatThreadWorkspaceStateUpdate.model_validate(
+            {
+                "openDocumentIds": ["not-a-uuid"],
+                "activeDocumentId": None,
+                "pageByDocumentId": {},
+            }
+        )
 
 
 def _shared_context_payload() -> dict[str, object]:

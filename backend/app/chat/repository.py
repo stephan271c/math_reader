@@ -30,7 +30,10 @@ from app.chat.models import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    current_pdf_state_from_metadata,
+)
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
@@ -50,8 +53,10 @@ from app.chat.thread_workspace_state import (
     CURRENT_PDF_STATE_METADATA_KEY,
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
+    ThreadWorkspaceStateInvariantError,
     empty_thread_workspace_state,
     preserved_current_pdf_state_for_workspace,
+    reconcile_project_documents,
     thread_metadata_dict,
     workspace_state_from_input,
     workspace_state_from_metadata,
@@ -178,6 +183,7 @@ class ChatRepository:
                 )
             }
             current_pdf_state = await self._current_pdf_state_for_workspace_state(
+                thread_id=thread_id,
                 project_id=project_id,
                 metadata=metadata_json,
                 workspace_state=workspace_state,
@@ -492,12 +498,21 @@ class ChatRepository:
         )
         raw_metadata = thread.metadata_json
         metadata = thread_metadata_dict(raw_metadata)
-        raw_workspace_state = metadata.get(THREAD_WORKSPACE_STATE_METADATA_KEY)
-        workspace_state = workspace_state_from_metadata(
-            raw_workspace_state,
+        if THREAD_WORKSPACE_STATE_METADATA_KEY not in metadata:
+            return empty_thread_workspace_state()
+        try:
+            workspace_state = workspace_state_from_metadata(
+                metadata[THREAD_WORKSPACE_STATE_METADATA_KEY]
+            )
+        except ThreadWorkspaceStateInvariantError as exc:
+            raise ThreadWorkspaceStateInvariantError(
+                "Persisted thread workspace state metadata is invalid for "
+                f"chat thread {thread.id}."
+            ) from exc
+        return reconcile_project_documents(
+            workspace_state,
             valid_document_ids=valid_document_ids,
         )
-        return workspace_state
 
     async def update_thread_workspace_state(
         self,
@@ -1020,6 +1035,7 @@ class ChatRepository:
     ) -> None:
         metadata = thread_metadata_dict(thread.metadata_json)
         current_pdf_state = await self._current_pdf_state_for_workspace_state(
+            thread_id=thread.id,
             project_id=project_id,
             metadata=metadata,
             workspace_state=workspace_state,
@@ -1043,17 +1059,30 @@ class ChatRepository:
     async def _current_pdf_state_for_workspace_state(
         self,
         *,
+        thread_id: UUID,
         project_id: UUID,
         metadata: Mapping[str, Any],
         workspace_state: ThreadWorkspaceState,
     ) -> dict[str, Any] | None:
+        current_pdf = (
+            current_pdf_state_from_metadata(
+                metadata[CURRENT_PDF_STATE_METADATA_KEY],
+                context=f"chat thread {thread_id}",
+            )
+            if CURRENT_PDF_STATE_METADATA_KEY in metadata
+            else None
+        )
         active_document_id = workspace_state.active_document_id
         if active_document_id is None:
             return None
 
-        existing_current_pdf = preserved_current_pdf_state_for_workspace(
-            metadata.get(CURRENT_PDF_STATE_METADATA_KEY),
-            workspace_state=workspace_state,
+        existing_current_pdf = (
+            None
+            if current_pdf is None
+            else preserved_current_pdf_state_for_workspace(
+                current_pdf,
+                workspace_state=workspace_state,
+            )
         )
         if existing_current_pdf is not None:
             return existing_current_pdf.to_metadata()

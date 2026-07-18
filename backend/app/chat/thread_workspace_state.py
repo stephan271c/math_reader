@@ -26,6 +26,10 @@ class ThreadWorkspaceState:
     page_by_document_id: dict[UUID, int]
 
 
+class ThreadWorkspaceStateInvariantError(RuntimeError):
+    """Raised when canonical persisted workspace metadata cannot be hydrated."""
+
+
 def empty_thread_workspace_state() -> ThreadWorkspaceState:
     return ThreadWorkspaceState(
         schema_version=THREAD_WORKSPACE_STATE_SCHEMA_VERSION,
@@ -48,19 +52,16 @@ def workspace_state_from_input(
     page_by_document_id: Mapping[UUID, int],
     valid_document_ids: Collection[UUID],
 ) -> ThreadWorkspaceState:
-    normalized_open_document_ids = tuple(
-        _uuid_from_input(document_id, field_name="openDocumentIds")
-        for document_id in open_document_ids
-    )
-    open_document_id_set = set(normalized_open_document_ids)
-    if len(open_document_id_set) != len(normalized_open_document_ids):
+    canonical_open_document_ids = tuple(open_document_ids)
+    open_document_id_set = set(canonical_open_document_ids)
+    if len(open_document_id_set) != len(canonical_open_document_ids):
         raise ChatWorkspaceStateInvalidError(
             details={"reason": "openDocumentIds must not contain duplicates."}
         )
 
     invalid_open_document_ids = [
         str(document_id)
-        for document_id in normalized_open_document_ids
+        for document_id in canonical_open_document_ids
         if document_id not in valid_document_ids
     ]
     if invalid_open_document_ids:
@@ -71,34 +72,19 @@ def workspace_state_from_input(
             }
         )
 
-    normalized_active_document_id = (
-        None
-        if active_document_id is None
-        else _uuid_from_input(active_document_id, field_name="activeDocumentId")
-    )
     if (
-        normalized_active_document_id is not None
-        and normalized_active_document_id not in open_document_id_set
+        active_document_id is not None
+        and active_document_id not in open_document_id_set
     ):
         raise ChatWorkspaceStateInvalidError(
             details={"reason": "activeDocumentId must be one of openDocumentIds."}
         )
 
-    normalized_page_by_document_id: dict[UUID, int] = {}
-    unopened_page_document_ids: list[str] = []
-    for raw_document_id, raw_page_number in page_by_document_id.items():
-        document_id = _uuid_from_input(
-            raw_document_id,
-            field_name="pageByDocumentId",
-        )
-        if document_id not in open_document_id_set:
-            unopened_page_document_ids.append(str(document_id))
-            continue
-        if not _is_positive_strict_int(raw_page_number):
-            raise ChatWorkspaceStateInvalidError(
-                details={"reason": "Workspace page values must be positive integers."}
-            )
-        normalized_page_by_document_id[document_id] = raw_page_number
+    unopened_page_document_ids = [
+        str(document_id)
+        for document_id in page_by_document_id
+        if document_id not in open_document_id_set
+    ]
     if unopened_page_document_ids:
         raise ChatWorkspaceStateInvalidError(
             details={
@@ -107,78 +93,108 @@ def workspace_state_from_input(
             }
         )
 
-    if not normalized_open_document_ids:
+    if not canonical_open_document_ids:
         return empty_thread_workspace_state()
 
     return ThreadWorkspaceState(
         schema_version=THREAD_WORKSPACE_STATE_SCHEMA_VERSION,
-        open_document_ids=normalized_open_document_ids,
-        active_document_id=normalized_active_document_id,
+        open_document_ids=canonical_open_document_ids,
+        active_document_id=active_document_id,
         page_by_document_id={
-            document_id: normalized_page_by_document_id[document_id]
-            for document_id in normalized_open_document_ids
-            if document_id in normalized_page_by_document_id
+            document_id: page_by_document_id[document_id]
+            for document_id in canonical_open_document_ids
+            if document_id in page_by_document_id
         },
     )
 
 
 def workspace_state_from_metadata(
     raw_workspace_state: object,
-    *,
-    valid_document_ids: Collection[UUID],
 ) -> ThreadWorkspaceState:
-    if not isinstance(raw_workspace_state, Mapping):
-        return empty_thread_workspace_state()
-    schema_version = raw_workspace_state.get("schema_version")
-    if schema_version != THREAD_WORKSPACE_STATE_SCHEMA_VERSION or isinstance(
-        schema_version,
-        bool,
-    ):
-        return empty_thread_workspace_state()
+    """Mechanically hydrate the exact application-written schema-v1 shape."""
 
-    open_document_ids: list[UUID] = []
-    seen_document_ids: set[UUID] = set()
-    raw_open_document_ids = raw_workspace_state.get("open_document_ids")
-    if isinstance(raw_open_document_ids, list):
-        for raw_document_id in raw_open_document_ids:
-            document_id = _uuid_from_metadata(raw_document_id)
-            if (
-                document_id is None
-                or document_id not in valid_document_ids
-                or document_id in seen_document_ids
-            ):
-                continue
-            open_document_ids.append(document_id)
-            seen_document_ids.add(document_id)
+    try:
+        if not isinstance(raw_workspace_state, Mapping):
+            raise TypeError("workspace state metadata must be an object")
+        schema_version = raw_workspace_state["schema_version"]
+        if not (
+            isinstance(schema_version, int)
+            and not isinstance(schema_version, bool)
+            and schema_version == THREAD_WORKSPACE_STATE_SCHEMA_VERSION
+        ):
+            raise ValueError(f"unsupported schema version {schema_version!r}")
 
-    open_document_id_set = set(open_document_ids)
-    active_document_id = _uuid_from_metadata(
-        raw_workspace_state.get("active_document_id")
-    )
-    if active_document_id not in open_document_id_set:
-        active_document_id = None
+        raw_open_document_ids = raw_workspace_state["open_document_ids"]
+        if not isinstance(raw_open_document_ids, list) or not all(
+            isinstance(document_id, str) for document_id in raw_open_document_ids
+        ):
+            raise TypeError("open document IDs must be a list of UUID strings")
+        open_document_ids = tuple(
+            UUID(document_id) for document_id in raw_open_document_ids
+        )
 
-    page_by_document_id: dict[UUID, int] = {}
-    raw_page_by_document_id = raw_workspace_state.get("page_by_document_id")
-    if isinstance(raw_page_by_document_id, Mapping):
-        for raw_document_id, raw_page_number in raw_page_by_document_id.items():
-            document_id = _uuid_from_metadata(raw_document_id)
-            if (
-                document_id is None
-                or document_id not in open_document_id_set
-                or not _is_positive_strict_int(raw_page_number)
-            ):
-                continue
-            page_by_document_id[document_id] = raw_page_number
+        raw_active_document_id = raw_workspace_state["active_document_id"]
+        if raw_active_document_id is not None and not isinstance(
+            raw_active_document_id,
+            str,
+        ):
+            raise TypeError("active document ID must be a UUID string or null")
+        active_document_id = (
+            None if raw_active_document_id is None else UUID(raw_active_document_id)
+        )
+
+        raw_page_by_document_id = raw_workspace_state["page_by_document_id"]
+        if not isinstance(raw_page_by_document_id, Mapping) or not all(
+            isinstance(document_id, str)
+            and isinstance(page_number, int)
+            and not isinstance(page_number, bool)
+            for document_id, page_number in raw_page_by_document_id.items()
+        ):
+            raise TypeError(
+                "page map must have UUID-string keys and strict integer values"
+            )
+        page_by_document_id = {
+            UUID(document_id): page_number
+            for document_id, page_number in raw_page_by_document_id.items()
+        }
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ThreadWorkspaceStateInvariantError(
+            "Persisted thread workspace state metadata is invalid."
+        ) from exc
 
     return ThreadWorkspaceState(
         schema_version=THREAD_WORKSPACE_STATE_SCHEMA_VERSION,
-        open_document_ids=tuple(open_document_ids),
+        open_document_ids=open_document_ids,
         active_document_id=active_document_id,
+        page_by_document_id=page_by_document_id,
+    )
+
+
+def reconcile_project_documents(
+    workspace_state: ThreadWorkspaceState,
+    *,
+    valid_document_ids: Collection[UUID],
+) -> ThreadWorkspaceState:
+    """Project historical workspace state onto current membership without writing."""
+
+    linked_document_ids = set(valid_document_ids)
+    open_document_ids = tuple(
+        document_id
+        for document_id in workspace_state.open_document_ids
+        if document_id in linked_document_ids
+    )
+    return ThreadWorkspaceState(
+        schema_version=workspace_state.schema_version,
+        open_document_ids=open_document_ids,
+        active_document_id=(
+            workspace_state.active_document_id
+            if workspace_state.active_document_id in linked_document_ids
+            else None
+        ),
         page_by_document_id={
-            document_id: page_by_document_id[document_id]
+            document_id: workspace_state.page_by_document_id[document_id]
             for document_id in open_document_ids
-            if document_id in page_by_document_id
+            if document_id in workspace_state.page_by_document_id
         },
     )
 
@@ -205,16 +221,12 @@ def workspace_state_to_metadata(
 
 
 def preserved_current_pdf_state_for_workspace(
-    raw_current_pdf_state: object,
+    current_pdf: CurrentPdfContext,
     *,
     workspace_state: ThreadWorkspaceState,
 ) -> CurrentPdfContext | None:
     active_document_id = workspace_state.active_document_id
     if active_document_id is None:
-        return None
-
-    current_pdf = CurrentPdfContext.from_metadata(raw_current_pdf_state)
-    if current_pdf is None:
         return None
 
     active_document_id_text = str(active_document_id)
@@ -236,29 +248,3 @@ def preserved_current_pdf_state_for_workspace(
     if current_pdf.page["page_index"] != workspace_page_number - 1:
         return None
     return current_pdf
-
-
-def _uuid_from_input(value: object, *, field_name: str) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    try:
-        return UUID(str(value))
-    except (TypeError, ValueError) as exc:
-        raise ChatWorkspaceStateInvalidError(
-            details={"reason": f"{field_name} must contain valid document IDs."}
-        ) from exc
-
-
-def _uuid_from_metadata(value: object) -> UUID | None:
-    if isinstance(value, UUID):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return UUID(value)
-    except ValueError:
-        return None
-
-
-def _is_positive_strict_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0

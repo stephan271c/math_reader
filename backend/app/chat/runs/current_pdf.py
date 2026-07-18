@@ -13,6 +13,8 @@ from app.chat.context.page_context import (
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfContextKey,
+    CurrentPdfStateInvariantError,
+    current_pdf_state_from_metadata,
 )
 from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
@@ -27,9 +29,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.schemas import ChatEditRequest, ChatRunRequest
 
-
-class ChatCurrentPdfStateInvalidError(RuntimeError):
-    """Raised when persisted current-PDF thread metadata is malformed."""
+ChatCurrentPdfStateInvalidError = CurrentPdfStateInvariantError
 
 
 def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | None:
@@ -38,12 +38,7 @@ def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | Non
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     if "current_pdf_state" not in metadata:
         return None
-    current_pdf = CurrentPdfContext.from_metadata(metadata["current_pdf_state"])
-    if current_pdf is None:
-        raise ChatCurrentPdfStateInvalidError(
-            "Persisted current PDF state metadata is invalid."
-        )
-    return current_pdf
+    return current_pdf_state_from_metadata(metadata["current_pdf_state"])
 
 
 async def resolve_and_persist_current_pdf_for_payload(
