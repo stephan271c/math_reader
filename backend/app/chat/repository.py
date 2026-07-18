@@ -30,11 +30,8 @@ from app.chat.models import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
-from app.chat.context.current_pdf import (
-    CurrentPdfContext,
-    current_pdf_state_from_metadata,
-)
-from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -49,12 +46,10 @@ from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
 )
 from app.chat.thread_workspace_state import (
-    CURRENT_PDF_STATE_METADATA_KEY,
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
     ThreadWorkspaceStateInvariantError,
     empty_thread_workspace_state,
-    preserved_current_pdf_state_for_workspace,
     reconcile_project_documents,
     thread_metadata_dict,
     workspace_state_from_input,
@@ -62,9 +57,8 @@ from app.chat.thread_workspace_state import (
     workspace_state_to_metadata,
 )
 from app.db.upsert import dialect_upsert_insert
-from app.documents.models import Document, DocumentChatAnchor
+from app.documents.models import DocumentChatAnchor
 from app.projects.exceptions import ProjectNotFoundError
-from app.projects.models import ProjectDocument
 from app.projects.repository import ProjectsRepository
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
@@ -112,8 +106,7 @@ _CHAT_METADATA_KEYS = frozenset(
         "ui_parts",
         "empty_response",
         "citation_context",
-        "reading_position",
-        "current_pdf_page",
+        "current_pdf",
         "project_document_events",
         "mentioned_statements",
         "canonical_checkpoint",
@@ -181,15 +174,6 @@ class ChatRepository:
                     workspace_state
                 )
             }
-            current_pdf_state = await self._current_pdf_state_for_workspace_state(
-                thread_id=thread_id,
-                project_id=project_id,
-                metadata=metadata_json,
-                workspace_state=workspace_state,
-            )
-            if current_pdf_state is not None:
-                metadata_json[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
-
         statement = (
             dialect_upsert_insert(self.session, ChatThread)
             .values(
@@ -553,10 +537,13 @@ class ChatRepository:
             page_by_document_id=page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
-        await self._merge_thread_workspace_state_metadata(
+        self._merge_thread_metadata(
             thread,
-            project_id=project_id,
-            workspace_state=workspace_state,
+            values={
+                THREAD_WORKSPACE_STATE_METADATA_KEY: workspace_state_to_metadata(
+                    workspace_state
+                )
+            },
         )
         await self.session.flush()
         return workspace_state
@@ -598,22 +585,6 @@ class ChatRepository:
             metadata[key] = deepcopy(value)
         thread.metadata_json = metadata
         return metadata
-
-    def set_thread_current_pdf_state_if_changed(
-        self,
-        thread: ChatThread,
-        *,
-        current_pdf: CurrentPdfContext,
-    ) -> bool:
-        state = current_pdf.to_metadata()
-        metadata = thread_metadata_dict(thread.metadata_json)
-        if metadata.get(CURRENT_PDF_STATE_METADATA_KEY) == state:
-            return False
-        self._merge_thread_metadata(
-            thread,
-            values={CURRENT_PDF_STATE_METADATA_KEY: state},
-        )
-        return True
 
     def set_thread_context_baseline(
         self,
@@ -893,7 +864,7 @@ class ChatRepository:
             raise GeneratedContextInvariantError(
                 "Reading-position SQL query hydrated a different event snapshot."
             )
-        return record.snapshot.to_current_pdf_context()
+        return record.snapshot.current_pdf
 
     async def get_latest_reading_position_context(
         self,
@@ -913,7 +884,7 @@ class ChatRepository:
             raise GeneratedContextInvariantError(
                 "Reading-position SQL query hydrated a different event snapshot."
             )
-        return record.snapshot.to_current_pdf_context()
+        return record.snapshot.current_pdf
 
     async def list_project_document_generated_context_records(
         self,
@@ -1031,101 +1002,6 @@ class ChatRepository:
         if deleted_count or generated_context_drafts:
             await self._touch_thread(thread_id)
         await self.session.flush()
-
-    async def _merge_thread_workspace_state_metadata(
-        self,
-        thread: ChatThread,
-        *,
-        project_id: UUID,
-        workspace_state: ThreadWorkspaceState,
-    ) -> None:
-        metadata = thread_metadata_dict(thread.metadata_json)
-        current_pdf_state = await self._current_pdf_state_for_workspace_state(
-            thread_id=thread.id,
-            project_id=project_id,
-            metadata=metadata,
-            workspace_state=workspace_state,
-        )
-        values: dict[str, Any] = {
-            THREAD_WORKSPACE_STATE_METADATA_KEY: workspace_state_to_metadata(
-                workspace_state
-            )
-        }
-        remove_keys: tuple[str, ...] = ()
-        if current_pdf_state is None:
-            remove_keys = (CURRENT_PDF_STATE_METADATA_KEY,)
-        else:
-            values[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
-        self._merge_thread_metadata(
-            thread,
-            values=values,
-            remove_keys=remove_keys,
-        )
-
-    async def _current_pdf_state_for_workspace_state(
-        self,
-        *,
-        thread_id: UUID,
-        project_id: UUID,
-        metadata: Mapping[str, Any],
-        workspace_state: ThreadWorkspaceState,
-    ) -> dict[str, Any] | None:
-        current_pdf = (
-            current_pdf_state_from_metadata(
-                metadata[CURRENT_PDF_STATE_METADATA_KEY],
-                context=f"chat thread {thread_id}",
-            )
-            if CURRENT_PDF_STATE_METADATA_KEY in metadata
-            else None
-        )
-        active_document_id = workspace_state.active_document_id
-        if active_document_id is None:
-            return None
-
-        existing_current_pdf = (
-            None
-            if current_pdf is None
-            else preserved_current_pdf_state_for_workspace(
-                current_pdf,
-                workspace_state=workspace_state,
-            )
-        )
-        if existing_current_pdf is not None:
-            return existing_current_pdf.to_metadata()
-
-        title_by_document_id = await self._project_document_titles_by_id(
-            project_id=project_id,
-            document_ids=(active_document_id,),
-        )
-        page_number = workspace_state.page_by_document_id.get(active_document_id)
-        page: CurrentPdfPageContext | None = None
-        if page_number is not None:
-            page = {
-                "document_id": str(active_document_id),
-                "page_index": page_number - 1,
-                "page_number": page_number,
-            }
-        return CurrentPdfContext(
-            name=title_by_document_id.get(active_document_id),
-            document_id=str(active_document_id),
-            page=page,
-        ).to_metadata()
-
-    async def _project_document_titles_by_id(
-        self,
-        *,
-        project_id: UUID,
-        document_ids: Sequence[UUID],
-    ) -> dict[UUID, str]:
-        if not document_ids:
-            return {}
-        result = await self.session.execute(
-            select(Document.id, Document.title)
-            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
-            .where(ProjectDocument.project_id == project_id)
-            .where(Document.id.in_(document_ids))
-        )
-        return {row.id: row.title for row in result.all()}
 
     async def _touch_thread(self, thread_id: UUID) -> None:
         await self.session.execute(

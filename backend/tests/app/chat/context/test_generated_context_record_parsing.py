@@ -11,7 +11,11 @@ import app.chat.context.events.active_selections as active_selections_module
 import app.chat.context.events.mentioned_statements as mentioned_statements_module
 import app.chat.context.events.project_documents as project_documents_module
 import app.chat.context.events.reading_position as reading_position_module
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfMarkdownLineWindow,
+    CurrentPdfPage,
+)
 from app.chat.context.events.mentioned_statements import mentioned_statements_draft
 from app.chat.context.generated_metadata import ActiveSelectionsContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -109,16 +113,18 @@ def test_every_generated_context_variant_round_trips_canonical_metadata() -> Non
     document_id = str(uuid4())
     snapshots = (
         ActiveSelectionsContextSnapshot(selections=(_selection(document_id),)),
-        ReadingPositionContextSnapshot.from_current_pdf(
-            CurrentPdfContext(
+        ReadingPositionContextSnapshot(
+            current_pdf=CurrentPdfContext(
                 name="Paper.pdf",
                 document_id=document_id,
-                page={
-                    "document_id": document_id,
-                    "page_index": 1,
-                    "page_number": 2,
-                    "markdown_start_line": 8,
-                },
+                page=CurrentPdfPage(
+                    page_index=1,
+                    markdown_window=CurrentPdfMarkdownLineWindow(
+                        start_line=8,
+                        end_line=9,
+                        confidence="medium",
+                    ),
+                ),
             )
         ),
         ProjectDocumentsContextSnapshot(

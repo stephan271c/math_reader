@@ -220,15 +220,6 @@ export type ChatEditRequest = {
      */
     agentReasoningEffort?: string | null;
     /**
-     * Currentpdfdocumentid
-     */
-    currentPdfDocumentId?: string | null;
-    /**
-     * Currentpdfname
-     */
-    currentPdfName?: string | null;
-    currentPdfPage?: CurrentPdfPageInput | null;
-    /**
      * Message
      */
     message: string;
@@ -409,15 +400,6 @@ export type ChatRunRequest = {
      * Agentreasoningeffort
      */
     agentReasoningEffort?: string | null;
-    /**
-     * Currentpdfdocumentid
-     */
-    currentPdfDocumentId?: string | null;
-    /**
-     * Currentpdfname
-     */
-    currentPdfName?: string | null;
-    currentPdfPage?: CurrentPdfPageInput | null;
     /**
      * Message
      */
@@ -743,26 +725,6 @@ export type CitationContextMetadata = {
      * Current Pdf Document Id
      */
     current_pdf_document_id: string | null;
-};
-
-/**
- * CurrentPdfPageInput
- *
- * Client-reported reading position using zero-based index and one-based label.
- */
-export type CurrentPdfPageInput = {
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Page Index
-     */
-    page_index: number;
-    /**
-     * Page Number
-     */
-    page_number: number;
 };
 
 /**

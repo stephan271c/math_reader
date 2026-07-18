@@ -5,7 +5,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfMarkdownLineWindow,
+    CurrentPdfPage,
+)
 from app.chat.context.events.project_documents import project_document_added_draft
 from app.chat.context.events.reading_position import reading_position_draft
 from app.chat.context.events.registry import (
@@ -24,7 +28,6 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
 )
-from app.chat.context.types import CurrentPdfPageContext
 from app.chat.schemas import ActiveSelectionRequest
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
@@ -108,11 +111,7 @@ def test_builders_construct_one_snapshot_and_derive_persistence_fields() -> None
             current_pdf=CurrentPdfContext(
                 name="Paper.pdf",
                 document_id=document_id,
-                page={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
+                page=CurrentPdfPage(page_index=0, markdown_window=None),
             ),
             include_reading_position=True,
             project_documents_added=(_document_event(document_id, "Added.pdf"),),
@@ -155,15 +154,14 @@ def test_builders_skip_absent_optional_context() -> None:
 
 def test_reading_position_draft_owns_page_and_returns_fresh_metadata() -> None:
     document_id = str(uuid4())
-    page: CurrentPdfPageContext = {
-        "document_id": document_id,
-        "page_index": 1,
-        "page_number": 2,
-        "markdown_start_line": 10,
-        "markdown_end_line": 14,
-        "mapping_method": "alignment",
-        "confidence": "high",
-    }
+    page = CurrentPdfPage(
+        page_index=1,
+        markdown_window=CurrentPdfMarkdownLineWindow(
+            start_line=10,
+            end_line=14,
+            confidence="high",
+        ),
+    )
     draft = reading_position_draft(
         CurrentPdfContext(
             name="Paper.pdf",
@@ -177,27 +175,22 @@ def test_reading_position_draft_owns_page_and_returns_fresh_metadata() -> None:
     expected_content = draft.content
     expected_metadata = draft.metadata_json
 
-    page["document_id"] = "mutated-document"
-    page["page_number"] = 99
-    page["markdown_start_line"] = 999
-
     assert draft.snapshot.render() == expected_content
     assert draft.metadata_json == expected_metadata
-    returned_page = expected_metadata["current_pdf_page"]
+    returned_page = expected_metadata["current_pdf"]["page"]
     assert returned_page is not None
-    returned_page["page_number"] = 88
-    assert draft.metadata_json["current_pdf_page"] == {
-        "document_id": document_id,
+    returned_page["page_index"] = 88
+    assert draft.metadata_json["current_pdf"]["page"] == {
         "page_index": 1,
-        "page_number": 2,
-        "markdown_start_line": 10,
-        "markdown_end_line": 14,
-        "mapping_method": "alignment",
-        "confidence": "high",
+        "markdown_window": {
+            "start_line": 10,
+            "end_line": 14,
+            "confidence": "high",
+        },
     }
-    assert draft.snapshot.page is not None
+    assert draft.snapshot.current_pdf.page is not None
     with pytest.raises(FrozenInstanceError):
-        draft.snapshot.page.page_number = 3  # type: ignore[misc]
+        draft.snapshot.current_pdf.page.page_index = 3  # type: ignore[misc]
 
 
 def test_project_document_draft_owns_item_and_returns_fresh_metadata() -> None:

@@ -437,7 +437,7 @@ class AlignmentIndexService:
         source: PageAlignmentSummaryReadSource,
         page_index: int,
         session: AsyncSession,
-    ) -> dict[str, Any] | None:
+    ) -> AlignmentPageSummary | None:
         """Return a mapped page summary only for a current, valid cache row."""
 
         summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
@@ -451,7 +451,7 @@ class AlignmentIndexService:
         summary = _summary_from_row(summary_row)
         if not summary.is_mapped:
             return None
-        return summary.as_read_model()
+        return summary
 
     def _page_is_current(
         self,

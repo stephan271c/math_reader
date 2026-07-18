@@ -45,13 +45,6 @@ const context: ChatRunContext = {
   agentModel: "model-1",
   agentProvider: "provider-1",
   agentReasoningEffort: "high",
-  currentPdfDocumentId: "document-1",
-  currentPdfName: "paper.pdf",
-  currentPdfPage: {
-    document_id: "document-1",
-    page_index: 3,
-    page_number: 4,
-  },
   project_id: "project-1",
   selections: [
     {
@@ -151,14 +144,14 @@ test("chat command adapters send one generated command with stable human identit
     agentModel: "model-1",
     agentProvider: "provider-1",
     agentReasoningEffort: "high",
-    currentPdfDocumentId: "document-1",
-    currentPdfName: "paper.pdf",
-    currentPdfPage: context.currentPdfPage,
     message: "Explain this",
     message_id: "human-1",
     selections: context.selections,
     workspaceState,
   });
+  assert.equal("currentPdfName" in requests[0].jsonBody!, false);
+  assert.equal("currentPdfDocumentId" in requests[0].jsonBody!, false);
+  assert.equal("currentPdfPage" in requests[0].jsonBody!, false);
 });
 
 test("start serialization preserves empty, same-document, and cross-document selection order", async () => {

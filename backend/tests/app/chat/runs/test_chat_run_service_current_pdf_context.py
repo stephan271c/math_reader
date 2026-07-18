@@ -1,533 +1,246 @@
 from __future__ import annotations
 
+from typing import Any, cast
+from uuid import uuid4
+
 import pytest
-from langchain_core.messages import SystemMessage
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.page_context import PageContextKey
-from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatCurrentPageInvalidError
-from app.chat.repository import ChatRepository
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfMarkdownLineWindow,
+    CurrentPdfPage,
+    CurrentPdfStateInvariantError,
+)
+from app.chat.context.rendering import render_reading_position_context
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.runs.current_pdf import (
-    ChatCurrentPdfStateInvalidError,
+    resolve_current_pdf_for_workspace,
+    should_add_new_reading_position,
 )
-from app.chat.runs.service import ChatRunService
-from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import (
-    chat_run_request,
-    checkpoint_history_dependency,
-)
-from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
+from app.chat.thread_workspace_state import ThreadWorkspaceState
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 
-async def _persist_assistant_for_turn(
-    session: AsyncSession, *, thread_id, turn_id
-) -> None:
-    await ChatRepository(session).create_message(
-        thread_id=thread_id,
-        role=ChatMessageRole.ai,
-        content="Completed answer",
-        turn_id=turn_id,
+def _baseline(current_pdf: CurrentPdfContext) -> PdfChatContextBaseline:
+    return PdfChatContextBaseline(
+        schema_version=2,
+        project_documents={
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
+        project_document_snapshots=(),
+        initial_current_pdf=current_pdf,
     )
 
 
-async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
+class _DocumentLoader:
+    def __init__(self, documents: list[ProjectDocumentSnapshot]) -> None:
+        self.documents = documents
+        self.list_calls = 0
 
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
-            ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=first.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        same_page = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="Still here",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
-            ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=same_page.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        next_page = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="Now explain this",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 1,
-                    "page_number": 2,
-                },
-            ),
-        )
-        await session.commit()
+    async def list(self) -> list[ProjectDocumentSnapshot]:
+        self.list_calls += 1
+        return list(self.documents)
 
-    assert len(same_page.agent_input["messages"]) == 1
-    assert len(next_page.agent_input["messages"]) == 2
-    assert isinstance(next_page.agent_input["messages"][0], SystemMessage)
-    assert (
-        "You are an expert assistant"
-        not in next_page.agent_input["messages"][0].content
+
+async def test_workspace_without_active_document_produces_empty_current_pdf() -> None:
+    loader = _DocumentLoader([])
+    workspace = ThreadWorkspaceState(
+        schema_version=1,
+        open_document_ids=(),
+        active_document_id=None,
+        page_by_document_id={},
     )
-    assert "<reading_position>" in next_page.agent_input["messages"][0].content
-    assert "Current visible page: 2" in next_page.agent_input["messages"][0].content
 
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-    reading_events = [
-        message
-        for message in messages
-        if message.role == ChatMessageRole.context
-        and message.context_event == "reading_position"
-    ]
-    assert len(reading_events) == 1
-    assert reading_events[0].metadata_json["current_pdf_page"]["page_number"] == 2
+    current_pdf = await resolve_current_pdf_for_workspace(
+        session=cast(Any, None),
+        workspace_state=workspace,
+        document_loader=cast(Any, loader),
+    )
+
+    assert current_pdf == CurrentPdfContext()
+    assert loader.list_calls == 0
 
 
-async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
+async def test_active_document_without_page_uses_trusted_backend_title() -> None:
+    document_id = uuid4()
+    document = ProjectDocumentSnapshot(
+        id=str(document_id),
+        title="Trusted backend title.pdf",
+        status="uploaded",
+        checksum_sha256="checksum",
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+    loader = _DocumentLoader([document])
+    workspace = ThreadWorkspaceState(
+        schema_version=1,
+        open_document_ids=(document_id,),
+        active_document_id=document_id,
+        page_by_document_id={},
+    )
+
+    current_pdf = await resolve_current_pdf_for_workspace(
+        session=cast(Any, None),
+        workspace_state=workspace,
+        document_loader=cast(Any, loader),
+    )
+
+    assert current_pdf == CurrentPdfContext(
+        name="Trusted backend title.pdf",
+        document_id=str(document_id),
+        page=None,
+    )
+    assert loader.list_calls == 1
+
+
+def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:
+    current_pdf = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id="doc-1",
+        page=CurrentPdfPage(page_index=2, markdown_window=None),
+    )
+
+    rendered = render_reading_position_context(current_pdf)
+
+    assert rendered is not None
+    assert "Current visible page: 3" in rendered
+    assert "OCR markdown line window for this page: unavailable" in rendered
+    assert current_pdf.to_metadata() == {
+        "name": "Paper.pdf",
+        "document_id": "doc-1",
+        "page": {"page_index": 2, "markdown_window": None},
+    }
+
+
+@pytest.mark.parametrize(
+    ("start_line", "end_line", "confidence"),
+    [
+        (0, 1, "high"),
+        (-1, 1, "high"),
+        (3, 2, "high"),
+        (1, 2, "low"),
+    ],
+)
+def test_markdown_window_rejects_impossible_values(
+    start_line: int,
+    end_line: int,
+    confidence: str,
 ) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    with pytest.raises(ValueError):
+        CurrentPdfMarkdownLineWindow(
+            start_line=start_line,
+            end_line=end_line,
+            confidence=confidence,  # type: ignore[arg-type]
+        )
 
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
+
+def test_page_requires_enclosing_document_identity() -> None:
+    with pytest.raises(ValueError, match="enclosing document"):
+        CurrentPdfContext(
+            page=CurrentPdfPage(page_index=0, markdown_window=None),
+        )
+
+
+@pytest.mark.parametrize("page_index", [-1, True, 1.5])
+def test_page_rejects_negative_or_non_strict_index(page_index: object) -> None:
+    with pytest.raises(ValueError, match="non-negative integer"):
+        CurrentPdfPage(
+            page_index=page_index,  # type: ignore[arg-type]
+            markdown_window=None,
+        )
+
+
+def test_exact_metadata_round_trip_returns_fresh_containers() -> None:
+    current_pdf = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id="doc-1",
+        page=CurrentPdfPage(
+            page_index=1,
+            markdown_window=CurrentPdfMarkdownLineWindow(
+                start_line=10,
+                end_line=14,
+                confidence="medium",
             ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=first.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        second = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(message="Still on the same PDF"),
-        )
-        await session.commit()
+        ),
+    )
+    metadata = current_pdf.to_metadata()
+    page = metadata["page"]
+    assert page is not None
+    page["page_index"] = 99
+    window = page["markdown_window"]
+    assert window is not None
+    window["start_line"] = 999
 
-    assert first.context["currentPdfDocumentId"] == str(document_id)
-    assert second.context["currentPdfName"] == "paper.pdf"
-    assert second.context["currentPdfDocumentId"] == str(document_id)
-    assert second.context["currentPdfPage"] == first.context["currentPdfPage"]
-    assert len(second.agent_input["messages"]) == 1
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        messages = await ChatRepository(session).list_messages(thread_id)
-
-    assert thread is not None
-    assert thread.metadata_json is not None
-    assert thread.metadata_json["current_pdf_state"] == {
-        "name": "paper.pdf",
-        "document_id": str(document_id),
-        "page": first.context["currentPdfPage"],
-    }
-    assert [
-        message
-        for message in messages
-        if message.role == ChatMessageRole.context
-        and message.context_event == "reading_position"
-    ] == []
-
-
-async def test_prepare_new_run_preserves_unrelated_metadata_when_persisting_current_pdf(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    workspace_metadata = {
-        "schema_version": 1,
-        "open_document_ids": [str(document_id)],
-        "active_document_id": str(document_id),
-        "page_by_document_id": {},
-    }
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        assert thread is not None
-        thread.metadata_json = {
-            "retained": "metadata",
-            "thread_workspace_state": workspace_metadata,
-        }
-        await session.commit()
-
-    async with session_factory() as session:
-        await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="Open this PDF",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-            ),
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-
-    assert thread is not None
-    assert thread.metadata_json is not None
-    assert thread.metadata_json["retained"] == "metadata"
-    assert thread.metadata_json["thread_workspace_state"] == workspace_metadata
-    assert thread.metadata_json["current_pdf_state"] == {
-        "name": "paper.pdf",
-        "document_id": str(document_id),
-        "page": None,
-    }
-
-
-async def test_prepare_new_run_rejects_unlinked_explicit_current_pdf_document_id(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    (
-        _other_project_id,
-        unlinked_document_id,
-    ) = await app_factory.create_project_with_document(title="Other.pdf")
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    original_metadata = {
-        "retained": "metadata",
-        "current_pdf_state": {
-            "name": "paper.pdf",
-            "document_id": str(document_id),
-            "page": None,
+    assert CurrentPdfContext.from_metadata(current_pdf.to_metadata()) == current_pdf
+    assert current_pdf.page is not None
+    assert current_pdf.page.page_number == 2
+    assert current_pdf.to_metadata()["page"] == {
+        "page_index": 1,
+        "markdown_window": {
+            "start_line": 10,
+            "end_line": 14,
+            "confidence": "medium",
         },
     }
 
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        assert thread is not None
-        thread.metadata_json = original_metadata.copy()
-        await session.commit()
 
-    async with session_factory() as session:
-        with pytest.raises(ChatCurrentPageInvalidError) as exc_info:
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(),
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_run_request(
-                    message="Open an unlinked PDF",
-                    currentPdfName="Other.pdf",
-                    currentPdfDocumentId=str(unlinked_document_id),
-                    currentPdfPage=None,
-                ),
-            )
-
-    assert exc_info.value.details == {
-        "reason": "Current PDF document is not linked to the thread project."
-    }
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        messages = await ChatRepository(session).list_messages(thread_id)
-
-    assert thread is not None
-    assert thread.metadata_json == original_metadata
-    assert "context_baseline" not in thread.metadata_json
-    assert messages == []
-
-
-async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_without_mutation(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, _document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    original_metadata = {
-        "retained": "metadata",
-        "current_pdf_state": None,
-    }
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        assert thread is not None
-        thread.metadata_json = original_metadata.copy()
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            ChatCurrentPdfStateInvalidError,
-            match="Persisted current PDF state metadata is invalid",
-        ):
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(),
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_run_request(message="Still here"),
-            )
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-    assert thread is not None
-    assert thread.metadata_json == original_metadata
-
-
-async def test_prepare_new_run_document_only_delta_updates_state_and_context(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    second_document_id = await app_factory.add_project_document(
-        project_id,
-        title="Second.pdf",
-        with_ocr=False,
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-            ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=first.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="Now this document",
-                currentPdfName="Second.pdf",
-                currentPdfDocumentId=str(second_document_id),
-                currentPdfPage=None,
-            ),
-        )
-        await session.commit()
-
-    assert prepared.context["currentPdfName"] == "Second.pdf"
-    assert prepared.context["currentPdfDocumentId"] == str(second_document_id)
-    assert prepared.context["currentPdfPage"] is None
-    assert len(prepared.agent_input["messages"]) == 2
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<reading_position>" in prepared.agent_input["messages"][0].content
-    assert "Current open PDF: Second.pdf" in prepared.agent_input["messages"][0].content
-    assert str(second_document_id) in prepared.agent_input["messages"][0].content
-
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-    reading_events = [
-        message
-        for message in messages
-        if message.role == ChatMessageRole.context
-        and message.context_event == "reading_position"
-    ]
-    assert len(reading_events) == 1
-    assert reading_events[0].metadata_json["reading_position"] == {
-        "current_pdf_name": "Second.pdf",
-        "document_id": str(second_document_id),
-    }
-    assert reading_events[0].metadata_json["current_pdf_page"] is None
-
-
-async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismatch(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    second_document_id = await app_factory.add_project_document(
-        project_id,
-        title="Second.pdf",
-        with_ocr=False,
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
+def test_metadata_rejects_old_or_partial_shapes() -> None:
+    with pytest.raises(CurrentPdfStateInvariantError):
+        CurrentPdfContext.from_metadata(
+            {
+                "name": "Paper.pdf",
+                "document_id": "doc-1",
+                "page": {
                     "page_index": 0,
-                    "page_number": 1,
+                    "markdown_window": {"start_line": 1, "end_line": 2},
                 },
+            }
+        )
+
+
+def test_mapping_availability_changes_position_but_confidence_alone_does_not() -> None:
+    document_id = str(uuid4())
+    unmapped = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=document_id,
+        page=CurrentPdfPage(page_index=0, markdown_window=None),
+    )
+    high = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=document_id,
+        page=CurrentPdfPage(
+            page_index=0,
+            markdown_window=CurrentPdfMarkdownLineWindow(
+                start_line=4,
+                end_line=8,
+                confidence="high",
             ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=first.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-    assert thread is not None
-    assert thread.metadata_json is not None
-    state_before_rejected_request = thread.metadata_json["current_pdf_state"]
-
-    async with session_factory() as session:
-        with pytest.raises(ChatCurrentPageInvalidError):
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_run_request(
-                    message="Contradictory context",
-                    currentPdfName="Second.pdf",
-                    currentPdfDocumentId=str(document_id),
-                    currentPdfPage={
-                        "document_id": second_document_id,
-                        "page_index": 0,
-                        "page_number": 1,
-                    },
-                ),
-            )
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-
-    assert thread is not None
-    assert thread.metadata_json is not None
-    assert thread.metadata_json["current_pdf_state"] == state_before_rejected_request
-
-
-async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                },
+        ),
+    )
+    medium = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=document_id,
+        page=CurrentPdfPage(
+            page_index=0,
+            markdown_window=CurrentPdfMarkdownLineWindow(
+                start_line=4,
+                end_line=8,
+                confidence="medium",
             ),
-        )
-        await session.commit()
-        await _persist_assistant_for_turn(
-            session, thread_id=thread_id, turn_id=first.turn_id
-        )
-        await session.commit()
-    async with session_factory() as session:
-        cleared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_run_request(
-                message="No PDF",
-                currentPdfName=None,
-                currentPdfDocumentId=None,
-                currentPdfPage=None,
-            ),
-        )
-        await session.commit()
+        ),
+    )
 
-    assert cleared.context["currentPdfName"] is None
-    assert cleared.context["currentPdfDocumentId"] is None
-    assert cleared.context["currentPdfPage"] is None
-    assert len(cleared.agent_input["messages"]) == 1
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-    assert thread is not None
-    assert thread.metadata_json is not None
-    assert thread.metadata_json["current_pdf_state"] == {
-        "name": None,
-        "document_id": None,
-        "page": None,
-    }
-
-
-def test_current_pdf_key_derives_document_id_from_page_when_omitted() -> None:
-    page = {
-        "document_id": "doc-1",
-        "page_index": 0,
-        "page_number": 1,
-    }
-
-    assert CurrentPdfContext(page=page).key() == (
-        None,
-        "doc-1",
-        PageContextKey("doc-1", 0, None, None, None),
+    assert should_add_new_reading_position(
+        current_pdf=high,
+        baseline=_baseline(unmapped),
+        latest_reading_position=None,
+    )
+    assert not should_add_new_reading_position(
+        current_pdf=medium,
+        baseline=_baseline(unmapped),
+        latest_reading_position=high,
     )

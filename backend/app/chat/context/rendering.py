@@ -9,8 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from html import escape
 
-from app.chat.context.current_pdf import CurrentPdfPageSnapshot
-from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItemSnapshot,
     ProjectDocumentsContext,
@@ -116,31 +115,21 @@ def render_project_documents_context(
 
 
 def render_initial_reading_position_context(
-    *,
-    current_pdf_name: str | None,
-    current_pdf_document_id: str | None = None,
-    page: CurrentPdfPageContext | None = None,
+    current_pdf: CurrentPdfContext,
 ) -> str | None:
     return _render_current_pdf_context(
         tag="initial_reading_position",
-        current_pdf_name=current_pdf_name,
-        current_pdf_document_id=current_pdf_document_id,
-        page=(CurrentPdfPageSnapshot.from_context(page) if page is not None else None),
+        current_pdf=current_pdf,
         label="Initial visible page",
     )
 
 
 def render_reading_position_context(
-    *,
-    current_pdf_name: str | None,
-    current_pdf_document_id: str | None = None,
-    page: CurrentPdfPageSnapshot | None = None,
+    current_pdf: CurrentPdfContext,
 ) -> str | None:
     return _render_current_pdf_context(
         tag="reading_position",
-        current_pdf_name=current_pdf_name,
-        current_pdf_document_id=current_pdf_document_id,
-        page=page,
+        current_pdf=current_pdf,
         label="Current visible page",
     )
 
@@ -257,18 +246,17 @@ def render_mentioned_statements_context(
 def _render_current_pdf_context(
     *,
     tag: str,
-    current_pdf_name: str | None,
-    current_pdf_document_id: str | None,
-    page: CurrentPdfPageSnapshot | None,
+    current_pdf: CurrentPdfContext,
     label: str,
 ) -> str | None:
-    document_id = page.document_id if page is not None else current_pdf_document_id
+    page = current_pdf.page
+    document_id = current_pdf.document_id
     if page is None and not document_id:
         return None
     if page is None:
         lines = [
             f"<{tag}>",
-            f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
+            f"Current open PDF: {_clean_text(current_pdf.name) or 'unknown'}",
             f"Document id: {document_id}",
             (
                 "Use retrieve_project_context(scope='current_pdf') or read_file "
@@ -278,18 +266,20 @@ def _render_current_pdf_context(
         lines.append(f"</{tag}>")
         return "\n".join(lines)
 
-    start_line = page.markdown_start_line
-    end_line = page.markdown_end_line
-    if isinstance(start_line, int) and isinstance(end_line, int):
-        confidence = page.confidence or "unknown"
-        line_window = f"{start_line}-{end_line} ({confidence})"
+    window = page.markdown_window
+    if window is not None:
+        start_line = window.start_line
+        end_line = window.end_line
+        line_window = f"{start_line}-{end_line} ({window.confidence})"
     else:
+        start_line = None
+        end_line = None
         line_window = "unavailable"
     lines = [
         f"<{tag}>",
-        f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
+        f"Current open PDF: {_clean_text(current_pdf.name) or 'unknown'}",
         f"{label}: {page.page_number}",
-        f"Document id: {page.document_id}",
+        f"Document id: {document_id}",
         f"OCR markdown line window for this page: {line_window}",
     ]
     if isinstance(start_line, int) and isinstance(end_line, int):
@@ -297,7 +287,7 @@ def _render_current_pdf_context(
         # read_file offsets are one-indexed markdown lines; current-page
         # summaries are already in that domain.
         lines.append(
-            f'Use read_file(document_id="{page.document_id}", '
+            f'Use read_file(document_id="{document_id}", '
             f"offset={start_line}, limit={limit}) to inspect the page text "
             "before answering page-specific questions."
         )

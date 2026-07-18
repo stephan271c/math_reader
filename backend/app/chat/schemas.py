@@ -90,14 +90,6 @@ class ChatMessageRead(ORMModel):
     updated_at: datetime
 
 
-class CurrentPdfPageInput(BaseModel):
-    """Client-reported reading position using zero-based index and one-based label."""
-
-    document_id: UUID
-    page_index: int = Field(ge=0)
-    page_number: int = Field(ge=1)
-
-
 def _selection_with_sanitized_debug_metrics(value: object) -> object:
     if not isinstance(value, dict):
         return value
@@ -252,15 +244,7 @@ class _AgentRuntimeOverrideRequest(BaseModel):
     agentReasoningEffort: str | None = None
 
 
-class _ChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
-    """Current-PDF and runtime overrides shared by mutable chat operations."""
-
-    currentPdfName: str | None = None
-    currentPdfDocumentId: str | None = None
-    currentPdfPage: CurrentPdfPageInput | None = None
-
-
-class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
+class _SelectionChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
     """Runtime context for operations carrying ordered human selections."""
 
     selections: list[ActiveSelectionRequest]

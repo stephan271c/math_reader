@@ -4,10 +4,7 @@ import { type ReactNode } from "react";
 
 import { PdfViewerAdapterRuntime } from "./adapter/pdf-viewer-adapter-runtime";
 import { PdfViewerAnnotationRuntime } from "./annotations/pdf-viewer-annotation-runtime";
-import {
-  PdfCurrentRuntime,
-  PdfViewerGeometryRuntime,
-} from "./pdf-viewer-context-runtimes";
+import { PdfViewerGeometryRuntime } from "./pdf-viewer-context-runtimes";
 import { PdfViewerIdentityRuntime } from "./pdf-viewer-identity-runtime";
 import { PdfViewerHighlightRuntime } from "./highlights/pdf-viewer-highlight-runtime";
 import { PdfViewerSelectionRuntime } from "./selection/pdf-viewer-selection-runtime";
@@ -23,9 +20,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             <PdfViewerAnnotationRuntime />
             <PdfViewerSelectionRuntime>
               <PdfViewerWorkspaceRuntime>
-                <PdfViewerGeometryRuntime>
-                  <PdfCurrentRuntime>{children}</PdfCurrentRuntime>
-                </PdfViewerGeometryRuntime>
+                <PdfViewerGeometryRuntime>{children}</PdfViewerGeometryRuntime>
               </PdfViewerWorkspaceRuntime>
             </PdfViewerSelectionRuntime>
           </PdfViewerHighlightRuntime>

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
@@ -57,8 +56,6 @@ class ChatMessageMetadata(TypedDict, total=False):
     ui_parts: list[PersistedUiPart]
     empty_response: bool
     citation_context: CitationContextMetadata
-    reading_position: dict[str, Any]
-    current_pdf_page: CurrentPdfPageContext | None
     project_document_events: list[ProjectDocumentContextEventMetadata]
     mentioned_statements: list[MentionedStatementSnapshotMetadata]
     canonical_checkpoint: CanonicalCheckpointRefMetadata

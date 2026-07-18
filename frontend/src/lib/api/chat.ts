@@ -314,12 +314,7 @@ function agentSettingsBody(
 }
 
 function runContextBody(context: ChatRunContext) {
-  return {
-    ...agentSettingsBody(context),
-    currentPdfName: context.currentPdfName,
-    currentPdfDocumentId: context.currentPdfDocumentId,
-    currentPdfPage: context.currentPdfPage,
-  };
+  return agentSettingsBody(context);
 }
 
 function editSelectionsRequestFields(

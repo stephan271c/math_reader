@@ -242,8 +242,6 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
                 message="Explain this selection",
                 message_id=message_id,
                 selections=[_selection_payload(document_id)],
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
                 workspaceState={
                     "openDocumentIds": [str(document_id)],
                     "activeDocumentId": str(document_id),
@@ -289,7 +287,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     assert thread is not None
     assert thread.metadata_json is not None
-    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 1
+    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 2
     assert any(message.context_event == "active_selections" for message in all_messages)
     assert sum(message.role == ChatMessageRole.human for message in all_messages) == 1
 

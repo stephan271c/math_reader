@@ -91,7 +91,7 @@ def resolve_read_file_document_id(
 def _resolve_current_pdf_document_id(context: PdfChatContext) -> str:
     """Return the open PDF document id or raise model-actionable guidance."""
 
-    current_document_id = _normalize_document_id(context["currentPdfDocumentId"])
+    current_document_id = _normalize_document_id(context["currentPdf"]["document_id"])
     if current_document_id is not None:
         return current_document_id
     raise ValueError(

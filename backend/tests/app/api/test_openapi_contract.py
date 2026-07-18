@@ -239,12 +239,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         "agentBaseUrl",
         "agentReasoningEffort",
     }
-    mutable_context_fields = {
-        "selections",
-        "currentPdfName",
-        "currentPdfDocumentId",
-        "currentPdfPage",
-    }
+    mutable_context_fields = {"selections"}
     expected = {
         "ChatRunRequest": (
             runtime_fields

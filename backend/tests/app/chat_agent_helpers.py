@@ -9,8 +9,8 @@ from sqlalchemy.orm import selectinload
 
 from app.chat.agent.project_scope import ProjectScope
 from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
-    CurrentPdfPageContext,
     PdfChatContext,
     PdfChatContextBaselineMetadata,
     PdfChatModelCallContext,
@@ -40,22 +40,16 @@ def _pdf_chat_context(
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
     agent_reasoning_effort: str | None = None,
-    current_pdf_name: str | None = None,
-    current_pdf_document_id: str | None = None,
-    current_pdf_page: CurrentPdfPageContext | None = None,
+    current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
         "selections": [] if selections is None else selections,
-        "currentPdfName": current_pdf_name,
-        "currentPdfDocumentId": current_pdf_document_id,
-        "currentPdfPage": current_pdf_page,
+        "currentPdf": current_pdf.to_metadata(),
         "contextBaseline": context_baseline
         or _pdf_chat_context_baseline(
-            current_pdf_name=current_pdf_name,
-            current_pdf_document_id=current_pdf_document_id,
-            current_pdf_page=current_pdf_page,
+            current_pdf=current_pdf,
         ),
         "agentModel": agent_model,
         "agentApiKey": agent_api_key,
@@ -67,13 +61,9 @@ def _pdf_chat_context(
 
 def _pdf_chat_context_baseline(
     *,
-    current_pdf_name: str | None = None,
-    current_pdf_document_id: str | None = None,
-    current_pdf_page: CurrentPdfPageContext | None = None,
+    current_pdf: CurrentPdfContext = CurrentPdfContext(),
 ) -> PdfChatContextBaselineMetadata:
-    baseline_document_id = current_pdf_document_id
-    if baseline_document_id is None and current_pdf_page is not None:
-        baseline_document_id = current_pdf_page["document_id"]
+    baseline_document_id = current_pdf.document_id
 
     project_documents = {
         "total_count": 0,
@@ -83,7 +73,7 @@ def _pdf_chat_context_baseline(
     }
     project_document_snapshots = []
     if baseline_document_id is not None:
-        title = current_pdf_name or "Current PDF"
+        title = current_pdf.name or "Current PDF"
         project_documents = {
             "total_count": 1,
             "rendered_count": 1,
@@ -110,12 +100,10 @@ def _pdf_chat_context_baseline(
         ]
 
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "projectDocuments": project_documents,
         "projectDocumentSnapshots": project_document_snapshots,
-        "initialCurrentPdfName": current_pdf_name,
-        "initialCurrentPdfDocumentId": baseline_document_id,
-        "initialCurrentPdfPage": current_pdf_page,
+        "initialCurrentPdf": current_pdf.to_metadata(),
     }
 
 
@@ -128,9 +116,7 @@ def _pdf_chat_model_call_context(
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
     agent_reasoning_effort: str | None = None,
-    current_pdf_name: str | None = None,
-    current_pdf_document_id: str | None = None,
-    current_pdf_page: CurrentPdfPageContext | None = None,
+    current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
     observability_request_id: str = "req_pdf_chat_test",
     observability_thread_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
@@ -146,9 +132,7 @@ def _pdf_chat_model_call_context(
             agent_provider=agent_provider,
             agent_base_url=agent_base_url,
             agent_reasoning_effort=agent_reasoning_effort,
-            current_pdf_name=current_pdf_name,
-            current_pdf_document_id=current_pdf_document_id,
-            current_pdf_page=current_pdf_page,
+            current_pdf=current_pdf,
             context_baseline=context_baseline,
         ),
         "observabilityRequestId": observability_request_id,

@@ -8,13 +8,8 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshotMetadata
-from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.current_pdf import CurrentPdfContextMetadata
 from app.statement_index.types import MentionedStatementSnapshotMetadata
-
-
-class ReadingPositionMetadata(TypedDict):
-    current_pdf_name: str | None
-    document_id: str | None
 
 
 class ActiveSelectionsContextMetadata(TypedDict):
@@ -22,8 +17,7 @@ class ActiveSelectionsContextMetadata(TypedDict):
 
 
 class ReadingPositionContextMetadata(TypedDict):
-    reading_position: ReadingPositionMetadata
-    current_pdf_page: CurrentPdfPageContext | None
+    current_pdf: CurrentPdfContextMetadata
 
 
 class ProjectDocumentEventsContextMetadata(TypedDict):

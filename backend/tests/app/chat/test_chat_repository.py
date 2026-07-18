@@ -10,10 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
-from app.chat.context.current_pdf import (
-    CurrentPdfContext,
-    CurrentPdfStateInvariantError,
-)
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
@@ -138,31 +135,17 @@ def _project_document_events_metadata(document_id: str) -> dict[str, object]:
     }
 
 
-async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
+async def test_update_thread_workspace_state_merges_only_workspace_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    current_pdf_state = {
-        "name": "Existing.pdf",
-        "document_id": str(document_id),
-        "page": {
-            "document_id": str(document_id),
-            "page_index": 6,
-            "page_number": 7,
-            "markdown_start_line": 11,
-            "markdown_end_line": 18,
-            "mapping_method": "alignment",
-            "confidence": "high",
-        },
-    }
     async with session_factory() as session:
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
         thread.metadata_json = {
-            "context_baseline": {"schemaVersion": 1},
-            "current_pdf_state": current_pdf_state,
+            "context_baseline": {"schemaVersion": 2},
             "retained": {"key": "value"},
         }
         await session.commit()
@@ -186,8 +169,7 @@ async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
 
     assert persisted is not None
     assert persisted.metadata_json == {
-        "context_baseline": {"schemaVersion": 1},
-        "current_pdf_state": current_pdf_state,
+        "context_baseline": {"schemaVersion": 2},
         "retained": {"key": "value"},
         "thread_workspace_state": {
             "schema_version": 1,
@@ -240,7 +222,7 @@ async def test_read_thread_workspace_state_rejects_present_undecodable_metadata(
             await repository.read_thread_workspace_state(thread)
 
 
-async def test_workspace_update_replaces_valid_stale_current_pdf_for_active_page(
+async def test_workspace_update_does_not_persist_derived_current_pdf_state(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -277,123 +259,12 @@ async def test_workspace_update_replaces_valid_stale_current_pdf_for_active_page
 
     assert persisted is not None
     assert persisted.metadata_json is not None
-    assert persisted.metadata_json["current_pdf_state"] == {
-        "name": "Second.pdf",
-        "document_id": str(second_document_id),
-        "page": {
-            "document_id": str(second_document_id),
-            "page_index": 6,
-            "page_number": 7,
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    "malformed_current_pdf_state",
-    [
-        None,
-        {},
-        {"document_id": None, "page": None},
-        {"name": None, "page": None},
-        {"name": None, "document_id": None},
-    ],
-)
-async def test_workspace_update_rejects_present_undecodable_current_pdf_state(
-    malformed_current_pdf_state: object,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    original_metadata = {
-        "current_pdf_state": malformed_current_pdf_state,
-        "retained": {"unchanged": True},
-    }
-    async with session_factory() as session:
-        thread = await session.get(ChatThread, thread_id)
-        assert thread is not None
-        thread.metadata_json = original_metadata
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            CurrentPdfStateInvariantError,
-            match=rf"current PDF state metadata is invalid for chat thread {thread_id}",
-        ):
-            await ChatRepository(session).update_thread_workspace_state(
-                thread_id,
-                open_document_ids=[document_id],
-                active_document_id=document_id,
-                page_by_document_id={document_id: 3},
-            )
-
-    async with session_factory() as session:
-        persisted = await session.get(ChatThread, thread_id)
-
-    assert persisted is not None
-    assert persisted.metadata_json == original_metadata
-
-
-async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_copies(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id = await app_factory.create_project()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
-        thread.metadata_json = {
-            "context_baseline": {"schemaVersion": 1},
-            "current_pdf_state": {
-                "name": "Old.pdf",
-                "document_id": "doc-old",
-                "page": None,
-            },
-            "retained": {"nested": ["original"]},
-        }
-        await session.commit()
-        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
-        incoming_page = {
-            "document_id": "doc-new",
-            "page_index": 2,
-            "page_number": 3,
-        }
-
-        repository.set_thread_current_pdf_state_if_changed(
-            thread,
-            current_pdf=CurrentPdfContext(
-                name="New.pdf",
-                document_id="doc-new",
-                page=incoming_page,
-            ),
-        )
-        incoming_page["page_number"] = 99
-        await session.commit()
-
-    async with session_factory() as session:
-        persisted = await session.get(ChatThread, thread_id)
-
-    assert persisted is not None
-    assert persisted.metadata_json == {
-        "context_baseline": {"schemaVersion": 1},
-        "current_pdf_state": {
-            "name": "New.pdf",
-            "document_id": "doc-new",
-            "page": {
-                "document_id": "doc-new",
-                "page_index": 2,
-                "page_number": 3,
-            },
-        },
-        "retained": {"nested": ["original"]},
-    }
+    assert "current_pdf_state" not in persisted.metadata_json
 
 
 def _empty_baseline() -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=1,
+        schema_version=2,
         project_documents={
             "total_count": 0,
             "rendered_count": 0,
@@ -401,9 +272,10 @@ def _empty_baseline() -> PdfChatContextBaseline:
             "items": [],
         },
         project_document_snapshots=(),
-        initial_current_pdf_name=None,
-        initial_current_pdf_document_id=None,
-        initial_current_pdf_page=None,
+        initial_current_pdf=CurrentPdfContext(
+            name="Paper.pdf",
+            document_id="doc",
+        ),
     )
 
 
@@ -426,10 +298,7 @@ async def test_metadata_mutation_reload_refreshes_a_stale_session_row(
 
         thread = await repository.reload_thread_for_metadata_mutation(thread_id)
         assert thread is stale
-        repository.set_thread_current_pdf_state_if_changed(
-            thread,
-            current_pdf=CurrentPdfContext(name="Latest.pdf", document_id="doc-latest"),
-        )
+        repository.set_thread_context_baseline(thread, baseline=_empty_baseline())
         await stale_session.commit()
 
     async with session_factory() as session:
@@ -437,11 +306,7 @@ async def test_metadata_mutation_reload_refreshes_a_stale_session_row(
     assert persisted is not None
     assert persisted.metadata_json == {
         "other_writer": {"preserved": True},
-        "current_pdf_state": {
-            "name": "Latest.pdf",
-            "document_id": "doc-latest",
-            "page": None,
-        },
+        "context_baseline": _empty_baseline().to_metadata(),
     }
 
 
@@ -458,10 +323,6 @@ async def test_serialized_related_metadata_changes_roll_back_together(
     async with session_factory() as session:
         repository = ChatRepository(session)
         thread = await repository.reload_thread_for_metadata_mutation(thread_id)
-        repository.set_thread_current_pdf_state_if_changed(
-            thread,
-            current_pdf=CurrentPdfContext(name="Rolled back.pdf", document_id="doc"),
-        )
         repository.set_thread_context_baseline(
             thread,
             baseline=_empty_baseline(),
@@ -700,14 +561,13 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
             event="reading_position",
             content="<reading_position>Current visible page: 2</reading_position>",
             metadata_json={
-                "reading_position": {
-                    "current_pdf_name": "paper.pdf",
+                "current_pdf": {
+                    "name": "paper.pdf",
                     "document_id": document_id,
-                },
-                "current_pdf_page": {
-                    "document_id": document_id,
-                    "page_index": 1,
-                    "page_number": 2,
+                    "page": {
+                        "page_index": 1,
+                        "markdown_window": None,
+                    },
                 },
             },
         ),
@@ -1364,14 +1224,13 @@ async def test_get_latest_reading_position_context_rejects_malformed_latest_cont
                         "<reading_position>Current visible page: 2</reading_position>"
                     ),
                     metadata_json={
-                        "reading_position": {
-                            "current_pdf_name": "paper.pdf",
+                        "current_pdf": {
+                            "name": "paper.pdf",
                             "document_id": "doc-1",
-                        },
-                        "current_pdf_page": {
-                            "document_id": "doc-1",
-                            "page_index": 1,
-                            "page_number": 2,
+                            "page": {
+                                "page_index": 1,
+                                "markdown_window": None,
+                            },
                         },
                     },
                     is_generated_context=True,
@@ -1385,10 +1244,7 @@ async def test_get_latest_reading_position_context_rejects_malformed_latest_cont
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="<reading_position>bad</reading_position>",
-                    metadata_json={
-                        "reading_position": "bad",
-                        "current_pdf_page": None,
-                    },
+                    metadata_json={"current_pdf": "bad"},
                     is_generated_context=True,
                     context_event="reading_position",
                     context_human_message_id=human_id,

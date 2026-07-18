@@ -433,18 +433,9 @@ export interface SelectionDocumentTitleSource {
   title?: string | null;
 }
 
-export interface CurrentPdfPageContext {
-  document_id: string;
-  page_index: number;
-  page_number: number;
-}
-
 export interface ChatRunContext {
   project_id: string;
   selections: ActiveSelectionRequest[];
-  currentPdfName: string | null;
-  currentPdfDocumentId: string | null;
-  currentPdfPage: CurrentPdfPageContext | null;
   agentModel: string | null;
   agentApiKey: string | null;
   agentProvider: string | null;
@@ -551,35 +542,23 @@ function providerToNull(value: string | null | undefined): string | null {
 export function buildRunContext(
   projectId: string,
   selections: readonly PendingSelection[],
-  currentPdfName: string | null = null,
-  currentPdfDocumentId: string | null = null,
   settings: AgentSettingsInput = {},
-  currentPdfPage: CurrentPdfPageContext | null = null,
 ): ChatRunContext {
   return buildRunContextFromBackendSelections(
     projectId,
     backendSelectionsForChat(selections),
-    currentPdfName,
-    currentPdfDocumentId,
     settings,
-    currentPdfPage,
   );
 }
 
 export function buildRunContextFromBackendSelections(
   projectId: string,
   selections: readonly ActiveSelectionRequest[],
-  currentPdfName: string | null = null,
-  currentPdfDocumentId: string | null = null,
   settings: AgentSettingsInput = {},
-  currentPdfPage: CurrentPdfPageContext | null = null,
 ): ChatRunContext {
   return {
     project_id: projectId,
     selections: structuredClone([...selections]),
-    currentPdfName: blankToNull(currentPdfName),
-    currentPdfDocumentId: blankToNull(currentPdfDocumentId),
-    currentPdfPage: currentPdfPage ? structuredClone(currentPdfPage) : null,
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
     agentProvider: providerToNull(settings.agentProvider),

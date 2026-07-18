@@ -1,204 +1,209 @@
-"""Current-PDF metadata contract for generated chat context.
-
-The context stores the visible PDF identity plus optional resolved page context.
-The generic metadata parser rejects document-id disagreement; event-specific
-parsers may construct this value from separately validated payload fields.
-"""
+"""Immutable current-PDF domain values and their exact JSON boundary DTOs."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any, Literal, Self
+from dataclasses import dataclass
+from typing import Literal, NamedTuple, Self, TypedDict, cast
 
-from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
-from app.chat.context.page_context import PageContextKey, current_page_context_key
-from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.metadata_coercion import is_strict_int
 
-CurrentPdfContextKey = tuple[
-    str | None,
-    str | None,
-    PageContextKey,
-]
+type CurrentPdfMarkdownConfidence = Literal["high", "medium"]
 
-type CurrentPdfPageOptionalKey = Literal[
-    "markdown_start_line",
-    "markdown_end_line",
-    "mapping_method",
-    "confidence",
-]
+
+class CurrentPdfMarkdownLineWindowMetadata(TypedDict):
+    start_line: int
+    end_line: int
+    confidence: CurrentPdfMarkdownConfidence
+
+
+class CurrentPdfPageMetadata(TypedDict):
+    page_index: int
+    markdown_window: CurrentPdfMarkdownLineWindowMetadata | None
+
+
+class CurrentPdfContextMetadata(TypedDict):
+    name: str | None
+    document_id: str | None
+    page: CurrentPdfPageMetadata | None
+
+
+class CurrentPdfContextKey(NamedTuple):
+    """Reading-position facts that are meaningful for sparse event generation."""
+
+    document_id: str | None
+    page_index: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
 
 
 @dataclass(frozen=True, slots=True)
-class CurrentPdfPageSnapshot:
-    """Immutable page facts captured by generated reading-position context."""
+class CurrentPdfMarkdownLineWindow:
+    """One complete inclusive one-indexed OCR markdown line window."""
 
-    document_id: str
-    page_index: int
-    page_number: int
-    markdown_start_line: int | None = None
-    markdown_end_line: int | None = None
-    mapping_method: str | None = None
-    confidence: str | None = None
-    _present_optional_keys: frozenset[CurrentPdfPageOptionalKey] = field(
-        default_factory=frozenset,
-        repr=False,
-    )
+    start_line: int
+    end_line: int
+    confidence: CurrentPdfMarkdownConfidence
+
+    def __post_init__(self) -> None:
+        if not is_strict_int(self.start_line) or self.start_line < 1:
+            raise ValueError("current PDF markdown start line must be positive")
+        if not is_strict_int(self.end_line) or self.end_line < self.start_line:
+            raise ValueError(
+                "current PDF markdown end line must be at least the start line"
+            )
+        if self.confidence not in {"high", "medium"}:
+            raise ValueError("current PDF markdown confidence must be high or medium")
+
+    def to_metadata(self) -> CurrentPdfMarkdownLineWindowMetadata:
+        return {
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "confidence": self.confidence,
+        }
 
     @classmethod
-    def from_context(cls, page: CurrentPdfPageContext) -> Self:
-        """Take ownership of one page DTO while preserving omitted nullable keys."""
-
+    def _from_metadata(cls, value: object) -> Self:
+        if not isinstance(value, Mapping) or frozenset(value) != {
+            "start_line",
+            "end_line",
+            "confidence",
+        }:
+            raise TypeError("markdown_window must have the exact canonical keys")
+        start_line = value["start_line"]
+        end_line = value["end_line"]
+        confidence = value["confidence"]
+        if not is_strict_int(start_line) or not is_strict_int(end_line):
+            raise TypeError("markdown window lines must be strict integers")
+        if confidence not in {"high", "medium"}:
+            raise TypeError("markdown window confidence must be high or medium")
         return cls(
-            document_id=page["document_id"],
-            page_index=page["page_index"],
-            page_number=page["page_number"],
-            markdown_start_line=page.get("markdown_start_line"),
-            markdown_end_line=page.get("markdown_end_line"),
-            mapping_method=page.get("mapping_method"),
-            confidence=page.get("confidence"),
-            _present_optional_keys=frozenset(
-                key
-                for key in (
-                    "markdown_start_line",
-                    "markdown_end_line",
-                    "mapping_method",
-                    "confidence",
-                )
-                if key in page
-            ),
+            start_line=start_line,
+            end_line=end_line,
+            confidence=cast(CurrentPdfMarkdownConfidence, confidence),
         )
 
-    def to_metadata(self) -> CurrentPdfPageContext:
-        """Materialize a fresh writable page DTO for a JSON boundary."""
 
-        page: CurrentPdfPageContext = {
-            "document_id": self.document_id,
+@dataclass(frozen=True, slots=True)
+class CurrentPdfPage:
+    """Zero-based visible page with one atomic optional markdown mapping."""
+
+    page_index: int
+    markdown_window: CurrentPdfMarkdownLineWindow | None
+
+    def __post_init__(self) -> None:
+        if not is_strict_int(self.page_index) or self.page_index < 0:
+            raise ValueError("current PDF page index must be a non-negative integer")
+        if self.markdown_window is not None and not isinstance(
+            self.markdown_window, CurrentPdfMarkdownLineWindow
+        ):
+            raise TypeError("current PDF markdown window has an invalid type")
+
+    @property
+    def page_number(self) -> int:
+        return self.page_index + 1
+
+    def to_metadata(self) -> CurrentPdfPageMetadata:
+        return {
             "page_index": self.page_index,
-            "page_number": self.page_number,
+            "markdown_window": (
+                None
+                if self.markdown_window is None
+                else self.markdown_window.to_metadata()
+            ),
         }
-        if "markdown_start_line" in self._present_optional_keys:
-            page["markdown_start_line"] = self.markdown_start_line
-        if "markdown_end_line" in self._present_optional_keys:
-            page["markdown_end_line"] = self.markdown_end_line
-        if "mapping_method" in self._present_optional_keys:
-            page["mapping_method"] = self.mapping_method
-        if "confidence" in self._present_optional_keys:
-            page["confidence"] = self.confidence
-        return page
+
+    @classmethod
+    def _from_metadata(cls, value: object) -> Self:
+        if not isinstance(value, Mapping) or frozenset(value) != {
+            "page_index",
+            "markdown_window",
+        }:
+            raise TypeError("current PDF page must have the exact canonical keys")
+        page_index = value["page_index"]
+        if not is_strict_int(page_index):
+            raise TypeError("current PDF page index must be a strict integer")
+        raw_window = value["markdown_window"]
+        return cls(
+            page_index=page_index,
+            markdown_window=(
+                None
+                if raw_window is None
+                else CurrentPdfMarkdownLineWindow._from_metadata(raw_window)
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class CurrentPdfContext:
-    """Normalized current-PDF state persisted in reading-position context rows."""
+    """One deeply immutable current-document and visible-page value."""
 
     name: str | None = None
     document_id: str | None = None
-    page: CurrentPdfPageContext | None = None
+    page: CurrentPdfPage | None = None
 
-    @classmethod
-    def from_metadata(cls, value: object) -> Self | None:
-        """Parse untrusted metadata and reject document-id disagreement with page."""
-        if not isinstance(value, Mapping):
-            return None
+    def __post_init__(self) -> None:
+        if self.name is not None and not isinstance(self.name, str):
+            raise TypeError("current PDF name must be a string or None")
+        if self.document_id is not None and not isinstance(self.document_id, str):
+            raise TypeError("current PDF document ID must be a string or None")
+        if self.page is not None and self.document_id is None:
+            raise ValueError("a current PDF page requires an enclosing document ID")
+        if self.page is not None and not isinstance(self.page, CurrentPdfPage):
+            raise TypeError("current PDF page has an invalid type")
 
-        raw_name = value.get("name")
-        if raw_name is not None and not isinstance(raw_name, str):
-            return None
-        name = raw_name if isinstance(raw_name, str) else None
-
-        raw_document_id = value.get("document_id")
-        if raw_document_id is not None and not isinstance(raw_document_id, str):
-            return None
-        document_id = raw_document_id if isinstance(raw_document_id, str) else None
-
-        raw_page = value.get("page")
-        if raw_page is None:
-            page = None
-        else:
-            page = coerce_current_pdf_page_context(raw_page)
-            if page is None:
-                return None
-
-        if page is not None:
-            page_document_id = page["document_id"]
-            if document_id is None:
-                document_id = page_document_id
-            elif document_id != page_document_id:
-                return None
-
-        return cls(name=name, document_id=document_id, page=page)
-
-    def to_metadata(self) -> dict[str, Any]:
+    def to_metadata(self) -> CurrentPdfContextMetadata:
         return {
             "name": self.name,
             "document_id": self.document_id,
-            "page": dict(self.page) if self.page is not None else None,
+            "page": None if self.page is None else self.page.to_metadata(),
         }
 
+    @classmethod
+    def from_metadata(
+        cls,
+        value: object,
+        *,
+        context: str | None = None,
+    ) -> Self:
+        """Mechanically hydrate the sole supported application-written DTO."""
+
+        try:
+            if not isinstance(value, Mapping) or frozenset(value) != {
+                "name",
+                "document_id",
+                "page",
+            }:
+                raise TypeError("current PDF context must have exact canonical keys")
+            name = value["name"]
+            document_id = value["document_id"]
+            if name is not None and not isinstance(name, str):
+                raise TypeError("current PDF name must be a string or null")
+            if document_id is not None and not isinstance(document_id, str):
+                raise TypeError("current PDF document ID must be a string or null")
+            raw_page = value["page"]
+            page = None if raw_page is None else CurrentPdfPage._from_metadata(raw_page)
+            return cls(name=name, document_id=document_id, page=page)
+        except (KeyError, TypeError, ValueError) as exc:
+            location = "" if context is None else f" for {context}"
+            raise CurrentPdfStateInvariantError(
+                f"Persisted current PDF context metadata is invalid{location}."
+            ) from exc
+
     def key(self) -> CurrentPdfContextKey:
-        document_id = self.document_id
-        if document_id is None and self.page is not None:
-            document_id = self.page["document_id"]
-        return (
-            self.name,
-            document_id,
-            current_page_context_key(self.page),
+        if self.page is None:
+            return CurrentPdfContextKey(self.document_id, None, None, None)
+        window = self.page.markdown_window
+        return CurrentPdfContextKey(
+            self.document_id,
+            self.page.page_index,
+            None if window is None else window.start_line,
+            None if window is None else window.end_line,
         )
 
     def is_empty(self) -> bool:
-        return self.key() == empty_current_pdf_context_key()
+        return self.document_id is None and self.page is None
 
 
 class CurrentPdfStateInvariantError(RuntimeError):
-    """Raised when canonical persisted current-PDF metadata cannot be hydrated."""
-
-
-def current_pdf_state_from_metadata(
-    value: object,
-    *,
-    context: str | None = None,
-) -> CurrentPdfContext:
-    """Hydrate present application-written current-PDF metadata or fail loudly."""
-
-    try:
-        if not isinstance(value, Mapping):
-            raise TypeError("current PDF state metadata must be an object")
-        raw_name = value["name"]
-        raw_document_id = value["document_id"]
-        raw_page = value["page"]
-        if raw_name is not None and not isinstance(raw_name, str):
-            raise TypeError("current PDF name must be a string or null")
-        if raw_document_id is not None and not isinstance(raw_document_id, str):
-            raise TypeError("current PDF document ID must be a string or null")
-        if raw_page is not None and not isinstance(raw_page, Mapping):
-            raise TypeError("current PDF page must be an object or null")
-
-        page = None if raw_page is None else coerce_current_pdf_page_context(raw_page)
-        if raw_page is not None and page is None:
-            raise TypeError("current PDF page metadata is invalid")
-
-        page_document_id = None if page is None else page["document_id"]
-        if (
-            raw_document_id is not None
-            and page_document_id is not None
-            and raw_document_id != page_document_id
-        ):
-            raise ValueError("current PDF and page document IDs disagree")
-    except (KeyError, TypeError, ValueError) as exc:
-        location = "" if context is None else f" for {context}"
-        raise CurrentPdfStateInvariantError(
-            f"Persisted current PDF state metadata is invalid{location}."
-        ) from exc
-
-    return CurrentPdfContext(
-        name=raw_name,
-        document_id=(
-            raw_document_id if raw_document_id is not None else page_document_id
-        ),
-        page=page,
-    )
-
-
-def empty_current_pdf_context_key() -> CurrentPdfContextKey:
-    return (None, None, current_page_context_key(None))
+    """Raised when canonical persisted current-PDF metadata cannot hydrate."""

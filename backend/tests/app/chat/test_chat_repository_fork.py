@@ -22,7 +22,7 @@ from tests.app.chat.generated_context_helpers import generated_context_draft
 
 _SOURCE_THREAD_TITLE = "Fork source"
 _SOURCE_CONTEXT_BASELINE = {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "projectDocuments": {
         "total_count": 1,
         "rendered_count": 1,
@@ -47,12 +47,13 @@ _SOURCE_CONTEXT_BASELINE = {
             "ocr_blocks_sha256": None,
         }
     ],
-    "initialCurrentPdfName": "Baseline.pdf",
-    "initialCurrentPdfDocumentId": "doc-baseline",
-    "initialCurrentPdfPage": {
+    "initialCurrentPdf": {
+        "name": "Baseline.pdf",
         "document_id": "doc-baseline",
-        "page_index": 0,
-        "page_number": 1,
+        "page": {
+            "page_index": 0,
+            "markdown_window": None,
+        },
     },
 }
 _SOURCE_THREAD_METADATA = {

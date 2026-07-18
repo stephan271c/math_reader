@@ -57,14 +57,13 @@ def test_record_exposes_reading_position_typed_facts() -> None:
     message = _message(
         "reading_position",
         {
-            "reading_position": {
-                "current_pdf_name": "Paper.pdf",
+            "current_pdf": {
+                "name": "Paper.pdf",
                 "document_id": document_id,
-            },
-            "current_pdf_page": {
-                "document_id": document_id,
-                "page_index": 2,
-                "page_number": 3,
+                "page": {
+                    "page_index": 2,
+                    "markdown_window": None,
+                },
             },
         },
     )
@@ -72,9 +71,9 @@ def test_record_exposes_reading_position_typed_facts() -> None:
     record = required_generated_context_record_from_message(message)
 
     assert isinstance(record.snapshot, ReadingPositionContextSnapshot)
-    assert record.snapshot.current_pdf_name == "Paper.pdf"
-    assert record.snapshot.page is not None
-    assert record.snapshot.page.page_number == 3
+    assert record.snapshot.current_pdf.name == "Paper.pdf"
+    assert record.snapshot.current_pdf.page is not None
+    assert record.snapshot.current_pdf.page.page_number == 3
 
 
 def test_record_preserves_project_event_payload_without_status_recomputation() -> None:
@@ -130,11 +129,11 @@ def test_record_order_uses_derived_snapshot_discriminator() -> None:
             role=ChatMessageRole.context,
             content="reading",
             metadata_json={
-                "reading_position": {
-                    "current_pdf_name": "Paper.pdf",
+                "current_pdf": {
+                    "name": "Paper.pdf",
                     "document_id": "doc-1",
+                    "page": None,
                 },
-                "current_pdf_page": None,
             },
             is_generated_context=True,
             context_event="reading_position",

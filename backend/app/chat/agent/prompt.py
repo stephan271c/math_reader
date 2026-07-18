@@ -7,6 +7,7 @@ source_ref citations, OCR markdown line windows, and current-PDF defaults.
 from __future__ import annotations
 
 from app.chat.context.types import PdfChatContext
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.rendering import (
     render_initial_reading_position_context,
     render_project_documents_context,
@@ -53,9 +54,10 @@ def build_pdf_chat_system_prompt(context: PdfChatContext) -> str:
     if project_documents:
         lines.extend(["", project_documents])
     initial_position = render_initial_reading_position_context(
-        current_pdf_name=baseline["initialCurrentPdfName"],
-        current_pdf_document_id=baseline["initialCurrentPdfDocumentId"],
-        page=baseline["initialCurrentPdfPage"],
+        CurrentPdfContext.from_metadata(
+            baseline["initialCurrentPdf"],
+            context="prepared initial reading position",
+        )
     )
     if initial_position:
         lines.extend(["", initial_position])

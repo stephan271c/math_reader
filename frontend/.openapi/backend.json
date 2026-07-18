@@ -428,38 +428,6 @@
             ],
             "title": "Agentreasoningeffort"
           },
-          "currentPdfDocumentId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currentpdfdocumentid"
-          },
-          "currentPdfName": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currentpdfname"
-          },
-          "currentPdfPage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CurrentPdfPageInput"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "message": {
             "title": "Message",
             "type": "string"
@@ -782,38 +750,6 @@
               }
             ],
             "title": "Agentreasoningeffort"
-          },
-          "currentPdfDocumentId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currentpdfdocumentid"
-          },
-          "currentPdfName": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currentpdfname"
-          },
-          "currentPdfPage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CurrentPdfPageInput"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "message": {
             "title": "Message",
@@ -1416,33 +1352,6 @@
           "current_pdf_document_id"
         ],
         "title": "CitationContextMetadata",
-        "type": "object"
-      },
-      "CurrentPdfPageInput": {
-        "description": "Client-reported reading position using zero-based index and one-based label.",
-        "properties": {
-          "document_id": {
-            "format": "uuid",
-            "title": "Document Id",
-            "type": "string"
-          },
-          "page_index": {
-            "minimum": 0.0,
-            "title": "Page Index",
-            "type": "integer"
-          },
-          "page_number": {
-            "minimum": 1.0,
-            "title": "Page Number",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "document_id",
-          "page_index",
-          "page_number"
-        ],
-        "title": "CurrentPdfPageInput",
         "type": "object"
       },
       "DataRagSourcesChunk": {

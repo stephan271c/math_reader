@@ -256,6 +256,15 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         ),
     )
 
+    async with session_factory() as session:
+        await ChatRepository(session).update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[original_document_id, second_document_id],
+            active_document_id=original_document_id,
+            page_by_document_id={original_document_id: 2, second_document_id: 1},
+        )
+        await session.commit()
+
     with monkeypatch.context() as admission_patch:
         admission_patch.setattr(
             turn_context_module,
@@ -268,15 +277,19 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             checkpoint_history=checkpoint_history,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="original.pdf",
-                currentPdfDocumentId=original_document_id_string,
-                currentPdfPage={
-                    "document_id": original_document_id,
-                    "page_index": 1,
-                    "page_number": 2,
-                },
                 selections=[frozen_selection, second_frozen_selection],
                 agentModel="admitted-model",
+                workspaceState={
+                    "openDocumentIds": [
+                        original_document_id_string,
+                        str(second_document_id),
+                    ],
+                    "activeDocumentId": original_document_id_string,
+                    "pageByDocumentId": {
+                        original_document_id_string: 2,
+                        str(second_document_id): 1,
+                    },
+                },
             ),
             answer=True,
         )
@@ -412,18 +425,15 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         for anchor in regenerated_anchors
     ] == admitted_anchor_facts
 
-    assert regenerated.context["currentPdfName"] == "original.pdf"
-    assert regenerated.context["currentPdfDocumentId"] == original_document_id_string
     frozen_page_context = {
-        "document_id": original_document_id_string,
         "page_index": 1,
-        "page_number": 2,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
+        "markdown_window": None,
     }
-    assert regenerated.context["currentPdfPage"] == frozen_page_context
+    assert regenerated.context["currentPdf"] == {
+        "name": "original.pdf",
+        "document_id": original_document_id_string,
+        "page": frozen_page_context,
+    }
     assert [
         selection.to_metadata() for selection in regenerated.context["selections"]
     ] == [
@@ -432,7 +442,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     ]
     assert regenerated.context["agentModel"] == "current-model"
     assert (
-        regenerated.context["contextBaseline"]["initialCurrentPdfPage"]
+        regenerated.context["contextBaseline"]["initialCurrentPdf"]["page"]
         == frozen_page_context
     )
     baseline_items = regenerated.context["contextBaseline"]["projectDocuments"]["items"]

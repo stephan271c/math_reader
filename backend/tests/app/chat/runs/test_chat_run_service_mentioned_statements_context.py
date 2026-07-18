@@ -64,8 +64,6 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             payload=chat_run_request(
                 message="How does Lemma 4.5 depend on previous results?",
                 message_id=human_message_id,
-                currentPdfName="OCR document",
-                currentPdfDocumentId=str(document_id),
                 workspaceState={
                     "openDocumentIds": [str(document_id)],
                     "activeDocumentId": str(document_id),
@@ -125,8 +123,6 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Start on the first document.",
-                currentPdfName="OCR document",
-                currentPdfDocumentId=str(first_document_id),
             ),
         )
 
@@ -162,8 +158,11 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Can you locate Lemma 4.5?",
-                currentPdfName="Post-baseline document",
-                currentPdfDocumentId=str(second_document_id),
+                workspaceState={
+                    "openDocumentIds": [str(second_document_id)],
+                    "activeDocumentId": str(second_document_id),
+                    "pageByDocumentId": {},
+                },
             ),
         )
 

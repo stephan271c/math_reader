@@ -1,4 +1,3 @@
-import type { CurrentPdfPageContext } from "@/lib/chat/scope";
 import type { HighlightRect } from "@/lib/pdf/highlights";
 import type {
   PdfViewerLayoutElementOptions,
@@ -10,12 +9,6 @@ export type ClearDocumentHighlightsTarget =
   | { type: "all" }
   | { type: "backend"; backendDocumentId: string }
   | { type: "viewer"; viewerDocumentId: string };
-
-export interface PdfViewerCurrentContextSnapshot {
-  currentPdfName: string | null;
-  currentPdfDocumentId: string | null;
-  currentPdfPage: CurrentPdfPageContext | null;
-}
 
 export interface OpenDocumentOptions {
   autoActivate?: boolean;

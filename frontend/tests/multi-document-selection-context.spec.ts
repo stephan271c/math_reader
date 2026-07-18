@@ -287,13 +287,6 @@ async function chooseThread(page: Page, preview: string): Promise<void> {
 
 function canonicalChatRunRequest(documentId = DOC_INDEXED_ID): ChatRunRequest {
   return {
-    currentPdfDocumentId: DOC_INDEXED_ID,
-    currentPdfName: "Indexed Paper",
-    currentPdfPage: {
-      document_id: DOC_INDEXED_ID,
-      page_index: 0,
-      page_number: 1,
-    },
     message: "Validate the fixture boundary",
     message_id: "77777777-7777-4777-8777-777777777777",
     selections: [

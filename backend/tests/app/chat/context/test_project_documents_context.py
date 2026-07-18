@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
@@ -46,7 +47,7 @@ def _baseline(
     snapshots: list[ProjectDocumentSnapshot] | None = None,
 ) -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=1,
+        schema_version=2,
         project_documents={
             "total_count": 0,
             "rendered_count": 0,
@@ -54,9 +55,7 @@ def _baseline(
             "items": [],
         },
         project_document_snapshots=tuple(snapshots or []),
-        initial_current_pdf_name=None,
-        initial_current_pdf_document_id=None,
-        initial_current_pdf_page=None,
+        initial_current_pdf=CurrentPdfContext(),
     )
 
 

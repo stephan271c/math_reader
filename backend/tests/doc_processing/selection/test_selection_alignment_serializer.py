@@ -108,8 +108,8 @@ def _page_summary(**overrides: Any) -> AlignmentPageSummary:
         "mapped_line_count": 1,
         "markdown_start_offset": 0,
         "markdown_end_offset": 11,
-        "markdown_start_line": 0,
-        "markdown_end_line": 0,
+        "markdown_start_line": 1,
+        "markdown_end_line": 1,
         "confidence": "high",
     }
     fields.update(overrides)
@@ -167,14 +167,13 @@ def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
     )
 
     assert mapped.is_mapped is True
-    assert mapped.as_read_model() == {
-        "page_index": 0,
-        "markdown_start_offset": 0,
-        "markdown_end_offset": 11,
-        "markdown_start_line": 0,
-        "markdown_end_line": 0,
-        "confidence": "high",
-    }
+    assert mapped.page_index == 0
+    assert mapped.mapped_line_count == 1
+    assert mapped.markdown_start_offset == 0
+    assert mapped.markdown_end_offset == 11
+    assert mapped.markdown_start_line == 1
+    assert mapped.markdown_end_line == 1
+    assert mapped.confidence == "high"
     assert unmapped.is_mapped is False
 
 
@@ -190,6 +189,10 @@ def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
         (
             {"markdown_start_line": 2, "markdown_end_line": 1},
             r"markdown_start_line <= markdown_end_line",
+        ),
+        (
+            {"markdown_start_line": 0, "markdown_end_line": 1},
+            r"positive markdown line bounds",
         ),
         ({"confidence": "low"}, r"confidence must be high or medium"),
         (

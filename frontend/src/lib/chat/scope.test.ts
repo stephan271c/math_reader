@@ -20,9 +20,6 @@ test("scope helpers keep project scope stable", () => {
   assert.deepEqual(buildRunContext("project-1", []), {
     project_id: "project-1",
     selections: [],
-    currentPdfName: null,
-    currentPdfDocumentId: null,
-    currentPdfPage: null,
     agentModel: null,
     agentApiKey: null,
     agentProvider: null,
@@ -47,8 +44,6 @@ test("run context includes transient selection and model settings", () => {
           text: "Selected text",
         }),
       ],
-      " Active Paper.pdf ",
-      " doc-1 ",
       {
         agentModel: " glm-5.1 ",
         agentApiKey: " sk-test ",
@@ -56,7 +51,6 @@ test("run context includes transient selection and model settings", () => {
         agentBaseUrl: " https://api.z.ai/api/paas/v4/ ",
         agentReasoningEffort: "high",
       },
-      { document_id: "doc-1", page_index: 2, page_number: 3 },
     ),
     {
       project_id: "project-1",
@@ -68,9 +62,6 @@ test("run context includes transient selection and model settings", () => {
           text: "Selected text",
         },
       ],
-      currentPdfName: "Active Paper.pdf",
-      currentPdfDocumentId: "doc-1",
-      currentPdfPage: { document_id: "doc-1", page_index: 2, page_number: 3 },
       agentModel: "glm-5.1",
       agentApiKey: "sk-test",
       agentProvider: "zai",
@@ -80,7 +71,7 @@ test("run context includes transient selection and model settings", () => {
   );
 });
 
-test("run context detaches captured backend selections and PDF page state", () => {
+test("run context detaches captured backend selections", () => {
   const selections = [
     {
       document_id: "doc-a",
@@ -93,40 +84,26 @@ test("run context detaches captured backend selections and PDF page state", () =
       text: "Selection A",
     },
   ];
-  const currentPdfPage = {
-    document_id: "doc-a",
-    page_index: 0,
-    page_number: 1,
-  };
-
   const context = buildRunContextFromBackendSelections(
     "project-1",
     selections,
-    "A.pdf",
-    "doc-a",
     {},
-    currentPdfPage,
   );
   selections[0]!.text = "mutated";
   selections[0]!.pages[0]!.rects[0]!.x1 = 99;
-  currentPdfPage.page_number = 99;
 
   assert.equal(context.selections[0]?.text, "Selection A");
   assert.equal(context.selections[0]?.pages[0]?.rects[0]?.x1, 1);
-  assert.equal(context.currentPdfPage?.page_number, 1);
 });
 
 test("run context keeps unknown provider strings for backend validation", () => {
   assert.deepEqual(
-    buildRunContext("project-1", [], null, null, {
+    buildRunContext("project-1", [], {
       agentProvider: " custom-backend-provider ",
     }),
     {
       project_id: "project-1",
       selections: [],
-      currentPdfName: null,
-      currentPdfDocumentId: null,
-      currentPdfPage: null,
       agentModel: null,
       agentApiKey: null,
       agentProvider: "custom-backend-provider",
@@ -138,7 +115,7 @@ test("run context keeps unknown provider strings for backend validation", () => 
 
 test("run context normalizes blank provider strings to null", () => {
   assert.equal(
-    buildRunContext("project-1", [], null, null, {
+    buildRunContext("project-1", [], {
       agentProvider: "   ",
     }).agentProvider,
     null,

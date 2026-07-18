@@ -34,7 +34,6 @@ import {
   PdfViewerSelectionContext,
   type PdfViewerSelectionContextValue,
 } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
-import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import {
   PdfViewerHighlightContext,
   usePdfViewerHighlights,
@@ -210,17 +209,6 @@ function renderPanel(
       threadId: string | null;
     } | null;
   } = { available: true, calls: 0, scopeOverride: null };
-  const currentPdfControls = {
-    value: {
-      currentPdfDocumentId: null as string | null,
-      currentPdfName: null as string | null,
-      currentPdfPage: null as {
-        document_id: string;
-        page_index: number;
-        page_number: number;
-      } | null,
-    },
-  };
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -348,38 +336,30 @@ function renderPanel(
               WorkspaceNavigationProvider,
               null,
               createElement(
-                PdfCurrentContext.Provider,
+                PdfViewerHighlightContext.Provider,
                 {
                   value: {
-                    getCurrentPdfContext: () => currentPdfControls.value,
+                    clearTransientHighlightOwner: (target, ownerKey) => {
+                      clearedHighlightTargets.push({ ownerKey, target });
+                      return clearHighlightResult;
+                    },
+                    highlightBackendDocumentRegions: async () => true,
+                    reserveDocumentHighlightFocus: () => ({
+                      isCurrent: () => true,
+                    }),
                   },
                 },
                 createElement(
-                  PdfViewerHighlightContext.Provider,
+                  SelectionProvider,
                   {
-                    value: {
-                      clearTransientHighlightOwner: (target, ownerKey) => {
-                        clearedHighlightTargets.push({ ownerKey, target });
-                        return clearHighlightResult;
-                      },
-                      highlightBackendDocumentRegions: async () => true,
-                      reserveDocumentHighlightFocus: () => ({
-                        isCurrent: () => true,
-                      }),
-                    },
+                    scope: { apiUrl, projectId: "project-1" },
                   },
                   createElement(
-                    SelectionProvider,
-                    {
-                      scope: { apiUrl, projectId: "project-1" },
-                    },
-                    createElement(
-                      SelectionRuntimeTestBridge,
-                      null,
-                      createElement(SelectionProbe),
-                      createElement(WorkspaceCaptureFixture),
-                      createElement(ChatPanel),
-                    ),
+                    SelectionRuntimeTestBridge,
+                    null,
+                    createElement(SelectionProbe),
+                    createElement(WorkspaceCaptureFixture),
+                    createElement(ChatPanel),
                   ),
                 ),
               ),
@@ -396,7 +376,6 @@ function renderPanel(
   return {
     clearedHighlightTargets,
     captureControls,
-    currentPdfControls,
     get firstPendingSelection() {
       return (
         selectionControls.current!.pendingSelections[0]?.rawSelection ?? null
@@ -740,7 +719,7 @@ test("new-thread create and admission use one identical captured workspace", asy
   }
 });
 
-test("new-thread admission uses the immutable A/B and PDF snapshot while later C remains pending", async () => {
+test("new-thread admission uses the immutable A/B and workspace snapshot while later C remains pending", async () => {
   const originalFetch = globalThis.fetch;
   const ensureResponse = createDeferred<Response>();
   let markEnsureStarted!: () => void;
@@ -781,15 +760,6 @@ test("new-thread admission uses the immutable A/B and PDF snapshot while later C
   const selectionC = selectionFixture("document-1", "Later C");
 
   try {
-    harness.currentPdfControls.value = {
-      currentPdfDocumentId: "document-1",
-      currentPdfName: "document-1.pdf",
-      currentPdfPage: {
-        document_id: "document-1",
-        page_index: 2,
-        page_number: 3,
-      },
-    };
     act(() => harness.setPendingSelections([selectionA, selectionB]));
     await user.type(
       harness.view.getByPlaceholderText("Ask about the open PDFs..."),
@@ -798,15 +768,6 @@ test("new-thread admission uses the immutable A/B and PDF snapshot while later C
     await user.click(harness.view.getByRole("button", { name: "Send" }));
     await ensureStarted;
 
-    harness.currentPdfControls.value = {
-      currentPdfDocumentId: "document-2",
-      currentPdfName: "document-2.pdf",
-      currentPdfPage: {
-        document_id: "document-2",
-        page_index: 7,
-        page_number: 8,
-      },
-    };
     act(() => harness.appendPendingSelection(selectionC));
     await waitFor(() => assert.equal(harness.pendingEntries.length, 3));
 
@@ -829,7 +790,10 @@ test("new-thread admission uses the immutable A/B and PDF snapshot while later C
         { document_id: "document-2", text: "Selection B" },
       ],
     );
-    assert.equal(runBody?.currentPdfDocumentId, "document-1");
+    assert.deepEqual(runBody?.workspaceState, capturedWorkspacePayload);
+    assert.equal("currentPdfDocumentId" in (runBody ?? {}), false);
+    assert.equal("currentPdfName" in (runBody ?? {}), false);
+    assert.equal("currentPdfPage" in (runBody ?? {}), false);
     assert.equal(harness.pendingEntries[0]?.selection.text, "Later C");
   } finally {
     harness.view.unmount();

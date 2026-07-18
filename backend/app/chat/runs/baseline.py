@@ -10,10 +10,7 @@ from __future__ import annotations
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.selection_types import ChatSelectionSnapshot
-from app.chat.context.types import (
-    CurrentPdfPageContext,
-    PdfChatContextBaseline,
-)
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
@@ -26,7 +23,6 @@ async def ensure_context_baseline(
     repository: ChatRepository,
     thread: ChatThread,
     current_pdf: CurrentPdfContext,
-    current_page: CurrentPdfPageContext | None,
     document_loader: ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
     """Return the thread baseline, creating the versioned metadata if absent."""
@@ -45,9 +41,7 @@ async def ensure_context_baseline(
             current_document_id=current_pdf.document_id,
         ),
         project_document_snapshots=tuple(documents),
-        initial_current_pdf_name=current_pdf.name,
-        initial_current_pdf_document_id=current_pdf.document_id,
-        initial_current_pdf_page=current_page,
+        initial_current_pdf=current_pdf,
     )
     repository.set_thread_context_baseline(
         thread,

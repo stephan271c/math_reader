@@ -209,15 +209,7 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
             str(second_document_id): 10,
         },
     }
-    assert persisted.metadata_json["current_pdf_state"] == {
-        "name": "A.pdf",
-        "document_id": str(first_document_id),
-        "page": {
-            "document_id": str(first_document_id),
-            "page_index": 2,
-            "page_number": 3,
-        },
-    }
+    assert "current_pdf_state" not in persisted.metadata_json
 
 
 async def test_chat_thread_creation_rejects_cross_project_workspace_documents(

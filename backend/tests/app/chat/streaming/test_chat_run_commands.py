@@ -411,8 +411,6 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
         json=_run_payload(
             "Use the admitted document",
             workspace_state=_workspace_state(before_document_id),
-            currentPdfName="before.pdf",
-            currentPdfDocumentId=before_document_id,
         ),
     )
     assert admitted.status_code == 202
@@ -434,12 +432,10 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
     await _wait_for_run(app, thread["id"])
 
     assert agent.context_seen is not None
-    assert agent.context_seen["currentPdfName"] == "before.pdf"
-    assert agent.context_seen["currentPdfDocumentId"] == before_document_id
-    assert agent.context_seen["currentPdfPage"] == {
+    assert agent.context_seen["currentPdf"] == {
+        "name": "before.pdf",
         "document_id": before_document_id,
-        "page_index": 0,
-        "page_number": 1,
+        "page": {"page_index": 0, "markdown_window": None},
     }
 
 
@@ -551,7 +547,6 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
             json=_run_payload(
                 "Rich",
                 workspace_state=_workspace_state(active_document_id),
-                currentPdfDocumentId=active_document_id,
             ),
         )
     ).status_code == 202

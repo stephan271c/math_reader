@@ -93,7 +93,7 @@ def citation_context_from_chat_context(
 ) -> CitationContextMetadata | None:
     """Capture the active PDF context as stable message metadata."""
 
-    document_id = context["currentPdfDocumentId"]
+    document_id = context["currentPdf"]["document_id"]
     if not isinstance(document_id, str) or not document_id.strip():
         return None
     return {"current_pdf_document_id": document_id.strip()}

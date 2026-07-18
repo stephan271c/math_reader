@@ -21,7 +21,6 @@ from app.chat.context.project_documents import (
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
-    CurrentPdfPageContext,
     PdfChatContext,
     PdfChatContextBaseline,
 )
@@ -33,14 +32,14 @@ from app.chat.runs.baseline import (
     selections_with_trusted_document_titles,
 )
 from app.chat.runs.current_pdf import (
-    current_pdf_from_existing_context,
-    resolve_and_persist_current_pdf_for_payload,
+    resolve_current_pdf_for_workspace,
     should_add_new_reading_position,
     should_preserve_or_add_replay_reading_position,
 )
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
 from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
+from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
 class RegenerationContextRepository(Protocol):
@@ -73,7 +72,6 @@ def chat_context(
     project_id: UUID,
     selections: list[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
-    current_page: CurrentPdfPageContext | None,
     baseline: PdfChatContextBaseline,
     payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
 ) -> PdfChatContext:
@@ -82,9 +80,7 @@ def chat_context(
     return {
         "project_id": str(project_id),
         "selections": selections,
-        "currentPdfName": current_pdf.name,
-        "currentPdfDocumentId": current_pdf.document_id,
-        "currentPdfPage": current_page,
+        "currentPdf": current_pdf.to_metadata(),
         "contextBaseline": baseline.to_metadata(),
         **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
     }
@@ -100,6 +96,7 @@ async def resolve_new_turn_context(
     human_message_id: UUID,
     selections: list[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
+    workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
 
@@ -108,20 +105,15 @@ async def resolve_new_turn_context(
         thread_id,
         project_id=project_id,
     )
-    current_pdf = await resolve_and_persist_current_pdf_for_payload(
+    current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
-        repository=repository,
-        project_id=project_id,
-        thread=thread,
-        payload=payload,
+        workspace_state=workspace_state,
         document_loader=document_loader,
     )
-    current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
         current_pdf=current_pdf,
-        current_page=current_page,
         document_loader=document_loader,
     )
     selections = selections_with_trusted_document_titles(selections, baseline)
@@ -164,7 +156,6 @@ async def resolve_new_turn_context(
             project_id=project_id,
             selections=selections,
             current_pdf=current_pdf,
-            current_page=current_page,
             baseline=baseline,
             payload=payload,
         ),
@@ -183,6 +174,7 @@ async def resolve_replay_turn_context(
     human_content: str,
     selections: list[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
+    workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
     """Rebuild context for an edit using persisted turn records as input."""
 
@@ -197,24 +189,15 @@ async def resolve_replay_turn_context(
         thread.id,
         project_id=project_id,
     )
-    current_pdf = await resolve_and_persist_current_pdf_for_payload(
+    current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
-        repository=repository,
-        project_id=project_id,
-        thread=thread,
-        payload=payload,
+        workspace_state=workspace_state,
         document_loader=document_loader,
-        fallback=current_pdf_from_existing_context(
-            persisted_context_records,
-            human_message_id,
-        ),
     )
-    current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
         current_pdf=current_pdf,
-        current_page=current_page,
         document_loader=document_loader,
     )
     selections = selections_with_trusted_document_titles(selections, baseline)
@@ -252,7 +235,6 @@ async def resolve_replay_turn_context(
             project_id=project_id,
             selections=selections,
             current_pdf=current_pdf,
-            current_page=current_page,
             baseline=baseline,
             payload=payload,
         ),
@@ -279,13 +261,12 @@ async def resolve_regeneration_turn_context(
         )
     baseline = PdfChatContextBaseline.from_metadata(metadata["context_baseline"])
 
-    current_pdf = await repository.get_latest_reading_position_context_through_human(
-        thread_id=thread.id,
-        human_message=human_message,
-    ) or CurrentPdfContext(
-        name=baseline.initial_current_pdf_name,
-        document_id=baseline.initial_current_pdf_document_id,
-        page=baseline.initial_current_pdf_page,
+    current_pdf = (
+        await repository.get_latest_reading_position_context_through_human(
+            thread_id=thread.id,
+            human_message=human_message,
+        )
+        or baseline.initial_current_pdf
     )
     selections = selections_with_trusted_document_titles(selections, baseline)
     drafts = await repository.list_generated_context_drafts_for_human_turn(
@@ -299,7 +280,6 @@ async def resolve_regeneration_turn_context(
             project_id=project_id,
             selections=selections,
             current_pdf=current_pdf,
-            current_page=current_pdf.page,
             baseline=baseline,
             payload=payload,
         ),

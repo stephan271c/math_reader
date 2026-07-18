@@ -71,6 +71,7 @@ from app.chat.runs.turn_context import (
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
+from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -319,7 +320,7 @@ class ChatRunService:
         """Prepare a new human turn in the caller-owned transaction."""
 
         loaded = await _load_thread(self.repository, thread_id)
-        await self.repository.replace_thread_workspace_state(
+        workspace_state = await self.repository.replace_thread_workspace_state(
             loaded.thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
@@ -374,6 +375,7 @@ class ChatRunService:
                 session=self.session,
                 project_id=loaded.project_id,
             ),
+            workspace_state=workspace_state,
         )
         await self.repository.replace_context_messages_for_human(
             thread_id=thread_id,
@@ -496,7 +498,7 @@ class ChatRunService:
             latest_human_message,
             human_message_id,
         )
-        await self.repository.replace_thread_workspace_state(
+        workspace_state = await self.repository.replace_thread_workspace_state(
             loaded.thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
@@ -536,6 +538,7 @@ class ChatRunService:
             human_message=human_message,
             payload=payload,
             selections=selections,
+            workspace_state=workspace_state,
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
             canonical_assistant=next(
                 (
@@ -584,6 +587,7 @@ class ChatRunService:
         human_message: ChatMessage,
         payload: ChatEditRequest,
         selections: list[ChatSelectionSnapshot],
+        workspace_state: ThreadWorkspaceState,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:
@@ -640,6 +644,7 @@ class ChatRunService:
                 session=self.session,
                 project_id=loaded.project_id,
             ),
+            workspace_state=workspace_state,
         )
         return _ReplayPreparation(
             human_message_id=human_message_id,

@@ -10,7 +10,6 @@ import {
 } from "@/lib/chat/scope";
 import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 import { useSettingsStore } from "@/lib/settings-store";
-import { useCurrentPdfContext } from "@/sections/pdf-viewer/pdf-current-context";
 
 interface UseChatRunContextOptions {
   projectId: string;
@@ -25,7 +24,6 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { getCurrentPdfContext } = useCurrentPdfContext();
 
   const settingsPayload = useMemo<AgentSettingsInput>(
     () => ({
@@ -46,18 +44,9 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
 
   const buildRunContextForSelections = useCallback(
     (selections: readonly PendingSelection[]) => {
-      const { currentPdfName, currentPdfDocumentId, currentPdfPage } =
-        getCurrentPdfContext();
-      return buildRunContext(
-        projectId,
-        selections,
-        currentPdfName,
-        currentPdfDocumentId,
-        settingsPayload,
-        currentPdfPage,
-      );
+      return buildRunContext(projectId, selections, settingsPayload);
     },
-    [getCurrentPdfContext, projectId, settingsPayload],
+    [projectId, settingsPayload],
   );
 
   const buildCurrentRunContext = useCallback(
@@ -67,18 +56,13 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
 
   const buildRunContextForSelectionRequests = useCallback(
     (selections: readonly ActiveSelectionRequest[]) => {
-      const { currentPdfName, currentPdfDocumentId, currentPdfPage } =
-        getCurrentPdfContext();
       return buildRunContextFromBackendSelections(
         projectId,
         selections,
-        currentPdfName,
-        currentPdfDocumentId,
         settingsPayload,
-        currentPdfPage,
       );
     },
-    [getCurrentPdfContext, projectId, settingsPayload],
+    [projectId, settingsPayload],
   );
 
   return {

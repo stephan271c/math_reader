@@ -11,7 +11,6 @@ from app.chat.enums import ChatMessageRole
 from app.chat.context.page_context import resolve_current_page_context
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
@@ -46,12 +45,10 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 6,
-                    "page_number": 7,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 7},
                 },
             ),
         )
@@ -60,15 +57,10 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<reading_position>" not in prepared.agent_input["messages"][0].content
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdfPage"]
+    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
     assert baseline_page == {
-        "document_id": str(document_id),
         "page_index": 6,
-        "page_number": 7,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
+        "markdown_window": None,
     }
 
     async with session_factory() as session:
@@ -107,12 +99,10 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 6,
-                    "page_number": 7,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 7},
                 },
             ),
         )
@@ -129,14 +119,9 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert snapshots[0]["source_pdf_sha256"] is None
     assert snapshots[0]["ocr_markdown_sha256"] is None
     assert snapshots[0]["ocr_blocks_sha256"] is None
-    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
-        "document_id": str(document_id),
+    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
         "page_index": 6,
-        "page_number": 7,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
+        "markdown_window": None,
     }
 
 
@@ -158,25 +143,17 @@ async def test_current_page_context_skips_alignment_source_loading_without_ocr(
     )
 
     async with session_factory() as session:
+        document = (
+            await ProjectsRepository(session).list_document_snapshots(project_id)
+        )[0]
         context = await resolve_current_page_context(
             session=session,
-            project_id=project_id,
-            page=CurrentPdfPageInput(
-                document_id=document_id,
-                page_index=2,
-                page_number=3,
-            ),
+            document=document,
+            page_index=2,
         )
 
-    assert context == {
-        "document_id": str(document_id),
-        "page_index": 2,
-        "page_number": 3,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
-    }
+    assert context.page_index == 2
+    assert context.markdown_window is None
 
 
 async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact(
@@ -188,15 +165,14 @@ async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact
     )
 
     async with session_factory() as session:
+        document = (
+            await ProjectsRepository(session).list_document_snapshots(project_id)
+        )[0]
         with pytest.raises(AlignmentSourceOcrNotReadyError):
             await resolve_current_page_context(
                 session=session,
-                project_id=project_id,
-                page=CurrentPdfPageInput(
-                    document_id=document_id,
-                    page_index=2,
-                    page_number=3,
-                ),
+                document=document,
+                page_index=2,
             )
 
 
@@ -232,25 +208,18 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 2,
-                    "page_number": 3,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 3},
                 },
             ),
         )
 
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdfPage"]
+    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
     assert baseline_page == {
-        "document_id": str(document_id),
         "page_index": 2,
-        "page_number": 3,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
+        "markdown_window": None,
     }
     async with session_factory() as session:
         alignment_page = await session.get(
@@ -348,24 +317,21 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 2,
-                    "page_number": 3,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 3},
                 },
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
-        "document_id": str(document_id),
+    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
         "page_index": 2,
-        "page_number": 3,
-        "markdown_start_line": 2,
-        "markdown_end_line": 3,
-        "mapping_method": "alignment",
-        "confidence": "high",
+        "markdown_window": {
+            "start_line": 2,
+            "end_line": 3,
+            "confidence": "high",
+        },
     }
 
 
@@ -430,22 +396,15 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain this page",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 2,
-                    "page_number": 3,
+                workspaceState={
+                    "openDocumentIds": [document_id],
+                    "activeDocumentId": document_id,
+                    "pageByDocumentId": {document_id: 3},
                 },
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
-        "document_id": str(document_id),
+    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
         "page_index": 2,
-        "page_number": 3,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "mapping_method": None,
-        "confidence": "unavailable",
+        "markdown_window": None,
     }

@@ -50,8 +50,6 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(
@@ -94,8 +92,6 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             payload=chat_run_request(
                 message="First",
                 message_id=first_human_message_id,
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
                 workspaceState={
                     "openDocumentIds": [str(document_id)],
                     "activeDocumentId": str(document_id),
@@ -151,8 +147,6 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
 
@@ -217,8 +211,6 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(
@@ -268,8 +260,6 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(
@@ -344,8 +334,6 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(
@@ -458,8 +446,6 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(
@@ -556,8 +542,6 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             thread_id=thread_id,
             payload=chat_run_request(
                 message="First",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
         await _commit_and_complete_turn(

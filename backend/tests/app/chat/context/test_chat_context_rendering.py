@@ -10,7 +10,11 @@ from langchain_core.messages import (
     SystemMessage,
 )
 
-from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfMarkdownLineWindow,
+    CurrentPdfPage,
+)
 from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
@@ -131,7 +135,7 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            current_pdf_name="Active Paper.pdf",
+            current_pdf=CurrentPdfContext(name="Active Paper.pdf"),
             selections=[
                 _selection_snapshot(
                     document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -172,7 +176,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             context_baseline={
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "projectDocuments": {
                     "total_count": 1,
                     "rendered_count": 1,
@@ -197,16 +201,17 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         "ocr_blocks_sha256": None,
                     }
                 ],
-                "initialCurrentPdfName": "Paper.pdf",
-                "initialCurrentPdfDocumentId": "doc-1",
-                "initialCurrentPdfPage": {
+                "initialCurrentPdf": {
+                    "name": "Paper.pdf",
                     "document_id": "doc-1",
-                    "page_index": 6,
-                    "page_number": 7,
-                    "markdown_start_line": 201,
-                    "markdown_end_line": 246,
-                    "mapping_method": "alignment",
-                    "confidence": "high",
+                    "page": {
+                        "page_index": 6,
+                        "markdown_window": {
+                            "start_line": 201,
+                            "end_line": 246,
+                            "confidence": "high",
+                        },
+                    },
                 },
             },
         )
@@ -271,15 +276,14 @@ def test_generated_context_messages_precede_human_message() -> None:
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
                 document_id=document_id,
-                page={
-                    "document_id": document_id,
-                    "page_index": 0,
-                    "page_number": 1,
-                    "markdown_start_line": 10,
-                    "markdown_end_line": 12,
-                    "mapping_method": "alignment",
-                    "confidence": "high",
-                },
+                page=CurrentPdfPage(
+                    page_index=0,
+                    markdown_window=CurrentPdfMarkdownLineWindow(
+                        start_line=10,
+                        end_line=12,
+                        confidence="high",
+                    ),
+                ),
             ),
             include_reading_position=True,
         )
@@ -1015,11 +1019,11 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
         role=ChatMessageRole.context,
         content="<reading_position>\nPage 2\n</reading_position>",
         metadata_json={
-            "reading_position": {
-                "current_pdf_name": "paper.pdf",
+            "current_pdf": {
+                "name": "paper.pdf",
                 "document_id": "doc-1",
-            },
-            "current_pdf_page": None,
+                "page": None,
+            }
         },
         is_generated_context=True,
         context_event="reading_position",

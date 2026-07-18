@@ -298,6 +298,10 @@ class AlignmentPageSummary:
             raise AlignmentShardInvariantError(
                 f"{context} requires markdown_start_offset < markdown_end_offset"
             )
+        if self.markdown_start_line < 1 or self.markdown_end_line < 1:
+            raise AlignmentShardInvariantError(
+                f"{context} requires positive markdown line bounds"
+            )
         if self.markdown_start_line > self.markdown_end_line:
             raise AlignmentShardInvariantError(
                 f"{context} requires markdown_start_line <= markdown_end_line"
@@ -310,25 +314,6 @@ class AlignmentPageSummary:
     @property
     def is_mapped(self) -> bool:
         return self.markdown_start_offset is not None
-
-    def as_read_model(self) -> dict[str, int | str]:
-        if not self.is_mapped:
-            raise AlignmentShardInvariantError(
-                f"current alignment page {self.page_index} summary is unmapped"
-            )
-        assert self.markdown_start_offset is not None
-        assert self.markdown_end_offset is not None
-        assert self.markdown_start_line is not None
-        assert self.markdown_end_line is not None
-        assert self.confidence is not None
-        return {
-            "page_index": self.page_index,
-            "markdown_start_offset": self.markdown_start_offset,
-            "markdown_end_offset": self.markdown_end_offset,
-            "markdown_start_line": self.markdown_start_line,
-            "markdown_end_line": self.markdown_end_line,
-            "confidence": self.confidence,
-        }
 
 
 @dataclass(frozen=True, slots=True)

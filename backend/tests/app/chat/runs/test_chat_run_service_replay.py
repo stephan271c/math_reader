@@ -81,8 +81,7 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
         session_factory,
         app_factory,
         failed_attempt_reading_position_metadata={
-            "reading_position": "bad",
-            "current_pdf_page": None,
+            "current_pdf": "bad",
         },
     )
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
@@ -93,6 +92,14 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
             thread_id=thread_id,
             human_id=human_id,
             assistant_id=assistant_id,
+            edit_payload=chat_edit_request(
+                message="new question",
+                workspaceState={
+                    "openDocumentIds": [page_context["document_id"]],
+                    "activeDocumentId": page_context["document_id"],
+                    "pageByDocumentId": {page_context["document_id"]: 3},
+                },
+            ),
         )
 
     _assert_replay_rebuilt_reading_position(
@@ -115,8 +122,7 @@ async def test_prepare_edit_rejects_malformed_persisted_reading_position(
         session_factory,
         app_factory,
         reading_position_metadata={
-            "reading_position": "bad",
-            "current_pdf_page": None,
+            "current_pdf": "bad",
         },
     )
 
@@ -157,8 +163,7 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
     )
 
 
-async def test_prepare_edit_commits_current_pdf_state_before_streaming(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_prepare_edit_persists_workspace_without_parallel_current_pdf_state(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -171,30 +176,8 @@ async def test_prepare_edit_commits_current_pdf_state_before_streaming(
             (ChatMessageRole.ai, "old answer"),
         ],
     )
-    current_pdf_updates: list[tuple[str | None, str | None]] = []
-    original_set_current_pdf = ChatRepository.set_thread_current_pdf_state_if_changed
-
-    def track_set_current_pdf(
-        self: ChatRepository,
-        thread,
-        *,
-        current_pdf,
-    ):
-        current_pdf_updates.append((current_pdf.name, current_pdf.document_id))
-        return original_set_current_pdf(
-            self,
-            thread,
-            current_pdf=current_pdf,
-        )
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "set_thread_current_pdf_state_if_changed",
-        track_set_current_pdf,
-    )
-
     async with session_factory() as session:
-        await ChatRunService(
+        prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
@@ -202,8 +185,6 @@ async def test_prepare_edit_commits_current_pdf_state_before_streaming(
             human_message_id=human_id,
             payload=chat_edit_request(
                 message="new question",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
                 workspaceState={
                     "openDocumentIds": [str(document_id)],
                     "activeDocumentId": str(document_id),
@@ -218,12 +199,12 @@ async def test_prepare_edit_commits_current_pdf_state_before_streaming(
 
     assert thread is not None
     assert thread.metadata_json is not None
-    assert thread.metadata_json["current_pdf_state"] == {
-        "name": "paper.pdf",
+    assert "current_pdf_state" not in thread.metadata_json
+    assert prepared.context["currentPdf"] == {
+        "name": "Scoped document",
         "document_id": str(document_id),
         "page": None,
     }
-    assert current_pdf_updates == [("paper.pdf", str(document_id))]
 
 
 async def test_prepare_edit_later_turn_replays_edited_human_payload(
@@ -258,7 +239,8 @@ async def test_prepare_edit_rejects_missing_checkpoint_history_without_mutation(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await app_factory.create_thread()
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     (
         first_human_id,
         first_assistant_id,
@@ -408,7 +390,10 @@ async def _seed_thread_with_replay_reading_position(
     reading_position_metadata: dict[str, Any] | None = None,
     failed_attempt_reading_position_metadata: dict[str, Any] | None = None,
 ) -> tuple[UUID, UUID, UUID, dict[str, Any]]:
-    _, thread_id = await app_factory.create_thread()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Scoped document"
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
@@ -416,11 +401,7 @@ async def _seed_thread_with_replay_reading_position(
             (ChatMessageRole.ai, "old answer"),
         ],
     )
-    page_context = {
-        "document_id": str(uuid4()),
-        "page_index": 2,
-        "page_number": 3,
-    }
+    page_context = {"document_id": str(document_id), "page_index": 2}
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread_basic(thread_id)
         assert thread is not None
@@ -430,7 +411,7 @@ async def _seed_thread_with_replay_reading_position(
         source_turn_id = UUID(str(human_message.turn_id))
         thread.metadata_json = {
             "context_baseline": {
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "projectDocuments": {
                     "total_count": 0,
                     "rendered_count": 0,
@@ -438,9 +419,11 @@ async def _seed_thread_with_replay_reading_position(
                     "items": [],
                 },
                 "projectDocumentSnapshots": [],
-                "initialCurrentPdfName": None,
-                "initialCurrentPdfDocumentId": None,
-                "initialCurrentPdfPage": None,
+                "initialCurrentPdf": {
+                    "name": None,
+                    "document_id": None,
+                    "page": None,
+                },
             }
         }
         context_messages = [
@@ -450,11 +433,14 @@ async def _seed_thread_with_replay_reading_position(
                 content="<reading_position>Current visible page: 3</reading_position>",
                 metadata_json=reading_position_metadata
                 or {
-                    "reading_position": {
-                        "current_pdf_name": "paper.pdf",
+                    "current_pdf": {
+                        "name": "Scoped document",
                         "document_id": page_context["document_id"],
-                    },
-                    "current_pdf_page": page_context,
+                        "page": {
+                            "page_index": page_context["page_index"],
+                            "markdown_window": None,
+                        },
+                    }
                 },
                 turn_id=source_turn_id,
                 is_generated_context=True,
@@ -532,8 +518,14 @@ def _assert_replay_rebuilt_reading_position(
     page_context: dict[str, Any],
     assistant_id: UUID,
 ) -> None:
-    assert prepared.context["currentPdfName"] == "paper.pdf"
-    assert prepared.context["currentPdfPage"] == page_context
+    assert prepared.context["currentPdf"] == {
+        "name": "Scoped document",
+        "document_id": page_context["document_id"],
+        "page": {
+            "page_index": page_context["page_index"],
+            "markdown_window": None,
+        },
+    }
     assert prepared.replacement_plan is not None
     _assert_replacement_deletes(prepared, assistant_id)
     assert len(prepared.replacement_plan.generated_context_drafts) == 1

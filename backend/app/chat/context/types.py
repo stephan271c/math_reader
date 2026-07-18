@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Literal, NotRequired, TypedDict
+from typing import ClassVar, Literal, TypedDict
 
-from app.chat.context.metadata_coercion import (
-    coerce_current_pdf_page_context,
-    is_strict_int,
+from app.chat.context.current_pdf import (
+    CurrentPdfContext,
+    CurrentPdfContextMetadata,
+    CurrentPdfStateInvariantError,
 )
+from app.chat.context.metadata_coercion import is_strict_int
 from app.chat.context.model_document_status import is_model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
@@ -23,14 +25,12 @@ from app.projects.snapshots import (
 )
 
 
-_CONTEXT_BASELINE_V1_KEYS = frozenset(
+_CONTEXT_BASELINE_V2_KEYS = frozenset(
     (
         "schemaVersion",
         "projectDocuments",
         "projectDocumentSnapshots",
-        "initialCurrentPdfName",
-        "initialCurrentPdfDocumentId",
-        "initialCurrentPdfPage",
+        "initialCurrentPdf",
     )
 )
 _PROJECT_DOCUMENTS_CONTEXT_KEYS = frozenset(
@@ -39,17 +39,6 @@ _PROJECT_DOCUMENTS_CONTEXT_KEYS = frozenset(
 _PROJECT_DOCUMENT_CONTEXT_ITEM_KEYS = frozenset(("id", "title", "status", "is_current"))
 _PROJECT_DOCUMENT_SNAPSHOT_KEYS = frozenset(
     ("id", "title", "status", *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS)
-)
-_CURRENT_PDF_PAGE_REQUIRED_KEYS = frozenset(
-    ("document_id", "page_index", "page_number")
-)
-_CURRENT_PDF_PAGE_OPTIONAL_KEYS = frozenset(
-    (
-        "markdown_start_line",
-        "markdown_end_line",
-        "mapping_method",
-        "confidence",
-    )
 )
 
 
@@ -77,39 +66,23 @@ def _require_exact_metadata_keys(
     raise ValueError(f"{label} has {' and '.join(details)}")
 
 
-class CurrentPdfPageContext(TypedDict):
-    """Zero-based PDF page identity plus optional one-indexed markdown window."""
-
-    document_id: str
-    page_index: int
-    page_number: int
-    markdown_start_line: NotRequired[int | None]
-    markdown_end_line: NotRequired[int | None]
-    mapping_method: NotRequired[str | None]
-    confidence: NotRequired[str | None]
-
-
 class PdfChatContextBaselineMetadata(TypedDict):
-    schemaVersion: Literal[1]
+    schemaVersion: Literal[2]
     projectDocuments: ProjectDocumentsContext
     projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
-    initialCurrentPdfName: str | None
-    initialCurrentPdfDocumentId: str | None
-    initialCurrentPdfPage: CurrentPdfPageContext | None
+    initialCurrentPdf: CurrentPdfContextMetadata
 
 
 @dataclass(frozen=True, slots=True)
 class PdfChatContextBaseline:
     """Persisted baseline used to detect context changes across chat turns."""
 
-    SCHEMA_VERSION: ClassVar[Literal[1]] = 1
+    SCHEMA_VERSION: ClassVar[Literal[2]] = 2
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     project_documents: ProjectDocumentsContext
     project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]
-    initial_current_pdf_name: str | None
-    initial_current_pdf_document_id: str | None
-    initial_current_pdf_page: CurrentPdfPageContext | None
+    initial_current_pdf: CurrentPdfContext
 
     def to_metadata(self) -> PdfChatContextBaselineMetadata:
         return {
@@ -118,9 +91,7 @@ class PdfChatContextBaseline:
             "projectDocumentSnapshots": [
                 snapshot.to_metadata() for snapshot in self.project_document_snapshots
             ],
-            "initialCurrentPdfName": self.initial_current_pdf_name,
-            "initialCurrentPdfDocumentId": self.initial_current_pdf_document_id,
-            "initialCurrentPdfPage": self.initial_current_pdf_page,
+            "initialCurrentPdf": self.initial_current_pdf.to_metadata(),
         }
 
     @classmethod
@@ -143,8 +114,8 @@ class PdfChatContextBaseline:
         try:
             _require_exact_metadata_keys(
                 raw_baseline,
-                expected=_CONTEXT_BASELINE_V1_KEYS,
-                label="version 1 baseline",
+                expected=_CONTEXT_BASELINE_V2_KEYS,
+                label="version 2 baseline",
             )
 
             raw_project_documents = raw_baseline["projectDocuments"]
@@ -236,68 +207,26 @@ class PdfChatContextBaseline:
                     )
                 snapshots.append(snapshot)
 
-            raw_page = raw_baseline["initialCurrentPdfPage"]
-            current_pdf_page: CurrentPdfPageContext | None
-            if raw_page is None:
-                current_pdf_page = None
-            else:
-                if not isinstance(raw_page, Mapping):
-                    raise TypeError("initialCurrentPdfPage must be an object or null")
-                page_keys = frozenset(raw_page)
-                missing_page_keys = _CURRENT_PDF_PAGE_REQUIRED_KEYS - page_keys
-                unexpected_page_keys = page_keys - (
-                    _CURRENT_PDF_PAGE_REQUIRED_KEYS | _CURRENT_PDF_PAGE_OPTIONAL_KEYS
-                )
-                if missing_page_keys or unexpected_page_keys:
-                    details: list[str] = []
-                    if missing_page_keys:
-                        details.append(f"missing keys {sorted(missing_page_keys)!r}")
-                    if unexpected_page_keys:
-                        details.append(
-                            "unexpected keys "
-                            f"{sorted((repr(key) for key in unexpected_page_keys))!r}"
-                        )
-                    raise ValueError(
-                        f"initialCurrentPdfPage has {' and '.join(details)}"
-                    )
-                current_pdf_page = coerce_current_pdf_page_context(raw_page)
-                if current_pdf_page is None:
-                    raise TypeError("initialCurrentPdfPage has invalid scalar fields")
-
-            initial_current_pdf_name = raw_baseline["initialCurrentPdfName"]
-            if initial_current_pdf_name is not None and not isinstance(
-                initial_current_pdf_name, str
-            ):
-                raise TypeError("initialCurrentPdfName must be a string or null")
-            initial_current_pdf_document_id = raw_baseline[
-                "initialCurrentPdfDocumentId"
-            ]
-            if initial_current_pdf_document_id is not None and not isinstance(
-                initial_current_pdf_document_id, str
-            ):
-                raise TypeError("initialCurrentPdfDocumentId must be a string or null")
-
             return cls(
                 schema_version=cls.SCHEMA_VERSION,
                 project_documents=project_documents,
                 project_document_snapshots=tuple(snapshots),
-                initial_current_pdf_name=initial_current_pdf_name,
-                initial_current_pdf_document_id=initial_current_pdf_document_id,
-                initial_current_pdf_page=current_pdf_page,
+                initial_current_pdf=CurrentPdfContext.from_metadata(
+                    raw_baseline["initialCurrentPdf"],
+                    context="chat context baseline",
+                ),
             )
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, CurrentPdfStateInvariantError) as exc:
             raise ChatContextBaselineInvalidError(
                 "Persisted chat context baseline metadata is invalid: "
-                f"version 1 is mechanically undecodable ({exc})."
+                f"version 2 is mechanically undecodable ({exc})."
             ) from exc
 
 
 class PdfChatContext(TypedDict):
     project_id: str
     selections: list[ChatSelectionSnapshot]
-    currentPdfName: str | None
-    currentPdfDocumentId: str | None
-    currentPdfPage: CurrentPdfPageContext | None
+    currentPdf: CurrentPdfContextMetadata
     contextBaseline: PdfChatContextBaselineMetadata
     agentModel: str | None
     agentApiKey: str | None

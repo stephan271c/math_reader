@@ -46,9 +46,6 @@ const context: ChatRunContext = {
   agentModel: null,
   agentProvider: null,
   agentReasoningEffort: null,
-  currentPdfDocumentId: null,
-  currentPdfName: null,
-  currentPdfPage: null,
   project_id: "project-1",
   selections: [],
 };
@@ -121,13 +118,6 @@ function invalidationForQueryKey(
 function contextWithSelection(documentId: string): ChatRunContext {
   return {
     ...context,
-    currentPdfDocumentId: documentId,
-    currentPdfName: "Paper.pdf",
-    currentPdfPage: {
-      document_id: documentId,
-      page_index: 0,
-      page_number: 1,
-    },
     selections: [
       {
         document_id: documentId,

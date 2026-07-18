@@ -523,13 +523,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                     "pageByDocumentId": {document_id: 4},
                 },
                 selections=[selection],
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
-                currentPdfPage={
-                    "document_id": document_id,
-                    "page_index": 3,
-                    "page_number": 4,
-                },
             ),
         )
         await session.commit()
@@ -541,8 +534,11 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert [
         selection.to_metadata() for selection in prepared.context["selections"]
     ] == [enriched_selection]
-    assert prepared.context["currentPdfName"] == "paper.pdf"
-    assert prepared.context["currentPdfDocumentId"] == str(document_id)
+    assert prepared.context["currentPdf"] == {
+        "name": "Scoped document",
+        "document_id": str(document_id),
+        "page": {"page_index": 3, "markdown_window": None},
+    }
     assert prepared.replacement_plan is None
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
@@ -578,8 +574,8 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 4}
     baseline = thread.metadata_json["context_baseline"]
-    assert baseline["schemaVersion"] == 1
-    assert baseline["initialCurrentPdfName"] == "paper.pdf"
+    assert baseline["schemaVersion"] == 2
+    assert baseline["initialCurrentPdf"] == prepared.context["currentPdf"]
     assert baseline["projectDocuments"]["items"][0]["is_current"] is True
     assert "projectDocumentIds" not in baseline
     assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
@@ -791,7 +787,7 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
         assert staged_thread is not None
         assert staged_thread.metadata_json is not None
         assert staged_thread.metadata_json["retained"] == {"unchanged": True}
-        assert "current_pdf_state" in staged_thread.metadata_json
+        assert "current_pdf_state" not in staged_thread.metadata_json
         assert staged_thread.metadata_json["thread_workspace_state"] == {
             "schema_version": 1,
             "open_document_ids": [str(document_id)],
@@ -822,8 +818,6 @@ async def test_failed_admission_commit_rolls_back_human_context_and_thread_metad
                     "activeDocumentId": document_id,
                     "pageByDocumentId": {document_id: 2},
                 },
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
                 selections=[
                     {
                         "document_id": str(document_id),
@@ -1051,8 +1045,6 @@ async def test_prepare_new_run_does_not_load_full_message_list(
             thread_id=thread_id,
             payload=chat_run_request(
                 message="Explain without full load",
-                currentPdfName="paper.pdf",
-                currentPdfDocumentId=str(document_id),
             ),
         )
 

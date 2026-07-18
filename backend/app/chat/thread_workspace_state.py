@@ -8,12 +8,10 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.exceptions import ChatWorkspaceStateInvalidError
 
 THREAD_WORKSPACE_STATE_METADATA_KEY = "thread_workspace_state"
 THREAD_WORKSPACE_STATE_SCHEMA_VERSION = 1
-CURRENT_PDF_STATE_METADATA_KEY = "current_pdf_state"
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,33 +216,3 @@ def workspace_state_to_metadata(
             if document_id in workspace_state.page_by_document_id
         },
     }
-
-
-def preserved_current_pdf_state_for_workspace(
-    current_pdf: CurrentPdfContext,
-    *,
-    workspace_state: ThreadWorkspaceState,
-) -> CurrentPdfContext | None:
-    active_document_id = workspace_state.active_document_id
-    if active_document_id is None:
-        return None
-
-    active_document_id_text = str(active_document_id)
-    current_document_id = current_pdf.document_id
-    if current_document_id is None and current_pdf.page is not None:
-        current_document_id = current_pdf.page["document_id"]
-    if current_document_id != active_document_id_text:
-        return None
-
-    workspace_page_number = workspace_state.page_by_document_id.get(active_document_id)
-    if workspace_page_number is None:
-        return current_pdf if current_pdf.page is None else None
-    if current_pdf.page is None:
-        return None
-    if current_pdf.page["document_id"] != active_document_id_text:
-        return None
-    if current_pdf.page["page_number"] != workspace_page_number:
-        return None
-    if current_pdf.page["page_index"] != workspace_page_number - 1:
-        return None
-    return current_pdf

@@ -19,6 +19,7 @@ from app.documents.alignment.sources import (
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from doc_processing.selection.shards import AlignmentPageSummary
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.alignment.factories import (
@@ -165,14 +166,15 @@ async def test_get_current_page_summary_uses_materialized_columns_without_shard_
             session=session,
         )
 
-    assert result == {
-        "page_index": 0,
-        "markdown_start_offset": 0,
-        "markdown_end_offset": 16,
-        "markdown_start_line": 1,
-        "markdown_end_line": 1,
-        "confidence": "high",
-    }
+    assert result == AlignmentPageSummary(
+        page_index=0,
+        mapped_line_count=1,
+        markdown_start_offset=0,
+        markdown_end_offset=16,
+        markdown_start_line=1,
+        markdown_end_line=1,
+        confidence="high",
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,6 +185,8 @@ async def test_get_current_page_summary_uses_materialized_columns_without_shard_
         {"markdown_start_offset": 2, "markdown_end_offset": 2},
         {"markdown_start_offset": 3, "markdown_end_offset": 2},
         {"markdown_start_line": 2, "markdown_end_line": 1},
+        {"markdown_start_line": 0, "markdown_end_line": 1},
+        {"markdown_start_line": -2, "markdown_end_line": -1},
         {"confidence": None},
         {"confidence": ""},
         {"confidence": "custom"},
@@ -268,11 +272,12 @@ async def test_get_current_page_summary_preserves_builder_confidence(
             session=session,
         )
 
-    assert result == {
-        "page_index": 0,
-        "markdown_start_offset": 0,
-        "markdown_end_offset": 16,
-        "markdown_start_line": 1,
-        "markdown_end_line": 1,
-        "confidence": confidence,
-    }
+    assert result == AlignmentPageSummary(
+        page_index=0,
+        mapped_line_count=1,
+        markdown_start_offset=0,
+        markdown_end_offset=16,
+        markdown_start_line=1,
+        markdown_end_line=1,
+        confidence=confidence,
+    )

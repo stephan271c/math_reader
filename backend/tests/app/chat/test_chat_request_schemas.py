@@ -103,13 +103,6 @@ def _shared_context_payload() -> dict[str, object]:
                 },
             }
         ],
-        "currentPdfName": "paper.pdf",
-        "currentPdfDocumentId": document_id,
-        "currentPdfPage": {
-            "document_id": document_id,
-            "page_index": 0,
-            "page_number": 1,
-        },
         "agentModel": "test-model",
         "agentApiKey": "test-key",
         "agentProvider": "test-provider",
@@ -332,9 +325,6 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
     if model_cls is ChatRegenerateRequest:
         for field_name in (
             "selections",
-            "currentPdfName",
-            "currentPdfDocumentId",
-            "currentPdfPage",
             "workspaceState",
         ):
             payload.pop(field_name)
@@ -398,6 +388,32 @@ def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
 
     assert any(
         error["loc"] == (extra_field,) and error["type"] == "extra_forbidden"
+        for error in exc_info.value.errors()
+    )
+
+
+@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
+@pytest.mark.parametrize(
+    "legacy_field",
+    ["currentPdfName", "currentPdfDocumentId", "currentPdfPage"],
+)
+def test_submit_and_edit_reject_removed_legacy_current_pdf_fields(
+    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+    legacy_field: str,
+) -> None:
+    payload: dict[str, object] = {
+        "message": "question",
+        "workspaceState": _workspace_payload(),
+        legacy_field: "legacy current PDF value",
+    }
+    if model_cls is ChatRunRequest:
+        payload.update(message_id=str(uuid4()), selections=[])
+
+    with pytest.raises(ValidationError) as exc_info:
+        model_cls.model_validate(payload)
+
+    assert any(
+        error["loc"] == (legacy_field,) and error["type"] == "extra_forbidden"
         for error in exc_info.value.errors()
     )
 
