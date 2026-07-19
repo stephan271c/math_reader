@@ -13,7 +13,17 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagChunkerSnapshot,
+    RagIndexingResult,
+    RagSkippedStatementSpanExample,
+    RagSourceSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 from app.statement_index.schemas import StatementIndexRecord
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
@@ -60,8 +70,8 @@ class StatementInterval:
 class RAGChunkBuildResult:
     """Chunks plus diagnostics that are recorded in the RAG manifest."""
 
-    chunks: list[dict[str, Any]]
-    statement_span_validation: dict[str, Any]
+    chunks: tuple[dict[str, Any], ...]
+    statement_span_validation: RagStatementSpanValidationSnapshot
 
 
 def _statement_context_from_payload(
@@ -142,44 +152,54 @@ def _span_line_numbers(
 
 def _statement_span_validation_manifest(
     statement_metadata: Sequence[ParsedStatementMetadata],
-) -> dict[str, Any]:
+) -> RagStatementSpanValidationSnapshot:
     match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
-    accepted_count = 0
-    skipped_examples: list[dict[str, Any]] = []
+    skipped_examples: list[RagSkippedStatementSpanExample] = []
 
     for metadata in statement_metadata:
         match = metadata.statement_span_validation
         match_kind_counts[match.kind] += 1
-        if match.accepted:
-            accepted_count += 1
-            continue
+        match match.kind:
+            case "exact" | "compact_whitespace" | "fuzzy":
+                continue
+            case "partial" | "mismatch" | "invalid_offsets":
+                rejected_kind = match.kind
         if len(skipped_examples) >= _SKIPPED_EXAMPLE_LIMIT:
             continue
 
-        example: dict[str, Any] = {
-            "statement_index": metadata.index,
-            "name": metadata.name,
-            "kind": match.kind,
-            "span_length": match.span_length,
-            "statement_length": match.statement_length,
-            "reason": match.reason,
-        }
-        if match.len_ratio is not None:
-            example["len_ratio"] = round(match.len_ratio, 4)
-        if match.char_similarity is not None:
-            example["char_similarity"] = round(match.char_similarity, 4)
-        if match.token_precision is not None:
-            example["token_precision"] = round(match.token_precision, 4)
-        if match.token_recall is not None:
-            example["token_recall"] = round(match.token_recall, 4)
-        skipped_examples.append(example)
+        skipped_examples.append(
+            RagSkippedStatementSpanExample(
+                statement_index=metadata.index,
+                name=metadata.name,
+                kind=rejected_kind,
+                span_length=match.span_length,
+                statement_length=match.statement_length,
+                reason=match.reason,
+                len_ratio=(
+                    round(match.len_ratio, 4) if match.len_ratio is not None else None
+                ),
+                char_similarity=(
+                    round(match.char_similarity, 4)
+                    if match.char_similarity is not None
+                    else None
+                ),
+                token_precision=(
+                    round(match.token_precision, 4)
+                    if match.token_precision is not None
+                    else None
+                ),
+                token_recall=(
+                    round(match.token_recall, 4)
+                    if match.token_recall is not None
+                    else None
+                ),
+            )
+        )
 
-    return {
-        "accepted_count": accepted_count,
-        "skipped_count": len(statement_metadata) - accepted_count,
-        "match_kind_counts": match_kind_counts,
-        "skipped_examples": skipped_examples,
-    }
+    return RagStatementSpanValidationSnapshot(
+        match_kind_counts=RagStatementSpanMatchCounts(**match_kind_counts),
+        skipped_examples=tuple(skipped_examples),
+    )
 
 
 def _statement_intervals(
@@ -221,11 +241,6 @@ def _build_rag_chunks_with_diagnostics(
     statement_records: Sequence[StatementIndexRecord],
     *,
     layout_context: PdfBackedDocumentLayoutContext,
-    source_ocr_markdown_sha256: str | None = None,
-    source_ocr_blocks_sha256: str | None = None,
-    source_pdf_sha256: str | None = None,
-    chunker_version: str = CHUNKER_VERSION,
-    chunker_config: dict[str, Any] | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> RAGChunkBuildResult:
@@ -239,7 +254,7 @@ def _build_rag_chunks_with_diagnostics(
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
         return RAGChunkBuildResult(
-            chunks=[],
+            chunks=(),
             statement_span_validation=statement_span_validation,
         )
 
@@ -368,15 +383,10 @@ def _build_rag_chunks_with_diagnostics(
                 ],
                 "math_spans": overlapping_math,
                 "oversized": oversized,
-                "source_ocr_markdown_sha256": source_ocr_markdown_sha256,
-                "source_ocr_blocks_sha256": source_ocr_blocks_sha256,
-                "source_pdf_sha256": source_pdf_sha256,
-                "chunker_version": chunker_version,
-                "chunker_config": chunker_config,
             }
         )
     return RAGChunkBuildResult(
-        chunks=chunks,
+        chunks=tuple(chunks),
         statement_span_validation=statement_span_validation,
     )
 
@@ -386,11 +396,6 @@ def build_rag_chunks(
     statement_records: Sequence[StatementIndexRecord],
     *,
     layout_context: PdfBackedDocumentLayoutContext,
-    source_ocr_markdown_sha256: str | None = None,
-    source_ocr_blocks_sha256: str | None = None,
-    source_pdf_sha256: str | None = None,
-    chunker_version: str = CHUNKER_VERSION,
-    chunker_config: dict[str, Any] | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -401,64 +406,46 @@ def build_rag_chunks(
     ranking operate on the emitted payloads later.
     """
     config = RAGChunkingConfig(max_chars=max_chars, min_chunk_chars=min_chunk_chars)
-    return _build_rag_chunks_with_diagnostics(
-        text,
-        statement_records,
-        layout_context=layout_context,
-        source_ocr_markdown_sha256=source_ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_ocr_blocks_sha256,
-        source_pdf_sha256=source_pdf_sha256,
-        chunker_version=chunker_version,
-        chunker_config=chunker_config,
-        max_chars=config.max_chars,
-        min_chunk_chars=config.min_chunk_chars,
-    ).chunks
+    return list(
+        _build_rag_chunks_with_diagnostics(
+            text,
+            statement_records,
+            layout_context=layout_context,
+            max_chars=config.max_chars,
+            min_chunk_chars=config.min_chunk_chars,
+        ).chunks
+    )
 
 
 def run_rag_chunking(
     *,
-    document_id: str,
+    document_id: UUID,
     markdown_text: str,
     statement_records: Sequence[StatementIndexRecord],
     layout_context: PdfBackedDocumentLayoutContext,
-    source_ocr_markdown_sha256: str | None = None,
-    source_ocr_blocks_sha256: str | None = None,
-    source_pdf_sha256: str | None = None,
+    source: RagSourceSnapshot,
     config: RAGChunkingConfig,
-) -> dict[str, Any]:
-    """Build chunks and the manifest persisted with a document RAG index."""
+) -> RagIndexingResult:
+    """Build one canonical result for a complete document chunking run."""
 
-    chunker_config = config.to_manifest_config()
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
         statement_records,
         layout_context=layout_context,
-        source_ocr_markdown_sha256=source_ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_ocr_blocks_sha256,
-        source_pdf_sha256=source_pdf_sha256,
-        chunker_version=CHUNKER_VERSION,
-        chunker_config=chunker_config,
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )
-    chunks = chunking_result.chunks
-
-    manifest = {
-        "document_id": document_id,
-        "chunker_version": CHUNKER_VERSION,
-        "chunker_config": chunker_config,
-        "chunk_count": len(chunks),
-        "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
-        "statement_span_validation": chunking_result.statement_span_validation,
-        "source_hashes": {
-            "ocr_markdown_sha256": source_ocr_markdown_sha256,
-            "ocr_blocks_sha256": source_ocr_blocks_sha256,
-            "source_pdf_sha256": source_pdf_sha256,
-        },
-    }
-    return {
-        "chunk_count": manifest["chunk_count"],
-        "oversized_chunk_count": manifest["oversized_chunk_count"],
-        "chunks": chunks,
-        "rag_manifest": manifest,
-    }
+    return RagIndexingResult(
+        document_id=document_id,
+        source=source,
+        chunker=RagChunkerSnapshot(
+            version=CHUNKER_VERSION,
+            max_chars=config.max_chars,
+            min_chunk_chars=config.min_chunk_chars,
+        ),
+        statement_span_validation=chunking_result.statement_span_validation,
+        chunks=tuple(
+            RagChunkDraft.from_chunking_payload(chunk)
+            for chunk in chunking_result.chunks
+        ),
+    )

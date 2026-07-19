@@ -12,9 +12,7 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
-    RagEmbeddedChunk,
-    RagEmbeddedIndexingDraft,
-    rag_json_mapping_to_payload,
+    RagEmbeddedIndexingResult,
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
     rag_source_offsets_to_payload,
@@ -35,20 +33,19 @@ class RAGRepository:
     async def _replace_document_chunks(
         self,
         *,
-        document_id: UUID,
-        embedded_chunks: tuple[RagEmbeddedChunk, ...],
+        result: RagEmbeddedIndexingResult,
     ) -> None:
-        """Replace all stored chunks for one document with one embedded draft set."""
+        """Replace stored chunks with the children owned by one embedded result."""
 
         # Reindexing is document-scoped: stale chunks are deleted before the new
         # manifest-compatible set is inserted in the same session transaction.
         await self.session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            delete(DocumentChunk).where(DocumentChunk.document_id == result.document_id)
         )
-        for chunk in embedded_chunks:
+        for chunk in result.chunks:
             self.session.add(
                 DocumentChunk(
-                    document_id=document_id,
+                    document_id=result.document_id,
                     chunk_id=chunk.chunk_id,
                     text=chunk.text,
                     search_text=chunk.search_text,
@@ -79,15 +76,6 @@ class RAGRepository:
                         list(chunk.math_spans) if chunk.math_spans is not None else None
                     ),
                     is_oversized=chunk.oversized,
-                    source_ocr_markdown_sha256=chunk.source_ocr_markdown_sha256,
-                    source_ocr_blocks_sha256=chunk.source_ocr_blocks_sha256,
-                    source_pdf_sha256=chunk.source_pdf_sha256,
-                    chunker_version=chunk.chunker_version,
-                    chunker_config_json=(
-                        rag_json_mapping_to_payload(chunk.chunker_config)
-                        if chunk.chunker_config is not None
-                        else None
-                    ),
                     embedding=list(chunk.embedding),
                 )
             )
@@ -96,48 +84,43 @@ class RAGRepository:
     async def store_rag_result(
         self,
         *,
-        document_id: UUID,
-        result: RagEmbeddedIndexingDraft,
+        result: RagEmbeddedIndexingResult,
     ) -> DocumentArtifact:
         """Persist a complete embedded RAG result and its artifact manifest."""
 
         source_claimed = await self._claim_current_source_snapshot(
-            document_id=document_id,
             result=result,
         )
         if not source_claimed:
             # Preserve the existing missing/incomplete-artifact errors when the
             # source row cannot be claimed. A complete artifact here means the
             # conditional claim lost ownership because its hashes changed.
-            document = await self.session.get(Document, document_id)
+            document = await self.session.get(Document, result.document_id)
             if document is None:
                 raise DocumentPipelineDocumentMissing(
-                    f"Document {document_id} was not found."
+                    f"Document {result.document_id} was not found."
                 )
             await DocumentArtifactRepository(
                 self.session
-            ).get_required_ocr_source_artifact(document_id)
-            raise _source_stale_error(document_id)
+            ).get_required_ocr_source_artifact(result.document_id)
+            raise _source_stale_error(result.document_id)
 
-        document = await self.session.get(Document, document_id)
+        document = await self.session.get(Document, result.document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(
-                f"Document {document_id} was not found."
+                f"Document {result.document_id} was not found."
             )
 
         artifact = await DocumentArtifactRepository(
             self.session
-        ).get_required_ocr_source_artifact(document_id)
+        ).get_required_ocr_source_artifact(result.document_id)
         _require_current_source_snapshot(
             result=result,
             artifact=artifact,
-            document_id=document_id,
+            document_id=result.document_id,
         )
-        artifact.rag_manifest_json = rag_json_mapping_to_payload(result.rag_manifest)
-        await self._replace_document_chunks(
-            document_id=document_id,
-            embedded_chunks=result.chunks,
-        )
+        artifact.rag_manifest_json = result.to_manifest_metadata()
+        await self._replace_document_chunks(result=result)
         await self.session.flush()
         await self.session.refresh(artifact)
         return artifact
@@ -145,8 +128,7 @@ class RAGRepository:
     async def _claim_current_source_snapshot(
         self,
         *,
-        document_id: UUID,
-        result: RagEmbeddedIndexingDraft,
+        result: RagEmbeddedIndexingResult,
     ) -> bool:
         """Atomically claim a matching OCR source row for this transaction.
 
@@ -155,7 +137,7 @@ class RAGRepository:
         commits or rolls back the surrounding manifest/chunk/status transaction.
         """
 
-        expected = result.source_hashes
+        expected = result.source
         markdown_matches = (
             DocumentArtifact.ocr_markdown_sha256.is_(None)
             if expected.ocr_markdown_sha256 is None
@@ -174,7 +156,7 @@ class RAGRepository:
         claim = await self.session.execute(
             update(DocumentArtifact)
             .where(
-                DocumentArtifact.document_id == document_id,
+                DocumentArtifact.document_id == result.document_id,
                 markdown_matches,
                 blocks_match,
                 pdf_matches,
@@ -186,11 +168,11 @@ class RAGRepository:
 
 def _require_current_source_snapshot(
     *,
-    result: RagEmbeddedIndexingDraft,
+    result: RagEmbeddedIndexingResult,
     artifact: DocumentArtifact,
     document_id: UUID,
 ) -> None:
-    expected = result.source_hashes
+    expected = result.source
     expected_hashes = (
         expected.ocr_markdown_sha256,
         expected.ocr_blocks_sha256,

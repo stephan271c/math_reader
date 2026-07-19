@@ -1,97 +1,116 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 import pytest
 from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.rag.drafts import (
     RagChunkDraft,
+    RagChunkerSnapshot,
     RagEmbeddedChunk,
-    RagIndexingDraft,
+    RagIndexingResult,
     RagLineRegionDraft,
-    RagSourceHashSnapshot,
+    RagSkippedStatementSpanExample,
+    RagSourceSnapshot,
     RagSourceOffsets,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
     rag_embedded_chunks_from_embeddings,
-    rag_indexing_draft_from_chunking_result as _canonicalize_chunking_result,
     rag_line_regions_to_payload,
 )
 
 
-_NULL_SOURCE_HASHES = RagSourceHashSnapshot(
+_DOCUMENT_ID = UUID("00000000-0000-0000-0000-000000000001")
+_NULL_SOURCE = RagSourceSnapshot(
     ocr_markdown_sha256=None,
     ocr_blocks_sha256=None,
     source_pdf_sha256=None,
 )
+_CHUNKER = RagChunkerSnapshot(version="test", max_chars=100, min_chunk_chars=0)
+_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
+    match_kind_counts=RagStatementSpanMatchCounts(
+        exact=0,
+        compact_whitespace=0,
+        fuzzy=0,
+        partial=0,
+        mismatch=0,
+        invalid_offsets=0,
+    ),
+    skipped_examples=(),
+)
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
 
 
-def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
-    return _canonicalize_chunking_result(value, source_hashes=_NULL_SOURCE_HASHES)
-
-
-def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
-    draft = rag_indexing_draft_from_chunking_result(
-        {
-            "chunk_count": 1,
-            "oversized_chunk_count": 0,
-            "rag_manifest": {"chunk_count": 1},
-            "chunks": [
-                {
-                    "chunk_id": "chunk_001",
-                    "text": "A chunk.",
-                    "markdown_start_offset": 0,
-                    "markdown_end_offset": 8,
-                    "page_indices": [0],
-                    "statement_indices": [1],
-                    "statements": [{"name": "Theorem 1"}],
-                    "pdf_regions": [
-                        {
-                            "page_index": 0,
-                            "page_number": 1,
-                            "bbox_2d": [1, 2, 3, 4],
-                            "source": "ocr_block",
-                        }
-                    ],
-                    "line_regions": [
-                        {
-                            "page_index": 0,
-                            "page_number": 1,
-                            "bbox_2d": [1, 2, 3, 4],
-                            "global_line_index": 7,
-                            "block_index": 2,
-                            "line_index": 3,
-                            "geometry_relation": "contained",
-                        }
-                    ],
-                }
-            ],
-        }
+def _result_from_chunking_payloads(chunks: list[object]) -> RagIndexingResult:
+    return RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=_CHUNKER,
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
+        chunks=tuple(RagChunkDraft.from_chunking_payload(chunk) for chunk in chunks),
     )
 
-    assert draft.chunk_count == 1
-    assert draft.chunks[0].chunk_id == "chunk_001"
-    assert draft.chunks[0].text == "A chunk."
-    assert draft.chunks[0].markdown_start_offset == 0
-    assert draft.chunks[0].markdown_end_offset == 8
-    assert draft.chunks[0].page_indices == (0,)
-    assert draft.chunks[0].statement_indices == (1,)
-    assert "statements" not in draft.chunks[0].model_dump(mode="json")
-    assert draft.chunks[0].pdf_regions[0].model_dump(mode="json") == {
+
+def test_rag_chunk_from_chunking_payload_drops_chunker_only_fields() -> None:
+    result = _result_from_chunking_payloads(
+        [
+            {
+                "chunk_id": "chunk_001",
+                "text": "A chunk.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 8,
+                "page_indices": [0],
+                "statement_indices": [1],
+                "statements": [{"name": "Theorem 1"}],
+                "pdf_regions": [
+                    {
+                        "page_index": 0,
+                        "page_number": 1,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "source": "ocr_block",
+                    }
+                ],
+                "line_regions": [
+                    {
+                        "page_index": 0,
+                        "page_number": 1,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "global_line_index": 7,
+                        "block_index": 2,
+                        "line_index": 3,
+                        "geometry_relation": "contained",
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert result.chunk_count == 1
+    assert result.chunks[0].chunk_id == "chunk_001"
+    assert result.chunks[0].text == "A chunk."
+    assert result.chunks[0].markdown_start_offset == 0
+    assert result.chunks[0].markdown_end_offset == 8
+    assert result.chunks[0].page_indices == (0,)
+    assert result.chunks[0].statement_indices == (1,)
+    assert "statements" not in result.chunks[0].model_dump(mode="json")
+    assert result.chunks[0].pdf_regions[0].model_dump(mode="json") == {
         "page_index": 0,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
     }
-    assert set(draft.chunks[0].pdf_regions[0].model_dump(mode="json")) == {
+    assert set(result.chunks[0].pdf_regions[0].model_dump(mode="json")) == {
         "page_index",
         "bbox_2d",
     }
-    assert draft.chunks[0].line_regions[0].model_dump(mode="json") == {
+    assert result.chunks[0].line_regions[0].model_dump(mode="json") == {
         "page_index": 0,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
         "global_line_index": 7,
         "block_index": 2,
         "line_index": 3,
     }
-    assert set(draft.chunks[0].line_regions[0].model_dump(mode="json")) == {
+    assert set(result.chunks[0].line_regions[0].model_dump(mode="json")) == {
         "page_index",
         "bbox_2d",
         "global_line_index",
@@ -100,20 +119,8 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
     }
 
 
-def test_rag_indexing_draft_adapter_rejects_non_list_chunks() -> None:
-    with pytest.raises(ValueError, match="chunks must be a list"):
-        rag_indexing_draft_from_chunking_result(
-            {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": ({"chunk_id": "chunk_001", "text": "A chunk."},),
-            }
-        )
-
-
 @pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
-def test_rag_indexing_draft_adapter_rejects_null_regions(
+def test_rag_chunk_adapter_rejects_null_regions(
     field_name: str,
 ) -> None:
     chunk = {
@@ -125,18 +132,11 @@ def test_rag_indexing_draft_adapter_rejects_null_regions(
     chunk[field_name] = None
 
     with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
-            {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [chunk],
-            }
-        )
+        RagChunkDraft.from_chunking_payload(chunk)
 
 
 @pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
-def test_rag_indexing_draft_adapter_rejects_missing_regions(
+def test_rag_chunk_adapter_rejects_missing_regions(
     field_name: str,
 ) -> None:
     chunk = {
@@ -148,35 +148,23 @@ def test_rag_indexing_draft_adapter_rejects_missing_regions(
     del chunk[field_name]
 
     with pytest.raises(ValueError, match=f"{field_name} is required"):
-        rag_indexing_draft_from_chunking_result(
+        RagChunkDraft.from_chunking_payload(chunk)
+
+
+def test_rag_chunk_adapter_accepts_empty_region_lists() -> None:
+    result = _result_from_chunking_payloads(
+        [
             {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [chunk],
+                "chunk_id": "chunk_001",
+                "text": "A chunk.",
+                "pdf_regions": [],
+                "line_regions": [],
             }
-        )
-
-
-def test_rag_indexing_draft_adapter_accepts_empty_region_lists() -> None:
-    draft = rag_indexing_draft_from_chunking_result(
-        {
-            "chunk_count": 1,
-            "oversized_chunk_count": 0,
-            "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-            "chunks": [
-                {
-                    "chunk_id": "chunk_001",
-                    "text": "A chunk.",
-                    "pdf_regions": [],
-                    "line_regions": [],
-                }
-            ],
-        }
+        ]
     )
 
-    assert draft.chunks[0].pdf_regions == ()
-    assert draft.chunks[0].line_regions == ()
+    assert result.chunks[0].pdf_regions == ()
+    assert result.chunks[0].line_regions == ()
 
 
 @pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
@@ -597,19 +585,13 @@ def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> 
     }
 
 
-def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
+def test_rag_chunk_adapter_requires_chunk_id_and_text() -> None:
     with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
+        RagChunkDraft.from_chunking_payload(
             {
-                "chunk_count": 1,
-                "rag_manifest": {"chunk_count": 1},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                    }
-                ],
+                "chunk_id": "chunk_001",
+                "pdf_regions": [],
+                "line_regions": [],
             }
         )
 
@@ -622,23 +604,16 @@ def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
         {"page_index": 0, "line_index": 3},
     ],
 )
-def test_rag_indexing_draft_adapter_rejects_incomplete_line_regions(
+def test_rag_chunk_adapter_rejects_incomplete_line_regions(
     line_region: dict[str, int],
 ) -> None:
     with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
+        RagChunkDraft.from_chunking_payload(
             {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "text": "A chunk.",
-                        "pdf_regions": [],
-                        "line_regions": [line_region],
-                    }
-                ],
+                "chunk_id": "chunk_001",
+                "text": "A chunk.",
+                "pdf_regions": [],
+                "line_regions": [line_region],
             }
         )
 
@@ -660,27 +635,22 @@ def test_rag_indexing_draft_adapter_rejects_incomplete_line_regions(
         ),
     ],
 )
-def test_rag_indexing_draft_adapter_accepts_valid_line_region_identities(
+def test_rag_chunk_adapter_accepts_valid_line_region_identities(
     line_region: dict[str, object],
     expected_payload: dict[str, object],
 ) -> None:
-    draft = rag_indexing_draft_from_chunking_result(
-        {
-            "chunk_count": 1,
-            "oversized_chunk_count": 0,
-            "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-            "chunks": [
-                {
-                    "chunk_id": "chunk_001",
-                    "text": "A chunk.",
-                    "pdf_regions": [],
-                    "line_regions": [line_region],
-                }
-            ],
-        }
+    result = _result_from_chunking_payloads(
+        [
+            {
+                "chunk_id": "chunk_001",
+                "text": "A chunk.",
+                "pdf_regions": [],
+                "line_regions": [line_region],
+            }
+        ]
     )
 
-    assert rag_line_regions_to_payload(draft.chunks[0].line_regions) == [
+    assert rag_line_regions_to_payload(result.chunks[0].line_regions) == [
         expected_payload
     ]
 
@@ -696,76 +666,157 @@ def test_rag_line_region_payload_keeps_bbox_none_for_line_identity() -> None:
     ) == [{"page_index": 0, "bbox_2d": None, "global_line_index": 7}]
 
 
-@pytest.mark.parametrize(
-    ("payload_overrides", "chunk_overrides", "message_fragment"),
-    [
-        pytest.param(
-            {
-                "chunk_count": 2,
-                "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
-            },
-            {},
-            "chunk_count must match",
-            id="chunk-count",
+def test_statement_span_validation_derives_totals_for_manifest() -> None:
+    diagnostics = RagStatementSpanValidationSnapshot(
+        match_kind_counts=RagStatementSpanMatchCounts(
+            exact=2,
+            compact_whitespace=1,
+            fuzzy=3,
+            partial=4,
+            mismatch=5,
+            invalid_offsets=6,
         ),
-        pytest.param(
-            {},
-            {"oversized": True},
-            "oversized_chunk_count must match",
-            id="oversized-count",
+        skipped_examples=(
+            RagSkippedStatementSpanExample(
+                statement_index=7,
+                name="Definition 7",
+                kind="partial",
+                span_length=10,
+                statement_length=20,
+                reason="length ratio below accepted range",
+            ),
         ),
-        pytest.param(
-            {"rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0}},
-            {},
-            "rag_manifest chunk_count",
-            id="manifest-chunk-count",
-        ),
-        pytest.param(
-            {
-                "oversized_chunk_count": None,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-            },
-            {"oversized": True},
-            "rag_manifest oversized_chunk_count",
-            id="manifest-oversized-count",
-        ),
-    ],
-)
-def test_rag_indexing_draft_rejects_count_mismatches(
-    payload_overrides: dict[str, object],
-    chunk_overrides: dict[str, object],
-    message_fragment: str,
-) -> None:
-    chunk = {
-        "chunk_id": "chunk_001",
-        "text": "one",
-        "pdf_regions": [],
-        "line_regions": [],
-        **chunk_overrides,
-    }
-    payload = {
-        "chunk_count": 1,
-        "oversized_chunk_count": 0,
-        "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-        "chunks": [chunk],
-        **payload_overrides,
-    }
+    )
 
-    with pytest.raises(ValidationError, match=message_fragment):
-        rag_indexing_draft_from_chunking_result(payload)
-
-
-def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -> None:
-    draft = RagIndexingDraft(
-        chunk_count=1,
-        oversized_chunk_count=0,
-        rag_manifest={
-            "chunk_count": 1,
-            "oversized_chunk_count": 0,
-            "chunker_version": "test",
-            "source_hashes": {"ocr_markdown_sha256": None},
+    assert diagnostics.accepted_count == 6
+    assert diagnostics.skipped_count == 15
+    expected_manifest = {
+        "accepted_count": 6,
+        "skipped_count": 15,
+        "match_kind_counts": {
+            "exact": 2,
+            "compact_whitespace": 1,
+            "fuzzy": 3,
+            "partial": 4,
+            "mismatch": 5,
+            "invalid_offsets": 6,
         },
-        source_hashes=_NULL_SOURCE_HASHES,
+        "skipped_examples": [
+            {
+                "statement_index": 7,
+                "name": "Definition 7",
+                "kind": "partial",
+                "span_length": 10,
+                "statement_length": 20,
+                "reason": "length ratio below accepted range",
+                "len_ratio": None,
+                "char_similarity": None,
+                "token_precision": None,
+                "token_recall": None,
+            }
+        ],
+    }
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=_CHUNKER,
+        statement_span_validation=diagnostics,
+        chunks=(),
+    )
+
+    assert diagnostics.to_manifest_metadata() == expected_manifest
+    assert (
+        result.to_manifest_metadata()["statement_span_validation"] == expected_manifest
+    )
+
+
+@pytest.mark.parametrize("total_name", ["accepted_count", "skipped_count"])
+def test_statement_span_validation_does_not_accept_derived_totals(
+    total_name: str,
+) -> None:
+    payload = {
+        "match_kind_counts": {
+            "exact": 0,
+            "compact_whitespace": 0,
+            "fuzzy": 0,
+            "partial": 0,
+            "mismatch": 0,
+            "invalid_offsets": 0,
+        },
+        "skipped_examples": [],
+        total_name: 0,
+    }
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        RagStatementSpanValidationSnapshot.model_validate(payload)
+
+
+@pytest.mark.parametrize("accepted_kind", ["exact", "compact_whitespace", "fuzzy"])
+def test_skipped_statement_span_example_rejects_accepted_kinds(
+    accepted_kind: str,
+) -> None:
+    with pytest.raises(ValidationError, match="Input should be"):
+        RagSkippedStatementSpanExample.model_validate(
+            {
+                "statement_index": 0,
+                "name": "Lemma 1",
+                "kind": accepted_kind,
+                "statement_length": 8,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("oversized_flags", "expected_oversized_count"),
+    [([], 0), ([False], 0), ([True, False, True], 2)],
+)
+def test_rag_indexing_result_derives_counts_from_chunks(
+    oversized_flags: list[bool],
+    expected_oversized_count: int,
+) -> None:
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=_CHUNKER,
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
+        chunks=[
+            RagChunkDraft(
+                chunk_id=f"chunk_{index:03d}",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+                oversized=oversized,
+            )
+            for index, oversized in enumerate(oversized_flags, start=1)
+        ],
+    )
+
+    assert result.chunk_count == len(oversized_flags)
+    assert result.oversized_chunk_count == expected_oversized_count
+
+
+def test_rag_indexing_result_does_not_accept_derived_or_manifest_fields() -> None:
+    payload = {
+        "document_id": _DOCUMENT_ID,
+        "source": _NULL_SOURCE,
+        "chunker": _CHUNKER,
+        "statement_span_validation": _STATEMENT_SPAN_VALIDATION,
+        "chunks": [],
+        "chunk_count": 0,
+        "oversized_chunk_count": 0,
+        "rag_manifest": {},
+    }
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        RagIndexingResult.model_validate(payload)
+
+
+def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> None:
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=_CHUNKER,
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=[
             RagChunkDraft(
                 chunk_id="chunk_001",
@@ -775,15 +826,16 @@ def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -
                 line_regions=[],
                 statement_indices=[0, 2],
                 math_spans=["x"],
-                chunker_config={"limits": {"max_chars": 100}, "flags": [True]},
             )
         ],
     )
 
     with pytest.raises(ValidationError):
-        draft.chunk_count = 2
+        result.source.ocr_markdown_sha256 = "mutated"
+    with pytest.raises(ValidationError):
+        result.chunker.max_chars = 200
     with pytest.raises(AttributeError):
-        draft.chunks.append(  # type: ignore[attr-defined]
+        result.chunks.append(  # type: ignore[attr-defined]
             RagChunkDraft(
                 chunk_id="chunk_002",
                 text="two",
@@ -791,12 +843,7 @@ def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -
                 line_regions=[],
             )
         )
-    with pytest.raises(TypeError):
-        draft.rag_manifest["chunk_count"] = 2
-    with pytest.raises(TypeError):
-        draft.rag_manifest["source_hashes"]["ocr_markdown_sha256"] = "abc"
-
-    chunk = draft.chunks[0]
+    chunk = result.chunks[0]
     with pytest.raises(ValidationError):
         chunk.text = "mutated"
     with pytest.raises(AttributeError):
@@ -807,32 +854,42 @@ def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -
         chunk.page_indices.append(2)  # type: ignore[union-attr]
     with pytest.raises(AttributeError):
         chunk.statement_indices.append(3)  # type: ignore[union-attr]
-    with pytest.raises(TypeError):
-        chunk.chunker_config["limits"]["max_chars"] = 200
-    with pytest.raises(AttributeError):
-        chunk.chunker_config["flags"].append(False)
-
-    assert draft.model_dump(mode="json")["rag_manifest"] == {
+    assert result.to_manifest_metadata() == {
+        "document_id": str(_DOCUMENT_ID),
+        "chunker_version": "test",
+        "chunker_config": {"max_chars": 100, "min_chunk_chars": 0},
         "chunk_count": 1,
         "oversized_chunk_count": 0,
-        "chunker_version": "test",
-        "source_hashes": {"ocr_markdown_sha256": None},
+        "statement_span_validation": {
+            "accepted_count": 0,
+            "skipped_count": 0,
+            "match_kind_counts": {
+                "exact": 0,
+                "compact_whitespace": 0,
+                "fuzzy": 0,
+                "partial": 0,
+                "mismatch": 0,
+                "invalid_offsets": 0,
+            },
+            "skipped_examples": [],
+        },
+        "source_hashes": {
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+            "source_pdf_sha256": None,
+        },
     }
     assert chunk.model_dump(mode="json")["page_indices"] == [1]
     assert chunk.model_dump(mode="json")["statement_indices"] == [0, 2]
     assert chunk.model_dump(mode="json")["math_spans"] == ["x"]
-    assert chunk.model_dump(mode="json")["chunker_config"] == {
-        "limits": {"max_chars": 100},
-        "flags": [True],
-    }
 
 
-def test_rag_indexing_draft_with_embeddings_returns_embedded_draft() -> None:
-    draft = RagIndexingDraft(
-        chunk_count=1,
-        oversized_chunk_count=0,
-        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        source_hashes=_NULL_SOURCE_HASHES,
+def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> None:
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=_CHUNKER,
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=[
             RagChunkDraft(
                 chunk_id="chunk_001",
@@ -840,37 +897,27 @@ def test_rag_indexing_draft_with_embeddings_returns_embedded_draft() -> None:
                 search_text="one",
                 pdf_regions=[],
                 line_regions=[],
-            )
+            ),
+            RagChunkDraft(
+                chunk_id="chunk_002",
+                text="two",
+                search_text="two",
+                pdf_regions=[],
+                line_regions=[],
+            ),
         ],
     )
 
-    embedded = draft.with_embeddings([[0.1, 0.0]], expected_dimensions=2)
+    embedded = result.with_embeddings([[0.1, 0.0], [0.0, 0.1]], expected_dimensions=2)
 
-    assert embedded.chunk_count == 1
-    assert embedded.chunks[0].chunk_id == "chunk_001"
-    assert embedded.chunks[0].embedding == (0.1, 0.0)
+    assert embedded.document_id == result.document_id
+    assert embedded.source is result.source
+    assert embedded.chunker is result.chunker
+    assert embedded.statement_span_validation is result.statement_span_validation
+    assert [chunk.chunk_id for chunk in embedded.chunks] == ["chunk_001", "chunk_002"]
+    assert [chunk.embedding for chunk in embedded.chunks] == [
+        (0.1, 0.0),
+        (0.0, 0.1),
+    ]
     with pytest.raises(ValidationError):
         embedded.chunks[0].embedding = (0.0, 0.1)
-
-
-def test_rag_indexing_draft_rejects_chunk_outside_source_snapshot() -> None:
-    with pytest.raises(ValidationError, match="source hashes must match"):
-        RagIndexingDraft(
-            chunk_count=1,
-            oversized_chunk_count=0,
-            rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-            source_hashes=RagSourceHashSnapshot(
-                ocr_markdown_sha256="a" * 64,
-                ocr_blocks_sha256=None,
-                source_pdf_sha256=None,
-            ),
-            chunks=[
-                RagChunkDraft(
-                    chunk_id="chunk_001",
-                    text="one",
-                    search_text="one",
-                    pdf_regions=[],
-                    line_regions=[],
-                )
-            ],
-        )

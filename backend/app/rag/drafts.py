@@ -1,8 +1,7 @@
-"""Validated RAG indexing drafts exchanged between chunking, embedding, and DB writes.
+"""Canonical RAG indexing results exchanged from chunking through persistence.
 
-These Pydantic models normalize chunker output into the storage contract used by
-``DocumentChunk`` while preserving source offsets, citation lines, regions, and
-source checksums exactly after validation.
+The immutable result owns run provenance and diagnostics. Its chunks own only
+chunk-specific content, citation locations, and (after embedding) vectors.
 """
 
 from __future__ import annotations
@@ -11,15 +10,14 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import math
-from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 from typing import Self
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    field_serializer,
     field_validator,
     model_validator,
 )
@@ -39,7 +37,7 @@ from app.rag.chunk_contracts import (
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
-class RagSourceHashSnapshot(BaseModel):
+class RagSourceSnapshot(BaseModel):
     """Source revision used to build a complete RAG indexing result."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -47,6 +45,107 @@ class RagSourceHashSnapshot(BaseModel):
     ocr_markdown_sha256: str | None
     ocr_blocks_sha256: str | None
     source_pdf_sha256: str | None
+
+
+class RagChunkerSnapshot(BaseModel):
+    """Chunker implementation and configuration for one indexing run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: str
+    max_chars: int = Field(gt=0)
+    min_chunk_chars: int = Field(ge=0)
+
+    @field_validator("max_chars", "min_chunk_chars", mode="before")
+    @classmethod
+    def _validate_strict_config_int(cls, value: object) -> object:
+        return _strict_int(value)
+
+    def to_manifest_config(self) -> dict[str, int]:
+        return {
+            "max_chars": self.max_chars,
+            "min_chunk_chars": self.min_chunk_chars,
+        }
+
+
+class RagStatementSpanMatchCounts(BaseModel):
+    """Counts for every statement-span classification emitted by chunking."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    exact: int = Field(ge=0)
+    compact_whitespace: int = Field(ge=0)
+    fuzzy: int = Field(ge=0)
+    partial: int = Field(ge=0)
+    mismatch: int = Field(ge=0)
+    invalid_offsets: int = Field(ge=0)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _validate_strict_count(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
+
+
+class RagSkippedStatementSpanExample(BaseModel):
+    """One rejected statement span retained for manifest diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    statement_index: int = Field(ge=0)
+    name: str
+    kind: Literal[
+        "partial",
+        "mismatch",
+        "invalid_offsets",
+    ]
+    span_length: int | None = Field(default=None, ge=0)
+    statement_length: int = Field(ge=0)
+    reason: str | None = None
+    len_ratio: float | None = None
+    char_similarity: float | None = None
+    token_precision: float | None = None
+    token_recall: float | None = None
+
+    @field_validator("statement_index", "statement_length", mode="before")
+    @classmethod
+    def _validate_strict_nonnegative_int(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
+
+    @field_validator("span_length", mode="before")
+    @classmethod
+    def _validate_strict_optional_span_length(cls, value: object) -> object:
+        return _strict_optional_nonnegative_int(value)
+
+
+class RagStatementSpanValidationSnapshot(BaseModel):
+    """Run-level statement-span validation diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    match_kind_counts: RagStatementSpanMatchCounts
+    skipped_examples: tuple[RagSkippedStatementSpanExample, ...]
+
+    @property
+    def accepted_count(self) -> int:
+        counts = self.match_kind_counts
+        return counts.exact + counts.compact_whitespace + counts.fuzzy
+
+    @property
+    def skipped_count(self) -> int:
+        counts = self.match_kind_counts
+        return counts.partial + counts.mismatch + counts.invalid_offsets
+
+    def to_manifest_metadata(self) -> dict[str, Any]:
+        """Project canonical diagnostics into the persisted manifest shape."""
+
+        return {
+            "accepted_count": self.accepted_count,
+            "skipped_count": self.skipped_count,
+            "match_kind_counts": self.match_kind_counts.model_dump(mode="json"),
+            "skipped_examples": [
+                example.model_dump(mode="json") for example in self.skipped_examples
+            ],
+        }
 
 
 class RagSourceOffsets(BaseModel):
@@ -162,11 +261,6 @@ class RagChunkDraft(BaseModel):
     statement_indices: tuple[int, ...] | None = None
     math_spans: tuple[str, ...] | None = None
     oversized: bool = False
-    source_ocr_markdown_sha256: str | None = None
-    source_ocr_blocks_sha256: str | None = None
-    source_pdf_sha256: str | None = None
-    chunker_version: str | None = None
-    chunker_config: Mapping[str, Any] | None = None
 
     @field_validator(
         "markdown_start_offset",
@@ -189,25 +283,6 @@ class RagChunkDraft(BaseModel):
     def _validate_strict_optional_index_list(cls, value: object) -> object:
         return _strict_optional_nonnegative_int_list(value)
 
-    @field_validator("chunker_config", mode="after")
-    @classmethod
-    def _freeze_chunker_config(
-        cls,
-        value: Mapping[str, Any] | None,
-    ) -> Mapping[str, Any] | None:
-        if value is None:
-            return value
-        return _freeze_json_mapping(value)
-
-    @field_serializer("chunker_config")
-    def _serialize_chunker_config(
-        self,
-        value: Mapping[str, Any] | None,
-    ) -> dict[str, Any] | None:
-        if value is None:
-            return value
-        return _json_payload(value)
-
     @field_validator("oversized", mode="before")
     @classmethod
     def _validate_strict_oversized(cls, value: object) -> object:
@@ -226,6 +301,12 @@ class RagChunkDraft(BaseModel):
             page_end_index=self.page_end_index,
         )
         return self
+
+    @classmethod
+    def from_chunking_payload(cls, value: object) -> Self:
+        """Admit one raw chunker payload into the canonical child contract."""
+
+        return cls.model_validate(_canonical_chunk_payload(value))
 
 
 class RagEmbeddedChunk(RagChunkDraft):
@@ -305,105 +386,61 @@ def rag_embedded_chunks_from_embeddings(
     )
 
 
-class RagIndexingDraft(BaseModel):
-    """Complete chunking result plus manifest before vector persistence."""
+class RagIndexingResult(BaseModel):
+    """Complete parent-owned chunking result before vector persistence."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    chunk_count: int = Field(ge=0)
-    oversized_chunk_count: int | None = Field(default=None, ge=0)
-    rag_manifest: Mapping[str, Any]
-    source_hashes: RagSourceHashSnapshot
+    document_id: UUID
+    source: RagSourceSnapshot
+    chunker: RagChunkerSnapshot
+    statement_span_validation: RagStatementSpanValidationSnapshot
     chunks: tuple[RagChunkDraft, ...]
+
+    @property
+    def chunk_count(self) -> int:
+        return len(self.chunks)
+
+    @property
+    def oversized_chunk_count(self) -> int:
+        return sum(1 for chunk in self.chunks if chunk.oversized)
+
+    def to_manifest_metadata(self) -> dict[str, Any]:
+        """Project the canonical result into the persisted artifact manifest."""
+
+        return {
+            "document_id": str(self.document_id),
+            "chunker_version": self.chunker.version,
+            "chunker_config": self.chunker.to_manifest_config(),
+            "chunk_count": self.chunk_count,
+            "oversized_chunk_count": self.oversized_chunk_count,
+            "statement_span_validation": (
+                self.statement_span_validation.to_manifest_metadata()
+            ),
+            "source_hashes": self.source.model_dump(mode="json"),
+        }
 
     def with_embeddings(
         self,
         embeddings: Sequence[Sequence[float]],
         *,
         expected_dimensions: int,
-    ) -> RagEmbeddedIndexingDraft:
+    ) -> RagEmbeddedIndexingResult:
         embedded_chunks = rag_embedded_chunks_from_embeddings(
             chunks=self.chunks,
             embeddings=embeddings,
             expected_dimensions=expected_dimensions,
         )
-        return RagEmbeddedIndexingDraft.model_construct(
-            chunk_count=self.chunk_count,
-            oversized_chunk_count=self.oversized_chunk_count,
-            rag_manifest=self.rag_manifest,
-            source_hashes=self.source_hashes,
+        return RagEmbeddedIndexingResult.model_construct(
+            document_id=self.document_id,
+            source=self.source,
+            chunker=self.chunker,
+            statement_span_validation=self.statement_span_validation,
             chunks=embedded_chunks,
         )
 
-    @field_validator("chunk_count", mode="before")
-    @classmethod
-    def _validate_strict_chunk_count(cls, value: object) -> object:
-        return _strict_int(value)
 
-    @field_validator("oversized_chunk_count", mode="before")
-    @classmethod
-    def _validate_strict_optional_oversized_chunk_count(cls, value: object) -> object:
-        if value is None:
-            return value
-        return _strict_int(value)
-
-    @field_validator("rag_manifest", mode="after")
-    @classmethod
-    def _freeze_rag_manifest(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
-        return _freeze_json_mapping(value)
-
-    @field_serializer("rag_manifest")
-    def _serialize_rag_manifest(self, value: Mapping[str, Any]) -> dict[str, Any]:
-        return _json_payload(value)
-
-    @model_validator(mode="after")
-    def _validate_count_consistency(self) -> Self:
-        actual_chunk_count = len(self.chunks)
-        if self.chunk_count != actual_chunk_count:
-            raise ValueError("chunk_count must match the number of chunks.")
-
-        actual_oversized_count = sum(1 for chunk in self.chunks if chunk.oversized)
-        if (
-            self.oversized_chunk_count is not None
-            and self.oversized_chunk_count != actual_oversized_count
-        ):
-            raise ValueError("oversized_chunk_count must match oversized chunk flags.")
-
-        manifest_chunk_count = self.rag_manifest.get("chunk_count")
-        if manifest_chunk_count is not None:
-            manifest_chunk_count = _strict_int(manifest_chunk_count)
-            if manifest_chunk_count != self.chunk_count:
-                raise ValueError("rag_manifest chunk_count must match chunk_count.")
-
-        manifest_oversized_count = self.rag_manifest.get("oversized_chunk_count")
-        if manifest_oversized_count is not None:
-            manifest_oversized_count = _strict_int(manifest_oversized_count)
-            if manifest_oversized_count != actual_oversized_count:
-                raise ValueError(
-                    "rag_manifest oversized_chunk_count must match oversized chunks."
-                )
-
-        expected_hashes = (
-            self.source_hashes.ocr_markdown_sha256,
-            self.source_hashes.ocr_blocks_sha256,
-            self.source_hashes.source_pdf_sha256,
-        )
-        for chunk in self.chunks:
-            chunk_hashes = (
-                chunk.source_ocr_markdown_sha256,
-                chunk.source_ocr_blocks_sha256,
-                chunk.source_pdf_sha256,
-            )
-            if chunk_hashes != expected_hashes:
-                raise ValueError(
-                    "Chunk source hashes must match the indexing source snapshot "
-                    f"for chunk_id={chunk.chunk_id!r}."
-                )
-
-        return self
-
-
-class RagEmbeddedIndexingDraft(RagIndexingDraft):
+class RagEmbeddedIndexingResult(RagIndexingResult):
     """Complete indexing result after every chunk has an embedding."""
 
     chunks: tuple[RagEmbeddedChunk, ...]
@@ -444,44 +481,12 @@ def rag_line_regions_to_payload(
     return payloads
 
 
-def rag_indexing_draft_from_chunking_result(
-    value: object,
-    *,
-    source_hashes: RagSourceHashSnapshot,
-) -> RagIndexingDraft:
-    """Canonicalize raw chunker output against an explicit source snapshot."""
-
-    if not isinstance(value, Mapping):
-        raise ValueError("RAG chunking output must be a mapping.")
-
-    raw_chunks = value.get("chunks")
-    if not isinstance(raw_chunks, list):
-        raise ValueError("chunks must be a list.")
-
-    chunks = [_canonical_chunk_payload(chunk) for chunk in raw_chunks]
-    return RagIndexingDraft.model_validate(
-        {
-            "chunk_count": value.get("chunk_count"),
-            "oversized_chunk_count": value.get("oversized_chunk_count"),
-            "rag_manifest": value.get("rag_manifest"),
-            "source_hashes": source_hashes,
-            "chunks": chunks,
-        }
-    )
-
-
 def rag_source_offsets_to_payload(
     offsets: RagSourceOffsets,
 ) -> RagSourceOffsetsPayload:
     """Serialize canonical source offsets for the repository mapping."""
 
     return {"start": offsets.start, "end": offsets.end}
-
-
-def rag_json_mapping_to_payload(value: Mapping[str, Any]) -> dict[str, Any]:
-    """Copy an immutable canonical JSON mapping into a writable JSON payload."""
-
-    return _json_payload(value)
 
 
 def _canonical_chunk_payload(value: object) -> object:
@@ -518,11 +523,6 @@ def _canonical_chunk_payload(value: object) -> object:
         "statement_indices": value.get("statement_indices"),
         "math_spans": value.get("math_spans"),
         "oversized": value.get("oversized", False),
-        "source_ocr_markdown_sha256": value.get("source_ocr_markdown_sha256"),
-        "source_ocr_blocks_sha256": value.get("source_ocr_blocks_sha256"),
-        "source_pdf_sha256": value.get("source_pdf_sha256"),
-        "chunker_version": value.get("chunker_version"),
-        "chunker_config": value.get("chunker_config"),
     }
 
 
@@ -588,30 +588,6 @@ def _bbox_2d(value: object) -> object:
         if not isinstance(item, (int, float)) or isinstance(item, bool):
             raise ValueError("bbox_2d must contain exactly four numeric values.")
     return tuple(value)
-
-
-def _freeze_json_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
-    return MappingProxyType(
-        {key: _freeze_json_value(item) for key, item in dict(value).items()}
-    )
-
-
-def _freeze_json_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return _freeze_json_mapping(value)
-    if isinstance(value, (list, tuple)):
-        return tuple(_freeze_json_value(item) for item in value)
-    return value
-
-
-def _json_payload(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _json_payload(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_json_payload(item) for item in value]
-    if isinstance(value, list):
-        return [_json_payload(item) for item in value]
-    return value
 
 
 def _validated_embedding(

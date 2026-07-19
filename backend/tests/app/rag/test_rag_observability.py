@@ -11,6 +11,14 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagChunkerSnapshot,
+    RagIndexingResult,
+    RagSourceSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
@@ -43,11 +51,15 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     def fake_run_rag_chunking(**kwargs):
         captured_chunker_kwargs.update(kwargs)
-        assert kwargs["document_id"] == str(document_id)
+        assert kwargs["document_id"] == document_id
         statement_records = kwargs["statement_records"]
         assert [record.statement_index for record in statement_records] == [0]
         assert statement_records[0].statement_text == "Theorem 1. A compact statement."
-        return _rag_chunking_result(document_id=document_id, source_hashes=kwargs)
+        return _rag_chunking_result(
+            document_id=document_id,
+            source=kwargs["source"],
+            config=kwargs["config"],
+        )
 
     def fake_embed_texts(texts, *, model_name):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
@@ -72,18 +84,18 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
         "markdown_text",
         "statement_records",
         "layout_context",
-        "source_ocr_markdown_sha256",
-        "source_ocr_blocks_sha256",
-        "source_pdf_sha256",
+        "source",
         "config",
     }
     assert captured_chunker_kwargs["markdown_text"] == (
         "Theorem 1. A compact statement."
     )
     assert captured_chunker_kwargs["config"] is config
-    assert captured_chunker_kwargs["source_ocr_markdown_sha256"] == "a" * 64
-    assert captured_chunker_kwargs["source_ocr_blocks_sha256"] == "b" * 64
-    assert captured_chunker_kwargs["source_pdf_sha256"] == "c" * 64
+    assert captured_chunker_kwargs["source"] == RagSourceSnapshot(
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+    )
     layout_context = captured_chunker_kwargs["layout_context"]
     assert getattr(layout_context, "bbox_index", None) is not None
 
@@ -129,7 +141,8 @@ async def test_rag_embedding_observability_reports_executed_model(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     executed_models: list[str] = []
@@ -249,7 +262,8 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     monkeypatch.setattr(
@@ -358,7 +372,8 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     monkeypatch.setattr(
@@ -373,11 +388,10 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
         async def store_rag_result(
             self,
             *,
-            document_id,
             result,
         ) -> None:
             raise DocumentPipelineDocumentMissing(
-                f"Document {document_id} was not found."
+                f"Document {result.document_id} was not found."
             )
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _MissingDocumentRepository)
@@ -419,7 +433,8 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     monkeypatch.setattr(
@@ -434,7 +449,6 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
         async def store_rag_result(
             self,
             *,
-            document_id,
             result,
         ) -> None:
             raise RAGIndexingSourceStaleError("older source snapshot")
@@ -478,7 +492,8 @@ async def test_rag_vector_write_failure_records_stage_error(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     monkeypatch.setattr(
@@ -493,7 +508,6 @@ async def test_rag_vector_write_failure_records_stage_error(
         async def store_rag_result(
             self,
             *,
-            document_id,
             result,
         ) -> None:
             raise RuntimeError("vector write failed")
@@ -534,7 +548,8 @@ async def test_rag_observability_db_failure_does_not_break_indexing(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(
             document_id=document_id,
-            source_hashes=kwargs,
+            source=kwargs["source"],
+            config=kwargs["config"],
         ),
     )
     monkeypatch.setattr(
@@ -639,42 +654,46 @@ async def _seed_document(
 def _rag_chunking_result(
     *,
     document_id: UUID,
-    source_hashes: dict[str, object] | None = None,
-) -> dict[str, object]:
-    source_hashes = source_hashes or {}
-    chunk_source_hashes = {
-        "source_ocr_markdown_sha256": source_hashes.get("source_ocr_markdown_sha256"),
-        "source_ocr_blocks_sha256": source_hashes.get("source_ocr_blocks_sha256"),
-        "source_pdf_sha256": source_hashes.get("source_pdf_sha256"),
-    }
-    return {
-        "chunk_count": 2,
-        "oversized_chunk_count": 1,
-        "rag_manifest": {
-            "document_id": str(document_id),
-            "chunk_count": 2,
-            "oversized_chunk_count": 1,
-        },
-        "chunks": [
-            {
-                "chunk_id": "chunk_001",
-                "text": "First persisted chunk.",
-                "search_text": "first persisted chunk",
-                "pdf_regions": [],
-                "line_regions": [],
-                **chunk_source_hashes,
-            },
-            {
-                "chunk_id": "chunk_002",
-                "text": "Second persisted chunk.",
-                "search_text": "second persisted chunk",
-                "pdf_regions": [],
-                "line_regions": [],
-                "oversized": True,
-                **chunk_source_hashes,
-            },
+    source: RagSourceSnapshot,
+    config: RAGChunkingConfig,
+) -> RagIndexingResult:
+    return RagIndexingResult(
+        document_id=document_id,
+        source=source,
+        chunker=RagChunkerSnapshot(
+            version="test",
+            max_chars=config.max_chars,
+            min_chunk_chars=config.min_chunk_chars,
+        ),
+        statement_span_validation=RagStatementSpanValidationSnapshot(
+            match_kind_counts=RagStatementSpanMatchCounts(
+                exact=0,
+                compact_whitespace=0,
+                fuzzy=0,
+                partial=0,
+                mismatch=0,
+                invalid_offsets=0,
+            ),
+            skipped_examples=(),
+        ),
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="First persisted chunk.",
+                search_text="first persisted chunk",
+                pdf_regions=[],
+                line_regions=[],
+            ),
+            RagChunkDraft(
+                chunk_id="chunk_002",
+                text="Second persisted chunk.",
+                search_text="second persisted chunk",
+                pdf_regions=[],
+                line_regions=[],
+                oversized=True,
+            ),
         ],
-    }
+    )
 
 
 def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:

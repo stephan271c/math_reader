@@ -177,49 +177,6 @@ async def test_retrieval_returns_no_results_for_blank_query(
     assert embed_calls == 0
 
 
-async def test_retrieval_fallback_excludes_chunks_from_a_stale_source(
-    session_factory,
-    monkeypatch,
-) -> None:
-    project_id = uuid4()
-    document_id = uuid4()
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
-
-    async with session_factory() as session:
-        session.add(Project(id=project_id, name="Retrieval Project"))
-        session.add(_document(document_id, checksum_char="a"))
-        session.add(_artifact(document_id))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
-        session.add(
-            persisted_chunk(
-                document_id,
-                "chunk-stale-source",
-                [1.0, 0.0],
-                source_ocr_markdown_sha256="a" * 64,
-            )
-        )
-        session.add(
-            persisted_chunk(
-                document_id,
-                "chunk-current-without-vector",
-                None,  # type: ignore[arg-type]
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        results = await RetrievalService(
-            session,
-            allow_non_postgres_fallback=True,
-        ).retrieve(
-            query="ranking query",
-            project_id=project_id,
-            limit=3,
-        )
-
-    assert results == []
-
-
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2"])
 async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
     session_factory,
@@ -335,8 +292,8 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     assert "project_documents" in compiled
     assert "project_documents.project_id" in compiled
     assert "document_chunks.document_id" in compiled
-    assert "document_artifacts" in compiled
-    assert compiled.count("IS NOT DISTINCT FROM") >= 6
+    assert "document_artifacts" not in compiled
+    assert "IS NOT DISTINCT FROM" not in compiled
 
 
 async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(

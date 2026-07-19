@@ -6,6 +6,7 @@ import pymupdf
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
+from app.rag.drafts import RagSourceSnapshot
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.document_layout import (
     build_document_layout_context,
@@ -937,15 +938,21 @@ class RagChunkingTests(unittest.TestCase):
             ),
         ]
 
+        source = RagSourceSnapshot(
+            ocr_markdown_sha256="a" * 64,
+            ocr_blocks_sha256="b" * 64,
+            source_pdf_sha256="c" * 64,
+        )
         result = run_rag_chunking(
-            document_id="doc-1",
+            document_id=UUID("00000000-0000-0000-0000-000000000001"),
             markdown_text=markdown,
             statement_records=statement_records,
             layout_context=self._layout_context(markdown),
+            source=source,
             config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),
         )
 
-        manifest = result["rag_manifest"]["statement_span_validation"]
+        manifest = result.to_manifest_metadata()["statement_span_validation"]
         self.assertEqual(manifest["accepted_count"], 3)
         self.assertEqual(manifest["skipped_count"], 3)
         self.assertEqual(
@@ -966,14 +973,29 @@ class RagChunkingTests(unittest.TestCase):
             ],
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
-        self.assertEqual(result["chunks"][0]["statement_indices"], [1, 2, 3])
+        self.assertEqual(result.chunks[0].statement_indices, (1, 2, 3))
         self.assertEqual(
-            result["rag_manifest"]["chunker_config"],
+            result.to_manifest_metadata()["chunker_config"],
             {"max_chars": 500, "min_chunk_chars": 0},
         )
+        self.assertIs(result.source, source)
         self.assertEqual(
-            result["chunks"][0]["chunker_config"],
-            {"max_chars": 500, "min_chunk_chars": 0},
+            result.source.model_dump(mode="json"),
+            {
+                "ocr_markdown_sha256": "a" * 64,
+                "ocr_blocks_sha256": "b" * 64,
+                "source_pdf_sha256": "c" * 64,
+            },
+        )
+        self.assertFalse(
+            {
+                "source_ocr_markdown_sha256",
+                "source_ocr_blocks_sha256",
+                "source_pdf_sha256",
+                "chunker_version",
+                "chunker_config",
+            }
+            & set(result.chunks[0].model_dump(mode="json"))
         )
 
     def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:

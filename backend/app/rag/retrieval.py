@@ -16,10 +16,8 @@ from sqlalchemy import Integer, cast, false, func, literal_column, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import get_settings
-from app.documents.models import DocumentArtifact
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
 from app.rag.embeddings import embed_query
@@ -119,14 +117,9 @@ class RetrievalService:
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
             )
-            .join(
-                DocumentArtifact,
-                DocumentArtifact.document_id == DocumentChunk.document_id,
-            )
             .where(
                 ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
-                *_current_source_predicates(),
             )
         )
         if document_id is not None:
@@ -156,14 +149,9 @@ class RetrievalService:
                     ProjectDocument,
                     ProjectDocument.document_id == DocumentChunk.document_id,
                 )
-                .join(
-                    DocumentArtifact,
-                    DocumentArtifact.document_id == DocumentChunk.document_id,
-                )
                 .where(
                     ProjectDocument.project_id == project_id,
                     DocumentChunk.embedding.is_not(None),
-                    *_current_source_predicates(),
                     DocumentChunk.search_text.is_not(None),
                     search_vector.op("@@")(search_query),
                 )
@@ -244,14 +232,9 @@ class RetrievalService:
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
             )
-            .join(
-                DocumentArtifact,
-                DocumentArtifact.document_id == DocumentChunk.document_id,
-            )
             .where(
                 ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
-                *_current_source_predicates(),
             )
         )
         if document_id is not None:
@@ -334,24 +317,6 @@ class RetrievalService:
 
 def _rrf_candidate_limit(limit: int) -> int:
     return max(limit, 1) * RRF_CANDIDATE_MULTIPLIER + RRF_MIN_CANDIDATES
-
-
-def _current_source_predicates() -> tuple[
-    ColumnElement[bool],
-    ColumnElement[bool],
-    ColumnElement[bool],
-]:
-    return (
-        DocumentChunk.source_ocr_markdown_sha256.is_not_distinct_from(
-            DocumentArtifact.ocr_markdown_sha256
-        ),
-        DocumentChunk.source_ocr_blocks_sha256.is_not_distinct_from(
-            DocumentArtifact.ocr_blocks_sha256
-        ),
-        DocumentChunk.source_pdf_sha256.is_not_distinct_from(
-            DocumentArtifact.source_pdf_sha256
-        ),
-    )
 
 
 def _is_postgresql_session(session: AsyncSession) -> bool:

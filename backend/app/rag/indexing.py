@@ -26,10 +26,9 @@ from app.documents.ocr_source import (
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
-    RagEmbeddedIndexingDraft,
-    RagIndexingDraft,
-    RagSourceHashSnapshot,
-    rag_indexing_draft_from_chunking_result,
+    RagEmbeddedIndexingResult,
+    RagIndexingResult,
+    RagSourceSnapshot,
 )
 from app.observability.stage_recorder import (
     ObservedStageExceptionStatus,
@@ -64,8 +63,8 @@ class RAGIndexingService:
         document_id: UUID,
         config: RAGChunkingConfig,
         correlation: CorrelationSnapshot | None = None,
-    ) -> RagIndexingDraft:
-        """Build and persist RAG chunks, returning the pre-embedding draft."""
+    ) -> RagIndexingResult:
+        """Build and persist RAG chunks, returning the pre-embedding result."""
 
         recorder = rag_stage_recorder(
             self.session_factory,
@@ -90,7 +89,6 @@ class RAGIndexingService:
             recorder=recorder,
         )
         await self._persist_chunks_mark_indexed_and_commit_observed(
-            document_id=document_id,
             result=embedded_result,
             recorder=recorder,
         )
@@ -142,30 +140,25 @@ class RAGIndexingService:
         statement_records: list[StatementIndexRecord],
         config: RAGChunkingConfig,
         recorder: PipelineStageRecorder,
-    ) -> RagIndexingDraft:
+    ) -> RagIndexingResult:
         """Run deterministic chunking before embeddings are attached."""
 
         stage = "chunking"
         ocr_source = ocr_layout_source.ocr_source
 
-        def build_rag_result() -> RagIndexingDraft:
-            chunking_result = run_rag_chunking(
-                document_id=str(ocr_source.document_id),
+        def build_rag_result() -> RagIndexingResult:
+            source = RagSourceSnapshot(
+                ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
+                ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
+                source_pdf_sha256=ocr_source.source_pdf_sha256,
+            )
+            return run_rag_chunking(
+                document_id=ocr_source.document_id,
                 markdown_text=ocr_source.ocr_markdown,
                 statement_records=statement_records,
                 layout_context=ocr_layout_source.layout_context,
-                source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
-                source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
-                source_pdf_sha256=ocr_source.source_pdf_sha256,
+                source=source,
                 config=config,
-            )
-            return rag_indexing_draft_from_chunking_result(
-                chunking_result,
-                source_hashes=RagSourceHashSnapshot(
-                    ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
-                    ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
-                    source_pdf_sha256=ocr_source.source_pdf_sha256,
-                ),
             )
 
         return await run_observed_stage(
@@ -181,9 +174,9 @@ class RAGIndexingService:
     async def _embed_chunks_observed(
         self,
         *,
-        result: RagIndexingDraft,
+        result: RagIndexingResult,
         recorder: PipelineStageRecorder,
-    ) -> RagEmbeddedIndexingDraft:
+    ) -> RagEmbeddedIndexingResult:
         """Embed every draft chunk with the configured embedding model."""
 
         stage = "embedding"
@@ -215,8 +208,7 @@ class RAGIndexingService:
     async def _persist_chunks_mark_indexed_and_commit_observed(
         self,
         *,
-        document_id: UUID,
-        result: RagEmbeddedIndexingDraft,
+        result: RagEmbeddedIndexingResult,
         recorder: PipelineStageRecorder,
     ) -> None:
         """Write vectors and mark the document indexed in one observed commit."""
@@ -234,7 +226,6 @@ class RAGIndexingService:
             started_message="RAG vector write started.",
             completed_message="RAG vector write completed.",
             operation=lambda: self._persist_chunks_mark_indexed_and_commit(
-                document_id=document_id,
                 result=result,
             ),
             started_payload=payload,
@@ -261,10 +252,10 @@ class RAGIndexingService:
 
     async def _embed_chunks(
         self,
-        result: RagIndexingDraft,
+        result: RagIndexingResult,
         *,
         embedding_model: str,
-    ) -> RagEmbeddedIndexingDraft:
+    ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
 
         texts = [chunk.text for chunk in result.chunks]
@@ -281,24 +272,22 @@ class RAGIndexingService:
     async def _persist_chunks_mark_indexed_and_commit(
         self,
         *,
-        document_id: UUID,
-        result: RagEmbeddedIndexingDraft,
+        result: RagEmbeddedIndexingResult,
     ) -> None:
         """Commit the chunk replacement and indexed status atomically."""
 
         async with self.session_factory() as session:
             await RAGRepository(session).store_rag_result(
-                document_id=document_id,
                 result=result,
             )
             await DocumentPipelineStateService(session).update_status(
-                document_id,
+                result.document_id,
                 DocumentStatus.indexed,
             )
             await session.commit()
 
 
-def _chunk_payload(result: RagIndexingDraft) -> dict[str, int | None]:
+def _chunk_payload(result: RagIndexingResult) -> dict[str, int]:
     return {
         "chunk_count": result.chunk_count,
         "oversized_chunk_count": result.oversized_chunk_count,

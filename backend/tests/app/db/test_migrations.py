@@ -149,6 +149,24 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         assert "chat_turns" not in tables
         assert "chat_turn_admissions" not in tables
 
+        document_chunk_columns = {
+            column["name"] for column in inspector.get_columns("document_chunks")
+        }
+        assert {
+            "source_ocr_markdown_sha256",
+            "source_ocr_blocks_sha256",
+            "source_pdf_sha256",
+            "chunker_version",
+            "chunker_config_json",
+        }.isdisjoint(document_chunk_columns)
+        assert {
+            "chunk_id",
+            "text",
+            "search_text",
+            "is_oversized",
+            "embedding",
+        }.issubset(document_chunk_columns)
+
         chat_message_turn_fks = [
             foreign_key
             for foreign_key in inspector.get_foreign_keys("chat_messages")

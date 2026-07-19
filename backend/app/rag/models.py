@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, UniqueConstraint, text
@@ -86,26 +86,6 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Boolean,
         default=False,
         nullable=False,
-    )
-    source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64),
-        nullable=True,
-    )
-    source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64),
-        nullable=True,
-    )
-    source_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64),
-        nullable=True,
-    )
-    chunker_version: Mapped[str | None] = mapped_column(
-        NulStrippingString(32),
-        nullable=True,
-    )
-    chunker_config_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
     )
     embedding: Mapped[object | None] = mapped_column(
         embedding_vector_type(), nullable=True
