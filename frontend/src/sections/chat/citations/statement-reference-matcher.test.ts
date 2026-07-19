@@ -14,6 +14,8 @@ function statementTarget(
     name: "Theorem 4.5",
     statementType: "Theorem",
     authorLabel: "4.5",
+    systemNumber: null,
+    aliases: [],
     statementIndex: 4,
     ...overrides,
   };

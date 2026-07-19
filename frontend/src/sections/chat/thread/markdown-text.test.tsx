@@ -7,7 +7,10 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ComponentType } from "react";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  ChunkCitationTarget,
+  CitationTarget,
+} from "@/sections/chat/citations/targets";
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
@@ -61,13 +64,14 @@ async function loadMarkdownText(): Promise<MarkdownTextComponent> {
 }
 
 function citationTarget(
-  overrides: Partial<CitationTarget> = {},
-): CitationTarget {
+  overrides: Partial<ChunkCitationTarget> = {},
+): ChunkCitationTarget {
   return {
     id: "doc-1:chunk:chunk_001",
     kind: "chunk",
     label: "Alpha Notes (chunk 1)",
     documentId: "doc-1",
+    chunkId: "chunk_001",
     pageIndices: [0],
     regions: [],
     ...overrides,

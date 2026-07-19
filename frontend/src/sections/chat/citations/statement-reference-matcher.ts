@@ -1,12 +1,15 @@
-export type StatementReferenceTarget = {
-  id: string;
-  name?: string;
-  statementType?: string | null;
-  authorLabel?: string | null;
-  systemNumber?: string | null;
-  aliases?: string[];
-  statementIndex?: number;
-};
+import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
+
+export type StatementReferenceTarget = Pick<
+  StatementCitationTarget,
+  | "id"
+  | "name"
+  | "statementType"
+  | "authorLabel"
+  | "systemNumber"
+  | "aliases"
+  | "statementIndex"
+>;
 
 export type StatementReferenceMatch<T extends StatementReferenceTarget> = {
   target: T;
@@ -60,11 +63,7 @@ function normalizeLabel(value: string): string {
 function candidateLabels(
   target: StatementReferenceTarget,
 ): Array<{ label: string; order: number }> {
-  const values = [
-    target.authorLabel,
-    target.systemNumber,
-    ...(target.aliases ?? []),
-  ];
+  const values = [target.authorLabel, target.systemNumber, ...target.aliases];
   const seen = new Set<string>();
   return values.flatMap((value, order) => {
     if (!value?.trim()) return [];
@@ -76,7 +75,7 @@ function candidateLabels(
 }
 
 function preparedCandidates<T extends StatementReferenceTarget>(
-  targets: T[],
+  targets: readonly T[],
   excludedTargetIds: ReadonlySet<string>,
 ): PreparedStatementCandidate<T>[] {
   const candidates: PreparedStatementCandidate<T>[] = [];
@@ -84,7 +83,6 @@ function preparedCandidates<T extends StatementReferenceTarget>(
     if (excludedTargetIds.has(target.id)) continue;
 
     const statementType = target.statementType?.trim();
-    const statementIndex = target.statementIndex ?? Number.MAX_SAFE_INTEGER;
     const name = target.name?.trim();
     if (!statementType) {
       if (name) {
@@ -94,7 +92,7 @@ function preparedCandidates<T extends StatementReferenceTarget>(
           name: normalizeLabel(name),
           labelOrder: 0,
           nameLength: name.length,
-          statementIndex,
+          statementIndex: target.statementIndex,
         });
       }
       continue;
@@ -110,7 +108,7 @@ function preparedCandidates<T extends StatementReferenceTarget>(
         label,
         labelOrder: order,
         nameLength,
-        statementIndex,
+        statementIndex: target.statementIndex,
       });
     }
   }
@@ -268,7 +266,7 @@ export function findStatementReferenceMatches<
   T extends StatementReferenceTarget,
 >(
   text: string,
-  targets: T[],
+  targets: readonly T[],
   options: { excludedTargetIds?: ReadonlySet<string> } = {},
 ): StatementReferenceMatch<T>[] {
   const statements = preparedCandidates(

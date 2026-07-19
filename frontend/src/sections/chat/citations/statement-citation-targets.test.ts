@@ -6,7 +6,8 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
+import { chunkCitationTarget } from "@/sections/chat/citations/test-fixtures";
 import type { Message } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useStatementCitationTargets } from "./statement-citation-targets";
@@ -170,7 +171,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     updatedTargetsByDocument,
   );
 
-  const detailTarget: CitationTarget = {
+  const detailTarget: StatementCitationTarget = {
     documentId: "doc-1",
     id: "doc-1:statement:3",
     kind: "statement",
@@ -179,6 +180,10 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     pageIndices: [],
     regions: [],
     statementIndex: 3,
+    statementType: null,
+    authorLabel: null,
+    systemNumber: null,
+    aliases: [],
   };
 
   const firstHydrated =
@@ -188,6 +193,32 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
 
   assert.deepEqual(firstHydrated?.pageIndices, [4]);
   assert.deepEqual(secondHydrated?.pageIndices, [4]);
+  assert.equal(
+    calls.filter((call) => call === "GET /api/v1/documents/doc-1/statements/3")
+      .length,
+    1,
+  );
+
+  const locatedStatementTarget: StatementCitationTarget = {
+    ...detailTarget,
+    pageIndices: [0],
+  };
+  const chunkTarget = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_003",
+    pageIndices: [],
+  });
+
+  assert.equal(
+    await currentControls().hydrateStatementCitationTarget(
+      locatedStatementTarget,
+    ),
+    locatedStatementTarget,
+  );
+  assert.equal(
+    await currentControls().hydrateStatementCitationTarget(chunkTarget),
+    chunkTarget,
+  );
   assert.equal(
     calls.filter((call) => call === "GET /api/v1/documents/doc-1/statements/3")
       .length,

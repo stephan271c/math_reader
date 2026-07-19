@@ -1,6 +1,9 @@
 import { CitationIndex } from "@/sections/chat/citations/citation-index";
 import { sourceTokenMarkdown } from "@/sections/chat/citations/labels";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  CitationTarget,
+  StatementCitationTarget,
+} from "@/sections/chat/citations/targets";
 import { findStatementReferenceMatches } from "@/sections/chat/citations/statement-reference-matcher";
 
 export type AnnotatedCitationMarkdown = {
@@ -180,7 +183,7 @@ function annotateStatementNames(
 ): { text: string; citedIds: string[] } {
   if (!currentStatementDocumentId) return { text, citedIds: [] };
   const statements = citationIndex.targets.filter(
-    (target) =>
+    (target): target is StatementCitationTarget =>
       target.kind === "statement" &&
       target.documentId === currentStatementDocumentId &&
       !alreadyCited.has(target.id),

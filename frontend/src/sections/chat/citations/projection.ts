@@ -14,6 +14,7 @@ import {
   citationTargetsFromMessageParts,
   type CitationHighlightTarget,
   type CitationTarget,
+  type StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
 import type {
   AssistantChatMessage,
@@ -33,7 +34,10 @@ export type AssistantCitationProjection = {
 
 export function buildAssistantCitationProjection(
   message: AssistantChatMessage,
-  statementCitationTargetsByDocument: Record<string, CitationTarget[]> = {},
+  statementCitationTargetsByDocument: Record<
+    string,
+    StatementCitationTarget[]
+  > = {},
 ): AssistantCitationProjection {
   const messageCitationTargets = citationTargetsFromMessageParts(message.parts);
   const messageStatementDocumentId =

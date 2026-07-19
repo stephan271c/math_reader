@@ -16,6 +16,7 @@ import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
   type CitationTarget,
+  type StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
 import type { Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
@@ -42,7 +43,7 @@ export function useStatementCitationTargets(
 
   const combineCatalogQueries = useCallback(
     (results: Array<{ data: unknown }>) => {
-      const targetsByDocument: Record<string, CitationTarget[]> = {};
+      const targetsByDocument: Record<string, StatementCitationTarget[]> = {};
       documentIds.forEach((documentId, index) => {
         targetsByDocument[documentId] = citationTargetsFromStatementCatalog(
           results[index]?.data ?? [],
@@ -64,7 +65,6 @@ export function useStatementCitationTargets(
     async (target: CitationTarget): Promise<CitationTarget> => {
       if (
         target.kind !== "statement" ||
-        target.statementIndex === undefined ||
         target.regions.length > 0 ||
         target.pageIndices.length > 0
       ) {

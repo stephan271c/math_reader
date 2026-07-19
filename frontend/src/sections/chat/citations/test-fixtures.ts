@@ -1,4 +1,8 @@
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  ChunkCitationTarget,
+  CitationTarget,
+  StatementCitationTarget,
+} from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, RagSourceData } from "@/lib/chat/types";
 
 export function chunkCitationTarget(options: {
@@ -11,7 +15,7 @@ export function chunkCitationTarget(options: {
   snippet?: string | null;
   markdownStartLine?: number | null;
   markdownEndLine?: number | null;
-}): CitationTarget {
+}): ChunkCitationTarget {
   return {
     id: `${options.documentId}:chunk:${options.chunkId}`,
     kind: "chunk",
@@ -40,7 +44,7 @@ export function statementCitationTarget(options: {
   aliases?: string[];
   pageIndices?: number[];
   snippet?: string | null;
-}): CitationTarget {
+}): StatementCitationTarget {
   return {
     id: `${options.documentId}:statement:${options.statementIndex}`,
     kind: "statement",
@@ -112,7 +116,7 @@ function ragSourceDataFromTarget(
   target: CitationTarget,
   index: number,
 ): RagSourceData | null {
-  if (target.kind !== "chunk" || !target.chunkId) return null;
+  if (target.kind !== "chunk") return null;
   return {
     sourceId: target.id,
     sourceRef: target.sourceRef ?? target.chunkId,
@@ -122,7 +126,7 @@ function ragSourceDataFromTarget(
     chunkId: target.chunkId,
     citationId: target.id,
     title: target.documentTitle ?? "",
-    pageIndices: target.pageIndices,
+    pageIndices: [...target.pageIndices],
     markdownStartLine: target.markdownStartLine ?? null,
     markdownEndLine: target.markdownEndLine ?? null,
     line_regions: [],
@@ -133,7 +137,7 @@ function ragSourceDataFromTarget(
 
 export function messageWithRagSources(
   markdown: string,
-  targets: CitationTarget[],
+  targets: readonly CitationTarget[],
 ): AssistantChatMessage {
   return {
     id: "assistant-1",

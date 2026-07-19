@@ -32,6 +32,11 @@ test("CitationIndex resolves document-qualified ids, unique source refs, and uni
   ];
   const index = new CitationIndex(targets);
 
+  assert.deepEqual(index.chunkTargets, targets);
+  assert.deepEqual(index.chunkTargetsByChunkId.get("chunk_unique"), [
+    targets[2],
+  ]);
+
   assert.equal(
     index.resolveSourceRef("doc-2:chunk:chunk_026")?.documentId,
     "doc-2",

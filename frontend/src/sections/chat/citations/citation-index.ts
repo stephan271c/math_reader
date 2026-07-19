@@ -1,5 +1,6 @@
 import {
   uniqueCitationTargets,
+  type ChunkCitationTarget,
   type CitationTarget,
 } from "@/sections/chat/citations/targets";
 import {
@@ -11,12 +12,12 @@ export class CitationIndex {
   readonly targets: CitationTarget[];
   readonly targetIndexes: Map<string, number>;
   readonly targetsById: Map<string, CitationTarget>;
-  readonly chunkTargets: CitationTarget[];
-  readonly targetsBySourceRef: Map<string, CitationTarget[]>;
-  readonly chunkTargetsByChunkId: Map<string, CitationTarget[]>;
+  readonly chunkTargets: ChunkCitationTarget[];
+  readonly targetsBySourceRef: Map<string, ChunkCitationTarget[]>;
+  readonly chunkTargetsByChunkId: Map<string, ChunkCitationTarget[]>;
   readonly documentLabels: Map<string, DocumentDisplayLabel>;
 
-  constructor(targets: CitationTarget[]) {
+  constructor(targets: readonly CitationTarget[]) {
     this.targets = uniqueCitationTargets(targets);
     this.targetIndexes = new Map(
       this.targets.map((target, index) => [target.id, index] as const),
@@ -25,7 +26,7 @@ export class CitationIndex {
       this.targets.map((target) => [target.id, target] as const),
     );
     this.chunkTargets = this.targets.filter(
-      (target) => target.kind === "chunk",
+      (target): target is ChunkCitationTarget => target.kind === "chunk",
     );
     this.targetsBySourceRef = new Map();
     this.chunkTargetsByChunkId = new Map();
@@ -35,7 +36,6 @@ export class CitationIndex {
         existing.push(target);
         this.targetsBySourceRef.set(target.sourceRef, existing);
       }
-      if (!target.chunkId) continue;
       const existing = this.chunkTargetsByChunkId.get(target.chunkId) ?? [];
       existing.push(target);
       this.chunkTargetsByChunkId.set(target.chunkId, existing);
@@ -65,13 +65,13 @@ export class CitationIndex {
     );
   }
 
-  uniqueSourceRefTarget(sourceRef: string | null): CitationTarget | null {
+  uniqueSourceRefTarget(sourceRef: string | null): ChunkCitationTarget | null {
     if (!sourceRef) return null;
     const matches = this.targetsBySourceRef.get(sourceRef) ?? [];
     return matches.length === 1 ? matches[0] : null;
   }
 
-  uniqueChunkTarget(chunkId: string | null): CitationTarget | null {
+  uniqueChunkTarget(chunkId: string | null): ChunkCitationTarget | null {
     if (!chunkId) return null;
     const matches = this.chunkTargetsByChunkId.get(chunkId) ?? [];
     return matches.length === 1 ? matches[0] : null;
@@ -79,7 +79,7 @@ export class CitationIndex {
 }
 
 export function mergeCitationTargets(
-  ...targetGroups: CitationTarget[][]
+  ...targetGroups: ReadonlyArray<readonly CitationTarget[]>
 ): CitationTarget[] {
   return uniqueCitationTargets(targetGroups.flat());
 }

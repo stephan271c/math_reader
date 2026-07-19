@@ -217,6 +217,39 @@ test("catalog and detail statement sources share target mapping", () => {
   assert.deepEqual(catalogTargets, [detailTarget]);
 });
 
+test("statement catalog and detail adapters reject malformed identities", () => {
+  assert.deepEqual(
+    citationTargetsFromStatementCatalog([
+      { document_id: " ", statement_index: 4, name: "Theorem 4.5" },
+      {
+        document_id: "doc-current",
+        statement_index: 4.5,
+        name: "Theorem 4.5",
+      },
+    ]),
+    [],
+  );
+
+  assert.throws(
+    () =>
+      citationTargetFromStatementDetail({
+        document_id: " ",
+        statement_index: 4,
+        name: "Theorem 4.5",
+      }),
+    /Invalid statement citation detail payload/,
+  );
+  assert.throws(
+    () =>
+      citationTargetFromStatementDetail({
+        document_id: "doc-current",
+        statement_index: 4.5,
+        name: "Theorem 4.5",
+      }),
+    /Invalid statement citation detail payload/,
+  );
+});
+
 test("citationTargetsFromMessageParts maps statement search source statement target only", () => {
   const targets = citationTargetsFromMessageParts([
     {

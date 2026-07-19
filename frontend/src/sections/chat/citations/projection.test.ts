@@ -6,7 +6,7 @@ import {
   messageWithRagSources,
   multiChunkTargets,
 } from "@/sections/chat/citations/test-fixtures";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
@@ -134,7 +134,7 @@ test("assistant citation projection prefers loaded statement targets over messag
       },
     ],
   };
-  const loadedStatementTarget: CitationTarget = {
+  const loadedStatementTarget: StatementCitationTarget = {
     id: "doc-1:statement:4",
     kind: "statement",
     label: "Lemma 4.4",

@@ -78,6 +78,25 @@ test("decodeRagSourcesData rejects chunks missing required source refs", () => {
   );
 });
 
+test("decodeRagSourcesData rejects chunks without a nonblank chunk identity", () => {
+  const missingChunkId = withoutKey(validRagSource, "chunkId");
+
+  assert.equal(
+    decodeRagSourcesData({
+      toolCallId: "call-rag",
+      sources: [missingChunkId],
+    }),
+    null,
+  );
+  assert.equal(
+    decodeRagSourcesData({
+      toolCallId: "call-rag",
+      sources: [{ ...validRagSource, chunkId: "   " }],
+    }),
+    null,
+  );
+});
+
 test("decodeRagSourcesData rejects malformed numeric and region fields", () => {
   assert.equal(
     decodeRagSourcesData({
@@ -149,6 +168,16 @@ test("decodeStatementSearchSourceData rejects malformed source targets", () => {
           pdf_regions: [],
         },
       ],
+    }),
+    null,
+  );
+});
+
+test("decodeStatementSearchSourceData rejects a malformed statement identity", () => {
+  assert.equal(
+    decodeStatementSearchSourceData({
+      ...validStatementSearchSource,
+      statement_index: 4.5,
     }),
     null,
   );

@@ -8,7 +8,10 @@ import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 import { Button } from "@/components/ui/button";
 import type { DocumentRead } from "@/lib/api/backend";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  CitationTarget,
+  StatementCitationTarget,
+} from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, Message } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
@@ -75,7 +78,7 @@ type AssistantRendering = Readonly<{
   hideToolCalls: boolean;
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   showReasoning: boolean;
-  statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
+  statementCitationTargetsByDocument: Record<string, StatementCitationTarget[]>;
 }>;
 
 type MessageActions = Readonly<{

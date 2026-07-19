@@ -13,7 +13,6 @@ import {
   retrievalTargets,
   statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
 
 test("fallback source row appears when chunks exist without source tokens", () => {
   const row = fallbackSourceRow(retrievalTargets, {
@@ -57,9 +56,8 @@ test("source row labels fall back to target label and index", () => {
       snippet: "Appendix chunk",
     }),
   ];
-  const targetWithoutLabel: CitationTarget = {
+  const targetWithoutLabel = {
     ...targets[0],
-    chunkId: undefined,
     label: "",
   };
 

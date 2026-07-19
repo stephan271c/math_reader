@@ -6,7 +6,10 @@ import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  CitationTarget,
+  StatementCitationTarget,
+} from "@/sections/chat/citations/targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
@@ -14,7 +17,7 @@ import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-li
 
 const emptyStatementCitationTargetsByDocument: Record<
   string,
-  CitationTarget[]
+  StatementCitationTarget[]
 > = {};
 
 interface AssistantMessageProps {
@@ -26,7 +29,10 @@ interface AssistantMessageProps {
   regenerateTarget?: RegenerateResponseTarget;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
-  statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
+  statementCitationTargetsByDocument?: Record<
+    string,
+    StatementCitationTarget[]
+  >;
   hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }
 
@@ -74,10 +80,10 @@ export const AssistantMessage = memo(function AssistantMessage({
           if (!focusReservation.isCurrent()) return;
           await highlightBackendDocumentRegions(
             hydratedTarget.documentId,
-            hydratedTarget.regions,
+            [...hydratedTarget.regions],
             {
               focusReservation,
-              pageIndices: hydratedTarget.pageIndices,
+              pageIndices: [...hydratedTarget.pageIndices],
             },
           );
         } catch (error) {

@@ -1,7 +1,4 @@
-import type {
-  DocumentStatementCatalogItem,
-  DocumentStatementDetailRead,
-} from "@/lib/api/backend";
+import type { DocumentStatementCatalogItem } from "@/lib/api/backend";
 import {
   decodeLineRegions,
   decodePageIndices,
@@ -20,27 +17,38 @@ import {
   type SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
 
-export type CitationTarget = {
+type CitationTargetBase = Readonly<{
   id: string;
-  kind: "chunk" | "statement";
   label: string;
   documentId: string;
   documentRef?: string;
   documentTitle?: string;
-  chunkId?: string;
-  sourceRef?: string;
-  statementIndex?: number;
-  name?: string;
-  statementType?: string | null;
-  authorLabel?: string | null;
-  systemNumber?: string | null;
-  aliases?: string[];
-  pageIndices: number[];
+  pageIndices: readonly number[];
   markdownStartLine?: number | null;
   markdownEndLine?: number | null;
-  regions: DrawableHighlightRegion[];
+  regions: readonly DrawableHighlightRegion[];
   snippet?: string | null;
-};
+}>;
+
+export type ChunkCitationTarget = CitationTargetBase &
+  Readonly<{
+    kind: "chunk";
+    chunkId: string;
+    sourceRef?: string;
+  }>;
+
+export type StatementCitationTarget = CitationTargetBase &
+  Readonly<{
+    kind: "statement";
+    statementIndex: number;
+    name?: string;
+    statementType: string | null;
+    authorLabel: string | null;
+    systemNumber: string | null;
+    aliases: readonly string[];
+  }>;
+
+export type CitationTarget = ChunkCitationTarget | StatementCitationTarget;
 
 export interface CitationHighlightTarget {
   documentId: string;
@@ -63,10 +71,10 @@ type StatementCitationSource = {
   statementType: string | null;
   authorLabel: string | null;
   systemNumber: string | null;
-  aliases: string[];
-  pageIndices: number[];
-  lineRegions: SourceHighlightRegion[];
-  pdfRegions: DrawableHighlightRegion[];
+  aliases: readonly string[];
+  pageIndices: readonly number[];
+  lineRegions: readonly SourceHighlightRegion[];
+  pdfRegions: readonly DrawableHighlightRegion[];
   markdownStartLine: number | null;
   markdownEndLine: number | null;
   snippet: string | null;
@@ -100,11 +108,11 @@ function aliasesValue(value: unknown): string[] {
     : [];
 }
 
-export function uniqueCitationTargets(
-  targets: CitationTarget[],
-): CitationTarget[] {
+export function uniqueCitationTargets<T extends CitationTarget>(
+  targets: readonly T[],
+): T[] {
   const seen = new Set<string>();
-  const output: CitationTarget[] = [];
+  const output: T[] = [];
   for (const target of targets) {
     if (seen.has(target.id)) continue;
     seen.add(target.id);
@@ -165,7 +173,10 @@ function citationLocation(
   };
 }
 
-function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
+function ragSourceTarget(payload: RagSourceData): ChunkCitationTarget | null {
+  const chunkId = stringValue(payload.chunkId);
+  if (!chunkId) return null;
+
   const regions = preferRegions({
     line_regions: payload.line_regions,
     pdf_regions: payload.pdf_regions,
@@ -180,11 +191,11 @@ function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
   return {
     id: payload.sourceId || payload.citationId,
     kind: "chunk",
-    label: payload.chunkId,
+    label: chunkId,
     documentId: payload.documentId,
     ...(payload.documentRef ? { documentRef: payload.documentRef } : {}),
     documentTitle: payload.documentTitle || payload.title,
-    chunkId: payload.chunkId,
+    chunkId,
     ...(payload.sourceRef ? { sourceRef: payload.sourceRef } : {}),
     pageIndices,
     markdownStartLine: payload.markdownStartLine,
@@ -196,7 +207,7 @@ function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
 
 function statementCitationTarget(
   source: StatementCitationSource,
-): CitationTarget {
+): StatementCitationTarget {
   const regions = preferRegions({
     line_regions: source.lineRegions,
     pdf_regions: source.pdfRegions,
@@ -263,12 +274,18 @@ function statementCitationSourceFromCatalogPayload(
 }
 
 function statementCitationSourceFromDetail(
-  statement: DocumentStatementDetailRead,
-): StatementCitationSource {
+  statement: unknown,
+): StatementCitationSource | null {
+  if (!isObject(statement)) return null;
+
+  const documentId = stringValue(statement.document_id);
+  const statementIndex = numberValue(statement.statement_index);
+  if (!documentId || statementIndex === undefined) return null;
+
   return {
-    documentId: statement.document_id,
+    documentId,
     documentTitle: stringValue(statement.document_title),
-    statementIndex: statement.statement_index,
+    statementIndex,
     name: stringValue(statement.name),
     statementType: stringValue(statement.statement_type) ?? null,
     authorLabel: stringValue(statement.author_label) ?? null,
@@ -310,7 +327,7 @@ function statementCitationSourceFromStatementSearchSource(
 }
 
 export function citationTargetsFromMessageParts(
-  parts: unknown[],
+  parts: readonly unknown[],
 ): CitationTarget[] {
   const targets: CitationTarget[] = [];
   for (const part of parts) {
@@ -360,7 +377,9 @@ function uniquePageIndicesFromRegions(
   return output;
 }
 
-export function pageIndicesForCitationTarget(target: CitationTarget): number[] {
+export function pageIndicesForCitationTarget(
+  target: CitationTarget,
+): readonly number[] {
   return target.pageIndices.length
     ? target.pageIndices
     : uniquePageIndicesFromRegions(target.regions);
@@ -394,13 +413,13 @@ export function citationHighlightTargetsFromStatementSearchSource(
 
 export function citationTargetsFromStatementCatalog(
   payload: DocumentStatementCatalogItem[],
-): CitationTarget[];
+): StatementCitationTarget[];
 export function citationTargetsFromStatementCatalog(
   payload: unknown,
-): CitationTarget[];
+): StatementCitationTarget[];
 export function citationTargetsFromStatementCatalog(
   payload: unknown,
-): CitationTarget[] {
+): StatementCitationTarget[] {
   if (!Array.isArray(payload)) return [];
   return uniqueCitationTargets(
     payload.flatMap((item) => {
@@ -411,7 +430,11 @@ export function citationTargetsFromStatementCatalog(
 }
 
 export function citationTargetFromStatementDetail(
-  statement: DocumentStatementDetailRead,
-): CitationTarget {
-  return statementCitationTarget(statementCitationSourceFromDetail(statement));
+  statement: unknown,
+): StatementCitationTarget {
+  const source = statementCitationSourceFromDetail(statement);
+  if (!source) {
+    throw new Error("Invalid statement citation detail payload");
+  }
+  return statementCitationTarget(source);
 }

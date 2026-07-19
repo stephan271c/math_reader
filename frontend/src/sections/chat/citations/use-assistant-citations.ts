@@ -4,19 +4,19 @@ import {
   buildAssistantCitationProjection,
   type AssistantCitationProjection,
 } from "@/sections/chat/citations/projection";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 
 const emptyStatementCitationTargetsByDocument: Record<
   string,
-  CitationTarget[]
+  StatementCitationTarget[]
 > = {};
 
 export function useAssistantCitations(
   message: AssistantChatMessage,
   statementCitationTargetsByDocument: Record<
     string,
-    CitationTarget[]
+    StatementCitationTarget[]
   > = emptyStatementCitationTargetsByDocument,
 ): AssistantCitationProjection {
   return useMemo(
