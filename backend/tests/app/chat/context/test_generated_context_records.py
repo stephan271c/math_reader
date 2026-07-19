@@ -91,9 +91,8 @@ def test_record_preserves_project_event_payload_without_status_recomputation() -
 
 
 def test_record_preserves_frozen_mentioned_statement_facts() -> None:
+    document_id = str(uuid4())
     statement = {
-        "document_id": str(uuid4()),
-        "document_title": "Historical title.pdf",
         "statement_index": 7,
         "name": "Historical Theorem 7",
         "reference_names": ["Lemma 6"],
@@ -104,10 +103,19 @@ def test_record_preserves_frozen_mentioned_statement_facts() -> None:
         "proof_markdown_end_line": 51,
     }
     record = required_generated_context_record_from_message(
-        _message("mentioned_statements", {"mentioned_statements": [statement]})
+        _message(
+            "mentioned_statements",
+            {
+                "document_id": document_id,
+                "document_title": "Historical title.pdf",
+                "mentioned_statements": [statement],
+            },
+        )
     )
 
     assert isinstance(record.snapshot, MentionedStatementsContextSnapshot)
+    assert record.snapshot.document_id == document_id
+    assert record.snapshot.document_title == "Historical title.pdf"
     [hydrated] = record.snapshot.mentioned_statements
     assert hydrated.name == "Historical Theorem 7"
     assert hydrated.reference_names == ("Lemma 6",)
@@ -139,10 +147,10 @@ def test_record_order_uses_derived_snapshot_discriminator() -> None:
         _message(
             "mentioned_statements",
             {
+                "document_id": "doc-1",
+                "document_title": "Paper.pdf",
                 "mentioned_statements": [
                     {
-                        "document_id": "doc-1",
-                        "document_title": "Paper.pdf",
                         "statement_index": 1,
                         "name": "Theorem 1",
                         "reference_names": [],
@@ -152,7 +160,7 @@ def test_record_order_uses_derived_snapshot_discriminator() -> None:
                         "proof_markdown_start_line": None,
                         "proof_markdown_end_line": None,
                     }
-                ]
+                ],
             },
         )
     )

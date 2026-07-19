@@ -17,8 +17,6 @@ from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 class MentionedStatementSnapshotMetadata(TypedDict):
     """Stable SQL representation of one historical mentioned statement."""
 
-    document_id: str
-    document_title: str
     statement_index: int
     name: str
     reference_names: list[str]
@@ -33,8 +31,6 @@ class MentionedStatementSnapshotMetadata(TypedDict):
 class MentionedStatementSnapshot:
     """Immutable model-visible statement facts captured for one chat turn."""
 
-    document_id: str
-    document_title: str
     statement_index: int
     name: str
     reference_names: tuple[str, ...]
@@ -50,8 +46,17 @@ class MentionedStatementSnapshot:
 
         if not isinstance(value, Mapping):
             raise TypeError("mentioned statement metadata must be an object")
-        document_id = value["document_id"]
-        document_title = value["document_title"]
+        if frozenset(value) != {
+            "statement_index",
+            "name",
+            "reference_names",
+            "used_by_names",
+            "markdown_start_line",
+            "markdown_end_line",
+            "proof_markdown_start_line",
+            "proof_markdown_end_line",
+        }:
+            raise TypeError("mentioned statement metadata must have canonical keys")
         statement_index = value["statement_index"]
         name = value["name"]
         reference_names = value["reference_names"]
@@ -63,9 +68,7 @@ class MentionedStatementSnapshot:
             value["proof_markdown_end_line"],
         )
         if (
-            not isinstance(document_id, str)
-            or not isinstance(document_title, str)
-            or isinstance(statement_index, bool)
+            isinstance(statement_index, bool)
             or not isinstance(statement_index, int)
             or not isinstance(name, str)
             or not isinstance(reference_names, list)
@@ -80,8 +83,6 @@ class MentionedStatementSnapshot:
         ):
             raise TypeError("mentioned statement metadata is mechanically undecodable")
         return cls(
-            document_id=document_id,
-            document_title=document_title,
             statement_index=statement_index,
             name=name,
             reference_names=tuple(reference_names),
@@ -94,8 +95,6 @@ class MentionedStatementSnapshot:
 
     def to_metadata(self) -> MentionedStatementSnapshotMetadata:
         return {
-            "document_id": self.document_id,
-            "document_title": self.document_title,
             "statement_index": self.statement_index,
             "name": self.name,
             "reference_names": list(self.reference_names),

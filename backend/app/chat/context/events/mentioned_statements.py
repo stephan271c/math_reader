@@ -2,23 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
 from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.statement_index.types import MentionedStatementSnapshot
 
 
 def mentioned_statements_draft(
-    statements: Sequence[MentionedStatementSnapshot],
+    snapshot: MentionedStatementsContextSnapshot | None,
 ) -> GeneratedContextMessageDraft | None:
     """Build a mentioned-statements context row only when mentions exist."""
 
-    if not statements:
+    if snapshot is None:
         return None
-    snapshot = MentionedStatementsContextSnapshot(
-        mentioned_statements=tuple(statements)
-    )
     return GeneratedContextMessageDraft(
         snapshot=snapshot,
         content=snapshot.render(),

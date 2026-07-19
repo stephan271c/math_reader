@@ -117,6 +117,8 @@ class MentionedStatementsContextSnapshot:
     """Frozen model-visible statement facts captured for one human turn."""
 
     event: ClassVar[Literal["mentioned_statements"]] = "mentioned_statements"
+    document_id: str
+    document_title: str
     mentioned_statements: tuple[MentionedStatementSnapshot, ...]
 
     def __post_init__(self) -> None:
@@ -125,13 +127,19 @@ class MentionedStatementsContextSnapshot:
 
     def to_metadata(self) -> MentionedStatementsContextMetadata:
         return {
+            "document_id": self.document_id,
+            "document_title": self.document_title,
             "mentioned_statements": [
                 statement.to_metadata() for statement in self.mentioned_statements
-            ]
+            ],
         }
 
     def render(self) -> str:
-        return render_mentioned_statements_context(self.mentioned_statements)
+        return render_mentioned_statements_context(
+            document_id=self.document_id,
+            document_title=self.document_title,
+            statements=self.mentioned_statements,
+        )
 
 
 type GeneratedContextSnapshot = (
@@ -178,14 +186,28 @@ def hydrate_generated_context_snapshot(
                 ),
             )
         if event == "mentioned_statements":
+            if frozenset(payload) != {
+                "document_id",
+                "document_title",
+                "mentioned_statements",
+            }:
+                raise TypeError(
+                    "mentioned statement context must have the exact canonical keys"
+                )
+            document_id = payload["document_id"]
+            document_title = payload["document_title"]
+            if not isinstance(document_id, str) or not isinstance(document_title, str):
+                raise TypeError("mentioned statement document context is undecodable")
             raw_statements = payload["mentioned_statements"]
             if not isinstance(raw_statements, list) or not raw_statements:
                 raise TypeError("mentioned statements must be a non-empty array")
             return MentionedStatementsContextSnapshot(
+                document_id=document_id,
+                document_title=document_title,
                 mentioned_statements=tuple(
                     MentionedStatementSnapshot.from_metadata(raw_statement)
                     for raw_statement in raw_statements
-                )
+                ),
             )
         raise TypeError(f"Unknown generated context event {event!r}.")
     except (KeyError, TypeError, ValueError, CurrentPdfStateInvariantError) as exc:

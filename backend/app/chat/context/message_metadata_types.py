@@ -57,5 +57,7 @@ class ChatMessageMetadata(TypedDict, total=False):
     empty_response: bool
     citation_context: CitationContextMetadata
     project_document_events: list[ProjectDocumentContextEventMetadata]
+    document_id: str
+    document_title: str
     mentioned_statements: list[MentionedStatementSnapshotMetadata]
     canonical_checkpoint: CanonicalCheckpointRefMetadata

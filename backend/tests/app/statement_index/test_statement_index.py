@@ -350,11 +350,18 @@ async def _seed_mention_boundary_index(session_factory):
     return document_id
 
 
-async def _mention_statement_indices(session, *, document_id, text: str) -> list[int]:
+async def _mention_statement_indices(
+    session,
+    *,
+    document_id,
+    text: str,
+    limit: int = 5,
+) -> list[int]:
     mentions = await resolve_mentioned_statement_context(
         session=session,
         document_id=document_id,
         text=text,
+        limit=limit,
     )
     return [mention.statement_index for mention in mentions]
 
@@ -1978,8 +1985,6 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
 
     assert [mention.to_metadata() for mention in mentions] == [
         {
-            "document_id": str(document_id),
-            "document_title": "Doc",
             "statement_index": 2,
             "name": "Lemma 4.5",
             "reference_names": ["Theorem 4.1", "Proposition 4.3"],
@@ -2036,7 +2041,7 @@ async def test_mentioned_statement_resolver_rejects_dangling_relationships(
             )
 
 
-async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_and_dedupes(
+async def test_mentioned_statement_resolver_preserves_order_dedupes_and_applies_limit(
     session_factory,
 ) -> None:
     document_id = await _seed_mention_boundary_index(session_factory)
@@ -2052,9 +2057,19 @@ async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_
             document_id=document_id,
             text="Does 4.5 appear here?",
         )
+        limited = await _mention_statement_indices(
+            session,
+            document_id=document_id,
+            text=(
+                "Proposition 3-A:2, Theorem 2.1, and Lemma 4.5. "
+                "Proposition 3-A:2 appears twice."
+            ),
+            limit=2,
+        )
 
     assert mentions == [2, 0]
     assert bare_number == []
+    assert limited == [1, 2]
 
 
 async def test_mentioned_statement_resolver_rejects_boundary_false_positives(

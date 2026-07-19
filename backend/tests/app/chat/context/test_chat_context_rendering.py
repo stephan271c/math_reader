@@ -20,7 +20,10 @@ from app.chat.context.events.registry import (
     build_generated_context_drafts,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.generated_snapshots import ActiveSelectionsContextSnapshot
+from app.chat.context.generated_snapshots import (
+    ActiveSelectionsContextSnapshot,
+    MentionedStatementsContextSnapshot,
+)
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
     ChatSelectionPageSnapshot,
@@ -55,6 +58,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.documents.enums import DocumentStatus
 from app.projects.snapshots import ProjectDocumentSnapshot
+from app.statement_index.types import MentionedStatementSnapshot
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
@@ -976,6 +980,47 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
     assert "has_ocr" not in rendered
 
 
+def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
+    snapshot = MentionedStatementsContextSnapshot(
+        document_id='doc-1&"',
+        document_title="Historical & Paper.pdf",
+        mentioned_statements=(
+            MentionedStatementSnapshot(
+                statement_index=2,
+                name="Theorem 2",
+                reference_names=("Lemma 1",),
+                used_by_names=(),
+                markdown_start_line=10,
+                markdown_end_line=12,
+                proof_markdown_start_line=14,
+                proof_markdown_end_line=18,
+            ),
+            MentionedStatementSnapshot(
+                statement_index=3,
+                name="Corollary 3",
+                reference_names=(),
+                used_by_names=("Proposition 4",),
+                markdown_start_line=None,
+                markdown_end_line=20,
+                proof_markdown_start_line=None,
+                proof_markdown_end_line=None,
+            ),
+        ),
+    )
+
+    rendered = snapshot.render()
+
+    assert 'document_id="doc-1&amp;&quot;"' in rendered
+    assert 'document_title="Historical &amp; Paper.pdf"' in rendered
+    assert "- Theorem 2" in rendered
+    assert "markdown_lines: 10-12" in rendered
+    assert "proof_markdown_lines: 14-18" in rendered
+    assert "references: Lemma 1" in rendered
+    assert "- Corollary 3" in rendered
+    assert "markdown_lines: 20" in rendered
+    assert "used_by: Proposition 4" in rendered
+
+
 def test_metadata_only_context_does_not_reconstruct_before_human_message() -> None:
     thread_id = uuid4()
     human_message_id = uuid4()
@@ -1054,6 +1099,54 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == "<active_selections>\nText\n</active_selections>"
+    assert messages[1].content == "Typed text"
+
+
+def test_mentioned_statement_replay_preserves_exact_historical_content() -> None:
+    thread_id = uuid4()
+    human_message_id = uuid4()
+    stored_content = (
+        '<mentioned_statements document_id="doc-1" '
+        'document_title="Historical.pdf">frozen</mentioned_statements>'
+    )
+    context_message = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content=stored_content,
+        metadata_json={
+            "document_id": "doc-1",
+            "document_title": "Historical.pdf",
+            "mentioned_statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Historical Theorem 1",
+                    "reference_names": [],
+                    "used_by_names": [],
+                    "markdown_start_line": 4,
+                    "markdown_end_line": 6,
+                    "proof_markdown_start_line": None,
+                    "proof_markdown_end_line": None,
+                }
+            ],
+        },
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=human_message_id,
+    )
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        content="Typed text",
+    )
+
+    messages = persisted_chat_messages_to_langchain_messages(
+        [human_message, context_message]
+    )
+
+    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
+    assert messages[0].content == stored_content
     assert messages[1].content == "Typed text"
 
 

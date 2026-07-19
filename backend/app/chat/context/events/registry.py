@@ -19,12 +19,12 @@ from app.chat.context.events.project_documents import (
 from app.chat.context.events.reading_position import reading_position_draft
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_context_event_types import ContextEvent
+from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
-from app.statement_index.types import MentionedStatementSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +36,7 @@ class GeneratedContextBuildInputs:
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
     project_documents_changed: Sequence[ProjectDocumentContextEvent] = ()
-    mentioned_statements: Sequence[MentionedStatementSnapshot] = ()
+    mentioned_statements: MentionedStatementsContextSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

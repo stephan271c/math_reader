@@ -276,8 +276,6 @@ def _mentioned_statement_context(
 ) -> MentionedStatementSnapshot:
     statement = record.statement
     return MentionedStatementSnapshot(
-        document_id=str(statement.document_id),
-        document_title=record.document_title,
         statement_index=statement.statement_index,
         name=statement_display_name(statement),
         reference_names=tuple(

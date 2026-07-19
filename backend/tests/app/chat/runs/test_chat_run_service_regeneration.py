@@ -209,8 +209,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         for selection in (frozen_selection, second_frozen_selection)
     ]
     frozen_statement = {
-        "document_id": original_document_id_string,
-        "document_title": "original.pdf",
         "statement_index": 4,
         "name": "Frozen Theorem 4",
         "reference_names": ["Lemma 3"],
@@ -234,7 +232,11 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
                 "  used_by: Corollary 5\n"
                 "</mentioned_statements>"
             ),
-            metadata_json={"mentioned_statements": [frozen_statement]},
+            metadata_json={
+                "document_id": original_document_id_string,
+                "document_title": "original.pdf",
+                "mentioned_statements": [frozen_statement],
+            },
         ),
         generated_context_draft(
             event="active_selections",

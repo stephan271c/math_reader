@@ -17,7 +17,10 @@ from app.chat.context.current_pdf import (
     CurrentPdfPage,
 )
 from app.chat.context.events.mentioned_statements import mentioned_statements_draft
-from app.chat.context.generated_metadata import ActiveSelectionsContextMetadata
+from app.chat.context.generated_metadata import (
+    ActiveSelectionsContextMetadata,
+    MentionedStatementsContextMetadata,
+)
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import (
@@ -54,7 +57,10 @@ from app.chat.context.selection_types import (
 )
 from app.chat.runs.message_metadata import message_metadata_from_selections
 from app.projects.snapshots import ProjectDocumentSnapshot
-from app.statement_index.types import MentionedStatementSnapshot
+from app.statement_index.types import (
+    MentionedStatementSnapshot,
+    MentionedStatementSnapshotMetadata,
+)
 from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
@@ -89,10 +95,8 @@ def _project_event(document_id: str) -> ProjectDocumentContextEvent:
     )
 
 
-def _mentioned_statement(document_id: str) -> MentionedStatementSnapshot:
+def _mentioned_statement() -> MentionedStatementSnapshot:
     return MentionedStatementSnapshot(
-        document_id=document_id,
-        document_title="Paper.pdf",
         statement_index=1,
         name="Theorem 1",
         reference_names=("Lemma 1",),
@@ -131,7 +135,9 @@ def test_every_generated_context_variant_round_trips_canonical_metadata() -> Non
             project_document_events=(_project_event(document_id),),
         ),
         MentionedStatementsContextSnapshot(
-            mentioned_statements=(_mentioned_statement(document_id),)
+            document_id=document_id,
+            document_title="Paper.pdf",
+            mentioned_statements=(_mentioned_statement(),),
         ),
     )
 
@@ -180,14 +186,35 @@ def test_record_owns_the_single_generated_context_hydration_call() -> None:
 
 
 def test_draft_event_and_metadata_are_derived_from_snapshot() -> None:
+    document_id = str(uuid4())
     snapshot = MentionedStatementsContextSnapshot(
-        mentioned_statements=(_mentioned_statement(str(uuid4())),)
+        document_id=document_id,
+        document_title="Paper.pdf",
+        mentioned_statements=(_mentioned_statement(),),
     )
     draft = GeneratedContextMessageDraft(snapshot=snapshot, content="frozen content")
 
     assert draft.event == snapshot.event
     assert draft.metadata_json == snapshot.to_metadata()
     assert draft.content == "frozen content"
+
+
+def test_mentioned_statement_context_has_one_document_identity_owner() -> None:
+    assert [field.name for field in fields(MentionedStatementSnapshot)] == [
+        "statement_index",
+        "name",
+        "reference_names",
+        "used_by_names",
+        "markdown_start_line",
+        "markdown_end_line",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+    ]
+    assert [field.name for field in fields(MentionedStatementsContextSnapshot)] == [
+        "document_id",
+        "document_title",
+        "mentioned_statements",
+    ]
 
 
 def test_mentioned_statement_write_path_has_no_metadata_hydration() -> None:
@@ -242,6 +269,76 @@ def test_unknown_project_document_status_fails_as_one_generated_snapshot() -> No
         )
 
 
+def test_old_child_owned_mentioned_statement_shape_is_not_runtime_supported() -> None:
+    document_id = str(uuid4())
+    with pytest.raises(
+        GeneratedContextSnapshotDecodeError,
+        match="mentioned_statements",
+    ):
+        hydrate_generated_context_snapshot(
+            "mentioned_statements",
+            {
+                "document_id": document_id,
+                "document_title": "Paper.pdf",
+                "mentioned_statements": [
+                    {
+                        "document_id": document_id,
+                        "document_title": "Paper.pdf",
+                        **_mentioned_statement().to_metadata(),
+                    }
+                ],
+            },
+        )
+
+
+def test_exact_legacy_mentioned_statement_shape_is_not_runtime_supported() -> None:
+    document_id = str(uuid4())
+
+    with pytest.raises(
+        GeneratedContextSnapshotDecodeError,
+        match="mentioned_statements",
+    ):
+        hydrate_generated_context_snapshot(
+            "mentioned_statements",
+            {
+                "mentioned_statements": [
+                    {
+                        "document_id": document_id,
+                        "document_title": "Paper.pdf",
+                        **_mentioned_statement().to_metadata(),
+                    }
+                ]
+            },
+        )
+
+
+def test_mentioned_statement_context_snapshot_requires_a_statement() -> None:
+    with pytest.raises(
+        ValueError,
+        match="mentioned statement context must be non-empty",
+    ):
+        MentionedStatementsContextSnapshot(
+            document_id=str(uuid4()),
+            document_title="Paper.pdf",
+            mentioned_statements=(),
+        )
+
+
+def test_empty_canonical_mentioned_statement_metadata_is_undecodable() -> None:
+    with pytest.raises(
+        GeneratedContextSnapshotDecodeError,
+        match="mentioned_statements",
+    ):
+        hydrate_generated_context_snapshot(
+            "mentioned_statements",
+            {
+                "document_id": str(uuid4()),
+                "document_title": "Paper.pdf",
+                "mentioned_statements": [],
+            },
+        )
+
+
 def test_selection_serializers_expose_precise_shared_metadata_types() -> None:
     expected_return_types = (
         (ChatSelectionRectSnapshot, ChatSelectionRectSnapshotMetadata),
@@ -273,6 +370,10 @@ def test_selection_serializers_expose_precise_shared_metadata_types() -> None:
     assert (
         get_type_hints(ChatMessageMetadata)["selections"]
         == list[ChatSelectionSnapshotMetadata]
+    )
+    assert (
+        get_type_hints(MentionedStatementsContextMetadata)["mentioned_statements"]
+        == list[MentionedStatementSnapshotMetadata]
     )
 
 

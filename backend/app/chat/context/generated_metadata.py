@@ -25,6 +25,8 @@ class ProjectDocumentEventsContextMetadata(TypedDict):
 
 
 class MentionedStatementsContextMetadata(TypedDict):
+    document_id: str
+    document_title: str
     mentioned_statements: list[MentionedStatementSnapshotMetadata]
 
 

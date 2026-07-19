@@ -141,13 +141,7 @@ def test_current_pdf_context_collapse_migration_rewrites_canonical_rows(
     }
     assert thread_metadata == {
         "context_baseline": {
-            "schemaVersion": 2,
-            "projectDocuments": {
-                "total_count": 0,
-                "rendered_count": 0,
-                "truncated": False,
-                "items": [],
-            },
+            "schemaVersion": 3,
             "projectDocumentSnapshots": [],
             "initialCurrentPdf": current_pdf,
         },

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_snapshots import (
     ActiveSelectionsContextSnapshot,
+    MentionedStatementsContextSnapshot,
     ProjectDocumentsContextSnapshot,
 )
 from app.chat.enums import ChatMessageRole
@@ -543,6 +544,93 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
         message.content
         for message in forked_rows
         if message.context_event == "project_document_changed"
+    ] == [stored_content]
+
+
+async def test_fork_preserves_mentioned_statement_snapshot_and_content(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id = uuid4()
+    turn_id = uuid4()
+    stored_content = "frozen stored mentioned-statement content"
+    metadata = {
+        "document_id": str(document_id),
+        "document_title": "Historical fork title.pdf",
+        "mentioned_statements": [
+            {
+                "statement_index": 7,
+                "name": "Historical Theorem 7",
+                "reference_names": ["Lemma 6"],
+                "used_by_names": ["Corollary 8"],
+                "markdown_start_line": 40,
+                "markdown_end_line": 44,
+                "proof_markdown_start_line": 46,
+                "proof_markdown_end_line": 51,
+            }
+        ],
+    }
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Question",
+            message_id=human_id,
+            turn_id=turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            generated_context_drafts=(
+                generated_context_draft(
+                    event="mentioned_statements",
+                    content=stored_content,
+                    metadata_json=metadata,
+                ),
+            ),
+        )
+        assistant = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Answer",
+            turn_id=turn_id,
+        )
+        source_thread = await repository.get_thread_basic(thread_id)
+        assert source_thread is not None
+
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        forked_human_id = clone.message_id_map[human_id]
+        records = await repository.list_generated_context_records_for_human(
+            thread_id=clone.thread.id,
+            human_message_id=forked_human_id,
+        )
+        forked_rows = await repository.list_messages(clone.thread.id)
+
+    [record] = records
+    assert isinstance(record.snapshot, MentionedStatementsContextSnapshot)
+    assert record.snapshot.document_id == str(document_id)
+    assert record.snapshot.document_title == "Historical fork title.pdf"
+    [statement] = record.snapshot.mentioned_statements
+    assert statement.name == "Historical Theorem 7"
+    assert statement.reference_names == ("Lemma 6",)
+    assert statement.used_by_names == ("Corollary 8",)
+    assert 'document_title="Historical fork title.pdf"' in record.snapshot.render()
+    assert "- Historical Theorem 7" in record.snapshot.render()
+    assert [
+        message.content
+        for message in forked_rows
+        if message.context_event == "mentioned_statements"
     ] == [stored_content]
 
 

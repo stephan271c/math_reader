@@ -62,7 +62,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_run_request(
-                message="How does Lemma 4.5 depend on previous results?",
+                message="How does Lemma 4.5 depend on Theorem 4.1?",
                 message_id=human_message_id,
                 workspaceState={
                     "openDocumentIds": [str(document_id)],
@@ -76,9 +76,14 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert len(prepared.agent_input["messages"]) == 2
     context_message = prepared.agent_input["messages"][0]
     assert isinstance(context_message, SystemMessage)
-    assert '<mentioned_statements document_id="' in context_message.content
+    assert f'document_id="{document_id}"' in context_message.content
+    assert 'document_title="OCR document"' in context_message.content
     assert "Statements explicitly mentioned by the user:" in context_message.content
     assert "- Lemma 4.5" in context_message.content
+    assert "- Theorem 4.1" in context_message.content
+    assert context_message.content.index("- Lemma 4.5") < context_message.content.index(
+        "- Theorem 4.1"
+    )
     assert "markdown_lines: 120-128" in context_message.content
     assert "proof_markdown_lines: 129-160" in context_message.content
     assert "references: Theorem 4.1" in context_message.content
@@ -95,18 +100,36 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert [record.event for record in records] == ["mentioned_statements"]
     snapshot = records[0].snapshot
     assert isinstance(snapshot, MentionedStatementsContextSnapshot)
-    assert snapshot.mentioned_statements[0].to_metadata() == {
+    assert snapshot.to_metadata() == {
         "document_id": str(document_id),
         "document_title": "OCR document",
-        "statement_index": 1,
-        "name": "Lemma 4.5",
-        "reference_names": ["Theorem 4.1"],
-        "used_by_names": [],
-        "markdown_start_line": 120,
-        "markdown_end_line": 128,
-        "proof_markdown_start_line": 129,
-        "proof_markdown_end_line": 160,
+        "mentioned_statements": [
+            {
+                "statement_index": 1,
+                "name": "Lemma 4.5",
+                "reference_names": ["Theorem 4.1"],
+                "used_by_names": [],
+                "markdown_start_line": 120,
+                "markdown_end_line": 128,
+                "proof_markdown_start_line": 129,
+                "proof_markdown_end_line": 160,
+            },
+            {
+                "statement_index": 0,
+                "name": "Theorem 4.1",
+                "reference_names": [],
+                "used_by_names": ["Lemma 4.5"],
+                "markdown_start_line": None,
+                "markdown_end_line": None,
+                "proof_markdown_start_line": None,
+                "proof_markdown_end_line": None,
+            },
+        ],
     }
+    assert all(
+        "document_id" not in statement and "document_title" not in statement
+        for statement in snapshot.to_metadata()["mentioned_statements"]
+    )
 
 
 async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(

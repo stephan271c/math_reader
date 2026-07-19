@@ -205,13 +205,15 @@ def _render_selection_lines(selection: ChatSelectionSnapshot) -> list[str]:
 
 
 def render_mentioned_statements_context(
+    *,
+    document_id: str,
+    document_title: str,
     statements: Sequence[MentionedStatementSnapshot],
 ) -> str:
-    first = statements[0]
     lines = [
         (
-            f'<mentioned_statements document_id="{escape(first.document_id, quote=True)}" '
-            f'document_title="{_render_mention_document_title(first.document_title)}">'
+            f'<mentioned_statements document_id="{escape(document_id, quote=True)}" '
+            f'document_title="{_render_mention_document_title(document_title)}">'
         ),
         "Statements explicitly mentioned by the user:",
     ]

@@ -10,6 +10,7 @@ from app.chat.context.current_pdf import (
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
+from app.chat.context.events.mentioned_statements import mentioned_statements_draft
 from app.chat.context.events.project_documents import project_document_added_draft
 from app.chat.context.events.reading_position import reading_position_draft
 from app.chat.context.events.registry import (
@@ -62,18 +63,24 @@ def _document_event(document_id: str, title: str) -> ProjectDocumentContextEvent
     )
 
 
-def _mentioned_statement(document_id: str) -> MentionedStatementSnapshot:
+def _mentioned_statement() -> MentionedStatementSnapshot:
     return MentionedStatementSnapshot(
-        document_id=document_id,
-        document_title="Paper.pdf",
         statement_index=1,
         name="Theorem 1",
-        reference_names=(),
+        reference_names=("Lemma 1",),
         used_by_names=(),
         markdown_start_line=1,
         markdown_end_line=2,
         proof_markdown_start_line=None,
         proof_markdown_end_line=None,
+    )
+
+
+def _mentioned_context(document_id: str) -> MentionedStatementsContextSnapshot:
+    return MentionedStatementsContextSnapshot(
+        document_id=document_id,
+        document_title="Paper.pdf",
+        mentioned_statements=(_mentioned_statement(),),
     )
 
 
@@ -110,7 +117,7 @@ def test_builders_construct_one_snapshot_and_derive_persistence_fields() -> None
             include_reading_position=True,
             project_documents_added=(_document_event(document_id, "Added.pdf"),),
             project_documents_changed=(_document_event(document_id, "Changed.pdf"),),
-            mentioned_statements=(_mentioned_statement(document_id),),
+            mentioned_statements=_mentioned_context(document_id),
         )
     )
 
@@ -139,7 +146,7 @@ def test_builders_skip_absent_optional_context() -> None:
             include_reading_position=True,
             project_documents_added=(),
             project_documents_changed=(),
-            mentioned_statements=(),
+            mentioned_statements=None,
         )
     )
 
@@ -219,3 +226,29 @@ def test_project_document_draft_owns_snapshot_and_returns_fresh_metadata() -> No
     assert "is_current" not in draft.metadata_json["project_document_events"][0]
     with pytest.raises(FrozenInstanceError):
         event.model_status = "fully_indexed"  # type: ignore[misc]
+
+
+def test_mentioned_statement_draft_owns_one_document_and_fresh_metadata() -> None:
+    document_id = str(uuid4())
+    snapshot = _mentioned_context(document_id)
+    draft = mentioned_statements_draft(snapshot)
+
+    assert draft is not None
+    expected_content = draft.content
+    metadata = draft.metadata_json
+    child_metadata = metadata["mentioned_statements"][0]
+
+    assert metadata["document_id"] == document_id
+    assert metadata["document_title"] == "Paper.pdf"
+    assert "document_id" not in child_metadata
+    assert "document_title" not in child_metadata
+    metadata["document_title"] = "Mutated materialization.pdf"
+    child_metadata["reference_names"].append("Mutated Lemma")
+    assert draft.content == expected_content
+    assert draft.metadata_json == {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "mentioned_statements": [_mentioned_statement().to_metadata()],
+    }
+    with pytest.raises(FrozenInstanceError):
+        snapshot.document_title = "Mutated.pdf"  # type: ignore[misc]

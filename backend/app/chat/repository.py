@@ -108,6 +108,8 @@ _CHAT_METADATA_KEYS = frozenset(
         "citation_context",
         "current_pdf",
         "project_document_events",
+        "document_id",
+        "document_title",
         "mentioned_statements",
         "canonical_checkpoint",
     )

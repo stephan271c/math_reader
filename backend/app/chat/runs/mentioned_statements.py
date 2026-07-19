@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
 from app.chat.runs.document_loader import ProjectDocumentLoader
+from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.mentions import resolve_mentioned_statement_context
-from app.statement_index.types import MentionedStatementSnapshot
 
 
 async def mentioned_statements_for_current_pdf(
@@ -21,41 +19,34 @@ async def mentioned_statements_for_current_pdf(
     current_pdf: CurrentPdfContext,
     document_loader: ProjectDocumentLoader,
     human_content: str,
-) -> tuple[MentionedStatementSnapshot, ...]:
+) -> MentionedStatementsContextSnapshot | None:
     """Resolve mentions only when the current PDF maps to a project document."""
 
-    document_id = await _current_project_document_id(
+    document = await _current_project_document(
         current_pdf,
         document_loader=document_loader,
     )
-    if document_id is None:
-        return ()
-    return await resolve_mentioned_statement_context(
+    if document is None:
+        return None
+    statements = await resolve_mentioned_statement_context(
         session=session,
-        document_id=document_id,
+        document_id=UUID(document.id),
         text=human_content,
+    )
+    if not statements:
+        return None
+    return MentionedStatementsContextSnapshot(
+        document_id=document.id,
+        document_title=document.title,
+        mentioned_statements=statements,
     )
 
 
-def mentioned_statements_from_turn(
-    generated_context_records: Sequence[GeneratedContextRecord],
-    human_message_id: UUID,
-) -> tuple[MentionedStatementSnapshot, ...]:
-    """Read the mentioned-statement context previously generated for a turn."""
-
-    for record in generated_context_records:
-        if record.human_message_id != human_message_id:
-            continue
-        if isinstance(record.snapshot, MentionedStatementsContextSnapshot):
-            return record.snapshot.mentioned_statements
-    return ()
-
-
-async def _current_project_document_id(
+async def _current_project_document(
     current_pdf: CurrentPdfContext,
     *,
     document_loader: ProjectDocumentLoader,
-) -> UUID | None:
+) -> ProjectDocumentSnapshot | None:
     """Accept only UUID current-PDF ids that still belong to the project."""
 
     raw_document_id = current_pdf.document_id
@@ -66,6 +57,7 @@ async def _current_project_document_id(
     except (TypeError, ValueError):
         return None
     documents = await document_loader.list()
-    if not any(document.id == str(document_id) for document in documents):
-        return None
-    return document_id
+    return next(
+        (document for document in documents if document.id == str(document_id)),
+        None,
+    )
