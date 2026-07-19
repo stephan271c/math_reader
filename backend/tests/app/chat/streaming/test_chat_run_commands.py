@@ -1199,6 +1199,42 @@ async def test_command_request_validation_remains_strict(client, app) -> None:
     assert response.status_code == 422
 
 
+async def test_partial_agent_route_validation_does_not_expose_api_key(client) -> None:
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Secret-safe route validation"},
+        )
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    secret = "sk-http-route-validation-sentinel"
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs",
+        json=_run_payload(
+            "Reject a partial route",
+            agentModel="partial-model",
+            agentApiKey=secret,
+        ),
+    )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "request_validation_failed"
+    assert body["error"]["details"]["issues"] == [
+        {
+            "path": ["body", "agentBaseUrl"],
+            "message": (
+                "Value error, agentModel, agentProvider, and agentBaseUrl "
+                "must be provided together"
+            ),
+            "type": "value_error",
+        }
+    ]
+    assert secret not in response.text
+    assert secret not in json.dumps(body, sort_keys=True)
+
+
 async def test_edit_and_regeneration_reject_wrong_state_and_non_latest_targets(
     client, app
 ) -> None:

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TypedDict
-
-from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
+from typing import Protocol, cast
 
 
-class AgentRuntimeContextFields(TypedDict):
+class AdmittedAgentRuntimePayload(Protocol):
+    """Normalized request fields whose route completeness is already validated."""
+
     agentModel: str | None
     agentApiKey: str | None
     agentProvider: str | None
@@ -17,43 +17,40 @@ class AgentRuntimeContextFields(TypedDict):
 
 
 @dataclass(frozen=True, slots=True)
+class AgentRouteOverride:
+    """Complete caller-selected model route."""
+
+    model: str
+    provider: str
+    base_url: str
+
+
+@dataclass(frozen=True, slots=True)
 class AgentRuntimeOverride:
     """Optional per-run model settings supplied by the caller."""
 
-    model: str | None = None
+    route: AgentRouteOverride | None = None
     api_key: str | None = field(default=None, repr=False)
-    provider: str | None = None
-    base_url: str | None = None
     reasoning_effort: str | None = None
 
     @classmethod
-    def from_payload(
+    def from_admitted_payload(
         cls,
-        payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
+        payload: AdmittedAgentRuntimePayload,
     ) -> AgentRuntimeOverride:
-        """Normalize blank override fields so context consumers see absence."""
+        """Materialize runtime settings after request-field admission succeeds."""
+
+        if payload.agentModel is None:
+            route = None
+        else:
+            route = AgentRouteOverride(
+                model=payload.agentModel,
+                provider=cast(str, payload.agentProvider),
+                base_url=cast(str, payload.agentBaseUrl),
+            )
 
         return cls(
-            model=_blank_to_none(payload.agentModel),
-            api_key=_blank_to_none(payload.agentApiKey),
-            provider=_blank_to_none(payload.agentProvider),
-            base_url=_blank_to_none(payload.agentBaseUrl),
-            reasoning_effort=_blank_to_none(payload.agentReasoningEffort),
+            route=route,
+            api_key=payload.agentApiKey,
+            reasoning_effort=payload.agentReasoningEffort,
         )
-
-    def to_chat_context_fields(self) -> AgentRuntimeContextFields:
-        return {
-            "agentModel": self.model,
-            "agentApiKey": self.api_key,
-            "agentProvider": self.provider,
-            "agentBaseUrl": self.base_url,
-            "agentReasoningEffort": self.reasoning_effort,
-        }
-
-
-def _blank_to_none(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if not value.strip():
-        return None
-    return value

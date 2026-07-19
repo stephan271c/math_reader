@@ -12,6 +12,7 @@ from app.chat.context.current_pdf import (
     CurrentPdfStateInvariantError,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -123,11 +124,7 @@ class PdfChatContext(TypedDict):
     selections: list[ChatSelectionSnapshot]
     currentPdf: CurrentPdfContextMetadata
     contextBaseline: PdfChatContextBaselineMetadata
-    agentModel: str | None
-    agentApiKey: str | None
-    agentProvider: str | None
-    agentBaseUrl: str | None
-    agentReasoningEffort: str | None
+    agentRuntimeOverride: AgentRuntimeOverride
 
 
 class PdfChatObservabilityContext(TypedDict):

@@ -15,6 +15,7 @@ from app.chat.context.types import (
     PdfChatContextBaselineMetadata,
     PdfChatModelCallContext,
 )
+from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
@@ -42,6 +43,17 @@ def _pdf_chat_context(
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
 ) -> PdfChatContext:
+    route_values = (agent_model, agent_provider, agent_base_url)
+    if all(value is None for value in route_values):
+        route = None
+    elif any(value is None for value in route_values):
+        raise ValueError("Test agent route overrides must be complete.")
+    else:
+        route = AgentRouteOverride(
+            model=agent_model,
+            provider=agent_provider,
+            base_url=agent_base_url,
+        )
     return {
         "project_id": project_id,
         "selections": [] if selections is None else selections,
@@ -50,11 +62,11 @@ def _pdf_chat_context(
         or _pdf_chat_context_baseline(
             current_pdf=current_pdf,
         ),
-        "agentModel": agent_model,
-        "agentApiKey": agent_api_key,
-        "agentProvider": agent_provider,
-        "agentBaseUrl": agent_base_url,
-        "agentReasoningEffort": agent_reasoning_effort,
+        "agentRuntimeOverride": AgentRuntimeOverride(
+            route=route,
+            api_key=agent_api_key,
+            reasoning_effort=agent_reasoning_effort,
+        ),
     }
 
 

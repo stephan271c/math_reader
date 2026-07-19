@@ -132,7 +132,7 @@ async def test_runtime_api_key_is_process_local_not_conversation_data(
         )
         await session.commit()
 
-    assert prepared.context["agentApiKey"] == secret
+    assert prepared.context["agentRuntimeOverride"].api_key == secret
     assert secret not in repr(prepared)
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)

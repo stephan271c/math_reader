@@ -940,7 +940,9 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
 
     def create_model_from_context(*, context, **kwargs):
         del kwargs
-        return first_model if context["agentModel"] == "first" else second_model
+        route = context["agentRuntimeOverride"].route
+        assert route is not None
+        return first_model if route.model == "first" else second_model
 
     monkeypatch.setattr(
         "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
@@ -954,6 +956,8 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         context=_pdf_chat_model_call_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             agent_model="first",
+            agent_provider="openai",
+            agent_base_url="https://api.openai.com/v1",
         ),
     )
     second = await agent.ainvoke(
@@ -962,6 +966,8 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         context=_pdf_chat_model_call_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             agent_model="second",
+            agent_provider="openai",
+            agent_base_url="https://api.openai.com/v1",
         ),
     )
 

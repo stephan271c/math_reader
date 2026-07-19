@@ -285,6 +285,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
                 message="Explain this page",
                 selections=submitted_selections,
                 agentModel="admitted-model",
+                agentProvider="openai",
+                agentBaseUrl="https://admitted.example.test/v1",
                 workspaceState={
                     "openDocumentIds": [
                         original_document_id_string,
@@ -300,7 +302,9 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             answer=True,
         )
     assert admitted.assistant_id is not None
-    assert admitted.prepared.context["agentModel"] == "admitted-model"
+    admitted_route = admitted.prepared.context["agentRuntimeOverride"].route
+    assert admitted_route is not None
+    assert admitted_route.model == "admitted-model"
 
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -390,6 +394,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             payload=ChatRegenerateRequest(
                 expected_assistant_message_id=admitted.assistant_id,
                 agentModel="current-model",
+                agentProvider="openai",
+                agentBaseUrl="https://current.example.test/v1",
             ),
         )
         thread = await ChatRepository(session).get_thread_basic(thread_id)
@@ -452,7 +458,9 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         frozen_selection,
         second_frozen_selection,
     ]
-    assert regenerated.context["agentModel"] == "current-model"
+    regenerated_route = regenerated.context["agentRuntimeOverride"].route
+    assert regenerated_route is not None
+    assert regenerated_route.model == "current-model"
     assert (
         regenerated.context["contextBaseline"]["initialCurrentPdf"]["page"]
         == frozen_page_context

@@ -26,6 +26,7 @@ from app.chat.agent.provider_retry import (
     stream_provider_call,
 )
 from app.chat.context.types import PdfChatContext
+from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.core.config import Settings, get_settings
 
 
@@ -124,29 +125,20 @@ def create_chat_model(
     if settings.pdf_chat_test_mode == "echo":
         return EchoChatModel()
 
-    if context is None:
-        frontend_model = None
-        frontend_api_key = None
-        frontend_provider = None
-        frontend_base_url = None
-        frontend_reasoning_effort = None
-    else:
-        frontend_model = context["agentModel"]
-        frontend_api_key = context["agentApiKey"]
-        frontend_provider = context["agentProvider"]
-        frontend_base_url = context["agentBaseUrl"]
-        frontend_reasoning_effort = context["agentReasoningEffort"]
-    reasoning_effort = frontend_reasoning_effort or settings.llm_reasoning_effort
+    runtime_override = (
+        AgentRuntimeOverride() if context is None else context["agentRuntimeOverride"]
+    )
+    reasoning_effort = (
+        runtime_override.reasoning_effort or settings.llm_reasoning_effort
+    )
 
     resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(
-        frontend_model=frontend_model,
-        frontend_base_url=frontend_base_url,
-        frontend_provider=frontend_provider,
+        route_override=runtime_override.route,
         explicit_model_name=model_name,
         settings=settings,
     )
 
-    api_key = frontend_api_key or settings.llm_api_key
+    api_key = runtime_override.api_key or settings.llm_api_key
     if not api_key:
         raise ValueError("An API key must be provided from the frontend configuration.")
 
@@ -254,21 +246,14 @@ def _reasoning_kwargs(
 
 def _resolve_llm_route(
     *,
-    frontend_model: str | None,
-    frontend_base_url: str | None,
-    frontend_provider: str | None,
+    route_override: AgentRouteOverride | None,
     explicit_model_name: str | None,
     settings: Settings,
 ) -> tuple[str, str, str]:
-    context_values = (
-        _blank_to_none(frontend_model),
-        _blank_to_none(frontend_base_url),
-        _blank_to_none(frontend_provider),
-    )
-    uses_frontend_route = any(value is not None for value in context_values)
-
-    if uses_frontend_route:
-        model_name, base_url, provider = context_values
+    if route_override is not None:
+        model_name = route_override.model
+        base_url = route_override.base_url
+        provider = route_override.provider
         source = "frontend agent settings"
     else:
         model_name = _blank_to_none(explicit_model_name) or _blank_to_none(

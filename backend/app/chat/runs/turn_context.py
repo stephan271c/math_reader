@@ -27,7 +27,6 @@ from app.chat.context.types import (
 )
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.baseline import ensure_context_baseline
 from app.chat.runs.current_pdf import (
     resolve_current_pdf_for_workspace,
@@ -80,7 +79,7 @@ def chat_context(
         "selections": list(selections),
         "currentPdf": current_pdf.to_metadata(),
         "contextBaseline": baseline.to_metadata(),
-        **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
+        "agentRuntimeOverride": payload.agent_runtime_override,
     }
 
 

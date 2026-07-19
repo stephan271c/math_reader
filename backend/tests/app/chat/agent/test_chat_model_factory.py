@@ -334,21 +334,84 @@ def test_create_chat_model_merges_raw_zai_extra_body() -> None:
     }
 
 
-def test_create_chat_model_does_not_mix_partial_frontend_route_with_env() -> None:
-    with pytest.raises(ValueError, match="frontend agent settings"):
-        create_chat_model(
-            context=_chat_model_context(
-                agent_model="frontend-model",
-                agent_api_key="key",
-                agent_base_url="https://api.example.test/v1",
-            ),
-            settings=Settings(
-                llm_model="fallback",
-                llm_api_key="fallback",
-                llm_provider="openai",
-                llm_base_url="http://fallback.local/v1",
-            ),
-        )
+def test_explicit_model_name_overrides_only_the_backend_model() -> None:
+    model = create_chat_model(
+        model_name="explicit-model",
+        settings=Settings(
+            llm_model="backend-model",
+            llm_api_key="backend-key",
+            llm_provider="openai",
+            llm_base_url="http://backend.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.model == "explicit-model"
+    assert model.api_key == "backend-key"
+    assert model.custom_llm_provider == "openai"
+    assert model.api_base == "http://backend.local/v1"
+
+
+def test_complete_frontend_route_precedes_explicit_model_name() -> None:
+    model = create_chat_model(
+        model_name="explicit-model",
+        context=_chat_model_context(
+            agent_model="frontend-model",
+            agent_provider="openai",
+            agent_base_url="https://frontend.example.test/v1",
+        ),
+        settings=Settings(
+            llm_model="backend-model",
+            llm_api_key="backend-key",
+            llm_provider="openrouter",
+            llm_base_url="https://openrouter.ai/api/v1",
+        ),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.model == "frontend-model"
+    assert model.custom_llm_provider == "openai"
+    assert model.api_base == "https://frontend.example.test/v1"
+
+
+def test_api_key_only_override_keeps_backend_route() -> None:
+    model = create_chat_model(
+        context=_chat_model_context(agent_api_key="frontend-key"),
+        settings=Settings(
+            llm_model="backend-model",
+            llm_api_key="backend-key",
+            llm_provider="openai",
+            llm_base_url="http://backend.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.model == "backend-model"
+    assert model.api_key == "frontend-key"
+    assert model.custom_llm_provider == "openai"
+    assert model.api_base == "http://backend.local/v1"
+
+
+def test_reasoning_only_override_keeps_backend_route() -> None:
+    model = create_chat_model(
+        context=_chat_model_context(agent_reasoning_effort="high"),
+        settings=Settings(
+            llm_model="backend-model",
+            llm_api_key="backend-key",
+            llm_provider="openai",
+            llm_base_url="http://backend.local/v1",
+            llm_reasoning_effort="low",
+        ),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.model == "backend-model"
+    assert model.custom_llm_provider == "openai"
+    assert model.api_base == "http://backend.local/v1"
+    assert model.model_kwargs == {
+        "reasoning_effort": "high",
+        "drop_params": True,
+    }
 
 
 def test_create_chat_model_rejects_auto_provider() -> None:

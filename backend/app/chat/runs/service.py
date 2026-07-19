@@ -39,6 +39,7 @@ from app.chat.runs.message_metadata import (
     message_turn_id as _message_turn_id,
     stored_message_selections as _stored_message_selections,
 )
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -156,11 +157,11 @@ class CanonicalRunBase:
 class PreparedChatRun:
     """Detached immutable run state handed to the retained execution task.
 
-    Mutable LangGraph and non-selection context values are serialized at
-    construction and freshly materialized for each consumer. Deeply immutable
-    selection snapshots are retained as a tuple and exposed in a fresh list.
-    The admitted run therefore cannot be changed through a request payload, ORM
-    JSON value, or agent mutation.
+    Mutable LangGraph and JSON context values are serialized at construction and
+    freshly materialized for each consumer. Deeply immutable selection snapshots
+    and runtime configuration are retained as typed values. The admitted run
+    therefore cannot be changed through a request payload, ORM JSON value, or
+    agent mutation.
     """
 
     thread_id: UUID
@@ -169,6 +170,7 @@ class PreparedChatRun:
     canonical_base: CanonicalRunBase
     _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
     _selections: tuple[ChatSelectionSnapshot, ...] = field(repr=False)
+    _agent_runtime_override: AgentRuntimeOverride = field(repr=False)
     _context_json: str = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
 
@@ -209,6 +211,11 @@ class PreparedChatRun:
         )
         object.__setattr__(
             self,
+            "_agent_runtime_override",
+            context["agentRuntimeOverride"],
+        )
+        object.__setattr__(
+            self,
             "_context_json",
             _serialize_non_selection_chat_context(context),
         )
@@ -231,6 +238,7 @@ class PreparedChatRun:
     def context(self) -> PdfChatContext:
         payload = _deserialize_non_selection_chat_context(self._context_json)
         payload["selections"] = list(self._selections)
+        payload["agentRuntimeOverride"] = self._agent_runtime_override
         return cast(PdfChatContext, payload)
 
     @property
@@ -241,6 +249,7 @@ class PreparedChatRun:
 def _serialize_non_selection_chat_context(context: PdfChatContext) -> str:
     payload: dict[str, Any] = dict(context)
     del payload["selections"]
+    del payload["agentRuntimeOverride"]
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
