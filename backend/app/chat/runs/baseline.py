@@ -8,7 +8,6 @@ changes from that starting point.
 from __future__ import annotations
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
@@ -33,10 +32,6 @@ async def ensure_context_baseline(
     documents = await document_loader.list()
     baseline = PdfChatContextBaseline(
         schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
-        project_documents=build_project_documents_context(
-            documents=documents,
-            current_document_id=current_pdf.document_id,
-        ),
         project_document_snapshots=tuple(documents),
         initial_current_pdf=current_pdf,
     )

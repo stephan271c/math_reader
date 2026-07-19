@@ -67,6 +67,71 @@ _SELECTION_REPLAY_SCENARIOS = (
 )
 
 
+async def test_prepare_edit_replays_historical_project_document_event_facts(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        thread_id,
+        human_id,
+        assistant_id,
+        page_context,
+    ) = await _seed_thread_with_replay_reading_position(
+        session_factory,
+        app_factory,
+    )
+    async with session_factory() as session:
+        human = await session.get(ChatMessage, human_id)
+        assert human is not None
+        assert human.turn_id is not None
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="stored project content is not replay rendering",
+                metadata_json={
+                    "project_document_events": [
+                        {
+                            "snapshot": {
+                                "id": page_context["document_id"],
+                                "title": "Historical title.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": "historical-checksum",
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": None,
+                                "ocr_blocks_sha256": None,
+                            },
+                            "model_status": "fully_indexed",
+                        }
+                    ]
+                },
+                turn_id=human.turn_id,
+                is_generated_context=True,
+                context_event="project_document_added",
+                context_human_message_id=human_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await _prepare_replay(
+            session=session,
+            thread_id=thread_id,
+            human_id=human_id,
+            assistant_id=assistant_id,
+        )
+
+    context_message = prepared.agent_input["messages"][0]
+    assert isinstance(context_message, SystemMessage)
+    assert "<project_document_added>" in context_message.content
+    assert 'title="Historical title.pdf"' in context_message.content
+    assert 'status="fully_indexed"' in context_message.content
+    assert page_context["document_id"] in context_message.content
+    assert (
+        "stored project content is not replay rendering" not in context_message.content
+    )
+
+
 async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -413,13 +478,7 @@ async def _seed_thread_with_replay_reading_position(
         source_turn_id = UUID(str(human_message.turn_id))
         thread.metadata_json = {
             "context_baseline": {
-                "schemaVersion": 2,
-                "projectDocuments": {
-                    "total_count": 0,
-                    "rendered_count": 0,
-                    "truncated": False,
-                    "items": [],
-                },
+                "schemaVersion": 3,
                 "projectDocumentSnapshots": [],
                 "initialCurrentPdf": {
                     "name": None,

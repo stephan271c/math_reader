@@ -9,16 +9,19 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.context.generated_context_event_types import ContextEvent
-from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
-from app.chat.context.model_document_status import model_document_status
+from app.chat.context.generated_context_event_types import ContextEvent
+from app.chat.context.model_document_status import (
+    ModelDocumentStatus,
+    model_document_status,
+)
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
+from app.chat.context.types import PdfChatContextBaseline
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
 )
@@ -41,17 +44,20 @@ class ProjectDocumentContextDiff:
     changed: tuple[ProjectDocumentContextEvent, ...] = ()
 
 
-def build_project_documents_context(
+def project_documents_context_from_snapshots(
     *,
-    documents: list[ProjectDocumentSnapshot],
+    documents: Sequence[ProjectDocumentSnapshot],
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
-    """Build a prompt-sized project document list with truncation metadata."""
+    """Project immutable snapshots into one prompt-sized document list."""
     from app.chat.context.rendering import render_project_documents_context
 
     items = [
-        build_project_document_context_item(
-            document, current_document_id=current_document_id
+        ProjectDocumentContextItem(
+            id=document.id,
+            title=document.title,
+            status=_model_status_from_snapshot(document),
+            is_current=bool(current_document_id and document.id == current_document_id),
         )
         for document in _ordered_documents(
             documents,
@@ -88,22 +94,6 @@ def build_project_documents_context(
     }
 
 
-def build_project_document_context_item(
-    document: ProjectDocumentSnapshot,
-    *,
-    current_document_id: str | None,
-) -> ProjectDocumentContextItem:
-    return {
-        "id": document.id,
-        "title": document.title,
-        "status": model_document_status(
-            document.status,
-            has_ocr_markdown=bool(document.ocr_markdown_sha256),
-        ),
-        "is_current": bool(current_document_id and document.id == current_document_id),
-    }
-
-
 async def project_document_context_diff(
     *,
     baseline: PdfChatContextBaseline,
@@ -133,12 +123,9 @@ async def project_document_context_diff(
         else:
             continue
         events.append(
-            ProjectDocumentContextEvent.from_context_item(
-                item=build_project_document_context_item(
-                    document,
-                    current_document_id=None,
-                ),
+            ProjectDocumentContextEvent(
                 snapshot=document,
+                model_status=_model_status_from_snapshot(document),
             )
         )
     return ProjectDocumentContextDiff(added=tuple(added), changed=tuple(changed))
@@ -181,7 +168,7 @@ def _latest_project_document_snapshots(
 
 
 def _ordered_documents(
-    documents: list[ProjectDocumentSnapshot],
+    documents: Sequence[ProjectDocumentSnapshot],
     *,
     current_document_id: str | None,
 ) -> list[ProjectDocumentSnapshot]:
@@ -193,4 +180,15 @@ def _ordered_documents(
             0 if current_document_id and document.id == current_document_id else 1,
             0 if document.has_ocr else 1,
         ),
+    )
+
+
+def _model_status_from_snapshot(
+    snapshot: ProjectDocumentSnapshot,
+) -> ModelDocumentStatus:
+    """Collapse the raw status together with captured OCR artifact availability."""
+
+    return model_document_status(
+        snapshot.status,
+        has_ocr_markdown=bool(snapshot.ocr_markdown_sha256),
     )

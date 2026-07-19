@@ -47,13 +47,7 @@ def _baseline(
     snapshots: list[ProjectDocumentSnapshot] | None = None,
 ) -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 0,
-            "rendered_count": 0,
-            "truncated": False,
-            "items": [],
-        },
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=tuple(snapshots or []),
         initial_current_pdf=CurrentPdfContext(),
     )
@@ -88,14 +82,9 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
 async def test_project_document_context_diff_excludes_current_human_records() -> None:
     human_message_id = uuid4()
     document = _snapshot("current-turn-added", title="Current Turn.pdf")
-    event = ProjectDocumentContextEvent.from_context_item(
-        item={
-            "id": document.id,
-            "title": document.title,
-            "status": "no_ocr_markdown",
-            "is_current": False,
-        },
+    event = ProjectDocumentContextEvent(
         snapshot=document,
+        model_status="no_ocr_markdown",
     )
     generated_record = GeneratedContextRecord(
         human_message_id=human_message_id,
@@ -116,3 +105,39 @@ async def test_project_document_context_diff_excludes_current_human_records() ->
 
     assert [event.snapshot.id for event in diff.added] == [document.id]
     assert diff.changed == ()
+
+
+async def test_project_document_context_diff_uses_latest_generated_snapshots() -> None:
+    baseline_unchanged = _snapshot("baseline", title="Baseline.pdf")
+    generated_before = _snapshot("generated", title="Generated.pdf")
+    generated_after = _snapshot(
+        "generated",
+        title="Generated.pdf",
+        ocr_markdown_sha256="new-ocr",
+    )
+    added = _snapshot("added", title="Added.pdf")
+    prior_human_id = uuid4()
+    prior_record = GeneratedContextRecord(
+        human_message_id=prior_human_id,
+        snapshot=ProjectDocumentsContextSnapshot(
+            event="project_document_added",
+            project_document_events=(
+                ProjectDocumentContextEvent(
+                    snapshot=generated_before,
+                    model_status="no_ocr_markdown",
+                ),
+            ),
+        ),
+    )
+    loader = CountingProjectDocumentLoader([baseline_unchanged, generated_after, added])
+
+    diff = await project_document_context_diff(
+        baseline=_baseline([baseline_unchanged]),
+        generated_context_records=(prior_record,),
+        human_message_id=uuid4(),
+        document_loader=loader,
+    )
+
+    assert [event.snapshot.id for event in diff.added] == ["added"]
+    assert [event.snapshot.id for event in diff.changed] == ["generated"]
+    assert diff.changed[0].model_status == "ocr_markdown_no_rag_chunks"

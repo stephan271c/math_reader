@@ -11,34 +11,19 @@ from app.chat.context.current_pdf import (
     CurrentPdfContextMetadata,
     CurrentPdfStateInvariantError,
 )
-from app.chat.context.metadata_coercion import is_strict_int
-from app.chat.context.model_document_status import is_model_document_status
-from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextItem,
-    ProjectDocumentsContext,
-)
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.projects.snapshots import (
-    PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
 )
 
 
-_CONTEXT_BASELINE_V2_KEYS = frozenset(
+_CONTEXT_BASELINE_V3_KEYS = frozenset(
     (
         "schemaVersion",
-        "projectDocuments",
         "projectDocumentSnapshots",
         "initialCurrentPdf",
     )
-)
-_PROJECT_DOCUMENTS_CONTEXT_KEYS = frozenset(
-    ("total_count", "rendered_count", "truncated", "items")
-)
-_PROJECT_DOCUMENT_CONTEXT_ITEM_KEYS = frozenset(("id", "title", "status", "is_current"))
-_PROJECT_DOCUMENT_SNAPSHOT_KEYS = frozenset(
-    ("id", "title", "status", *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS)
 )
 
 
@@ -46,29 +31,8 @@ class ChatContextBaselineInvalidError(RuntimeError):
     """Raised when a present persisted context baseline cannot be hydrated."""
 
 
-def _require_exact_metadata_keys(
-    raw_metadata: Mapping[object, object],
-    *,
-    expected: frozenset[str],
-    label: str,
-) -> None:
-    actual = frozenset(raw_metadata)
-    if actual == expected:
-        return
-
-    details: list[str] = []
-    missing = expected - actual
-    if missing:
-        details.append(f"missing keys {sorted(missing)!r}")
-    unexpected = actual - expected
-    if unexpected:
-        details.append(f"unexpected keys {sorted((repr(key) for key in unexpected))!r}")
-    raise ValueError(f"{label} has {' and '.join(details)}")
-
-
 class PdfChatContextBaselineMetadata(TypedDict):
-    schemaVersion: Literal[2]
-    projectDocuments: ProjectDocumentsContext
+    schemaVersion: Literal[3]
     projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
     initialCurrentPdf: CurrentPdfContextMetadata
 
@@ -77,17 +41,15 @@ class PdfChatContextBaselineMetadata(TypedDict):
 class PdfChatContextBaseline:
     """Persisted baseline used to detect context changes across chat turns."""
 
-    SCHEMA_VERSION: ClassVar[Literal[2]] = 2
+    SCHEMA_VERSION: ClassVar[Literal[3]] = 3
 
-    schema_version: Literal[2]
-    project_documents: ProjectDocumentsContext
+    schema_version: Literal[3]
     project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]
     initial_current_pdf: CurrentPdfContext
 
     def to_metadata(self) -> PdfChatContextBaselineMetadata:
         return {
             "schemaVersion": self.schema_version,
-            "projectDocuments": self.project_documents,
             "projectDocumentSnapshots": [
                 snapshot.to_metadata() for snapshot in self.project_document_snapshots
             ],
@@ -112,79 +74,18 @@ class PdfChatContextBaseline:
             )
 
         try:
-            _require_exact_metadata_keys(
-                raw_baseline,
-                expected=_CONTEXT_BASELINE_V2_KEYS,
-                label="version 2 baseline",
-            )
-
-            raw_project_documents = raw_baseline["projectDocuments"]
-            if not isinstance(raw_project_documents, Mapping):
-                raise TypeError("projectDocuments must be an object")
-            _require_exact_metadata_keys(
-                raw_project_documents,
-                expected=_PROJECT_DOCUMENTS_CONTEXT_KEYS,
-                label="projectDocuments",
-            )
-
-            raw_items = raw_project_documents["items"]
-            if not isinstance(raw_items, list):
-                raise TypeError("projectDocuments.items must be an array")
-            items: list[ProjectDocumentContextItem] = []
-            for index, raw_item in enumerate(raw_items):
-                if not isinstance(raw_item, Mapping):
-                    raise TypeError(
-                        f"projectDocuments.items[{index}] must be an object"
+            actual_keys = frozenset(raw_baseline)
+            if actual_keys != _CONTEXT_BASELINE_V3_KEYS:
+                details: list[str] = []
+                missing = _CONTEXT_BASELINE_V3_KEYS - actual_keys
+                if missing:
+                    details.append(f"missing keys {sorted(missing)!r}")
+                unexpected = actual_keys - _CONTEXT_BASELINE_V3_KEYS
+                if unexpected:
+                    details.append(
+                        f"unexpected keys {sorted((repr(key) for key in unexpected))!r}"
                     )
-                _require_exact_metadata_keys(
-                    raw_item,
-                    expected=_PROJECT_DOCUMENT_CONTEXT_ITEM_KEYS,
-                    label=f"projectDocuments.items[{index}]",
-                )
-                document_id = raw_item["id"]
-                title = raw_item["title"]
-                status = raw_item["status"]
-                is_current = raw_item["is_current"]
-                if not isinstance(document_id, str):
-                    raise TypeError(
-                        f"projectDocuments.items[{index}].id must be a string"
-                    )
-                if not isinstance(title, str):
-                    raise TypeError(
-                        f"projectDocuments.items[{index}].title must be a string"
-                    )
-                if not is_model_document_status(status):
-                    raise TypeError(
-                        f"projectDocuments.items[{index}].status must be a "
-                        "model document status"
-                    )
-                if not isinstance(is_current, bool):
-                    raise TypeError(
-                        f"projectDocuments.items[{index}].is_current must be a boolean"
-                    )
-                items.append(
-                    {
-                        "id": document_id,
-                        "title": title,
-                        "status": status,
-                        "is_current": is_current,
-                    }
-                )
-            total_count = raw_project_documents["total_count"]
-            rendered_count = raw_project_documents["rendered_count"]
-            truncated = raw_project_documents["truncated"]
-            if not is_strict_int(total_count):
-                raise TypeError("projectDocuments.total_count must be an integer")
-            if not is_strict_int(rendered_count):
-                raise TypeError("projectDocuments.rendered_count must be an integer")
-            if not isinstance(truncated, bool):
-                raise TypeError("projectDocuments.truncated must be a boolean")
-            project_documents: ProjectDocumentsContext = {
-                "total_count": total_count,
-                "rendered_count": rendered_count,
-                "truncated": truncated,
-                "items": items,
-            }
+                raise ValueError(f"version 3 baseline has {' and '.join(details)}")
 
             raw_snapshots = raw_baseline["projectDocumentSnapshots"]
             if not isinstance(raw_snapshots, list):
@@ -195,21 +96,15 @@ class PdfChatContextBaseline:
                     raise TypeError(
                         f"projectDocumentSnapshots[{index}] must be an object"
                     )
-                _require_exact_metadata_keys(
-                    raw_snapshot,
-                    expected=_PROJECT_DOCUMENT_SNAPSHOT_KEYS,
-                    label=f"projectDocumentSnapshots[{index}]",
-                )
                 snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
                 if snapshot is None:
                     raise TypeError(
-                        f"projectDocumentSnapshots[{index}] has invalid scalar fields"
+                        f"projectDocumentSnapshots[{index}] has an invalid canonical shape"
                     )
                 snapshots.append(snapshot)
 
             return cls(
                 schema_version=cls.SCHEMA_VERSION,
-                project_documents=project_documents,
                 project_document_snapshots=tuple(snapshots),
                 initial_current_pdf=CurrentPdfContext.from_metadata(
                     raw_baseline["initialCurrentPdf"],
@@ -219,7 +114,7 @@ class PdfChatContextBaseline:
         except (KeyError, TypeError, ValueError, CurrentPdfStateInvariantError) as exc:
             raise ChatContextBaselineInvalidError(
                 "Persisted chat context baseline metadata is invalid: "
-                f"version 2 is mechanically undecodable ({exc})."
+                f"version 3 is mechanically undecodable ({exc})."
             ) from exc
 
 

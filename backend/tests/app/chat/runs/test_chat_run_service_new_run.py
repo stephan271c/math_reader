@@ -101,19 +101,19 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
 
     message.content = "Mutated"
     context["selections"].clear()
-    context["contextBaseline"]["projectDocuments"]["total_count"] = 99
+    context["contextBaseline"]["initialCurrentPdf"]["name"] = "Mutated source"
     first_input = prepared.agent_input
     first_context = prepared.context
     first_input["messages"][0].content = "Consumer mutation"
     first_context["selections"].clear()
-    first_context["contextBaseline"]["projectDocuments"]["total_count"] = 98
+    first_context["contextBaseline"]["initialCurrentPdf"]["name"] = "Mutated consumer"
 
     assert prepared.agent_input["messages"][0].content == "Original"
     second_context = prepared.context
     assert second_context["selections"][0] is snapshot
     assert second_context["selections"][0].text == "Selected"
     assert second_context["selections"] is not first_context["selections"]
-    assert second_context["contextBaseline"]["projectDocuments"]["total_count"] == 0
+    assert second_context["contextBaseline"]["initialCurrentPdf"]["name"] is None
 
 
 async def test_runtime_api_key_is_process_local_not_conversation_data(
@@ -573,9 +573,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 4}
     baseline = thread.metadata_json["context_baseline"]
-    assert baseline["schemaVersion"] == 2
+    assert baseline["schemaVersion"] == 3
     assert baseline["initialCurrentPdf"] == prepared.context["currentPdf"]
-    assert baseline["projectDocuments"]["items"][0]["is_current"] is True
+    assert "projectDocuments" not in baseline
     assert "projectDocumentIds" not in baseline
     assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
     assert baseline["projectDocumentSnapshots"][0]["title"] == "Scoped document"

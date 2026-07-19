@@ -159,12 +159,6 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
                 metadata_json={
                     "project_document_events": [
                         {
-                            "item": {
-                                "id": str(document_id),
-                                "title": "paper.pdf",
-                                "status": "uploaded",
-                                "is_current": False,
-                            },
                             "snapshot": {
                                 "id": str(document_id),
                                 "title": "paper.pdf",
@@ -174,6 +168,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
                                 "ocr_markdown_sha256": None,
                                 "ocr_blocks_sha256": None,
                             },
+                            "model_status": "no_ocr_markdown",
                         }
                     ]
                 },
@@ -301,9 +296,17 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
         and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 1
-    assert changed_events[0].metadata_json["project_document_events"][0]["item"][
+    assert changed_events[0].metadata_json["project_document_events"][0]["snapshot"][
         "id"
     ] == str(document_id)
+    assert (
+        changed_events[0].metadata_json["project_document_events"][0]["model_status"]
+        == "ocr_markdown_no_rag_chunks"
+    )
+    assert (
+        "is_current"
+        not in changed_events[0].metadata_json["project_document_events"][0]
+    )
     snapshot = changed_events[0].metadata_json["project_document_events"][0]["snapshot"]
     assert snapshot["id"] == str(document_id)
     assert snapshot["ocr_markdown_sha256"] is not None

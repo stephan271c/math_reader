@@ -23,13 +23,7 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 
 def _baseline(current_pdf: CurrentPdfContext) -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 0,
-            "rendered_count": 0,
-            "truncated": False,
-            "items": [],
-        },
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(),
         initial_current_pdf=current_pdf,
     )

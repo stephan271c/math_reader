@@ -62,20 +62,7 @@ def _snapshot_metadata(
 def _baseline() -> PdfChatContextBaseline:
     document = _document()
     return PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 1,
-            "rendered_count": 1,
-            "truncated": False,
-            "items": [
-                {
-                    "id": document.id,
-                    "title": document.title,
-                    "status": "no_ocr_markdown",
-                    "is_current": True,
-                }
-            ],
-        },
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(document,),
         initial_current_pdf=CurrentPdfContext(
             name=document.title,
@@ -98,74 +85,6 @@ def _valid_context_baseline_metadata() -> dict[str, Any]:
 
 def _copied_valid_context_baseline_metadata() -> dict[str, Any]:
     return deepcopy(_valid_context_baseline_metadata())
-
-
-def _valid_truncated_context_baseline_metadata() -> dict[str, Any]:
-    return {
-        "schemaVersion": 2,
-        "projectDocuments": {
-            "total_count": 2,
-            "rendered_count": 1,
-            "truncated": True,
-            "items": [
-                {
-                    "id": "doc-1",
-                    "title": "Paper.pdf",
-                    "status": "no_ocr_markdown",
-                    "is_current": True,
-                }
-            ],
-        },
-        "projectDocumentSnapshots": [
-            _snapshot_metadata("doc-1", title="Paper.pdf"),
-            _snapshot_metadata("doc-2", title="Appendix.pdf"),
-        ],
-        "initialCurrentPdf": {
-            "name": "Paper.pdf",
-            "document_id": "doc-1",
-            "page": None,
-        },
-    }
-
-
-def _historical_context_baseline_metadata(mutation: str) -> dict[str, Any]:
-    metadata = _copied_valid_context_baseline_metadata()
-    items = metadata["projectDocuments"]["items"]
-
-    if mutation == "title_mismatch":
-        items[0]["title"] = "Different.pdf"
-    elif mutation == "status_mismatch":
-        metadata["projectDocumentSnapshots"][0]["ocr_markdown_sha256"] = "ocr-markdown"
-    elif mutation == "truncated_manifest_omits_current_document":
-        metadata = {
-            "schemaVersion": 2,
-            "projectDocuments": {
-                "total_count": 2,
-                "rendered_count": 1,
-                "truncated": True,
-                "items": [
-                    {
-                        "id": "doc-1",
-                        "title": "Paper 1.pdf",
-                        "status": "no_ocr_markdown",
-                        "is_current": False,
-                    }
-                ],
-            },
-            "projectDocumentSnapshots": [
-                _snapshot_metadata("doc-1", title="Paper 1.pdf"),
-                _snapshot_metadata("doc-501", title="Paper 501.pdf"),
-            ],
-            "initialCurrentPdf": {
-                "name": "Paper 501.pdf",
-                "document_id": "doc-501",
-                "page": None,
-            },
-        }
-    else:
-        raise AssertionError(f"Unhandled mutation: {mutation}")
-
-    return metadata
 
 
 class _Session:
@@ -205,49 +124,28 @@ def test_pdf_chat_context_baseline_round_trips_one_current_pdf_value() -> None:
     baseline = _baseline()
     metadata = baseline.to_metadata()
 
-    assert metadata["schemaVersion"] == 2
+    assert metadata["schemaVersion"] == 3
     assert set(metadata) == {
         "schemaVersion",
-        "projectDocuments",
         "projectDocumentSnapshots",
         "initialCurrentPdf",
     }
     assert PdfChatContextBaseline.from_metadata(metadata) == baseline
 
 
-@pytest.mark.parametrize(
-    "status",
-    ["no_ocr_markdown", "ocr_markdown_no_rag_chunks", "fully_indexed"],
-)
-def test_pdf_chat_context_baseline_round_trips_model_document_status(
-    status: str,
-) -> None:
-    metadata = _copied_valid_context_baseline_metadata()
-    metadata["projectDocuments"]["items"][0]["status"] = status
-
-    baseline = PdfChatContextBaseline.from_metadata(metadata)
-
-    assert baseline.project_documents["items"][0]["status"] == status
-    assert baseline.to_metadata() == metadata
-
-
-def test_pdf_chat_context_baseline_rejects_unknown_model_document_status() -> None:
-    metadata = _copied_valid_context_baseline_metadata()
-    metadata["projectDocuments"]["items"][0]["status"] = "uploaded"
-
-    with pytest.raises(
-        ChatContextBaselineInvalidError,
-        match="version 2 is mechanically undecodable",
-    ):
-        PdfChatContextBaseline.from_metadata(metadata)
-
-
 def test_pdf_chat_context_baseline_hydrates_nested_runtime_values() -> None:
-    metadata = _valid_truncated_context_baseline_metadata()
+    metadata = _copied_valid_context_baseline_metadata()
+    metadata["projectDocumentSnapshots"].append(
+        _snapshot_metadata("doc-2", title="Appendix.pdf")
+    )
+    metadata["initialCurrentPdf"] = {
+        "name": "Paper.pdf",
+        "document_id": "doc-1",
+        "page": None,
+    }
 
     baseline = PdfChatContextBaseline.from_metadata(metadata)
 
-    assert baseline.project_documents == metadata["projectDocuments"]
     assert baseline.project_document_snapshots == (
         _document("doc-1", "Paper.pdf"),
         _document("doc-2", "Appendix.pdf"),
@@ -259,37 +157,21 @@ def test_pdf_chat_context_baseline_hydrates_nested_runtime_values() -> None:
     assert baseline.to_metadata() == metadata
 
 
-def test_pdf_chat_context_baseline_preserves_historical_snapshot_count_mismatch() -> (
-    None
-):
-    metadata = _copied_valid_context_baseline_metadata()
-    metadata["projectDocuments"]["total_count"] = 2
-    metadata["projectDocuments"]["truncated"] = True
+def test_pdf_chat_context_baseline_metadata_is_fresh_and_detached() -> None:
+    baseline = _baseline()
+    expected = baseline.to_metadata()
+    materialized = baseline.to_metadata()
 
-    baseline = PdfChatContextBaseline.from_metadata(metadata)
+    materialized["projectDocumentSnapshots"][0]["title"] = "Mutated.pdf"
+    materialized["projectDocumentSnapshots"][0]["checksum_sha256"] = "mutated"
+    page = materialized["initialCurrentPdf"]["page"]
+    assert page is not None
+    page["page_index"] = 99
 
-    assert baseline.to_metadata() == metadata
-
-
-@pytest.mark.parametrize(
-    "historical_variant",
-    [
-        "title_mismatch",
-        "status_mismatch",
-        "truncated_manifest_omits_current_document",
-    ],
-)
-def test_pdf_chat_context_baseline_preserves_supported_historical_v2_values(
-    historical_variant: str,
-) -> None:
-    metadata = _historical_context_baseline_metadata(historical_variant)
-
-    baseline = PdfChatContextBaseline.from_metadata(metadata)
-
-    assert baseline.to_metadata() == metadata
+    assert baseline.to_metadata() == expected
 
 
-@pytest.mark.parametrize("schema_version", [None, 1, True, "2"])
+@pytest.mark.parametrize("schema_version", [None, 1, 2, True, "3"])
 def test_pdf_chat_context_baseline_rejects_unsupported_schema_version(
     schema_version: object,
 ) -> None:
@@ -341,11 +223,11 @@ def test_pdf_chat_context_baseline_rejects_present_non_object(metadata: object) 
                     }
                 ],
             },
-            r"projectDocumentSnapshots\[0\] has missing keys",
+            r"projectDocumentSnapshots\[0\] has an invalid canonical shape",
         ),
     ],
 )
-def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v2(
+def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v3(
     metadata: object,
     reason: str,
 ) -> None:
@@ -356,13 +238,6 @@ def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v2(
 @pytest.mark.parametrize(
     "field_path, invalid_value",
     [
-        (("projectDocuments", "total_count"), True),
-        (("projectDocuments", "rendered_count"), False),
-        (("projectDocuments", "truncated"), 0),
-        (("projectDocuments", "items", 0, "id"), 7),
-        (("projectDocuments", "items", 0, "title"), False),
-        (("projectDocuments", "items", 0, "status"), None),
-        (("projectDocuments", "items", 0, "is_current"), 1),
         (("projectDocumentSnapshots", 0, "id"), 7),
         (("projectDocumentSnapshots", 0, "title"), False),
         (("projectDocumentSnapshots", 0, "status"), None),
@@ -401,7 +276,7 @@ def test_pdf_chat_context_baseline_rejects_invalid_scalar_shapes(
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
-        match="version 2 is mechanically undecodable",
+        match="version 3 is mechanically undecodable",
     ):
         PdfChatContextBaseline.from_metadata(metadata)
 
@@ -415,7 +290,7 @@ def test_pdf_chat_context_baseline_rejects_partial_current_pdf_metadata() -> Non
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
-        match="version 2 is mechanically undecodable",
+        match="version 3 is mechanically undecodable",
     ):
         PdfChatContextBaseline.from_metadata(metadata)
 
@@ -443,21 +318,8 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
     )
 
     assert baseline.initial_current_pdf is current_pdf
-    assert baseline.schema_version == 2
+    assert baseline.schema_version == 3
     assert baseline.project_document_snapshots == (document,)
-    assert baseline.project_documents == {
-        "total_count": 1,
-        "rendered_count": 1,
-        "truncated": False,
-        "items": [
-            {
-                "id": "doc-fresh",
-                "title": "Fresh.pdf",
-                "status": "no_ocr_markdown",
-                "is_current": True,
-            }
-        ],
-    }
     assert loader.list_calls == 1
     assert loader.session.flush_calls == 1
     assert thread.metadata_json == {

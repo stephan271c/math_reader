@@ -287,7 +287,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     assert thread is not None
     assert thread.metadata_json is not None
-    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 2
+    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 3
     assert any(message.context_event == "active_selections" for message in all_messages)
     assert sum(message.role == ChatMessageRole.human for message in all_messages) == 1
 

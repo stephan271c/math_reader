@@ -103,11 +103,12 @@ class ProjectDocumentsContextSnapshot:
         }
 
     def render(self) -> str:
-        items = [event.item for event in self.project_document_events]
         if self.event == "project_document_added":
-            return render_project_documents_added_context(items)
+            return render_project_documents_added_context(self.project_document_events)
         if self.event == "project_document_changed":
-            return render_project_documents_changed_context(items)
+            return render_project_documents_changed_context(
+                self.project_document_events
+            )
         raise RuntimeError(f"Unknown project document event {self.event!r}.")
 
 
@@ -162,6 +163,10 @@ def hydrate_generated_context_snapshot(
         if event == "reading_position":
             return _hydrate_reading_position_snapshot(payload)
         if event in {"project_document_added", "project_document_changed"}:
+            if frozenset(payload) != {"project_document_events"}:
+                raise TypeError(
+                    "project document context must have the exact canonical keys"
+                )
             raw_events = payload["project_document_events"]
             if not isinstance(raw_events, list) or not raw_events:
                 raise TypeError("project document events must be a non-empty array")

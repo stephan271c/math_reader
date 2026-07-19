@@ -115,12 +115,6 @@ def _project_document_events_metadata(document_id: str) -> dict[str, object]:
     return {
         "project_document_events": [
             {
-                "item": {
-                    "id": document_id,
-                    "title": "Paper.pdf",
-                    "status": "no_ocr_markdown",
-                    "is_current": False,
-                },
                 "snapshot": {
                     "id": document_id,
                     "title": "Paper.pdf",
@@ -130,6 +124,7 @@ def _project_document_events_metadata(document_id: str) -> dict[str, object]:
                     "ocr_markdown_sha256": None,
                     "ocr_blocks_sha256": None,
                 },
+                "model_status": "no_ocr_markdown",
             }
         ]
     }
@@ -145,7 +140,7 @@ async def test_update_thread_workspace_state_merges_only_workspace_metadata(
         thread = await session.get(ChatThread, thread_id)
         assert thread is not None
         thread.metadata_json = {
-            "context_baseline": {"schemaVersion": 2},
+            "context_baseline": {"schemaVersion": 3},
             "retained": {"key": "value"},
         }
         await session.commit()
@@ -169,7 +164,7 @@ async def test_update_thread_workspace_state_merges_only_workspace_metadata(
 
     assert persisted is not None
     assert persisted.metadata_json == {
-        "context_baseline": {"schemaVersion": 2},
+        "context_baseline": {"schemaVersion": 3},
         "retained": {"key": "value"},
         "thread_workspace_state": {
             "schema_version": 1,
@@ -264,13 +259,7 @@ async def test_workspace_update_does_not_persist_derived_current_pdf_state(
 
 def _empty_baseline() -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 0,
-            "rendered_count": 0,
-            "truncated": False,
-            "items": [],
-        },
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(),
         initial_current_pdf=CurrentPdfContext(
             name="Paper.pdf",
@@ -1192,7 +1181,7 @@ async def test_list_project_document_generated_context_records_returns_parsed_ca
         current_human_id,
     ]
     assert [
-        event["item"]["id"]
+        event["snapshot"]["id"]
         for record in records
         for event in record.snapshot.to_metadata()["project_document_events"]
     ] == ["doc-prior", "doc-current"]

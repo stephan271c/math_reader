@@ -27,6 +27,9 @@ PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS = (
     "ocr_markdown_sha256",
     "ocr_blocks_sha256",
 )
+PROJECT_DOCUMENT_SNAPSHOT_KEYS = frozenset(
+    ("id", "title", "status", *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS)
+)
 
 
 class ProjectDocumentSnapshotMetadata(TypedDict):
@@ -64,7 +67,10 @@ class ProjectDocumentSnapshot:
         raw_snapshot: object,
     ) -> "ProjectDocumentSnapshot | None":
         """Parse stored snapshot metadata, rejecting malformed required fields."""
-        if not isinstance(raw_snapshot, Mapping):
+        if (
+            not isinstance(raw_snapshot, Mapping)
+            or frozenset(raw_snapshot) != PROJECT_DOCUMENT_SNAPSHOT_KEYS
+        ):
             return None
         document_id = raw_snapshot.get("id")
         title = raw_snapshot.get("title")

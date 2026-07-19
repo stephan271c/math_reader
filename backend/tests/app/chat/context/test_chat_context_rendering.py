@@ -32,6 +32,7 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.context import rendering as selection_rendering
+from app.chat.context import project_documents as project_documents_module
 from app.chat.context.rendering import (
     render_active_selections_context,
     render_project_documents_context,
@@ -40,7 +41,7 @@ from app.chat.context.persisted_generated import (
     persisted_chat_messages_to_langchain_messages,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.context.project_documents import build_project_documents_context
+from app.chat.context.project_documents import project_documents_context_from_snapshots
 from app.chat.context.model_document_status import model_document_status
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
 from app.chat.agent.turn_input import (
@@ -176,20 +177,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             context_baseline={
-                "schemaVersion": 2,
-                "projectDocuments": {
-                    "total_count": 1,
-                    "rendered_count": 1,
-                    "truncated": False,
-                    "items": [
-                        {
-                            "id": "doc-1",
-                            "title": "Paper.pdf",
-                            "status": "ocr_markdown_no_rag_chunks",
-                            "is_current": True,
-                        }
-                    ],
-                },
+                "schemaVersion": 3,
                 "projectDocumentSnapshots": [
                     {
                         "id": "doc-1",
@@ -346,13 +334,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
             selections=[],
             current_pdf=CurrentPdfContext(),
             project_documents_added=tuple(
-                ProjectDocumentContextEvent.from_context_item(
-                    item={
-                        "id": document_id,
-                        "title": f"Added {index}.pdf",
-                        "status": "no_ocr_markdown",
-                        "is_current": False,
-                    },
+                ProjectDocumentContextEvent(
                     snapshot=ProjectDocumentSnapshot(
                         id=document_id,
                         title=f"Added {index}.pdf",
@@ -362,17 +344,12 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                         ocr_markdown_sha256=None,
                         ocr_blocks_sha256=None,
                     ),
+                    model_status="no_ocr_markdown",
                 )
                 for index, document_id in enumerate(added_ids, start=1)
             ),
             project_documents_changed=tuple(
-                ProjectDocumentContextEvent.from_context_item(
-                    item={
-                        "id": document_id,
-                        "title": f"Changed {index}.pdf",
-                        "status": "no_ocr_markdown",
-                        "is_current": False,
-                    },
+                ProjectDocumentContextEvent(
                     snapshot=ProjectDocumentSnapshot(
                         id=document_id,
                         title=f"Changed {index}.pdf",
@@ -382,6 +359,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                         ocr_markdown_sha256="ocr",
                         ocr_blocks_sha256=None,
                     ),
+                    model_status="no_ocr_markdown",
                 )
                 for index, document_id in enumerate(changed_ids, start=1)
             ),
@@ -397,7 +375,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     assert drafts[1].content.count("<project_document_changed>") == 1
     assert all(document_id in drafts[1].content for document_id in changed_ids)
     assert [
-        event["item"]["id"]
+        event["snapshot"]["id"]
         for event in drafts[0].metadata_json["project_document_events"]
     ] == added_ids
     assert [
@@ -836,7 +814,7 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     ]
     current_id = documents[1].id
 
-    context = build_project_documents_context(
+    context = project_documents_context_from_snapshots(
         documents=documents,
         current_document_id=current_id,
     )
@@ -849,6 +827,75 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
     assert "ocr_markdown_sha256" not in rendered
     assert "has_ocr" not in rendered
+
+
+def test_project_document_projection_derives_order_counts_status_and_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents = [
+        ProjectDocumentSnapshot(
+            id="pending-first",
+            title="Pending first.pdf",
+            status="uploaded",
+            checksum_sha256=None,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+        ),
+        ProjectDocumentSnapshot(
+            id="ocr-ready",
+            title="OCR ready.pdf",
+            status="uploaded",
+            checksum_sha256=None,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256="ocr",
+            ocr_blocks_sha256=None,
+        ),
+        ProjectDocumentSnapshot(
+            id="current",
+            title="Current.pdf",
+            status="indexed",
+            checksum_sha256=None,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256="ocr-current",
+            ocr_blocks_sha256=None,
+        ),
+        ProjectDocumentSnapshot(
+            id="pending-last",
+            title="Pending last.pdf",
+            status="uploaded",
+            checksum_sha256=None,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+        ),
+    ]
+    monkeypatch.setattr(project_documents_module, "MAX_PROJECT_DOCUMENT_ENTRIES", 2)
+
+    context = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id="current",
+    )
+
+    assert context == {
+        "total_count": 4,
+        "rendered_count": 2,
+        "truncated": True,
+        "items": [
+            {
+                "id": "current",
+                "title": "Current.pdf",
+                "status": "fully_indexed",
+                "is_current": True,
+            },
+            {
+                "id": "ocr-ready",
+                "title": "OCR ready.pdf",
+                "status": "ocr_markdown_no_rag_chunks",
+                "is_current": False,
+            },
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -917,7 +964,7 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
         ocr_blocks_sha256=None,
     )
 
-    context = build_project_documents_context(
+    context = project_documents_context_from_snapshots(
         documents=[document],
         current_document_id=None,
     )

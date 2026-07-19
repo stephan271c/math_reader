@@ -31,59 +31,16 @@ class ProjectDocumentContextItem(TypedDict):
 
 
 class ProjectDocumentContextEventMetadata(TypedDict):
-    item: ProjectDocumentContextItem
     snapshot: ProjectDocumentSnapshotMetadata
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectDocumentContextItemSnapshot:
-    """Immutable model-facing document facts captured for one context event."""
-
-    id: str
-    title: str
-    status: ModelDocumentStatus
-    is_current: bool
-
-    @classmethod
-    def from_context_item(cls, item: ProjectDocumentContextItem) -> Self:
-        """Take ownership of a mutable project-document item DTO."""
-
-        return cls(
-            id=item["id"],
-            title=item["title"],
-            status=item["status"],
-            is_current=item["is_current"],
-        )
-
-    def to_metadata(self) -> ProjectDocumentContextItem:
-        return {
-            "id": self.id,
-            "title": self.title,
-            "status": self.status,
-            "is_current": self.is_current,
-        }
+    model_status: ModelDocumentStatus
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentContextEvent:
-    """Generated-context event pairing model-facing item metadata with a snapshot."""
+    """One source snapshot plus its historically captured model status."""
 
-    item: ProjectDocumentContextItemSnapshot
     snapshot: ProjectDocumentSnapshot
-
-    @classmethod
-    def from_context_item(
-        cls,
-        *,
-        item: ProjectDocumentContextItem,
-        snapshot: ProjectDocumentSnapshot,
-    ) -> Self:
-        """Capture one mutable model-facing item with its immutable snapshot."""
-
-        return cls(
-            item=ProjectDocumentContextItemSnapshot.from_context_item(item),
-            snapshot=snapshot,
-        )
+    model_status: ModelDocumentStatus
 
     @classmethod
     def from_metadata(cls, raw_event: object) -> Self:
@@ -91,44 +48,30 @@ class ProjectDocumentContextEvent:
 
         if not isinstance(raw_event, Mapping):
             raise TypeError("project document event metadata must be an object")
-        raw_item = raw_event["item"]
-        if not isinstance(raw_item, Mapping):
-            raise TypeError("project document event item must be an object")
-        document_id = raw_item["id"]
-        title = raw_item["title"]
-        status = raw_item["status"]
-        is_current = raw_item["is_current"]
-        if (
-            not isinstance(document_id, str)
-            or not isinstance(title, str)
-            or not is_model_document_status(status)
-            or not isinstance(is_current, bool)
-        ):
-            raise TypeError("project document event item is mechanically undecodable")
+        if frozenset(raw_event) != {"snapshot", "model_status"}:
+            raise TypeError("project document event must have exact canonical keys")
+        model_status = raw_event["model_status"]
+        if not is_model_document_status(model_status):
+            raise TypeError("project document event model status is undecodable")
         snapshot = ProjectDocumentSnapshot.from_metadata(raw_event["snapshot"])
         if snapshot is None:
             raise TypeError(
                 "project document event snapshot is mechanically undecodable"
             )
         return cls(
-            item=ProjectDocumentContextItemSnapshot(
-                id=document_id,
-                title=title,
-                status=status,
-                is_current=is_current,
-            ),
             snapshot=snapshot,
+            model_status=model_status,
         )
 
     def to_metadata(self) -> ProjectDocumentContextEventMetadata:
         return {
-            "item": self.item.to_metadata(),
             "snapshot": self.snapshot.to_metadata(),
+            "model_status": self.model_status,
         }
 
 
 class ProjectDocumentsContext(TypedDict):
-    """Bounded project-document list persisted in context baseline metadata."""
+    """Transient bounded project-document projection rendered into the prompt."""
 
     total_count: int
     rendered_count: int

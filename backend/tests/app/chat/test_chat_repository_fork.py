@@ -9,7 +9,10 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.types import PdfChatContextBaseline
-from app.chat.context.generated_snapshots import ActiveSelectionsContextSnapshot
+from app.chat.context.generated_snapshots import (
+    ActiveSelectionsContextSnapshot,
+    ProjectDocumentsContextSnapshot,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -22,20 +25,7 @@ from tests.app.chat.generated_context_helpers import generated_context_draft
 
 _SOURCE_THREAD_TITLE = "Fork source"
 _SOURCE_CONTEXT_BASELINE = {
-    "schemaVersion": 2,
-    "projectDocuments": {
-        "total_count": 1,
-        "rendered_count": 1,
-        "truncated": False,
-        "items": [
-            {
-                "id": "doc-baseline",
-                "title": "Baseline.pdf",
-                "status": "no_ocr_markdown",
-                "is_current": True,
-            }
-        ],
-    },
+    "schemaVersion": 3,
     "projectDocumentSnapshots": [
         {
             "id": "doc-baseline",
@@ -470,6 +460,90 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
         assert (
             await ChatRepository(fresh_session).get_thread_basic(fork_thread_id) is None
         )
+
+
+async def test_fork_preserves_project_document_snapshot_status_and_content(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id = uuid4()
+    turn_id = uuid4()
+    stored_content = "frozen stored project-document content"
+    metadata = {
+        "project_document_events": [
+            {
+                "snapshot": {
+                    "id": str(document_id),
+                    "title": "Historical fork title.pdf",
+                    "status": "uploaded",
+                    "checksum_sha256": "historical-checksum",
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": None,
+                    "ocr_blocks_sha256": None,
+                },
+                "model_status": "fully_indexed",
+            }
+        ]
+    }
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Question",
+            message_id=human_id,
+            turn_id=turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            generated_context_drafts=(
+                generated_context_draft(
+                    event="project_document_changed",
+                    content=stored_content,
+                    metadata_json=metadata,
+                ),
+            ),
+        )
+        assistant = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Answer",
+            turn_id=turn_id,
+        )
+        source_thread = await repository.get_thread_basic(thread_id)
+        assert source_thread is not None
+
+        clone = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        forked_human_id = clone.message_id_map[human_id]
+        records = await repository.list_generated_context_records_for_human(
+            thread_id=clone.thread.id,
+            human_message_id=forked_human_id,
+        )
+        forked_rows = await repository.list_messages(clone.thread.id)
+
+    [record] = records
+    assert isinstance(record.snapshot, ProjectDocumentsContextSnapshot)
+    [event] = record.snapshot.project_document_events
+    assert event.snapshot.title == "Historical fork title.pdf"
+    assert event.model_status == "fully_indexed"
+    assert 'title="Historical fork title.pdf"' in record.snapshot.render()
+    assert 'status="fully_indexed"' in record.snapshot.render()
+    assert [
+        message.content
+        for message in forked_rows
+        if message.context_event == "project_document_changed"
+    ] == [stored_content]
 
 
 async def test_fork_commit_leaves_durable_source_graph_unchanged(

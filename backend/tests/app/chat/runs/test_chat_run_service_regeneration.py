@@ -455,19 +455,31 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         regenerated.context["contextBaseline"]["initialCurrentPdf"]["page"]
         == frozen_page_context
     )
-    baseline_items = regenerated.context["contextBaseline"]["projectDocuments"]["items"]
-    assert [
-        (item["id"], item["title"], item["is_current"]) for item in baseline_items
-    ] == [
-        (original_document_id_string, "original.pdf", True),
-        (str(second_document_id), "second.pdf", False),
+    baseline_snapshots = regenerated.context["contextBaseline"][
+        "projectDocumentSnapshots"
     ]
+    assert {snapshot["id"]: snapshot["title"] for snapshot in baseline_snapshots} == {
+        original_document_id_string: "original.pdf",
+        str(second_document_id): "second.pdf",
+    }
+    assert "projectDocuments" not in regenerated.context["contextBaseline"]
 
     messages = regenerated.agent_input["messages"]
     assert len(messages) == 2
     system_message, human_message = messages
     assert isinstance(system_message, SystemMessage)
     assert isinstance(system_message.content, str)
+    assert 'title="original.pdf"' in system_message.content
+    assert 'title="second.pdf"' in system_message.content
+    assert system_message.content.index('title="original.pdf"') < (
+        system_message.content.index('title="second.pdf"')
+    )
+    original_document_line = next(
+        line
+        for line in system_message.content.splitlines()
+        if f'document_id="{original_document_id_string}"' in line
+    )
+    assert 'current="true"' in original_document_line
     assert system_message.content.endswith(
         "\n\n".join(draft.content for draft in frozen_drafts)
     )

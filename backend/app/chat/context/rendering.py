@@ -11,7 +11,7 @@ from html import escape
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextItemSnapshot,
+    ProjectDocumentContextEvent,
     ProjectDocumentsContext,
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
@@ -135,36 +135,36 @@ def render_reading_position_context(
 
 
 def render_project_documents_added_context(
-    items: Sequence[ProjectDocumentContextItemSnapshot],
+    events: Sequence[ProjectDocumentContextEvent],
 ) -> str:
     lines = [
         "<project_document_added>",
         "Documents added since this chat context baseline:",
     ]
-    lines.extend(_render_project_document_event_item(item) for item in items)
+    lines.extend(_render_project_document_event(event) for event in events)
     lines.append("</project_document_added>")
     return "\n".join(lines)
 
 
 def render_project_documents_changed_context(
-    items: Sequence[ProjectDocumentContextItemSnapshot],
+    events: Sequence[ProjectDocumentContextEvent],
 ) -> str:
     lines = [
         "<project_document_changed>",
         "Documents changed since this chat context baseline:",
     ]
-    lines.extend(_render_project_document_event_item(item) for item in items)
+    lines.extend(_render_project_document_event(event) for event in events)
     lines.append("</project_document_changed>")
     return "\n".join(lines)
 
 
-def _render_project_document_event_item(
-    item: ProjectDocumentContextItemSnapshot,
+def _render_project_document_event(
+    event: ProjectDocumentContextEvent,
 ) -> str:
     return (
-        f'- title="{_xml_attr(item.title)}" '
-        f'document_id="{_xml_attr(item.id)}" '
-        f'status="{_xml_attr(item.status)}"'
+        f'- title="{_xml_attr(event.snapshot.title)}" '
+        f'document_id="{_xml_attr(event.snapshot.id)}" '
+        f'status="{_xml_attr(event.model_status)}"'
     )
 
 

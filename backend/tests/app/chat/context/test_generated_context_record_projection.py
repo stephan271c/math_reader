@@ -26,7 +26,6 @@ from app.chat.context.generated_snapshots import (
 )
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
-    ProjectDocumentContextItem,
 )
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
@@ -49,13 +48,7 @@ def _selection(document_id: str):
 
 
 def _document_event(document_id: str, title: str) -> ProjectDocumentContextEvent:
-    return ProjectDocumentContextEvent.from_context_item(
-        item={
-            "id": document_id,
-            "title": title,
-            "status": "no_ocr_markdown",
-            "is_current": False,
-        },
+    return ProjectDocumentContextEvent(
         snapshot=ProjectDocumentSnapshot(
             id=document_id,
             title=title,
@@ -65,6 +58,7 @@ def _document_event(document_id: str, title: str) -> ProjectDocumentContextEvent
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
         ),
+        model_status="no_ocr_markdown",
     )
 
 
@@ -193,16 +187,9 @@ def test_reading_position_draft_owns_page_and_returns_fresh_metadata() -> None:
         draft.snapshot.current_pdf.page.page_index = 3  # type: ignore[misc]
 
 
-def test_project_document_draft_owns_item_and_returns_fresh_metadata() -> None:
+def test_project_document_draft_owns_snapshot_and_returns_fresh_metadata() -> None:
     document_id = str(uuid4())
-    item: ProjectDocumentContextItem = {
-        "id": document_id,
-        "title": "Paper.pdf",
-        "status": "no_ocr_markdown",
-        "is_current": False,
-    }
-    event = ProjectDocumentContextEvent.from_context_item(
-        item=item,
+    event = ProjectDocumentContextEvent(
         snapshot=ProjectDocumentSnapshot(
             id=document_id,
             title="Paper.pdf",
@@ -212,6 +199,7 @@ def test_project_document_draft_owns_item_and_returns_fresh_metadata() -> None:
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
         ),
+        model_status="no_ocr_markdown",
     )
     draft = project_document_added_draft((event,))
     assert draft is not None
@@ -219,16 +207,15 @@ def test_project_document_draft_owns_item_and_returns_fresh_metadata() -> None:
     expected_content = draft.content
     expected_metadata = draft.metadata_json
 
-    item["title"] = "Mutated source.pdf"
-    item["status"] = "fully_indexed"
-
     assert draft.snapshot.render() == expected_content
     assert draft.metadata_json == expected_metadata
-    expected_metadata["project_document_events"][0]["item"]["title"] = (
+    expected_metadata["project_document_events"][0]["snapshot"]["title"] = (
         "Mutated materialization.pdf"
     )
-    assert draft.metadata_json["project_document_events"][0]["item"]["title"] == (
-        "Paper.pdf"
+    assert (
+        draft.metadata_json["project_document_events"][0]["snapshot"]["title"]
+        == "Paper.pdf"
     )
+    assert "is_current" not in draft.metadata_json["project_document_events"][0]
     with pytest.raises(FrozenInstanceError):
-        event.item.title = "Cannot mutate.pdf"  # type: ignore[misc]
+        event.model_status = "fully_indexed"  # type: ignore[misc]

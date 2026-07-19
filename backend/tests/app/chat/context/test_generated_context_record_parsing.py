@@ -75,13 +75,7 @@ def _selection(document_id: str):
 
 
 def _project_event(document_id: str) -> ProjectDocumentContextEvent:
-    return ProjectDocumentContextEvent.from_context_item(
-        item={
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "no_ocr_markdown",
-            "is_current": False,
-        },
+    return ProjectDocumentContextEvent(
         snapshot=ProjectDocumentSnapshot(
             id=document_id,
             title="Paper.pdf",
@@ -91,6 +85,7 @@ def _project_event(document_id: str) -> ProjectDocumentContextEvent:
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
         ),
+        model_status="no_ocr_markdown",
     )
 
 
@@ -235,7 +230,7 @@ def test_present_undecodable_variant_fails_as_one_snapshot() -> None:
 def test_unknown_project_document_status_fails_as_one_generated_snapshot() -> None:
     event = _project_event(str(uuid4()))
     metadata = event.to_metadata()
-    metadata["item"]["status"] = "uploaded"  # type: ignore[typeddict-item]
+    metadata["model_status"] = "uploaded"  # type: ignore[typeddict-item]
 
     with pytest.raises(
         GeneratedContextSnapshotDecodeError,

@@ -65,28 +65,9 @@ def _pdf_chat_context_baseline(
 ) -> PdfChatContextBaselineMetadata:
     baseline_document_id = current_pdf.document_id
 
-    project_documents = {
-        "total_count": 0,
-        "rendered_count": 0,
-        "truncated": False,
-        "items": [],
-    }
     project_document_snapshots = []
     if baseline_document_id is not None:
         title = current_pdf.name or "Current PDF"
-        project_documents = {
-            "total_count": 1,
-            "rendered_count": 1,
-            "truncated": False,
-            "items": [
-                {
-                    "id": baseline_document_id,
-                    "title": title,
-                    "status": "no_ocr_markdown",
-                    "is_current": True,
-                }
-            ],
-        }
         project_document_snapshots = [
             {
                 "id": baseline_document_id,
@@ -100,8 +81,7 @@ def _pdf_chat_context_baseline(
         ]
 
     return {
-        "schemaVersion": 2,
-        "projectDocuments": project_documents,
+        "schemaVersion": 3,
         "projectDocumentSnapshots": project_document_snapshots,
         "initialCurrentPdf": current_pdf.to_metadata(),
     }

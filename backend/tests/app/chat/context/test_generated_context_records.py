@@ -34,12 +34,6 @@ def _message(event: str, metadata_json: dict[str, object]) -> ChatMessage:
 
 def _project_event_metadata(document_id: str) -> dict[str, object]:
     return {
-        "item": {
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "fully_indexed",
-            "is_current": False,
-        },
         "snapshot": {
             "id": document_id,
             "title": "Paper.pdf",
@@ -49,6 +43,7 @@ def _project_event_metadata(document_id: str) -> dict[str, object]:
             "ocr_markdown_sha256": "ocr",
             "ocr_blocks_sha256": "blocks",
         },
+        "model_status": "fully_indexed",
     }
 
 
@@ -88,7 +83,7 @@ def test_record_preserves_project_event_payload_without_status_recomputation() -
     assert isinstance(record.snapshot, ProjectDocumentsContextSnapshot)
     assert record.snapshot.event == "project_document_changed"
     [event] = record.snapshot.project_document_events
-    assert event.item.status == "fully_indexed"
+    assert event.model_status == "fully_indexed"
     assert event.snapshot.status == "indexed"
     assert record.snapshot.to_metadata() == {
         "project_document_events": [_project_event_metadata(document_id)]
