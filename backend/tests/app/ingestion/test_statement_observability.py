@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from decimal import Decimal
 import logging
 from uuid import uuid4
@@ -25,17 +24,7 @@ from doc_processing.extraction.observability import (
     StatementTelemetryStage,
     StatementTelemetryStatus,
 )
-
-
-@contextmanager
-def capture_app_logger(caplog, level: int, logger_name: str):
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-    caplog.set_level(level, logger=logger_name)
-    try:
-        yield
-    finally:
-        app_logger.removeHandler(caplog.handler)
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(

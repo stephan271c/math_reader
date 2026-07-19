@@ -46,6 +46,7 @@ from tests.app.chat_run_service_helpers import (
 )
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.chat_selection_helpers import admitted_chat_selection
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 def _valid_chat_selection() -> dict[str, object]:
@@ -1063,26 +1064,24 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         **expected_selection,
         "text": "second selected text",
     }
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-
-    try:
-        with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
-            async with session_factory() as session:
-                prepared = await ChatRunService(
-                    session, checkpoint_history_dependency()
-                ).prepare_new_run_for_streaming(
-                    thread_id=thread_id,
-                    payload=ChatRunRequest(
-                        message="Explain the proof",
-                        message_id=message_id,
-                        workspaceState=empty_workspace_state_payload(),
-                        selections=[selection, second_selection],
-                    ),
-                )
-                await session.commit()
-    finally:
-        app_logger.removeHandler(caplog.handler)
+    with capture_app_logger(
+        caplog,
+        logging.INFO,
+        chat_run_service_module.__name__,
+    ):
+        async with session_factory() as session:
+            prepared = await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(
+                    message="Explain the proof",
+                    message_id=message_id,
+                    workspaceState=empty_workspace_state_payload(),
+                    selections=[selection, second_selection],
+                ),
+            )
+            await session.commit()
 
     assert [snapshot.to_metadata() for snapshot in prepared.context["selections"]] == [
         expected_selection,

@@ -10,6 +10,7 @@ from langchain_core.messages import (
     SystemMessage,
 )
 
+import app.db.models  # noqa: F401
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfMarkdownLineWindow,

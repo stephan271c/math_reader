@@ -21,6 +21,22 @@ def _run_isolated_import(script: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def _run_isolated_pytest(node_id: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", node_id],
+        cwd=_BACKEND_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"Isolated pytest failed for {node_id}.\n"
+        f"stdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+
+
 def test_app_conftest_import_does_not_load_fixture_runtime_dependencies() -> None:
     _run_isolated_import(
         """
@@ -55,4 +71,18 @@ def test_app_main_import_does_not_load_embedding_runtime() -> None:
         assert app.title
         assert "sentence_transformers" not in sys.modules
         """
+    )
+
+
+def test_mentioned_statement_replay_passes_in_fresh_process() -> None:
+    _run_isolated_pytest(
+        "tests/app/chat/context/test_chat_context_rendering.py::"
+        "test_mentioned_statement_replay_preserves_exact_historical_content"
+    )
+
+
+def test_selection_debug_metrics_passes_in_fresh_process() -> None:
+    _run_isolated_pytest(
+        "tests/app/chat/runs/test_chat_run_service_new_run.py::"
+        "test_prepare_new_run_logs_and_strips_selection_debug_metrics"
     )
