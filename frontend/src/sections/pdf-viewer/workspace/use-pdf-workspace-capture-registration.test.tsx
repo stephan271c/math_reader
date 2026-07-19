@@ -193,9 +193,11 @@ test("capture waits for a semantically equal hydrated scope", () => {
   const runtime = createViewerRuntime(
     viewerSnapshot(["document-1"], "document-1", { "document-1": 3 }),
   );
+  const visibleScope = { ...DEFAULT_SCOPE, threadId: "thread-b" };
   const pending = registrationOptions({
     hydratedScope: null,
     runtime,
+    scope: visibleScope,
   });
   const { getCaptureRef, rerender, view } = renderRegistrations([
     { id: "runtime", options: pending },
@@ -203,10 +205,13 @@ test("capture waits for a semantically equal hydrated scope", () => {
 
   assert.equal(getCaptureRef().current, null);
 
+  const reconstructedScope = { ...pending.scope };
+  assert.notEqual(reconstructedScope, pending.scope);
+
   rerender([
     {
       id: "runtime",
-      options: { ...pending, hydratedScope: { ...pending.scope } },
+      options: { ...pending, hydratedScope: reconstructedScope },
     },
   ]);
   assert.ok(getCaptureRef().current);

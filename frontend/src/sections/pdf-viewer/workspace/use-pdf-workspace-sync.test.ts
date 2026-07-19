@@ -87,6 +87,7 @@ function SyncHarness({
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
   hasDocumentIdsQuery = false,
   onHydrationFailureView,
+  onHydratedScope,
   onOpenDocument,
   onViewerState,
   projectDocuments = [documentFixture("backend-doc")],
@@ -109,6 +110,7 @@ function SyncHarness({
   onHydrationFailureView?: (
     failure: PdfWorkspaceHydrationFailureView | null,
   ) => void;
+  onHydratedScope?: (scope: VisibleWorkspaceScope | null) => void;
   onOpenDocument: (
     documentId: string,
     options?: { autoActivate?: boolean; initialPageNumber?: number },
@@ -145,7 +147,7 @@ function SyncHarness({
     onViewerState?.(viewerStateForSync);
   }, [onViewerState, viewerStateForSync]);
 
-  const { hydrationFailure } = usePdfWorkspaceSync({
+  const { hydratedScope, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: (documentId) => {
       const nextState = {
         ...viewerStateRef.current,
@@ -208,6 +210,9 @@ function SyncHarness({
   useEffect(() => {
     onHydrationFailureView?.(hydrationFailure);
   }, [hydrationFailure, onHydrationFailureView]);
+  useEffect(() => {
+    onHydratedScope?.(hydratedScope);
+  }, [hydratedScope, onHydratedScope]);
 
   return hydrationFailure
     ? createElement(PdfWorkspaceHydrationFailureSurface, {
@@ -315,6 +320,66 @@ test("matching thread detail workspace hydrates without a thread mutation reques
 
   assert.deepEqual(openedDocuments, []);
   assert.deepEqual(requests, []);
+});
+
+test("sync publishes its captured scope only after hydration completes", async () => {
+  const queryClient = createQueryClient();
+  const publishedScopes: Array<VisibleWorkspaceScope | null> = [];
+  const scope: VisibleWorkspaceScope = {
+    ...THREAD_SCOPE,
+    threadId: "thread-published-scope",
+  };
+  let releaseOpen!: () => void;
+  const openReleased = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  let openStarted = false;
+
+  render(
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          currentPageByDocument: {},
+          initialViewerState: {
+            activeDocumentId: null,
+            documents: {},
+            openDocumentIds: [],
+          },
+          onHydratedScope: (hydratedScope) => {
+            publishedScopes.push(hydratedScope);
+          },
+          onOpenDocument: async () => {
+            openStarted = true;
+            await openReleased;
+          },
+          projectDocuments: [documentFixture("published-doc")],
+          scope,
+          threadWorkspace: {
+            activeDocumentId: "published-doc",
+            openDocumentIds: ["published-doc"],
+            pageByDocumentId: {},
+            schemaVersion: 1,
+          },
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => assert.equal(openStarted, true));
+  assert.equal(publishedScopes.at(-1), null);
+
+  await act(async () => {
+    releaseOpen();
+    await openReleased;
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(publishedScopes.at(-1), scope);
+  });
 });
 
 test("thread detail workspace adds missing documents without closing existing ones", async (t) => {
