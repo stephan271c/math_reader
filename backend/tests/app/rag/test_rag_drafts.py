@@ -8,17 +8,20 @@ from pydantic import ValidationError
 from app.core.config import get_settings
 from app.rag.drafts import (
     RagChunkDraft,
-    RagChunkerSnapshot,
     RagEmbeddedChunk,
     RagIndexingResult,
     RagLineRegionDraft,
-    RagSkippedStatementSpanExample,
     RagSourceSnapshot,
     RagSourceOffsets,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
     rag_embedded_chunks_from_embeddings,
     rag_line_regions_to_payload,
+)
+from doc_processing.retrieval.contracts import (
+    RAGChunkingConfig,
+    RagChunkerSnapshot,
+    RagSkippedStatementSpanExample,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
 )
 
 
@@ -28,7 +31,8 @@ _NULL_SOURCE = RagSourceSnapshot(
     ocr_blocks_sha256=None,
     source_pdf_sha256=None,
 )
-_CHUNKER = RagChunkerSnapshot(version="test", max_chars=100, min_chunk_chars=0)
+_CHUNKER_CONFIG = RAGChunkingConfig(max_chars=100, min_chunk_chars=0)
+_CHUNKER = RagChunkerSnapshot(version="test", config=_CHUNKER_CONFIG)
 _STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
     match_kind_counts=RagStatementSpanMatchCounts(
         exact=0,
@@ -41,6 +45,34 @@ _STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
     skipped_examples=(),
 )
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
+
+
+@pytest.mark.parametrize(
+    "config_payload",
+    [
+        {"max_chars": 100, "min_chunk_chars": 0},
+        {"max_chars": True, "min_chunk_chars": 0},
+        {"max_chars": 100, "min_chunk_chars": False},
+        {"max_chars": "100", "min_chunk_chars": 0},
+        {"max_chars": 100, "min_chunk_chars": 1.5},
+    ],
+)
+def test_rag_chunker_snapshot_rejects_raw_config_mappings(
+    config_payload: dict[str, object],
+) -> None:
+    with pytest.raises(
+        ValidationError,
+        match="Input should be an instance of RAGChunkingConfig",
+    ):
+        RagChunkerSnapshot.model_validate({"version": "test", "config": config_payload})
+
+
+def test_rag_chunker_snapshot_preserves_canonical_config_identity() -> None:
+    config = RAGChunkingConfig(max_chars=140, min_chunk_chars=10)
+
+    snapshot = RagChunkerSnapshot.model_validate({"version": "test", "config": config})
+
+    assert snapshot.config is config
 
 
 def _result_from_chunking_payloads(chunks: list[object]) -> RagIndexingResult:
@@ -832,8 +864,8 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
 
     with pytest.raises(ValidationError):
         result.source.ocr_markdown_sha256 = "mutated"
-    with pytest.raises(ValidationError):
-        result.chunker.max_chars = 200
+    with pytest.raises(AttributeError):
+        result.chunker.config.max_chars = 200
     with pytest.raises(AttributeError):
         result.chunks.append(  # type: ignore[attr-defined]
             RagChunkDraft(
@@ -884,6 +916,31 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
     assert chunk.model_dump(mode="json")["math_spans"] == ["x"]
 
 
+def test_rag_manifest_uses_canonical_config_projection() -> None:
+    class ConfigWithExtendedProjection(RAGChunkingConfig):
+        def to_manifest_config(self) -> dict[str, int]:
+            return {
+                **super().to_manifest_config(),
+                "projection_revision": 2,
+            }
+
+    config = ConfigWithExtendedProjection(max_chars=140, min_chunk_chars=10)
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        source=_NULL_SOURCE,
+        chunker=RagChunkerSnapshot(version="test", config=config),
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
+        chunks=(),
+    )
+
+    assert result.chunker.config is config
+    assert result.to_manifest_metadata()["chunker_config"] == {
+        "max_chars": 140,
+        "min_chunk_chars": 10,
+        "projection_revision": 2,
+    }
+
+
 def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> None:
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
@@ -913,6 +970,7 @@ def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> Non
     assert embedded.document_id == result.document_id
     assert embedded.source is result.source
     assert embedded.chunker is result.chunker
+    assert embedded.chunker.config is _CHUNKER_CONFIG
     assert embedded.statement_span_validation is result.statement_span_validation
     assert [chunk.chunk_id for chunk in embedded.chunks] == ["chunk_001", "chunk_002"]
     assert [chunk.embedding for chunk in embedded.chunks] == [

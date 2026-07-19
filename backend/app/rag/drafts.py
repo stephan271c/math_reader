@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import math
-from typing import Any, Literal
+from typing import Any
 from typing import Self
 from uuid import UUID
 
@@ -35,6 +35,7 @@ from app.rag.chunk_contracts import (
     validate_chunk_location_spans,
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+from doc_processing.retrieval import contracts as rag_contracts
 
 
 class RagSourceSnapshot(BaseModel):
@@ -45,107 +46,6 @@ class RagSourceSnapshot(BaseModel):
     ocr_markdown_sha256: str | None
     ocr_blocks_sha256: str | None
     source_pdf_sha256: str | None
-
-
-class RagChunkerSnapshot(BaseModel):
-    """Chunker implementation and configuration for one indexing run."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    version: str
-    max_chars: int = Field(gt=0)
-    min_chunk_chars: int = Field(ge=0)
-
-    @field_validator("max_chars", "min_chunk_chars", mode="before")
-    @classmethod
-    def _validate_strict_config_int(cls, value: object) -> object:
-        return _strict_int(value)
-
-    def to_manifest_config(self) -> dict[str, int]:
-        return {
-            "max_chars": self.max_chars,
-            "min_chunk_chars": self.min_chunk_chars,
-        }
-
-
-class RagStatementSpanMatchCounts(BaseModel):
-    """Counts for every statement-span classification emitted by chunking."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    exact: int = Field(ge=0)
-    compact_whitespace: int = Field(ge=0)
-    fuzzy: int = Field(ge=0)
-    partial: int = Field(ge=0)
-    mismatch: int = Field(ge=0)
-    invalid_offsets: int = Field(ge=0)
-
-    @field_validator("*", mode="before")
-    @classmethod
-    def _validate_strict_count(cls, value: object) -> object:
-        return _strict_nonnegative_int(value)
-
-
-class RagSkippedStatementSpanExample(BaseModel):
-    """One rejected statement span retained for manifest diagnostics."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    statement_index: int = Field(ge=0)
-    name: str
-    kind: Literal[
-        "partial",
-        "mismatch",
-        "invalid_offsets",
-    ]
-    span_length: int | None = Field(default=None, ge=0)
-    statement_length: int = Field(ge=0)
-    reason: str | None = None
-    len_ratio: float | None = None
-    char_similarity: float | None = None
-    token_precision: float | None = None
-    token_recall: float | None = None
-
-    @field_validator("statement_index", "statement_length", mode="before")
-    @classmethod
-    def _validate_strict_nonnegative_int(cls, value: object) -> object:
-        return _strict_nonnegative_int(value)
-
-    @field_validator("span_length", mode="before")
-    @classmethod
-    def _validate_strict_optional_span_length(cls, value: object) -> object:
-        return _strict_optional_nonnegative_int(value)
-
-
-class RagStatementSpanValidationSnapshot(BaseModel):
-    """Run-level statement-span validation diagnostics."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    match_kind_counts: RagStatementSpanMatchCounts
-    skipped_examples: tuple[RagSkippedStatementSpanExample, ...]
-
-    @property
-    def accepted_count(self) -> int:
-        counts = self.match_kind_counts
-        return counts.exact + counts.compact_whitespace + counts.fuzzy
-
-    @property
-    def skipped_count(self) -> int:
-        counts = self.match_kind_counts
-        return counts.partial + counts.mismatch + counts.invalid_offsets
-
-    def to_manifest_metadata(self) -> dict[str, Any]:
-        """Project canonical diagnostics into the persisted manifest shape."""
-
-        return {
-            "accepted_count": self.accepted_count,
-            "skipped_count": self.skipped_count,
-            "match_kind_counts": self.match_kind_counts.model_dump(mode="json"),
-            "skipped_examples": [
-                example.model_dump(mode="json") for example in self.skipped_examples
-            ],
-        }
 
 
 class RagSourceOffsets(BaseModel):
@@ -393,8 +293,8 @@ class RagIndexingResult(BaseModel):
 
     document_id: UUID
     source: RagSourceSnapshot
-    chunker: RagChunkerSnapshot
-    statement_span_validation: RagStatementSpanValidationSnapshot
+    chunker: rag_contracts.RagChunkerSnapshot
+    statement_span_validation: rag_contracts.RagStatementSpanValidationSnapshot
     chunks: tuple[RagChunkDraft, ...]
 
     @property
@@ -411,7 +311,7 @@ class RagIndexingResult(BaseModel):
         return {
             "document_id": str(self.document_id),
             "chunker_version": self.chunker.version,
-            "chunker_config": self.chunker.to_manifest_config(),
+            "chunker_config": self.chunker.config.to_manifest_config(),
             "chunk_count": self.chunk_count,
             "oversized_chunk_count": self.oversized_chunk_count,
             "statement_span_validation": (

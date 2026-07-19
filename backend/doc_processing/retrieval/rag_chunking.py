@@ -13,19 +13,15 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
 
-from app.rag.drafts import (
-    RagChunkDraft,
+from app.statement_index.schemas import StatementIndexRecord
+from .contracts import (
+    RAGChunkingConfig,
     RagChunkerSnapshot,
-    RagIndexingResult,
     RagSkippedStatementSpanExample,
-    RagSourceSnapshot,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
-from app.statement_index.schemas import StatementIndexRecord
-from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     resolve_span_regions,
@@ -68,8 +64,9 @@ class StatementInterval:
 
 @dataclass(frozen=True, slots=True)
 class RAGChunkBuildResult:
-    """Chunks plus diagnostics that are recorded in the RAG manifest."""
+    """Versioned chunker snapshot, chunks, and run diagnostics."""
 
+    chunker: RagChunkerSnapshot
     chunks: tuple[dict[str, Any], ...]
     statement_span_validation: RagStatementSpanValidationSnapshot
 
@@ -236,16 +233,17 @@ def _statement_intervals(
     return intervals
 
 
-def _build_rag_chunks_with_diagnostics(
-    text: str,
-    statement_records: Sequence[StatementIndexRecord],
+def run_rag_chunking(
     *,
+    markdown_text: str,
+    statement_records: Sequence[StatementIndexRecord],
     layout_context: PdfBackedDocumentLayoutContext,
-    max_chars: int,
-    min_chunk_chars: int = 0,
+    config: RAGChunkingConfig,
 ) -> RAGChunkBuildResult:
-    """Build chunk payloads and manifest diagnostics from validated inputs."""
+    """Build one focused processing result from validated chunker inputs."""
 
+    text = markdown_text
+    chunker = RagChunkerSnapshot(version=CHUNKER_VERSION, config=config)
     statement_metadata = parse_statement_metadata_from_records(
         statement_records,
         document_markdown=text,
@@ -254,6 +252,7 @@ def _build_rag_chunks_with_diagnostics(
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
         return RAGChunkBuildResult(
+            chunker=chunker,
             chunks=(),
             statement_span_validation=statement_span_validation,
         )
@@ -271,8 +270,8 @@ def _build_rag_chunks_with_diagnostics(
     ]
     chunk_plan = build_chunk_plan(
         text,
-        max_chars=max_chars,
-        min_chunk_chars=min_chunk_chars,
+        max_chars=config.max_chars,
+        min_chunk_chars=config.min_chunk_chars,
         boundary_priority=_BOUNDARY_PRIORITY,
         extra_protected_spans=statement_protected_spans,
     )
@@ -359,7 +358,7 @@ def _build_rag_chunks_with_diagnostics(
         pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
         normalized_line_regions = normalize_regions(line_regions, source="alignment")
         page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)
-        oversized = span.oversized or (span.end - span.start) > max_chars
+        oversized = span.oversized or (span.end - span.start) > config.max_chars
         chunks.append(
             {
                 "chunk_id": f"chunk_{idx:03d}",
@@ -386,6 +385,7 @@ def _build_rag_chunks_with_diagnostics(
             }
         )
     return RAGChunkBuildResult(
+        chunker=chunker,
         chunks=tuple(chunks),
         statement_span_validation=statement_span_validation,
     )
@@ -406,46 +406,10 @@ def build_rag_chunks(
     ranking operate on the emitted payloads later.
     """
     config = RAGChunkingConfig(max_chars=max_chars, min_chunk_chars=min_chunk_chars)
-    return list(
-        _build_rag_chunks_with_diagnostics(
-            text,
-            statement_records,
-            layout_context=layout_context,
-            max_chars=config.max_chars,
-            min_chunk_chars=config.min_chunk_chars,
-        ).chunks
-    )
-
-
-def run_rag_chunking(
-    *,
-    document_id: UUID,
-    markdown_text: str,
-    statement_records: Sequence[StatementIndexRecord],
-    layout_context: PdfBackedDocumentLayoutContext,
-    source: RagSourceSnapshot,
-    config: RAGChunkingConfig,
-) -> RagIndexingResult:
-    """Build one canonical result for a complete document chunking run."""
-
-    chunking_result = _build_rag_chunks_with_diagnostics(
-        markdown_text,
-        statement_records,
+    result = run_rag_chunking(
+        markdown_text=text,
+        statement_records=statement_records,
         layout_context=layout_context,
-        max_chars=config.max_chars,
-        min_chunk_chars=config.min_chunk_chars,
+        config=config,
     )
-    return RagIndexingResult(
-        document_id=document_id,
-        source=source,
-        chunker=RagChunkerSnapshot(
-            version=CHUNKER_VERSION,
-            max_chars=config.max_chars,
-            min_chunk_chars=config.min_chunk_chars,
-        ),
-        statement_span_validation=chunking_result.statement_span_validation,
-        chunks=tuple(
-            RagChunkDraft.from_chunking_payload(chunk)
-            for chunk in chunking_result.chunks
-        ),
-    )
+    return list(result.chunks)

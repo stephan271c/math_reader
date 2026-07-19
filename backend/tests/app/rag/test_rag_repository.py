@@ -11,16 +11,19 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
-    RagChunkerSnapshot,
     RagEmbeddedIndexingResult,
     RagIndexingResult,
     RagSourceSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
+from doc_processing.retrieval.contracts import (
+    RAGChunkingConfig,
+    RagChunkerSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 
 
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
@@ -29,7 +32,10 @@ _NULL_SOURCE = RagSourceSnapshot(
     ocr_blocks_sha256=None,
     source_pdf_sha256=None,
 )
-_CHUNKER = RagChunkerSnapshot(version="test", max_chars=120, min_chunk_chars=0)
+_CHUNKER = RagChunkerSnapshot(
+    version="test",
+    config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+)
 _STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
     match_kind_counts=RagStatementSpanMatchCounts(
         exact=0,

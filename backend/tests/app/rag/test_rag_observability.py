@@ -11,14 +11,7 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent
-from app.rag.drafts import (
-    RagChunkDraft,
-    RagChunkerSnapshot,
-    RagIndexingResult,
-    RagSourceSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
+from app.rag.drafts import RagSourceSnapshot
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
@@ -26,7 +19,13 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
-from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.contracts import (
+    RAGChunkingConfig,
+    RagChunkerSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
+from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
@@ -51,15 +50,10 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     def fake_run_rag_chunking(**kwargs):
         captured_chunker_kwargs.update(kwargs)
-        assert kwargs["document_id"] == document_id
         statement_records = kwargs["statement_records"]
         assert [record.statement_index for record in statement_records] == [0]
         assert statement_records[0].statement_text == "Theorem 1. A compact statement."
-        return _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        )
+        return _rag_chunking_result(config=kwargs["config"])
 
     def fake_embed_texts(texts, *, model_name):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
@@ -80,18 +74,17 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     assert result.chunk_count == 2
     assert set(captured_chunker_kwargs) == {
-        "document_id",
         "markdown_text",
         "statement_records",
         "layout_context",
-        "source",
         "config",
     }
     assert captured_chunker_kwargs["markdown_text"] == (
         "Theorem 1. A compact statement."
     )
     assert captured_chunker_kwargs["config"] is config
-    assert captured_chunker_kwargs["source"] == RagSourceSnapshot(
+    assert result.chunker.config is config
+    assert result.source == RagSourceSnapshot(
         ocr_markdown_sha256="a" * 64,
         ocr_blocks_sha256="b" * 64,
         source_pdf_sha256="c" * 64,
@@ -139,11 +132,7 @@ async def test_rag_embedding_observability_reports_executed_model(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     executed_models: list[str] = []
 
@@ -260,11 +249,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
     )
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
@@ -370,11 +355,7 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
@@ -431,11 +412,7 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
@@ -490,11 +467,7 @@ async def test_rag_vector_write_failure_records_stage_error(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
@@ -546,11 +519,7 @@ async def test_rag_observability_db_failure_does_not_break_indexing(
     await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
-        lambda **kwargs: _rag_chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
-            config=kwargs["config"],
-        ),
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
@@ -653,17 +622,12 @@ async def _seed_document(
 
 def _rag_chunking_result(
     *,
-    document_id: UUID,
-    source: RagSourceSnapshot,
     config: RAGChunkingConfig,
-) -> RagIndexingResult:
-    return RagIndexingResult(
-        document_id=document_id,
-        source=source,
+) -> RAGChunkBuildResult:
+    return RAGChunkBuildResult(
         chunker=RagChunkerSnapshot(
             version="test",
-            max_chars=config.max_chars,
-            min_chunk_chars=config.min_chunk_chars,
+            config=config,
         ),
         statement_span_validation=RagStatementSpanValidationSnapshot(
             match_kind_counts=RagStatementSpanMatchCounts(
@@ -676,23 +640,23 @@ def _rag_chunking_result(
             ),
             skipped_examples=(),
         ),
-        chunks=[
-            RagChunkDraft(
-                chunk_id="chunk_001",
-                text="First persisted chunk.",
-                search_text="first persisted chunk",
-                pdf_regions=[],
-                line_regions=[],
-            ),
-            RagChunkDraft(
-                chunk_id="chunk_002",
-                text="Second persisted chunk.",
-                search_text="second persisted chunk",
-                pdf_regions=[],
-                line_regions=[],
-                oversized=True,
-            ),
-        ],
+        chunks=(
+            {
+                "chunk_id": "chunk_001",
+                "text": "First persisted chunk.",
+                "search_text": "first persisted chunk",
+                "pdf_regions": [],
+                "line_regions": [],
+            },
+            {
+                "chunk_id": "chunk_002",
+                "text": "Second persisted chunk.",
+                "search_text": "second persisted chunk",
+                "pdf_regions": [],
+                "line_regions": [],
+                "oversized": True,
+            },
+        ),
     )
 
 

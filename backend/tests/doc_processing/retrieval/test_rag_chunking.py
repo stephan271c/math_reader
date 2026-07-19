@@ -6,7 +6,6 @@ import pymupdf
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
-from app.rag.drafts import RagSourceSnapshot
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.document_layout import (
     build_document_layout_context,
@@ -187,9 +186,15 @@ class RagChunkingTests(unittest.TestCase):
 
         invalid_types = [
             ("max_chars", {"max_chars": True}, r"max_chars must be an int"),
+            ("max_chars", {"max_chars": "250"}, r"max_chars must be an int"),
             (
                 "min_chunk_chars",
                 {"min_chunk_chars": 1.5},
+                r"min_chunk_chars must be an int",
+            ),
+            (
+                "min_chunk_chars",
+                {"min_chunk_chars": False},
                 r"min_chunk_chars must be an int",
             ),
         ]
@@ -938,21 +943,15 @@ class RagChunkingTests(unittest.TestCase):
             ),
         ]
 
-        source = RagSourceSnapshot(
-            ocr_markdown_sha256="a" * 64,
-            ocr_blocks_sha256="b" * 64,
-            source_pdf_sha256="c" * 64,
-        )
+        config = RAGChunkingConfig(max_chars=500, min_chunk_chars=0)
         result = run_rag_chunking(
-            document_id=UUID("00000000-0000-0000-0000-000000000001"),
             markdown_text=markdown,
             statement_records=statement_records,
             layout_context=self._layout_context(markdown),
-            source=source,
-            config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),
+            config=config,
         )
 
-        manifest = result.to_manifest_metadata()["statement_span_validation"]
+        manifest = result.statement_span_validation.to_manifest_metadata()
         self.assertEqual(manifest["accepted_count"], 3)
         self.assertEqual(manifest["skipped_count"], 3)
         self.assertEqual(
@@ -973,19 +972,12 @@ class RagChunkingTests(unittest.TestCase):
             ],
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
-        self.assertEqual(result.chunks[0].statement_indices, (1, 2, 3))
+        self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3])
+        self.assertEqual(result.chunker.version, "1")
+        self.assertIs(result.chunker.config, config)
         self.assertEqual(
-            result.to_manifest_metadata()["chunker_config"],
+            result.chunker.config.to_manifest_config(),
             {"max_chars": 500, "min_chunk_chars": 0},
-        )
-        self.assertIs(result.source, source)
-        self.assertEqual(
-            result.source.model_dump(mode="json"),
-            {
-                "ocr_markdown_sha256": "a" * 64,
-                "ocr_blocks_sha256": "b" * 64,
-                "source_pdf_sha256": "c" * 64,
-            },
         )
         self.assertFalse(
             {
@@ -995,7 +987,7 @@ class RagChunkingTests(unittest.TestCase):
                 "chunker_version",
                 "chunker_config",
             }
-            & set(result.chunks[0].model_dump(mode="json"))
+            & set(result.chunks[0])
         )
 
     def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -11,18 +11,21 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
-    RagChunkerSnapshot,
     RagIndexingResult,
     RagSourceSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.models import DocumentStatement
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
-from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.contracts import (
+    RAGChunkingConfig,
+    RagChunkerSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
+from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -44,21 +47,16 @@ _EMPTY_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
 
 def _chunking_result(
     *,
-    document_id: UUID,
-    source: RagSourceSnapshot,
     config: RAGChunkingConfig,
-    chunks: list[RagChunkDraft],
-) -> RagIndexingResult:
-    return RagIndexingResult(
-        document_id=document_id,
-        source=source,
+    chunks: list[dict[str, object]],
+) -> RAGChunkBuildResult:
+    return RAGChunkBuildResult(
         chunker=RagChunkerSnapshot(
             version="test",
-            max_chars=config.max_chars,
-            min_chunk_chars=config.min_chunk_chars,
+            config=config,
         ),
         statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
-        chunks=chunks,
+        chunks=tuple(chunks),
     )
 
 
@@ -82,12 +80,14 @@ async def test_document_pipeline_service_stores_rag_chunks(
     )
 
     service = RAGIndexingService(session_factory)
+    config = RAGChunkingConfig(max_chars=120, min_chunk_chars=20)
     result = await service.run_rag_chunking(
         document_id=document_id,
-        config=RAGChunkingConfig(max_chars=120, min_chunk_chars=20),
+        config=config,
     )
 
     assert result.chunk_count == 2
+    assert result.chunker.config is config
     assert result.to_manifest_metadata()["chunk_count"] == 2
 
     async with session_factory() as session:
@@ -183,22 +183,19 @@ async def test_rag_chunking_allows_empty_statement_rows(
     )
 
     def fake_run_rag_chunking(**kwargs):
-        assert kwargs["document_id"] == document_id
         assert kwargs["statement_records"] == []
         assert "resolved_payload" not in kwargs
         return _chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
             config=kwargs["config"],
             chunks=[
-                RagChunkDraft(
-                    chunk_id="chunk_001",
-                    text="Chunk without statement attachments.",
-                    search_text="chunk without statement attachments",
-                    pdf_regions=[],
-                    line_regions=[],
-                    statement_indices=[],
-                )
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "Chunk without statement attachments.",
+                    "search_text": "chunk without statement attachments",
+                    "pdf_regions": [],
+                    "line_regions": [],
+                    "statement_indices": [],
+                }
             ],
         )
 
@@ -307,7 +304,6 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
 
     def fake_run_rag_chunking(**kwargs):
         observed_active_counts.append(tracked_session_factory.active_count)
-        assert kwargs["document_id"] == document_id
         assert kwargs["markdown_text"] == statement
         assert "resolved_payload" not in kwargs
         statement_records = kwargs["statement_records"]
@@ -317,17 +313,15 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
         return _chunking_result(
-            document_id=document_id,
-            source=kwargs["source"],
             config=kwargs["config"],
             chunks=[
-                RagChunkDraft(
-                    chunk_id="chunk_001",
-                    text="Persisted chunk text.",
-                    search_text="persisted chunk text",
-                    pdf_regions=[],
-                    line_regions=[],
-                )
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "Persisted chunk text.",
+                    "search_text": "persisted chunk text",
+                    "pdf_regions": [],
+                    "line_regions": [],
+                }
             ],
         )
 
@@ -389,7 +383,10 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
     result = RagIndexingResult(
         document_id=document_id,
         source=old_source,
-        chunker=RagChunkerSnapshot(version="test", max_chars=120, min_chunk_chars=0),
+        chunker=RagChunkerSnapshot(
+            version="test",
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+        ),
         statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
         chunks=[
             RagChunkDraft(

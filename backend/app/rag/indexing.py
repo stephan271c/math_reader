@@ -26,6 +26,7 @@ from app.documents.ocr_source import (
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
+    RagChunkDraft,
     RagEmbeddedIndexingResult,
     RagIndexingResult,
     RagSourceSnapshot,
@@ -152,13 +153,21 @@ class RAGIndexingService:
                 ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
                 source_pdf_sha256=ocr_source.source_pdf_sha256,
             )
-            return run_rag_chunking(
-                document_id=ocr_source.document_id,
+            chunking_result = run_rag_chunking(
                 markdown_text=ocr_source.ocr_markdown,
                 statement_records=statement_records,
                 layout_context=ocr_layout_source.layout_context,
-                source=source,
                 config=config,
+            )
+            return RagIndexingResult(
+                document_id=ocr_source.document_id,
+                source=source,
+                chunker=chunking_result.chunker,
+                statement_span_validation=(chunking_result.statement_span_validation),
+                chunks=tuple(
+                    RagChunkDraft.from_chunking_payload(chunk)
+                    for chunk in chunking_result.chunks
+                ),
             )
 
         return await run_observed_stage(

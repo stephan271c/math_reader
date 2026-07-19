@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf, field_validator
 
 
 @dataclass(slots=True, frozen=True)
@@ -30,3 +33,102 @@ class RAGChunkingConfig:
             "max_chars": self.max_chars,
             "min_chunk_chars": self.min_chunk_chars,
         }
+
+
+class RagChunkerSnapshot(BaseModel):
+    """Chunker implementation and canonical configuration for one run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: str
+    config: InstanceOf[RAGChunkingConfig]
+
+
+class RagStatementSpanMatchCounts(BaseModel):
+    """Counts for every statement-span classification emitted by chunking."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    exact: int = Field(ge=0)
+    compact_whitespace: int = Field(ge=0)
+    fuzzy: int = Field(ge=0)
+    partial: int = Field(ge=0)
+    mismatch: int = Field(ge=0)
+    invalid_offsets: int = Field(ge=0)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _validate_strict_count(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
+
+
+class RagSkippedStatementSpanExample(BaseModel):
+    """One rejected statement span retained for manifest diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    statement_index: int = Field(ge=0)
+    name: str
+    kind: Literal[
+        "partial",
+        "mismatch",
+        "invalid_offsets",
+    ]
+    span_length: int | None = Field(default=None, ge=0)
+    statement_length: int = Field(ge=0)
+    reason: str | None = None
+    len_ratio: float | None = None
+    char_similarity: float | None = None
+    token_precision: float | None = None
+    token_recall: float | None = None
+
+    @field_validator("statement_index", "statement_length", mode="before")
+    @classmethod
+    def _validate_strict_nonnegative_int(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
+
+    @field_validator("span_length", mode="before")
+    @classmethod
+    def _validate_strict_optional_span_length(cls, value: object) -> object:
+        if value is None:
+            return value
+        return _strict_nonnegative_int(value)
+
+
+class RagStatementSpanValidationSnapshot(BaseModel):
+    """Run-level statement-span validation diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    match_kind_counts: RagStatementSpanMatchCounts
+    skipped_examples: tuple[RagSkippedStatementSpanExample, ...]
+
+    @property
+    def accepted_count(self) -> int:
+        counts = self.match_kind_counts
+        return counts.exact + counts.compact_whitespace + counts.fuzzy
+
+    @property
+    def skipped_count(self) -> int:
+        counts = self.match_kind_counts
+        return counts.partial + counts.mismatch + counts.invalid_offsets
+
+    def to_manifest_metadata(self) -> dict[str, Any]:
+        """Project canonical diagnostics into the persisted manifest shape."""
+
+        return {
+            "accepted_count": self.accepted_count,
+            "skipped_count": self.skipped_count,
+            "match_kind_counts": self.match_kind_counts.model_dump(mode="json"),
+            "skipped_examples": [
+                example.model_dump(mode="json") for example in self.skipped_examples
+            ],
+        }
+
+
+def _strict_nonnegative_int(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("Value must be a strict integer.")
+    if value < 0:
+        raise ValueError("Value must be a nonnegative integer.")
+    return value
