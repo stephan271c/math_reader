@@ -43,12 +43,12 @@ export function useUploadDocument(options: {
   return useMutation<DocumentRead, Error, UploadDocumentMutationVariables>({
     gcTime: LOCAL_UPLOAD_MUTATION_GC_TIME_MS,
     mutationKey: mutationKeys.uploadDocument(options.apiUrl),
-    mutationFn: ({ file, fileName, projectId }) =>
+    mutationFn: ({ file, projectId }) =>
       uploadProjectDocument(
         options.apiUrl,
         projectId,
         file,
-        fileName,
+        file.name,
         options.extractionSettings,
       ),
     onSuccess: (document, variables) => {
@@ -63,7 +63,7 @@ export function useUploadDocument(options: {
         exact: true,
         queryKey: projectDocumentsKey,
       });
-      showUploadFinishedToast(variables.fileName, document);
+      showUploadFinishedToast(variables.file.name, document);
       options.onSuccess?.(document, variables);
     },
     onError: (error, variables) => {

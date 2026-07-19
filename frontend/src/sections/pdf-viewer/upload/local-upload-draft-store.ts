@@ -35,9 +35,7 @@ function sameDraft(
   right: Readonly<LocalUploadDraft>,
 ): boolean {
   return (
-    left.tempId === right.tempId &&
     left.projectId === right.projectId &&
-    left.fileName === right.fileName &&
     left.file === right.file &&
     left.backendDocumentId === right.backendDocumentId &&
     left.uploadRequestId === right.uploadRequestId
@@ -85,14 +83,14 @@ export class LocalUploadDraftStore {
     this.active = true;
   };
 
-  remember = (draft: LocalUploadDraft): void => {
+  remember = (tempId: string, draft: LocalUploadDraft): void => {
     if (!this.active) return;
-    const tempId = requireLocalUploadTempId(draft.tempId);
+    const normalizedTempId = requireLocalUploadTempId(tempId);
     const projectId = requireLocalUploadProjectId(draft.projectId);
-    const nextDraft = freezeDraft({ ...draft, tempId, projectId });
-    const current = this.snapshot[tempId];
+    const nextDraft = freezeDraft({ ...draft, projectId });
+    const current = this.snapshot[normalizedTempId];
     if (current && sameDraft(current, nextDraft)) return;
-    this.install({ ...this.snapshot, [tempId]: nextDraft });
+    this.install({ ...this.snapshot, [normalizedTempId]: nextDraft });
   };
 
   update = (tempId: string, patch: LocalUploadDraftPatch): void => {

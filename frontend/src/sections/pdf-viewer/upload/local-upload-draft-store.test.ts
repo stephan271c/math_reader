@@ -23,7 +23,7 @@ function draftFixture(
   const file = new File([tempId], `${tempId}.pdf`, {
     type: "application/pdf",
   });
-  return { tempId, projectId, fileName: file.name, file };
+  return { projectId, file };
 }
 
 test("draft commands synchronously remember, update, and forget immutable snapshots", () => {
@@ -31,24 +31,24 @@ test("draft commands synchronously remember, update, and forget immutable snapsh
   const draft = draftFixture(" viewer-temp ", " project-1 ");
   const initialSnapshot = store.getSnapshot();
 
-  store.remember(draft);
+  store.remember(" viewer-temp ", draft);
   const rememberedSnapshot = store.getSnapshot();
   const remembered = store.getDraft("viewer-temp");
-  assert.equal(remembered?.tempId, "viewer-temp");
   assert.equal(remembered?.projectId, "project-1");
   assert.equal(remembered?.file, draft.file);
+  assert.equal("tempId" in (remembered ?? {}), false);
+  assert.equal("fileName" in (remembered ?? {}), false);
   assert.equal(Object.isFrozen(rememberedSnapshot), true);
   assert.equal(Object.isFrozen(remembered), true);
   assert.deepEqual(initialSnapshot, {});
 
   store.update("viewer-temp", {
     backendDocumentId: "backend-1",
-    fileName: "Renamed.pdf",
   });
   assert.equal(store.getDraft("viewer-temp")?.backendDocumentId, "backend-1");
-  assert.equal(store.getDraft("viewer-temp")?.fileName, "Renamed.pdf");
+  assert.equal(store.getDraft("viewer-temp")?.file.name, draft.file.name);
   assert.equal(remembered?.backendDocumentId, undefined);
-  assert.equal(remembered?.fileName, draft.fileName);
+  assert.equal(remembered?.file, draft.file);
 
   store.forget("viewer-temp");
   assert.equal(store.getDraft("viewer-temp"), undefined);
@@ -59,7 +59,7 @@ test("same-turn commands read each preceding immutable snapshot synchronously", 
   const store = new LocalUploadDraftStore();
   const draft = draftFixture("viewer-temp");
 
-  store.remember(draft);
+  store.remember("viewer-temp", draft);
   assert.equal(store.getDraft("viewer-temp")?.file, draft.file);
   store.update("viewer-temp", { projectId: " project-2 " });
   assert.equal(store.getDraft("viewer-temp")?.projectId, "project-2");
@@ -77,18 +77,18 @@ test("effective commands notify once and equivalent commands do not notify", () 
     notifications += 1;
   });
 
-  store.remember(draft);
+  store.remember("viewer-temp", draft);
   assert.equal(notifications, 1);
   const rememberedSnapshot = store.getSnapshot();
-  store.remember(draft);
+  store.remember("viewer-temp", draft);
   store.update("viewer-temp", {});
-  store.update("missing", { fileName: "Missing.pdf" });
+  store.update("missing", { uploadRequestId: "missing-request" });
   store.retainForProject("project-1");
   store.reconcileOpenPreviews(["viewer-temp"]);
   assert.equal(notifications, 1);
   assert.equal(store.getSnapshot(), rememberedSnapshot);
 
-  store.update("viewer-temp", { fileName: "Changed.pdf" });
+  store.update("viewer-temp", { uploadRequestId: "request-1" });
   assert.equal(notifications, 2);
   store.clear();
   assert.equal(notifications, 3);
@@ -101,20 +101,16 @@ test("commands preserve temp and project id validation", () => {
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   assert.throws(
     () =>
-      store.remember({
-        tempId: " ",
+      store.remember(" ", {
         projectId: "project-1",
-        fileName: file.name,
         file,
       }),
     /Local upload temp ID is required/,
   );
   assert.throws(
     () =>
-      store.remember({
-        tempId: "viewer-temp",
+      store.remember("viewer-temp", {
         projectId: " ",
-        fileName: file.name,
         file,
       }),
     /Local upload project ID is required/,
@@ -132,20 +128,20 @@ test("scope reconciliation retains the visible project and clears replacements",
   const otherDraft = draftFixture("other", "project-other");
 
   store.reconcileScope("http://api.test", "");
-  store.remember(createdDraft);
-  store.remember(otherDraft);
+  store.remember("created", createdDraft);
+  store.remember("other", otherDraft);
   store.reconcileScope("http://api.test", "project-created");
   assert.deepEqual(Object.keys(store.getSnapshot()), ["created"]);
   assert.equal(store.getDraft("created")?.file, createdDraft.file);
 
-  store.remember(otherDraft);
+  store.remember("other", otherDraft);
   store.reconcileScope("http://api.test", "project-other");
   assert.deepEqual(Object.keys(store.getSnapshot()), ["other"]);
 
   store.reconcileScope("http://api.test", "");
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
 
-  store.remember(createdDraft);
+  store.remember("created", createdDraft);
   store.reconcileScope("http://api-next.test", "project-created");
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
 });
@@ -155,8 +151,8 @@ test("preview reconciliation forgets closed drafts in one snapshot", () => {
   const first = draftFixture("first");
   const second = draftFixture("second");
   let notifications = 0;
-  store.remember(first);
-  store.remember(second);
+  store.remember("first", first);
+  store.remember("second", second);
   store.subscribe(() => {
     notifications += 1;
   });
@@ -171,15 +167,15 @@ test("dispose releases files and keeps commands inert until reactivated", () => 
   const store = new LocalUploadDraftStore();
   const first = draftFixture("first");
   const stale = draftFixture("stale");
-  store.remember(first);
+  store.remember("first", first);
 
   store.dispose();
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
-  store.remember(stale);
+  store.remember("stale", stale);
   assert.equal(store.getDraft("stale"), undefined);
 
   store.activate();
-  store.remember(stale);
+  store.remember("stale", stale);
   assert.equal(store.getDraft("stale")?.file, stale.file);
 });
 
@@ -210,7 +206,7 @@ test("the draft hook remains subscribed after Strict Mode lifecycle replay", asy
   assert.equal(view.container.textContent, "0");
   assert.ok(store);
   act(() => {
-    store?.remember(draftFixture("strict-mode"));
+    store?.remember("strict-mode", draftFixture("strict-mode"));
   });
   await waitFor(() => assert.equal(view.container.textContent, "1"));
   view.unmount();
@@ -259,14 +255,13 @@ test("draft-derived backend IDs preserve identity unless a mapping changes", () 
   const draft = draftFixture("viewer-temp");
 
   act(() => {
-    store?.remember(draft);
+    store?.remember("viewer-temp", draft);
   });
   assert.equal(backendIds, emptyBackendIds);
   assert.equal(viewerIdentity, emptyViewerIdentity);
 
   act(() => {
     store?.update("viewer-temp", {
-      fileName: "Renamed.pdf",
       uploadRequestId: "request-1",
     });
   });
@@ -337,7 +332,7 @@ test("server subscribers and first hydration read share the stable empty snapsho
   assert.equal(container.textContent, "0");
 
   await act(async () => {
-    store.remember(draftFixture("hydrated"));
+    store.remember("hydrated", draftFixture("hydrated"));
   });
   assert.equal(container.textContent, "1");
   await act(async () => root.unmount());

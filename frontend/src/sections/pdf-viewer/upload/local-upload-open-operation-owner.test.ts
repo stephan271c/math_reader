@@ -34,16 +34,30 @@ function createPorts(options: {
   suffix: string;
 }) {
   const events: string[] = [];
+  const openedPreviews: Array<{
+    file: File;
+    fileName: string;
+    tempId: string;
+  }> = [];
+  const rememberedDrafts: Array<{
+    draft: { file: File; projectId: string };
+    tempId: string;
+  }> = [];
   const ports: LocalUploadOpenOperationPorts = {
     createTempId: () => `temp-${options.suffix}`,
     getUploadProjectId: async () => options.project.promise,
     hasPreview: () => true,
-    openPreview: async ({ tempId }) => {
+    openPreview: async (input) => {
+      openedPreviews.push(input);
+      const { tempId } = input;
       events.push(`preview:${tempId}`);
       await options.preview.promise;
     },
     readCurrentScope: () => options.currentScope.current,
-    remember: ({ tempId }) => events.push(`remember:${tempId}`),
+    remember: (tempId, draft) => {
+      rememberedDrafts.push({ draft, tempId });
+      events.push(`remember:${tempId}`);
+    },
     reportPreviewError: () => events.push("preview-error"),
     reportProjectResolutionError: () => events.push("project-error"),
     selectProject: async (projectId) => {
@@ -54,9 +68,11 @@ function createPorts(options: {
   };
   return {
     events,
+    openedPreviews,
     ports,
     preview: options.preview,
     project: options.project,
+    rememberedDrafts,
     selection: options.selection,
   };
 }
@@ -86,10 +102,12 @@ test("current-project open skips selection and completes independently", async (
     suffix: "second",
   });
 
+  const firstFile = fileFixture("First.pdf");
+  const secondFile = fileFixture("Second.pdf");
   const firstOpen = owner.open(
     {
       apiUrl: "http://api.test",
-      file: fileFixture("First.pdf"),
+      file: firstFile,
       projectId: "project-1",
     },
     first.ports,
@@ -97,7 +115,7 @@ test("current-project open skips selection and completes independently", async (
   const secondOpen = owner.open(
     {
       apiUrl: "http://api.test",
-      file: fileFixture("Second.pdf"),
+      file: secondFile,
       projectId: "project-1",
     },
     second.ports,
@@ -119,6 +137,19 @@ test("current-project open skips selection and completes independently", async (
     "remember:temp-second",
     "upload:temp-second",
   ]);
+  assert.deepEqual(first.openedPreviews, [
+    { file: firstFile, fileName: firstFile.name, tempId: "temp-first" },
+  ]);
+  assert.deepEqual(first.rememberedDrafts, [
+    {
+      draft: { file: firstFile, projectId: "project-1" },
+      tempId: "temp-first",
+    },
+  ]);
+  const rememberedDraft = first.rememberedDrafts[0];
+  assert.ok(rememberedDraft);
+  assert.equal("fileName" in rememberedDraft.draft, false);
+  assert.equal("tempId" in rememberedDraft.draft, false);
 });
 
 test("empty-project open records its target before explicit selection", async () => {

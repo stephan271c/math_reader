@@ -5,6 +5,7 @@ import { toast, type ToastT } from "sonner";
 
 import { jsonResponse } from "@/test/fetch";
 import { renderRetryUploadHarness } from "@/sections/pdf-viewer/upload/local-upload-test-harness";
+import { isUploadDocumentMutationVariables } from "@/sections/pdf-viewer/upload/local-upload-types";
 import {
   createDeferred,
   documentFixture,
@@ -65,6 +66,17 @@ test("retry upload uses the draft project when the active project is unavailable
     "backend-new",
   ]);
   assert.equal(harness.projectDocumentsInvalidated("project-draft"), true);
+  const variables = harness.queryClient.getMutationCache().getAll()[0]
+    ?.state.variables;
+  assert.equal(isUploadDocumentMutationVariables(variables), true);
+  if (!isUploadDocumentMutationVariables(variables)) {
+    throw new Error("Expected local upload mutation variables.");
+  }
+  assert.equal(variables.file, file);
+  assert.equal(variables.tempId, "viewer-temp");
+  assert.equal(variables.projectId, "project-draft");
+  assert.equal(variables.requestId, harness.getUploadRequestId());
+  assert.equal("fileName" in variables, false);
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "Upload complete");
 });

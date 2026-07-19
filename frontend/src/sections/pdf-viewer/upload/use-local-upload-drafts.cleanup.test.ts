@@ -18,7 +18,7 @@ function renderLocalUploadDraftCleanupHarness({
   projectId = "project-1",
 }: {
   apiUrl?: string;
-  initialDrafts: LocalUploadDraft[];
+  initialDrafts: Record<string, LocalUploadDraft>;
   openViewerDocumentIds: string[];
   projectId?: string;
 }) {
@@ -43,8 +43,8 @@ function renderLocalUploadDraftCleanupHarness({
     useEffect(() => {
       if (seeded) return;
       seeded = true;
-      for (const draft of initialDrafts) {
-        drafts.localUploadDraftStore.remember(draft);
+      for (const [tempId, draft] of Object.entries(initialDrafts)) {
+        drafts.localUploadDraftStore.remember(tempId, draft);
       }
     }, [drafts.localUploadDraftStore]);
 
@@ -92,15 +92,13 @@ function renderLocalUploadDraftCleanupHarness({
 test("closed local upload previews forget their browser file drafts", async () => {
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   const harness = renderLocalUploadDraftCleanupHarness({
-    initialDrafts: [
-      {
-        tempId: "viewer-temp",
+    initialDrafts: {
+      "viewer-temp": {
         projectId: "project-1",
-        fileName: "Local.pdf",
         file,
         backendDocumentId: "backend-doc",
       },
-    ],
+    },
     openViewerDocumentIds: ["viewer-temp"],
   });
 
@@ -119,14 +117,12 @@ test("an initial empty project clears already committed drafts", async () => {
   const file = new File(["pdf"], "Created.pdf", { type: "application/pdf" });
   const harness = renderLocalUploadDraftCleanupHarness({
     projectId: "",
-    initialDrafts: [
-      {
-        tempId: "viewer-created",
+    initialDrafts: {
+      "viewer-created": {
         projectId: "project-created",
-        fileName: "Created.pdf",
         file,
       },
-    ],
+    },
     openViewerDocumentIds: ["viewer-created"],
   });
 
@@ -149,20 +145,16 @@ test("project scope retains only drafts for the visible project", async () => {
     type: "application/pdf",
   });
   const harness = renderLocalUploadDraftCleanupHarness({
-    initialDrafts: [
-      {
-        tempId: "viewer-created",
+    initialDrafts: {
+      "viewer-created": {
         projectId: "project-created",
-        fileName: "Created.pdf",
         file: createdFile,
       },
-      {
-        tempId: "viewer-other",
+      "viewer-other": {
         projectId: "project-other",
-        fileName: "Other.pdf",
         file: otherFile,
       },
-    ],
+    },
     openViewerDocumentIds: ["viewer-created", "viewer-other"],
     projectId: "project-created",
   });
@@ -182,14 +174,12 @@ test("project scope retains only drafts for the visible project", async () => {
 test("api url changes clear all local upload drafts", async () => {
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   const harness = renderLocalUploadDraftCleanupHarness({
-    initialDrafts: [
-      {
-        tempId: "viewer-temp",
+    initialDrafts: {
+      "viewer-temp": {
         projectId: "project-1",
-        fileName: "Local.pdf",
         file,
       },
-    ],
+    },
     openViewerDocumentIds: ["viewer-temp"],
   });
 
@@ -207,14 +197,12 @@ test("api url changes clear all local upload drafts", async () => {
 test("project changes to empty clear all local upload drafts", async () => {
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   const harness = renderLocalUploadDraftCleanupHarness({
-    initialDrafts: [
-      {
-        tempId: "viewer-temp",
+    initialDrafts: {
+      "viewer-temp": {
         projectId: "project-1",
-        fileName: "Local.pdf",
         file,
       },
-    ],
+    },
     openViewerDocumentIds: ["viewer-temp"],
     projectId: "project-1",
   });

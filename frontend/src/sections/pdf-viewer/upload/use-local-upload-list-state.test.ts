@@ -49,14 +49,11 @@ function createDeferred<T>(): {
 }
 
 function draftFixture(
-  tempId: string,
   file: File,
   patch: Partial<LocalUploadDraft> = {},
 ): LocalUploadDraft {
   return {
-    tempId,
     projectId: "project-1",
-    fileName: `${tempId}.pdf`,
     file,
     ...patch,
   };
@@ -117,13 +114,13 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
   assert.deepEqual(
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: {
-        opening: draftFixture("opening", file, {
+        opening: draftFixture(file, {
           backendDocumentId: "backend-while-opening",
         }),
-        pending: draftFixture("pending", file),
-        error: draftFixture("error", file),
-        "generic-error": draftFixture("generic-error", file),
-        "synced-draft": draftFixture("synced-draft", file, {
+        pending: draftFixture(file),
+        error: draftFixture(file),
+        "generic-error": draftFixture(file),
+        "synced-draft": draftFixture(file, {
           backendDocumentId: "backend-from-draft",
         }),
       },
@@ -177,7 +174,6 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
     startUpload = () => {
       mutation.mutate({
         file,
-        fileName: file.name,
         projectId: "project-1",
         requestId: crypto.randomUUID(),
         tempId: "viewer-temp",

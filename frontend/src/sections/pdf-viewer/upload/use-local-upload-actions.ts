@@ -100,7 +100,6 @@ export function useLocalUploadActions({
       }
       localUploadDraftStore.update(variables.tempId, {
         backendDocumentId: doc.id,
-        fileName: variables.fileName,
         projectId: variables.projectId,
       });
     },
@@ -135,7 +134,6 @@ export function useLocalUploadActions({
       uploadDocumentMutation.mutate({
         failureDescriptionPrefix: options.failureDescriptionPrefix,
         file: options.file,
-        fileName: options.file.name,
         projectId: options.projectId,
         requestId,
         tempId: options.viewerDocumentId,
@@ -159,7 +157,8 @@ export function useLocalUploadActions({
           hasPreview: adapter.hasPreview,
           openPreview: adapter.openPreview,
           readCurrentScope: () => currentScopeRef.current,
-          remember: (draft) => localUploadDraftStore.remember(draft),
+          remember: (tempId, draft) =>
+            localUploadDraftStore.remember(tempId, draft),
           reportPreviewError: (error) => {
             toast.error("Failed to open PDF", {
               description:

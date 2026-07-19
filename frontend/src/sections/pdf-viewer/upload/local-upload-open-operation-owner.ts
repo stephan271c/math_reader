@@ -18,12 +18,13 @@ export interface LocalUploadOpenOperationPorts {
     tempId: string;
   }) => Promise<void>;
   readCurrentScope: () => LocalUploadOpenScope;
-  remember: (input: {
-    file: File;
-    fileName: string;
-    projectId: string;
-    tempId: string;
-  }) => void;
+  remember: (
+    tempId: string,
+    draft: {
+      file: File;
+      projectId: string;
+    },
+  ) => void;
   reportPreviewError: (error: unknown) => void;
   reportProjectResolutionError: (error: unknown) => void;
   selectProject: (projectId: string) => Promise<void>;
@@ -122,11 +123,9 @@ export class LocalUploadOpenOperationOwner {
       return;
     }
 
-    ports.remember({
+    ports.remember(tempId, {
       file: input.file,
-      fileName: input.file.name,
       projectId: targetProjectId,
-      tempId,
     });
     ports.startUpload({
       file: input.file,

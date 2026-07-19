@@ -1,24 +1,18 @@
 export interface LocalUploadDraft {
-  tempId: string;
   projectId: string;
-  fileName: string;
   file: File;
   backendDocumentId?: string;
   uploadRequestId?: string;
 }
 
 export type LocalUploadDraftPatch = Partial<
-  Pick<
-    LocalUploadDraft,
-    "projectId" | "fileName" | "backendDocumentId" | "uploadRequestId"
-  >
+  Pick<LocalUploadDraft, "projectId" | "backendDocumentId" | "uploadRequestId">
 >;
 
 export interface UploadDocumentMutationVariables {
   tempId: string;
   projectId: string;
   file: File;
-  fileName: string;
   failureDescriptionPrefix?: string;
   requestId: string;
 }
@@ -48,7 +42,6 @@ export function isUploadDocumentMutationVariables(
     isRecord(value) &&
     typeof value.tempId === "string" &&
     typeof value.projectId === "string" &&
-    typeof value.fileName === "string" &&
     typeof value.requestId === "string" &&
     (value.failureDescriptionPrefix === undefined ||
       typeof value.failureDescriptionPrefix === "string") &&

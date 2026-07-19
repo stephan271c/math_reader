@@ -319,9 +319,7 @@ export function renderRetryUploadHarness(options: {
   const draftProjectId = options.draftProjectId ?? "project-1";
   localUploadDraftStore.reconcileScope(apiUrl, draftProjectId);
   if (retryDraftFile !== null) {
-    localUploadDraftStore.remember({
-      tempId: previewId,
-      fileName: retryDraftFile.name,
+    localUploadDraftStore.remember(previewId, {
       file: retryDraftFile,
       projectId: draftProjectId,
     });
