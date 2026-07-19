@@ -290,6 +290,14 @@ function PdfWorkspaceScopeProbe({
   onOpenDocument: (documentId: string) => void;
 }) {
   const scope = useWorkspaceScope();
+  const visibleScope = useMemo<VisibleWorkspaceScope>(
+    () => ({
+      apiUrl: scope.apiUrl,
+      projectId: scope.activeProjectId,
+      threadId: scope.threadId,
+    }),
+    [scope.activeProjectId, scope.apiUrl, scope.threadId],
+  );
   const viewerState = useMemo(() => viewerStateWithOpenThreadDocuments(), []);
   const viewerIdentity = useMemo(
     () =>
@@ -302,7 +310,6 @@ function PdfWorkspaceScopeProbe({
 
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
-    apiUrl: scope.apiUrl,
     currentPageByDocument: {
       "backend-doc": 2,
       "local-viewer-doc": 10,
@@ -315,19 +322,15 @@ function PdfWorkspaceScopeProbe({
       },
     }),
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
-    hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
-      scope.threadId ?? ""
-    }`,
     openDocument: async (document) => {
       onOpenDocument(document.id);
     },
     projectDocuments: scope.projectDocuments,
     projectDocumentsReadyForWorkspaceSync:
       scope.projectDocumentsReadyForWorkspaceSync,
-    projectId: scope.activeProjectId,
+    scope: visibleScope,
     selectedDocumentIds: scope.documentIds,
     setSelectedDocumentIds: () => undefined,
-    threadId: scope.threadId,
     threadWorkspace: scope.selectedThreadWorkspace.workspaceState,
     threadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
     viewerIdentity,
@@ -346,6 +349,14 @@ function DeferredPdfDocumentRouteSyncProbe({
   ) => void;
 }) {
   const scope = useWorkspaceScope();
+  const visibleScope = useMemo<VisibleWorkspaceScope>(
+    () => ({
+      apiUrl: scope.apiUrl,
+      projectId: scope.activeProjectId,
+      threadId: scope.threadId,
+    }),
+    [scope.activeProjectId, scope.apiUrl, scope.threadId],
+  );
   const navigation = useWorkspaceNavigation();
   const viewerState = useMemo<ViewerState>(
     () => ({
@@ -385,24 +396,19 @@ function DeferredPdfDocumentRouteSyncProbe({
 
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
-    apiUrl: scope.apiUrl,
     currentPageByDocument: {},
     getViewerSnapshot: () => ({
       viewerState,
       currentPageByDocument: {},
     }),
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
-    hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
-      scope.threadId ?? ""
-    }`,
     openDocument: async () => undefined,
     projectDocuments: scope.projectDocuments,
     projectDocumentsReadyForWorkspaceSync:
       scope.projectDocumentsReadyForWorkspaceSync,
-    projectId: scope.activeProjectId,
+    scope: visibleScope,
     selectedDocumentIds: scope.documentIds,
     setSelectedDocumentIds,
-    threadId: scope.threadId,
     threadWorkspace: scope.selectedThreadWorkspace.workspaceState,
     threadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
     viewerIdentity,

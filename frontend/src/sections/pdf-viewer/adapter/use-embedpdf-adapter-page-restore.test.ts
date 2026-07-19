@@ -282,10 +282,11 @@ test("settled ineffective adapter restore reaches the coordinator failure surfac
     coordinator.offerDesiredState({
       kind: "target",
       targetKey: "ineffective-restore",
-      apiUrl: "http://api.test",
-      projectId: "project-1",
-      threadId: "thread-1",
-      hydrationScopeKey: "scope-1",
+      scope: {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+        threadId: "thread-1",
+      },
       source: "thread-workspace",
       documents: [
         {
@@ -723,10 +724,11 @@ test("empty-viewer hydration opens and focuses the active PDF without background
     coordinator.offerDesiredState({
       kind: "target",
       targetKey: "cold-thread",
-      apiUrl: "http://api.test",
-      projectId: "project-1",
-      threadId: "thread-1",
-      hydrationScopeKey: "scope-1",
+      scope: {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+        threadId: "thread-1",
+      },
       source: "thread-workspace",
       documents: [
         {

@@ -1,5 +1,6 @@
 import type { DocumentRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export type PdfWorkspaceHydrationStatus =
@@ -27,17 +28,14 @@ export type PdfWorkspaceHydrationDocument = Readonly<{
 export type PdfWorkspaceHydrationTarget = Readonly<{
   kind: "target";
   targetKey: string;
-  apiUrl: string;
-  projectId: string;
-  threadId: string | null;
-  hydrationScopeKey: string;
+  scope: VisibleWorkspaceScope;
   source: "route" | "project-workspace" | "thread-workspace";
   documents: readonly PdfWorkspaceHydrationDocument[];
   desiredActiveDocumentId: string | null;
 }>;
 
 export type PdfWorkspaceHydrationDesiredState =
-  | Readonly<{ kind: "pending"; hydrationScopeKey: string }>
+  | Readonly<{ kind: "pending"; scope: VisibleWorkspaceScope }>
   | PdfWorkspaceHydrationTarget;
 
 export type PdfWorkspaceHydrationViewerSnapshot = Readonly<{

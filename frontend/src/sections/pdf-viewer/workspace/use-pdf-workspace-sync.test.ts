@@ -31,7 +31,15 @@ import {
 const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const THREAD_ID = "thread-1";
-const HYDRATION_SCOPE_KEY = `${API_URL}:${PROJECT_ID}:${THREAD_ID}`;
+const PROJECT_SCOPE: VisibleWorkspaceScope = {
+  apiUrl: API_URL,
+  projectId: PROJECT_ID,
+  threadId: null,
+};
+const THREAD_SCOPE: VisibleWorkspaceScope = {
+  ...PROJECT_SCOPE,
+  threadId: THREAD_ID,
+};
 const DEFAULT_CURRENT_PAGE_BY_DOCUMENT = {
   "backend-doc": 2,
   "local-viewer-doc": 10,
@@ -75,20 +83,17 @@ function requireHydrationFailureView(
 }
 
 function SyncHarness({
-  apiUrl = API_URL,
   currentPageByDocument = DEFAULT_CURRENT_PAGE_BY_DOCUMENT,
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
-  hydrationScopeKey = HYDRATION_SCOPE_KEY,
   hasDocumentIdsQuery = false,
   onHydrationFailureView,
   onOpenDocument,
   onViewerState,
   projectDocuments = [documentFixture("backend-doc")],
   projectDocumentsReadyForWorkspaceSync = true,
-  projectId = PROJECT_ID,
+  scope = THREAD_SCOPE,
   selectedDocumentIds = [],
   setSelectedDocumentIds = () => undefined,
-  threadId = THREAD_ID,
   threadWorkspace = {
     activeDocumentId: "backend-doc",
     openDocumentIds: ["backend-doc"],
@@ -98,10 +103,8 @@ function SyncHarness({
   threadWorkspaceLoaded = true,
   viewerStateOverride,
 }: {
-  apiUrl?: string;
   currentPageByDocument?: Record<string, number>;
   hasDocumentIdsQuery?: boolean;
-  hydrationScopeKey?: string;
   initialViewerState?: ViewerState;
   onHydrationFailureView?: (
     failure: PdfWorkspaceHydrationFailureView | null,
@@ -113,13 +116,12 @@ function SyncHarness({
   onViewerState?: (viewerState: ViewerState) => void;
   projectDocuments?: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
-  projectId?: string;
+  scope?: VisibleWorkspaceScope;
   selectedDocumentIds?: string[];
   setSelectedDocumentIds?: (input: {
     documentIds: string[];
     visibleScope: VisibleWorkspaceScope;
   }) => void | Promise<void>;
-  threadId?: string | null;
   threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
   threadWorkspaceLoaded?: boolean;
   viewerStateOverride?: ViewerState;
@@ -152,7 +154,6 @@ function SyncHarness({
       viewerStateRef.current = nextState;
       setViewerState(nextState);
     },
-    apiUrl,
     currentPageByDocument: currentPageByDocumentForSync,
     getViewerSnapshot: () => ({
       viewerState: viewerStateOverride ?? viewerStateRef.current,
@@ -161,7 +162,6 @@ function SyncHarness({
         : pageByViewerDocumentRef.current,
     }),
     hasDocumentIdsQuery,
-    hydrationScopeKey,
     openDocument: async (document, options) => {
       await onOpenDocument(document.id, options);
       const current = viewerStateRef.current;
@@ -197,10 +197,9 @@ function SyncHarness({
     },
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId,
+    scope,
     selectedDocumentIds,
     setSelectedDocumentIds,
-    threadId,
     threadWorkspace,
     threadWorkspaceLoaded,
     viewerIdentity,
@@ -228,34 +227,29 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
 
 function HydrationDesiredStateHarness({
   hasDocumentIdsQuery = false,
-  hydrationScopeKey = HYDRATION_SCOPE_KEY,
   onDesiredState,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync = true,
+  scope = PROJECT_SCOPE,
   selectedDocumentIds = [],
-  threadId = null,
   threadWorkspace = null,
   threadWorkspaceLoaded = true,
 }: {
   hasDocumentIdsQuery?: boolean;
-  hydrationScopeKey?: string;
   onDesiredState: (state: PdfWorkspaceHydrationDesiredState) => void;
   projectDocuments: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
+  scope?: VisibleWorkspaceScope;
   selectedDocumentIds?: string[];
-  threadId?: string | null;
   threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
   threadWorkspaceLoaded?: boolean;
 }) {
   const desiredState = usePdfWorkspaceHydrationDesiredState({
-    apiUrl: API_URL,
     hasDocumentIdsQuery,
-    hydrationScopeKey,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId: PROJECT_ID,
+    scope,
     selectedDocumentIds,
-    threadId,
     threadWorkspace,
     threadWorkspaceLoaded,
   });
@@ -423,8 +417,8 @@ test("a selected thread derives only its saved workspace target", async (t) => {
         documentFixture("project-doc"),
         documentFixture("route-doc"),
       ],
+      scope: THREAD_SCOPE,
       selectedDocumentIds: ["route-doc"],
-      threadId: THREAD_ID,
       threadWorkspace: {
         activeDocumentId: "thread-doc",
         openDocumentIds: ["thread-doc"],
@@ -438,7 +432,7 @@ test("a selected thread derives only its saved workspace target", async (t) => {
 
   const target = requireHydrationTarget(desiredState);
   assert.equal(target.source, "thread-workspace");
-  assert.equal(target.threadId, THREAD_ID);
+  assert.deepEqual(target.scope, THREAD_SCOPE);
   assert.equal(target.desiredActiveDocumentId, "thread-doc");
   assert.deepEqual(
     target.documents.map(({ document, options }) => ({
@@ -467,7 +461,7 @@ test("selected-thread hydration waits for project documents and thread workspace
         },
         projectDocuments: [documentFixture("backend-doc")],
         projectDocumentsReadyForWorkspaceSync,
-        threadId: THREAD_ID,
+        scope: THREAD_SCOPE,
         threadWorkspace: workspaceState(2),
         threadWorkspaceLoaded,
       }),
@@ -515,7 +509,7 @@ test("a threadless explicit document query takes precedence over project prefere
 
   const target = requireHydrationTarget(desiredState);
   assert.equal(target.source, "route");
-  assert.equal(target.threadId, null);
+  assert.equal(target.scope.threadId, null);
   assert.equal(target.desiredActiveDocumentId, "route-doc-b");
   assert.deepEqual(
     target.documents.map(({ document, options }) => ({
@@ -602,8 +596,8 @@ test("an empty selected-thread snapshot remains an additive no-op target", async
         documentFixture("project-doc"),
         documentFixture("route-doc"),
       ],
+      scope: THREAD_SCOPE,
       selectedDocumentIds: ["route-doc"],
-      threadId: THREAD_ID,
       threadWorkspace: {
         activeDocumentId: null,
         openDocumentIds: [],
@@ -645,10 +639,9 @@ test("switching thread and threadless scopes selects only the current source", a
 
   const view = render(
     createElement(HydrationDesiredStateHarness, {
-      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:thread-a`,
       onDesiredState: captureDesiredState,
       projectDocuments,
-      threadId: "thread-a",
+      scope: { ...PROJECT_SCOPE, threadId: "thread-a" },
       threadWorkspace: {
         activeDocumentId: "thread-a-doc",
         openDocumentIds: ["thread-a-doc"],
@@ -668,9 +661,9 @@ test("switching thread and threadless scopes selects only the current source", a
 
   view.rerender(
     createElement(HydrationDesiredStateHarness, {
-      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
       onDesiredState: captureDesiredState,
       projectDocuments,
+      scope: PROJECT_SCOPE,
     }),
   );
   await waitFor(() => {
@@ -684,10 +677,9 @@ test("switching thread and threadless scopes selects only the current source", a
 
   view.rerender(
     createElement(HydrationDesiredStateHarness, {
-      hydrationScopeKey: `${API_URL}:${PROJECT_ID}:thread-b`,
       onDesiredState: captureDesiredState,
       projectDocuments,
-      threadId: "thread-b",
+      scope: { ...PROJECT_SCOPE, threadId: "thread-b" },
       threadWorkspace: {
         activeDocumentId: "thread-b-doc",
         openDocumentIds: ["thread-b-doc"],
@@ -725,7 +717,7 @@ test("project preference changes do not recalculate a selected-thread target", a
     createElement(HydrationDesiredStateHarness, {
       onDesiredState: captureDesiredState,
       projectDocuments,
-      threadId: THREAD_ID,
+      scope: THREAD_SCOPE,
       threadWorkspace,
     }),
   );
@@ -1080,7 +1072,6 @@ test("inline hydration recovery follows the current target and captured retry is
         createElement(SyncHarness, {
           currentPageByDocument: {},
           hasDocumentIdsQuery: true,
-          hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
           initialViewerState: {
             activeDocumentId: null,
             documents: {},
@@ -1095,8 +1086,8 @@ test("inline hydration recovery follows the current target and captured retry is
             documentFixture("doc-a"),
             documentFixture("doc-b"),
           ],
+          scope: PROJECT_SCOPE,
           selectedDocumentIds,
-          threadId: null,
           threadWorkspace: null,
         }),
       ),
@@ -1159,7 +1150,6 @@ test("selected document route sync stays gated until retry reaches hydrated", as
         createElement(SyncHarness, {
           currentPageByDocument: {},
           hasDocumentIdsQuery: true,
-          hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
           initialViewerState: {
             activeDocumentId: null,
             documents: {},
@@ -1171,11 +1161,11 @@ test("selected document route sync stays gated until retry reaches hydrated", as
             await retryOpenReleased;
           },
           projectDocuments: [documentFixture("backend-doc")],
+          scope: PROJECT_SCOPE,
           selectedDocumentIds: ["backend-doc", "missing-doc"],
           setSelectedDocumentIds: (input) => {
             selectedDocumentUpdates.push(input);
           },
-          threadId: null,
           threadWorkspace: null,
         }),
       ),

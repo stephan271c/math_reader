@@ -7,40 +7,39 @@ import {
   createThreadWorkspaceCapture,
   createThreadWorkspacePayloadFromViewerState,
 } from "@/lib/workspace/thread-state";
+import {
+  sameVisibleWorkspaceScope,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 interface UsePdfWorkspaceCaptureRegistrationOptions {
-  apiUrl: string;
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
-  hydratedScopeKey: string | null;
-  hydrationScopeKey: string;
+  hydratedScope: VisibleWorkspaceScope | null;
   projectDocuments: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync: boolean;
-  projectId: string;
-  threadId: string | null;
+  scope: VisibleWorkspaceScope;
   viewerIdentity: ViewerDocumentIdentityResolver;
 }
 
 export function usePdfWorkspaceCaptureRegistration({
-  apiUrl,
   getViewerSnapshot,
-  hydratedScopeKey,
-  hydrationScopeKey,
+  hydratedScope,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync,
-  projectId,
-  threadId,
+  scope,
   viewerIdentity,
 }: UsePdfWorkspaceCaptureRegistrationOptions) {
   const captureWorkspaceRef = useWorkspaceCaptureRef();
 
   useLayoutEffect(() => {
     if (
-      !projectId ||
+      !scope.projectId ||
       !projectDocumentsReadyForWorkspaceSync ||
-      hydratedScopeKey !== hydrationScopeKey
+      hydratedScope === null ||
+      !sameVisibleWorkspaceScope(hydratedScope, scope)
     ) {
       captureWorkspaceRef.current = null;
       return;
@@ -49,7 +48,7 @@ export function usePdfWorkspaceCaptureRegistration({
     const captureWorkspace = () => {
       const viewerSnapshot = getViewerSnapshot();
       return createThreadWorkspaceCapture({
-        scope: { apiUrl, projectId, threadId },
+        scope,
         payload: createThreadWorkspacePayloadFromViewerState({
           currentPageByDocument: viewerSnapshot.currentPageByDocument,
           projectDocuments,
@@ -66,15 +65,12 @@ export function usePdfWorkspaceCaptureRegistration({
       }
     };
   }, [
-    apiUrl,
     captureWorkspaceRef,
     getViewerSnapshot,
-    hydratedScopeKey,
-    hydrationScopeKey,
+    hydratedScope,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId,
-    threadId,
+    scope,
     viewerIdentity,
   ]);
 }

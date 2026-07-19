@@ -5,6 +5,7 @@ import {
   filterProjectWorkspaceDocuments,
   type PersistedProjectWorkspaceState,
 } from "@/lib/workspace/state-store";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   getPdfWorkspaceHydrationServerSnapshot,
@@ -17,28 +18,23 @@ import {
 } from "./pdf-workspace-hydration-coordinator";
 
 export function derivePdfWorkspaceHydrationDesiredState({
-  apiUrl,
   hasDocumentIdsQuery,
-  hydrationScopeKey,
   persistedWorkspace,
   projectDocuments,
   projectDocumentsLoaded,
-  projectId,
+  scope,
   selectedDocumentIds,
-  threadId,
 }: {
-  apiUrl: string;
   hasDocumentIdsQuery: boolean;
-  hydrationScopeKey: string;
   persistedWorkspace: PersistedProjectWorkspaceState | undefined;
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
-  projectId: string;
+  scope: VisibleWorkspaceScope;
   selectedDocumentIds: string[];
-  threadId: string | null;
 }): PdfWorkspaceHydrationDesiredState {
+  const { apiUrl, projectId, threadId } = scope;
   if (!projectDocumentsLoaded) {
-    return { kind: "pending", hydrationScopeKey };
+    return { kind: "pending", scope };
   }
 
   const useRouteDocumentIds = threadId === null && hasDocumentIdsQuery;
@@ -80,7 +76,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
     apiUrl,
     projectId,
     threadId,
-    hydrationScopeKey,
     source,
     desiredActiveDocumentId,
     documents: documents.map(({ document, options }) => ({
@@ -92,10 +87,7 @@ export function derivePdfWorkspaceHydrationDesiredState({
   return {
     kind: "target",
     targetKey,
-    apiUrl,
-    projectId,
-    threadId,
-    hydrationScopeKey,
+    scope,
     source,
     documents,
     desiredActiveDocumentId,

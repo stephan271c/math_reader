@@ -10,6 +10,7 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
 } from "@/lib/pdf/viewer-state";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import {
   ChatSurfaceProvider,
@@ -22,6 +23,11 @@ import { usePdfWorkspaceCaptureRegistration } from "./use-pdf-workspace-capture-
 const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const NOW = "2026-07-15T12:00:00.000Z";
+const DEFAULT_SCOPE: VisibleWorkspaceScope = {
+  apiUrl: API_URL,
+  projectId: PROJECT_ID,
+  threadId: null,
+};
 
 type CaptureWorkspaceRef = ReturnType<typeof useWorkspaceCaptureRef>;
 type RegistrationOptions = Parameters<
@@ -97,33 +103,24 @@ function createViewerRuntime(initialSnapshot: PdfViewerRuntimeSnapshot) {
 }
 
 function registrationOptions({
-  apiUrl = API_URL,
-  hydratedScopeKey,
+  hydratedScope,
   projectDocuments = PROJECT_DOCUMENTS,
   projectDocumentsReadyForWorkspaceSync = true,
-  projectId = PROJECT_ID,
   runtime,
-  threadId = null,
+  scope = DEFAULT_SCOPE,
 }: {
-  apiUrl?: string;
-  hydratedScopeKey?: string | null;
+  hydratedScope?: VisibleWorkspaceScope | null;
   projectDocuments?: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
-  projectId?: string;
   runtime: ReturnType<typeof createViewerRuntime>;
-  threadId?: string | null;
+  scope?: VisibleWorkspaceScope;
 }): RegistrationOptions {
-  const hydrationScopeKey = `${apiUrl}:${projectId}:${threadId ?? ""}`;
   return {
-    apiUrl,
     getViewerSnapshot: runtime.getViewerSnapshot,
-    hydratedScopeKey:
-      hydratedScopeKey === undefined ? hydrationScopeKey : hydratedScopeKey,
-    hydrationScopeKey,
+    hydratedScope: hydratedScope === undefined ? { ...scope } : hydratedScope,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId,
-    threadId,
+    scope,
     viewerIdentity: runtime.viewerIdentity,
   };
 }
@@ -192,12 +189,12 @@ function renderRegistrations(initialRegistrations: Registration[]) {
   return { getCaptureRef, rerender, view };
 }
 
-test("capture is unavailable until the exact hydration scope is ready", () => {
+test("capture waits for a semantically equal hydrated scope", () => {
   const runtime = createViewerRuntime(
     viewerSnapshot(["document-1"], "document-1", { "document-1": 3 }),
   );
   const pending = registrationOptions({
-    hydratedScopeKey: null,
+    hydratedScope: null,
     runtime,
   });
   const { getCaptureRef, rerender, view } = renderRegistrations([
@@ -209,7 +206,7 @@ test("capture is unavailable until the exact hydration scope is ready", () => {
   rerender([
     {
       id: "runtime",
-      options: { ...pending, hydratedScopeKey: pending.hydrationScopeKey },
+      options: { ...pending, hydratedScope: { ...pending.scope } },
     },
   ]);
   assert.ok(getCaptureRef().current);
@@ -219,7 +216,7 @@ test("capture is unavailable until the exact hydration scope is ready", () => {
       id: "runtime",
       options: {
         ...pending,
-        hydratedScopeKey: pending.hydrationScopeKey,
+        hydratedScope: { ...pending.scope },
         projectDocumentsReadyForWorkspaceSync: false,
       },
     },
@@ -239,7 +236,10 @@ for (const threadId of [null, "thread-1"] as const) {
     const { getCaptureRef, view } = renderRegistrations([
       {
         id: "runtime",
-        options: registrationOptions({ runtime, threadId }),
+        options: registrationOptions({
+          runtime,
+          scope: { ...DEFAULT_SCOPE, threadId },
+        }),
       },
     ]);
 
@@ -326,26 +326,38 @@ test("capture omits local-only and cross-project viewer documents", () => {
 });
 
 for (const replacement of [
-  { apiUrl: "http://replacement-api.test" },
-  { projectId: "project-2" },
-  { threadId: "thread-2" },
+  {
+    label: "API",
+    scope: {
+      ...DEFAULT_SCOPE,
+      apiUrl: "http://replacement-api.test",
+      threadId: "thread-1",
+    },
+  },
+  {
+    label: "project",
+    scope: { ...DEFAULT_SCOPE, projectId: "project-2", threadId: "thread-1" },
+  },
+  {
+    label: "thread",
+    scope: { ...DEFAULT_SCOPE, threadId: "thread-2" },
+  },
 ] as const) {
-  test(`${Object.keys(replacement)[0]} replacement makes the previous capture unavailable`, () => {
+  test(`${replacement.label} replacement makes the previous capture unavailable`, () => {
     const runtime = createViewerRuntime(
       viewerSnapshot(["document-1"], "document-1", { "document-1": 5 }),
     );
     const initialOptions = registrationOptions({
       runtime,
-      threadId: "thread-1",
+      scope: { ...DEFAULT_SCOPE, threadId: "thread-1" },
     });
     const { getCaptureRef, rerender, view } = renderRegistrations([
       { id: "runtime", options: initialOptions },
     ]);
     const replacementOptions = registrationOptions({
-      ...replacement,
-      hydratedScopeKey: initialOptions.hydrationScopeKey,
+      hydratedScope: initialOptions.scope,
       runtime,
-      threadId: "threadId" in replacement ? replacement.threadId : "thread-1",
+      scope: replacement.scope,
     });
 
     assert.ok(getCaptureRef().current);
@@ -357,7 +369,7 @@ for (const replacement of [
         id: "runtime",
         options: {
           ...replacementOptions,
-          hydratedScopeKey: replacementOptions.hydrationScopeKey,
+          hydratedScope: { ...replacementOptions.scope },
         },
       },
     ]);
@@ -375,13 +387,16 @@ test("obsolete cleanup cannot clear a newer registration", () => {
   );
   const oldRegistration = {
     id: "old",
-    options: registrationOptions({ runtime: oldRuntime, threadId: "thread-1" }),
+    options: registrationOptions({
+      runtime: oldRuntime,
+      scope: { ...DEFAULT_SCOPE, threadId: "thread-1" },
+    }),
   };
   const replacementRegistration = {
     id: "replacement",
     options: registrationOptions({
       runtime: replacementRuntime,
-      threadId: "thread-2",
+      scope: { ...DEFAULT_SCOPE, threadId: "thread-2" },
     }),
   };
   const { getCaptureRef, rerender, view } = renderRegistrations([

@@ -1,7 +1,8 @@
 "use client";
 
-import { type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
@@ -29,35 +30,32 @@ export function PdfViewerWorkspaceRuntime({
     useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
-  const hydrationScopeKey = `${apiUrl}:${projectId}:${threadId ?? ""}`;
-  const { hydratedScopeKey, hydrationFailure } = usePdfWorkspaceSync({
+  const visibleScope = useMemo<VisibleWorkspaceScope>(
+    () => ({ apiUrl, projectId, threadId: threadId ?? null }),
+    [apiUrl, projectId, threadId],
+  );
+  const { hydratedScope, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
-    apiUrl,
     currentPageByDocument: documentFacade.currentPageByDocument,
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hasDocumentIdsQuery,
-    hydrationScopeKey,
     openDocument: documentFacade.openDocumentForHydration,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId,
+    scope: visibleScope,
     selectedDocumentIds,
     setSelectedDocumentIds: setRouteDocumentIds,
-    threadId: threadId ?? null,
     threadWorkspace: selectedThreadWorkspace.workspaceState,
     threadWorkspaceLoaded: selectedThreadWorkspace.loaded,
     viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
   usePdfWorkspaceCaptureRegistration({
-    apiUrl,
     getViewerSnapshot: documentFacade.getViewerSnapshot,
-    hydratedScopeKey,
-    hydrationScopeKey,
+    hydratedScope,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
-    projectId,
-    threadId: threadId ?? null,
+    scope: visibleScope,
     viewerIdentity,
   });
 

@@ -7,6 +7,7 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
@@ -31,25 +32,17 @@ function deferred() {
 
 function hydrationTarget({
   activeDocumentId,
-  apiUrl = "http://api.test",
   documentIds,
   pages = {},
-  projectId = "project-1",
-  scopeKey,
-  thread = true,
+  scope,
 }: {
   activeDocumentId: string | null;
-  apiUrl?: string;
   documentIds: string[];
   pages?: Record<string, number>;
-  projectId?: string;
-  scopeKey: string;
-  thread?: boolean;
+  scope: VisibleWorkspaceScope;
 }): PdfWorkspaceHydrationTarget {
   const desiredState = derivePdfWorkspaceHydrationDesiredState({
-    apiUrl,
     hasDocumentIdsQuery: false,
-    hydrationScopeKey: scopeKey,
     persistedWorkspace: {
       activeDocumentId,
       openDocumentIds: documentIds,
@@ -58,13 +51,18 @@ function hydrationTarget({
     },
     projectDocuments: documentIds.map(documentFixture),
     projectDocumentsLoaded: true,
-    projectId,
+    scope,
     selectedDocumentIds: [],
-    threadId: thread ? scopeKey : null,
   });
   assert.equal(desiredState.kind, "target");
   return desiredState as PdfWorkspaceHydrationTarget;
 }
+
+const DEFAULT_SCOPE: VisibleWorkspaceScope = {
+  apiUrl: "http://api.test",
+  projectId: "project-1",
+  threadId: "thread",
+};
 
 type CommandOverrides = {
   activate?: (documentId: string) => void;
@@ -174,8 +172,7 @@ test("simple project hydration opens, restores the page, and activates", async (
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
       pages: { "doc-a": 7 },
-      scopeKey: "project",
-      thread: false,
+      scope: { ...DEFAULT_SCOPE, threadId: null },
     }),
   );
 
@@ -203,7 +200,7 @@ test("thread resume adds missing documents and restores saved focus", async () =
       activeDocumentId: "doc-3",
       documentIds: ["doc-2", "doc-3"],
       pages: { "doc-2": 6, "doc-3": 11 },
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
 
@@ -255,7 +252,7 @@ test("already-satisfied target ignores extra viewer documents", async () => {
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
       pages: { "doc-a": 3 },
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
   await waitForStatus(harness.coordinator, "hydrated");
@@ -290,20 +287,20 @@ test("rapid thread switching coalesces to the latest target without stale focus"
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
-      scopeKey: "a",
+      scope: { ...DEFAULT_SCOPE, threadId: "a" },
     }),
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
   const latest = hydrationTarget({
     activeDocumentId: "doc-c",
     documentIds: ["doc-c"],
-    scopeKey: "c",
+    scope: { ...DEFAULT_SCOPE, threadId: "c" },
   });
   harness.coordinator.offerDesiredState(
     hydrationTarget({
       activeDocumentId: "doc-b",
       documentIds: ["doc-b"],
-      scopeKey: "b",
+      scope: { ...DEFAULT_SCOPE, threadId: "b" },
     }),
   );
   harness.coordinator.offerDesiredState(latest);
@@ -335,13 +332,13 @@ test("a pending newest scope invalidates an awaited old target", async () => {
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
-      scopeKey: "a",
+      scope: { ...DEFAULT_SCOPE, threadId: "a" },
     }),
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
   const pending: PdfWorkspaceHydrationDesiredState = {
     kind: "pending",
-    hydrationScopeKey: "b",
+    scope: { ...DEFAULT_SCOPE, threadId: "b" },
   };
   harness.coordinator.offerDesiredState(pending);
   pendingOpen.resolve();
@@ -372,19 +369,23 @@ test("a project and API replacement leaves an obsolete open completion inert", a
   harness.coordinator.offerDesiredState(
     hydrationTarget({
       activeDocumentId: "old-doc",
-      apiUrl: "http://old-api.test",
       documentIds: ["old-doc"],
-      projectId: "old-project",
-      scopeKey: "old-scope",
+      scope: {
+        apiUrl: "http://old-api.test",
+        projectId: "old-project",
+        threadId: "old-scope",
+      },
     }),
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
   const replacement = hydrationTarget({
     activeDocumentId: "new-doc",
-    apiUrl: "http://new-api.test",
     documentIds: ["new-doc"],
-    projectId: "new-project",
-    scopeKey: "new-scope",
+    scope: {
+      apiUrl: "http://new-api.test",
+      projectId: "new-project",
+      threadId: "new-scope",
+    },
   });
   harness.coordinator.offerDesiredState(replacement);
   pendingOpen.resolve();
@@ -416,7 +417,7 @@ test("an empty thread target preserves viewer state and later user opens", async
     hydrationTarget({
       activeDocumentId: null,
       documentIds: [],
-      scopeKey: "empty",
+      scope: { ...DEFAULT_SCOPE, threadId: "empty" },
     }),
   );
   await waitForStatus(harness.coordinator, "hydrated");
@@ -461,7 +462,7 @@ test("current unchanged failure reports once and requires explicit retry", async
   const target = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   harness.coordinator.offerDesiredState(target);
   await waitForStatus(harness.coordinator, "failed");
@@ -504,7 +505,7 @@ test("an explicit retry failure reports once and remains suppressed", async () =
   const target = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   harness.coordinator.offerDesiredState(target);
   await waitForStatus(harness.coordinator, "failed");
@@ -533,12 +534,12 @@ test("a stale retry cannot alter a replacement target's failure", async () => {
   const targetA = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   const targetB = hydrationTarget({
     activeDocumentId: "doc-b",
     documentIds: ["doc-b"],
-    scopeKey: "b",
+    scope: { ...DEFAULT_SCOPE, threadId: "b" },
   });
   harness.coordinator.offerDesiredState(targetA);
   await waitForStatus(harness.coordinator, "failed");
@@ -575,7 +576,7 @@ test("a command that throws after changing viewer truth continues", async () => 
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
-      scopeKey: "a",
+      scope: { ...DEFAULT_SCOPE, threadId: "a" },
     }),
   );
   await waitForStatus(harness.coordinator, "hydrated");
@@ -609,7 +610,7 @@ test("an already-open saved active document is activated before its confirmed re
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
       pages: { "doc-a": 4 },
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
 
@@ -650,7 +651,7 @@ test("an already-open non-active thread document is not rewound", async () => {
       activeDocumentId: "doc-active",
       documentIds: ["doc-background", "doc-active"],
       pages: { "doc-background": 6, "doc-active": 8 },
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
 
@@ -694,7 +695,7 @@ test("a page command that throws after changing viewer truth continues", async (
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
       pages: { "doc-a": 4 },
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
 
@@ -709,7 +710,7 @@ test("activation must be confirmed before hydration is published", async () => {
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
-      scopeKey: "thread",
+      scope: DEFAULT_SCOPE,
     }),
   );
   await waitForStatus(harness.coordinator, "failed");
@@ -732,7 +733,7 @@ test("a materially different target is eligible after failure", async () => {
     hydrationTarget({
       activeDocumentId: "doc-a",
       documentIds: ["doc-a"],
-      scopeKey: "a",
+      scope: { ...DEFAULT_SCOPE, threadId: "a" },
     }),
   );
   await waitForStatus(harness.coordinator, "failed");
@@ -740,7 +741,7 @@ test("a materially different target is eligible after failure", async () => {
     hydrationTarget({
       activeDocumentId: "doc-b",
       documentIds: ["doc-b"],
-      scopeKey: "b",
+      scope: { ...DEFAULT_SCOPE, threadId: "b" },
     }),
   );
   await waitForStatus(harness.coordinator, "hydrated");
@@ -764,12 +765,12 @@ test("returning to a failed semantic target after leaving admits it again", asyn
   const targetA = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   const targetB = hydrationTarget({
     activeDocumentId: "doc-b",
     documentIds: ["doc-b"],
-    scopeKey: "b",
+    scope: { ...DEFAULT_SCOPE, threadId: "b" },
   });
 
   harness.coordinator.offerDesiredState(targetA);
@@ -781,7 +782,7 @@ test("returning to a failed semantic target after leaving admits it again", asyn
   const returningTargetA = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   assert.equal(returningTargetA.targetKey, targetA.targetKey);
   harness.coordinator.offerDesiredState(returningTargetA);
@@ -809,7 +810,7 @@ test("pending retires a failed target and readmits the same semantic target once
   const targetA = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
 
   harness.coordinator.offerDesiredState(targetA);
@@ -818,7 +819,7 @@ test("pending retires a failed target and readmits the same semantic target once
 
   harness.coordinator.offerDesiredState({
     kind: "pending",
-    hydrationScopeKey: "pending-a",
+    scope: { ...DEFAULT_SCOPE, threadId: "pending-a" },
   });
   assert.equal(harness.coordinator.getSnapshot().status, "idle");
   assert.equal(capturedRetry(targetA.targetKey), false);
@@ -827,7 +828,7 @@ test("pending retires a failed target and readmits the same semantic target once
   const returningTargetA = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   assert.equal(returningTargetA.targetKey, targetA.targetKey);
   harness.coordinator.offerDesiredState(returningTargetA);
@@ -857,7 +858,7 @@ test("disposal during an operation prevents later publication and reporting", as
   const target = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   harness.coordinator.offerDesiredState(target);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -885,7 +886,7 @@ test("a retry captured from a failed target is inert after disposal", async () =
   const target = hydrationTarget({
     activeDocumentId: "doc-a",
     documentIds: ["doc-a"],
-    scopeKey: "a",
+    scope: { ...DEFAULT_SCOPE, threadId: "a" },
   });
   const publications: unknown[] = [];
   harness.coordinator.subscribe(() => {

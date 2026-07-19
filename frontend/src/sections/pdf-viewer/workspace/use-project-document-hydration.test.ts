@@ -2,7 +2,14 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, StrictMode, useEffect, useRef, useState } from "react";
+import {
+  createElement,
+  StrictMode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { act, render, waitFor } from "@testing-library/react";
 
 import {
@@ -11,6 +18,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import type { DocumentRead } from "@/lib/api/backend";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   createViewerIdentityTestResolver,
   documentFixture,
@@ -39,7 +47,7 @@ function HydrationHarness({
   hasDocumentIdsQuery: boolean;
   onActivateDocument?: (documentId: string) => void;
   onController?: (controller: PdfWorkspaceHydrationController) => void;
-  onMarkHydrated: (scopeKey: string) => void;
+  onMarkHydrated: (scope: VisibleWorkspaceScope) => void;
   onOpenDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -59,20 +67,25 @@ function HydrationHarness({
   const viewerStateRef = useRef(viewerState);
   const currentPagesRef = useRef<Record<string, number>>({});
   const [, forceRender] = useState(0);
+  const scope = useMemo<VisibleWorkspaceScope>(
+    () => ({
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId,
+    }),
+    [threadId],
+  );
   const viewerIdentity = createViewerIdentityTestResolver({
     getLocalUploadBackendDocumentIds: () => ({}),
     getViewerState: () => viewerStateRef.current,
   });
   const desiredState = derivePdfWorkspaceHydrationDesiredState({
-    apiUrl: "http://api.test",
     hasDocumentIdsQuery,
-    hydrationScopeKey: "scope",
     persistedWorkspace,
     projectDocuments,
     projectDocumentsLoaded: true,
-    projectId: "project-1",
+    scope,
     selectedDocumentIds,
-    threadId,
   });
   const hydration = useProjectDocumentHydration({
     activateDocument: (documentId) => {
@@ -121,16 +134,19 @@ function HydrationHarness({
     onController(hydration);
   }, [hydration, onController]);
   useEffect(() => {
-    if (hydration.status.status === "hydrated") onMarkHydrated("scope");
-  }, [hydration.status.status, onMarkHydrated]);
+    if (hydration.status.status === "hydrated") onMarkHydrated(scope);
+  }, [hydration.status.status, onMarkHydrated, scope]);
   return null;
 }
 
 test("an empty workspace becomes a hydration target without viewer readiness", () => {
-  const desiredState = derivePdfWorkspaceHydrationDesiredState({
+  const scope: VisibleWorkspaceScope = {
     apiUrl: "http://api.test",
+    projectId: "project-empty",
+    threadId: null,
+  };
+  const desiredState = derivePdfWorkspaceHydrationDesiredState({
     hasDocumentIdsQuery: false,
-    hydrationScopeKey: "empty-scope",
     persistedWorkspace: {
       activeDocumentId: null,
       openDocumentIds: [],
@@ -139,15 +155,56 @@ test("an empty workspace becomes a hydration target without viewer readiness", (
     },
     projectDocuments: [],
     projectDocumentsLoaded: true,
-    projectId: "project-empty",
+    scope,
     selectedDocumentIds: [],
-    threadId: null,
   });
 
   assert.equal(desiredState.kind, "target");
   if (desiredState.kind !== "target") return;
+  assert.deepEqual(desiredState.scope, scope);
   assert.deepEqual(desiredState.documents, []);
   assert.equal(desiredState.desiredActiveDocumentId, null);
+});
+
+test("complete target identity changes with supported hydration inputs", () => {
+  const scope: VisibleWorkspaceScope = {
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  };
+  const deriveTarget = (
+    targetScope: VisibleWorkspaceScope,
+    pageNumber: number,
+  ) => {
+    const desiredState = derivePdfWorkspaceHydrationDesiredState({
+      hasDocumentIdsQuery: false,
+      persistedWorkspace: {
+        activeDocumentId: "document-1",
+        openDocumentIds: ["document-1"],
+        pageByDocumentId: { "document-1": pageNumber },
+        updatedAt: "",
+      },
+      projectDocuments: [documentFixture("document-1")],
+      projectDocumentsLoaded: true,
+      scope: targetScope,
+      selectedDocumentIds: [],
+    });
+    assert.equal(desiredState.kind, "target");
+    if (desiredState.kind !== "target") {
+      throw new Error("Expected a hydration target.");
+    }
+    return desiredState;
+  };
+
+  const initial = deriveTarget(scope, 2);
+  const replacementPage = deriveTarget({ ...scope }, 3);
+  const replacementScope = deriveTarget(
+    { ...scope, apiUrl: "http://replacement-api.test" },
+    2,
+  );
+
+  assert.notEqual(replacementPage.targetKey, initial.targetKey);
+  assert.notEqual(replacementScope.targetKey, initial.targetKey);
 });
 
 test("thread hydration uses persisted workspace instead of stale selected document IDs", async () => {
@@ -156,7 +213,7 @@ test("thread hydration uses persisted workspace instead of stale selected docume
     options?: OpenDocumentOptions;
   }> = [];
   const activatedDocuments: string[] = [];
-  const hydratedScopes: string[] = [];
+  const hydratedScopes: VisibleWorkspaceScope[] = [];
   const viewerState: ViewerState = {
     activeDocumentId: null,
     openDocumentIds: [],
@@ -170,7 +227,7 @@ test("thread hydration uses persisted workspace instead of stale selected docume
       createElement(HydrationHarness, {
         hasDocumentIdsQuery: false,
         onActivateDocument: (documentId) => activatedDocuments.push(documentId),
-        onMarkHydrated: (scopeKey) => hydratedScopes.push(scopeKey),
+        onMarkHydrated: (scope) => hydratedScopes.push(scope),
         onOpenDocument: async (document, options) => {
           openedDocuments.push({ documentId: document.id, options });
         },
@@ -199,7 +256,13 @@ test("thread hydration uses persisted workspace instead of stale selected docume
       },
     ]);
     assert.deepEqual(activatedDocuments, ["thread-doc"]);
-    assert.deepEqual(hydratedScopes, ["scope"]);
+    assert.deepEqual(hydratedScopes, [
+      {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+        threadId: "thread-1",
+      },
+    ]);
   });
 });
 
