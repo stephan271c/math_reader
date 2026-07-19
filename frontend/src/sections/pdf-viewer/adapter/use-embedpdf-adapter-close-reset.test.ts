@@ -102,7 +102,6 @@ test("PDF adapter close removes only the closed backend document from public sta
         status: "loaded",
         error: null,
         source: "project",
-        backendDocumentId: otherDocumentId,
       },
     );
   });

@@ -35,6 +35,16 @@ const mixedLocalBackendIdentityRejected = {
   backendDocumentId: "backend-doc",
 } satisfies ViewerDocumentSession;
 
+const duplicateProjectBackendIdentityRejected = {
+  id: "backend-doc",
+  name: "Project.pdf",
+  status: "loaded",
+  error: null,
+  source: "project",
+  // @ts-expect-error project viewer sessions derive backend identity from id.
+  backendDocumentId: "other-backend-doc",
+} satisfies ViewerDocumentSession;
+
 const annotationSaveStateRejected = {
   id: "viewer-temp",
   name: "Local.pdf",
@@ -48,6 +58,7 @@ const annotationSaveStateRejected = {
 void uploadLifecycleRejected;
 void legacyUploadStatusRejected;
 void mixedLocalBackendIdentityRejected;
+void duplicateProjectBackendIdentityRejected;
 void annotationSaveStateRejected;
 
 function assertReadonlyViewerContracts(
@@ -69,10 +80,6 @@ function assertReadonlyViewerContracts(
   if (document) {
     // @ts-expect-error published document records cannot be mutated.
     document.status = "error";
-    if (document.source === "project") {
-      const backendDocumentId: string = document.backendDocumentId;
-      void backendDocumentId;
-    }
   }
 
   // @ts-expect-error published page maps cannot be assigned through an index.

@@ -52,7 +52,7 @@ function navigationViewerIdentity(
   const backendDocumentIdForViewerId = (viewerDocumentId: string) => {
     const document = viewerState.documents[viewerDocumentId];
     if (document?.source === "project") {
-      return document.backendDocumentId;
+      return document.id;
     }
     return backendDocumentIdsByViewerId[viewerDocumentId] ?? null;
   };

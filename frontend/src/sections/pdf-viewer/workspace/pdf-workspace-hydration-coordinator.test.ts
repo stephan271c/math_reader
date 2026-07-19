@@ -134,8 +134,7 @@ function createHarness(
       viewerState.openDocumentIds.find((viewerDocumentId) => {
         const document = viewerState.documents[viewerDocumentId];
         return (
-          document?.source === "project" &&
-          document.backendDocumentId === backendDocumentId
+          document?.source === "project" && document.id === backendDocumentId
         );
       }) ?? null,
     reportFailure: (failure) => failures.push(failure),

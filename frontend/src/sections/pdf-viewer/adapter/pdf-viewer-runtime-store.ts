@@ -98,11 +98,7 @@ function sameViewerDocument(
   ) {
     return false;
   }
-  return (
-    left.source === "local-upload" ||
-    (right.source === "project" &&
-      left.backendDocumentId === right.backendDocumentId)
-  );
+  return true;
 }
 
 function sameViewerDocuments(

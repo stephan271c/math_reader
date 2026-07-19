@@ -712,8 +712,7 @@ test("empty-viewer hydration opens and focuses the active PDF without background
         snapshot.openDocumentIds.find((documentId) => {
           const document = snapshot.documents[documentId];
           return (
-            document?.source === "project" &&
-            document.backendDocumentId === backendDocumentId
+            document?.source === "project" && document.id === backendDocumentId
           );
         }) ?? null
       );

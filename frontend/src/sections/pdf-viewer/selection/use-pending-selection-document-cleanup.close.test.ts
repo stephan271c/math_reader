@@ -6,7 +6,10 @@ import { createElement } from "react";
 import { render, waitFor } from "@testing-library/react";
 
 import { createPendingSelection } from "@/lib/chat/scope";
-import type { ViewerState } from "@/lib/pdf/viewer-state";
+import {
+  createProjectViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf/viewer-state";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
@@ -44,13 +47,11 @@ function state(openDocumentIds: string[]): ViewerState {
     documents: Object.fromEntries(
       openDocumentIds.map((id) => [
         id,
-        {
-          backendDocumentId: id.replace("viewer", "backend"),
+        createProjectViewerDocumentSnapshot({
           error: null,
           id,
-          source: "project" as const,
           status: "loaded" as const,
-        },
+        }),
       ]),
     ),
     openDocumentIds,
@@ -59,9 +60,9 @@ function state(openDocumentIds: string[]): ViewerState {
 
 test("closing A removes all A entries while preserving open B entries", async () => {
   const pendingSelections = [
-    entry("a-1", "viewer-a", "backend-a"),
-    entry("a-2", "viewer-a", "backend-a"),
-    entry("b-1", "viewer-b", "backend-b"),
+    entry("a-1", "backend-a", "backend-a"),
+    entry("a-2", "backend-a", "backend-a"),
+    entry("b-1", "backend-b", "backend-b"),
   ];
   const removed: PendingSelectionEntry[][] = [];
 
@@ -78,10 +79,10 @@ test("closing A removes all A entries while preserving open B entries", async ()
   }
 
   const view = render(
-    createElement(Harness, { viewerState: state(["viewer-a", "viewer-b"]) }),
+    createElement(Harness, { viewerState: state(["backend-a", "backend-b"]) }),
   );
   assert.equal(removed.length, 0);
-  view.rerender(createElement(Harness, { viewerState: state(["viewer-b"]) }));
+  view.rerender(createElement(Harness, { viewerState: state(["backend-b"]) }));
 
   await waitFor(() => assert.equal(removed.length, 1));
   assert.deepEqual(

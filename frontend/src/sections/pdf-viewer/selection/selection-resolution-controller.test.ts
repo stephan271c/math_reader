@@ -3,7 +3,11 @@ import test from "node:test";
 
 import type { ResolvedSelection } from "@/lib/api/backend";
 import { reidentifyPendingSelection } from "@/lib/chat/scope";
-import type { ViewerState } from "@/lib/pdf/viewer-state";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  createProjectViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf/viewer-state";
 import type {
   PendingSelectionAdmissionResult,
   PendingSelectionEntry,
@@ -110,22 +114,19 @@ function createHarness({
     documents: Object.fromEntries(
       Object.entries(backendIds).map(([viewerId, backendDocumentId]) => [
         viewerId,
-        backendDocumentId
-          ? {
-              backendDocumentId,
+        backendDocumentId === viewerId
+          ? createProjectViewerDocumentSnapshot({
               error: null,
               id: viewerId,
               name: `${viewerId}.pdf`,
-              source: "project" as const,
-              status: "loaded" as const,
-            }
-          : {
+              status: "loaded",
+            })
+          : createLocalUploadViewerDocumentSnapshot({
               error: null,
-              id: viewerId,
               name: `${viewerId}.pdf`,
-              source: "local-upload" as const,
-              status: "loaded" as const,
-            },
+              status: "loaded",
+              viewerId,
+            }),
       ]),
     ),
     openDocumentIds: Object.keys(backendIds),

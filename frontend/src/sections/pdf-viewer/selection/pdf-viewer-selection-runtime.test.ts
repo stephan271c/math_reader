@@ -14,18 +14,17 @@ import type {
 import { PdfViewerSelectionControllerRuntime } from "./pdf-viewer-selection-runtime";
 
 const viewerState = {
-  activeDocumentId: "viewer-doc",
+  activeDocumentId: "backend-doc",
   documents: {
-    "viewer-doc": {
-      backendDocumentId: "backend-doc",
+    "backend-doc": {
       error: null,
-      id: "viewer-doc",
-      name: "viewer-doc.pdf",
+      id: "backend-doc",
+      name: "backend-doc.pdf",
       source: "project" as const,
       status: "loaded" as const,
     },
   },
-  openDocumentIds: ["viewer-doc"],
+  openDocumentIds: ["backend-doc"],
 };
 
 test("StrictMode replay leaves one live handler and selection end publishes only a draft", async () => {
@@ -52,7 +51,7 @@ test("StrictMode replay leaves one live handler and selection end publishes only
     resolvePendingSelection: () => "missing" as const,
     viewerIdentity: {
       backendDocumentIdForViewerId: () => "backend-doc",
-      openViewerDocumentIdForBackendId: () => "viewer-doc",
+      openViewerDocumentIdForBackendId: () => "backend-doc",
     },
   } satisfies SelectionResolutionContext;
 
@@ -78,7 +77,7 @@ test("StrictMode replay leaves one live handler and selection end publishes only
       .values()
       .next()
       .value?.({
-        documentId: "viewer-doc",
+        documentId: "backend-doc",
         formattedSelection: [
           {
             pageIndex: 0,

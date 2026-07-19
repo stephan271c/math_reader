@@ -9,7 +9,6 @@ interface ViewerDocumentSessionBase {
 
 export interface ProjectViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "project";
-  backendDocumentId: string;
 }
 
 export interface LocalViewerDocumentSession extends ViewerDocumentSessionBase {
@@ -124,7 +123,6 @@ export function createProjectViewerDocumentSnapshot(options: {
     status: options.status,
     error: options.error,
     source: "project",
-    backendDocumentId: options.id,
   };
 }
 
@@ -188,7 +186,7 @@ export function backendDocumentIdForViewerDocument(
   lookup: ViewerDocumentBackendLookup = {},
 ): string | null {
   if (!document) return null;
-  if (document.source === "project") return document.backendDocumentId;
+  if (document.source === "project") return document.id;
   return lookup.localUploadBackendDocumentIds?.[document.id] ?? null;
 }
 
