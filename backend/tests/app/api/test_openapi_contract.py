@@ -171,6 +171,8 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "get",
             "/api/v1/observability/usage-summary",
         ): "getObservabilityUsageSummary",
+        ("get", "/api/v1/settings/ocr"): "getOcrSettings",
+        ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
     }
 
     actual = {
@@ -179,7 +181,47 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 37
+    assert len(actual) == 39
+
+
+def test_openapi_ocr_settings_uses_preference_only_request_union(
+    openapi_schema: dict,
+) -> None:
+    operation = _operation(openapi_schema, "/api/v1/settings/ocr", "put")
+    request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+
+    assert request_schema["discriminator"] == {
+        "propertyName": "provider",
+        "mapping": {
+            "glmocr": "#/components/schemas/GlmOcrPreference",
+            "mineru": "#/components/schemas/MineruOcrPreference",
+        },
+    }
+    assert {
+        candidate["$ref"].rsplit("/", 1)[-1] for candidate in request_schema["oneOf"]
+    } == {"GlmOcrPreference", "MineruOcrPreference"}
+
+    schemas = openapi_schema["components"]["schemas"]
+    assert "OcrConfigFile" not in schemas
+    assert schemas["GlmOcrPreference"]["additionalProperties"] is False
+    assert set(schemas["GlmOcrPreference"]["properties"]) == {"provider"}
+    assert schemas["MineruOcrPreference"]["additionalProperties"] is False
+    assert set(schemas["MineruOcrPreference"]["properties"]) == {
+        "provider",
+        "mineru_executable",
+    }
+    assert set(schemas["MineruOcrPreference"]["required"]) == {
+        "provider",
+        "mineru_executable",
+    }
+
+    for method in ("get", "put"):
+        response_schema = _operation(
+            openapi_schema,
+            "/api/v1/settings/ocr",
+            method,
+        )["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/OcrSettingsStatus"}
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:

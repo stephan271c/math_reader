@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,6 +15,26 @@ if TYPE_CHECKING:
 
     from tests.app.factories import AppTestFactory
     from tests.app.task_captures import CapturedDocumentTasks
+
+
+@pytest.fixture(autouse=True)
+def isolate_user_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
+    """Keep every app test away from the developer's real user configuration."""
+
+    from app.settings.ocr import get_process_boot_ocr_preference
+
+    monkeypatch.setenv(
+        "MATH_READER_CONFIG_PATH",
+        str(tmp_path / "user-config" / "config.json"),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+    try:
+        yield
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
 
 
 @pytest_asyncio.fixture

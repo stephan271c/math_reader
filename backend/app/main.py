@@ -31,14 +31,17 @@ from app.db.session import get_session_factory
 from app.ingestion.maintenance import (
     best_effort_prune_extraction_pipeline_configs_once_per_day,
 )
-from app.ingestion.ocr_providers.composition import build_default_ocr_provider
-from app.ingestion.ocr_providers.contracts import OcrProvider
 from app.observability.logging import configure_logging
 from app.observability.maintenance import (
     best_effort_prune_observability_logs_once_per_day,
 )
 from app.observability.middleware import request_timing_middleware
 from app.observability.service import ObservabilityService
+from app.settings.ocr import (
+    get_process_boot_ocr_preference,
+    OcrConfigRepository,
+    OcrSettingsService,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -78,18 +81,17 @@ async def _run_startup_maintenance_step(
 async def _lifespan(app: FastAPI):
     """Start process-scoped services and tear them down with the ASGI lifespan."""
 
+    ocr_config_repository = OcrConfigRepository()
+    app.state.ocr_settings_service = OcrSettingsService(
+        ocr_config_repository,
+        active=get_process_boot_ocr_preference(),
+    )
     # Retention cleanup is best effort; serving should not wait on daily
-    # maintenance once the required chat and OCR startup checks pass.
+    # maintenance once the required chat startup checks pass. The local launcher
+    # owns selected-provider runtime readiness before it starts FastAPI.
     startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
     try:
         await start_pdf_chat_agent(app)
-        ocr_provider: OcrProvider | None = getattr(
-            app.state,
-            "ocr_provider",
-            None,
-        )
-        if ocr_provider is not None and app.state.settings.ocr_enabled:
-            await ocr_provider.ensure_ready(verify_generation=False)
         yield
     finally:
         if not startup_maintenance_task.done():
@@ -121,7 +123,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers
     # requires a new approved authorization/fencing design.
     app.state.thread_run_coordinator = ThreadRunCoordinator(get_session_factory())
-    app.state.ocr_provider = build_default_ocr_provider(settings)
     app.state.observability_service = ObservabilityService(
         get_session_factory(),
         settings,

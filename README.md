@@ -239,37 +239,80 @@ uv run python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_refe
 
 
 # Full stack app setup
-From the top level directory:
+
+The canonical local launcher reads the saved OCR provider once, applies a fresh
+database migration, and then starts FastAPI, the existing Celery pipeline
+worker, and Next.js as host processes. PostgreSQL, Redis, migrations, and the
+optional GLM-OCR runtime remain Docker Compose services.
+
+On Linux, and on macOS when MinerU is selected, run from the top-level directory:
 
 ```bash
 ./scripts/dev.sh
 ```
 
-This script is the canonical local startup and migration path. It stops any
-existing Celery worker first, starts Postgres, Redis, and OCR, applies backend
-migrations from `backend/` with `uv run alembic upgrade head`, and only then
-starts the Celery worker, backend, and frontend.
+GLM-OCR selection starts the `glmocr` Compose profile and waits for the service
+before running a fresh blocking `docker compose run --rm migrate`. MinerU
+selection explicitly stops an old GLM-OCR service and starts only PostgreSQL and
+Redis. The worker starts only after the selected infrastructure and migration
+have succeeded. Backend and worker receive the same immutable boot OCR snapshot
+and use `localhost:5433`, `localhost:6380`, and `127.0.0.1:8080` rather than
+Compose DNS names.
 
-Press `Ctrl+C` to stop the frontend, backend, and Docker Compose services. To leave
-the Docker Compose services running after the frontend/backend stop:
+The current GLM-OCR Compose runtime requires NVIDIA and is not supported on
+macOS. Select a host MinerU configuration before launching on macOS; the
+launcher reports an actionable error instead of attempting the GLM container.
+
+Native Windows Celery is not officially supported. The PowerShell entry point
+is an explicitly best-effort development path using Celery's solo pool and one
+worker slot:
+
+```powershell
+.\scripts\dev.ps1
+```
+
+WSL2, with Math Reader and MinerU installed in the same distribution, is the
+supported Windows route:
+
+```powershell
+wsl --distribution Ubuntu
+```
+
+Then, inside WSL:
+
+```bash
+cd /path/to/math_reader
+./scripts/dev.sh
+```
+
+Press `Ctrl+C` to terminate and reap the exact host worker, backend, and frontend
+process groups owned by the launcher, then stop its repository-scoped Compose
+services. To leave the selected Compose services running after host processes
+stop:
 
 ```bash
 DEV_KEEP_COMPOSE=1 ./scripts/dev.sh
 ```
 
-Manual startup is available for targeted debugging, but keep migrations
-host-owned and current before starting workers:
+Manual Compose commands are portable, although environment assignment and host
+paths must use the native shell. For GLM-OCR infrastructure:
 
 ```bash
-docker compose up -d postgres redis ocr
-cd backend
-source .venv/bin/activate
-uv run alembic upgrade head
+docker compose --profile glmocr up -d --remove-orphans postgres redis ocr
+docker compose run --rm migrate
 ```
 
-The Compose `migrate` service remains a manual safety net for developers who
-directly run Compose-managed Celery. It is not the primary local startup path.
-Do not start `celery_worker` directly unless migrations are known to be current.
+For MinerU infrastructure, explicitly stop stale GLM-OCR before starting shared
+services and applying the same one-shot migration:
+
+```bash
+docker compose --profile glmocr stop ocr
+docker compose up -d --remove-orphans postgres redis
+docker compose run --rm migrate
+```
+
+The pipeline worker is host-owned; Compose no longer defines a `celery_worker`
+service. Do not start a worker before the one-shot migration succeeds.
 
 frontend:
 ```

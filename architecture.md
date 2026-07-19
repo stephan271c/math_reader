@@ -116,7 +116,7 @@ selection, transition, rollback, and ownership bugs.
 
 This package is the product backend.
 
-- `main.py`: creates the FastAPI app, configures CORS for local frontend development, initializes the chat agent/checkpointer during lifespan, and starts OCR runtime verification when configured.
+- `main.py`: creates the FastAPI app, configures CORS for local frontend development, initializes the chat agent/checkpointer during lifespan, and exposes the launcher-selected OCR preference through the settings service.
 - `api/router.py`: registers project, document, and chat routers under the configured API prefix.
 - `core/config.py`: environment-driven settings for database, pgvector dimensions, embeddings, LLM routing, Redis/Celery, OCR runtime, and task time limits.
 - `db/session.py`: async SQLAlchemy engine/session factory.
@@ -199,8 +199,8 @@ The runtime document lifecycle is split across product-domain app packages and C
 
 - `ingestion/ocr.py`:
   - loads source PDF bytes from the database
-  - ensures GLM-OCR runtime availability through `OcrRuntimeManager`
-  - runs `glmocr` against a temporary PDF file
+  - delegates readiness and parsing through the boot-selected OCR provider
+  - currently runs GLM-OCR through its provider adapter
   - strips NUL characters from OCR markdown/JSON
   - stores OCR markdown/blocks and source hashes
   - clears stale statement rows, retrieval chunks, and alignment pages
@@ -238,7 +238,11 @@ The runtime document lifecycle is split across product-domain app packages and C
   - Celery configuration and queue routing.
   - Task routing uses `Settings.worker_queue_name`, which prefers `DOCUMENT_PIPELINE_QUEUE_NAME` and falls back to the legacy `OCR_QUEUE_NAME`.
 
-The current Docker Compose setup runs PostgreSQL, Redis, the OCR container, and a Celery worker. FastAPI and the frontend are run separately during local development.
+The local launcher runs PostgreSQL, Redis, one-shot migrations, and the optional
+profile-selected GLM-OCR service through Docker Compose. FastAPI, the existing
+Celery pipeline worker, Next.js, and host MinerU executables share the host
+namespace. The launcher reads one OCR preference per boot and passes that exact
+snapshot to the API and worker.
 
 ### 2.5 Runtime Document Processing (`backend/doc_processing`)
 
@@ -393,8 +397,10 @@ Generated data directories, caches, dependency folders, and large experiment out
 ├── AGENTS.md                                      # workspace instructions
 ├── README.md                                      # top-level runbook
 ├── architecture.md                                # this document
-├── compose.yaml                                   # Postgres, Redis, OCR, Celery worker
+├── compose.yaml                                   # Postgres, Redis, migrations, optional GLM-OCR
 ├── scripts/
+│   ├── dev.sh                                     # POSIX wrapper for the shared launcher
+│   ├── dev.ps1                                    # PowerShell wrapper for the shared launcher
 │   └── build_glmocr_image.sh                      # local OCR image build helper
 ├── docs/
 │   └── research_pipeline/                         # OCR/reference research notes
@@ -571,7 +577,8 @@ Generated data directories, caches, dependency folders, and large experiment out
 
 3. OCR:
 - The Celery worker loads PDF bytes from `DocumentArtifact.source_pdf`.
-- `OcrRuntimeManager` ensures the GLM-OCR endpoint/container is reachable.
+- The boot-selected provider owns task-time runtime readiness; local GLM boots
+  are also shallow-probed by the launcher before the worker starts.
 - `DocumentOcrService` runs OCR and stores markdown, OCR blocks, and source hashes.
 - Stale statement rows, retrieval chunks, RAG manifest, and alignment pages are cleared.
 - Status moves to `ocr_ready`; if extraction config was supplied, the OCR task enqueues statement extraction.
@@ -783,8 +790,11 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - `compose.yaml` provisions:
   - `pgvector/pgvector:pg18-trixie`
   - Redis 7
-  - GLM-OCR/vLLM service
-  - Celery OCR/pipeline worker
+  - one-shot backend migrations
+  - optional `glmocr`-profile GLM-OCR/vLLM service
+- The shared local launcher runs FastAPI, Next.js, and the existing Celery
+  OCR/pipeline worker as exact host-owned process groups. This keeps a future
+  MinerU adapter in the same namespace as its native executable.
 - FastAPI allows local frontend CORS origins on `localhost:3000` and `127.0.0.1:3000`.
 - OCR can be managed by the app through Docker or provided as an external endpoint.
 - Chat checkpointing uses PostgreSQL in normal operation and memory fallback in SQLite/test mode.

@@ -28,6 +28,7 @@ services:
       retries: 10
 
   ocr:
+    profiles: ["glmocr"]
     build:
       context: ./backend/ocr_runtime
     restart: unless-stopped
@@ -60,43 +61,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-
-  celery_worker:
-    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
-    working_dir: /workspace/backend
-    command:
-      [
-        "uv",
-        "run",
-        "celery",
-        "-A",
-        "app.celery_app",
-        "worker",
-        "--loglevel=info",
-        "--queues=math_reader.ocr",
-        "--concurrency=1"
-      ]
-    volumes:
-      - .:/workspace
-      - celery_backend_venv:/workspace/backend/.venv
-    environment:
-      UV_LINK_MODE: copy
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/math_reader
-      PYTHONPATH: /workspace/backend
-      OCR_ENABLED: "true"
-      OCR_MANAGE_CONTAINER: "false"
-      OCR_API_HOST: "ocr"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      ocr:
-        condition: service_started
 
 volumes:
   postgres_data_18:

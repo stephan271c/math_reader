@@ -2259,6 +2259,22 @@
         "title": "FinishStepChunk",
         "type": "object"
       },
+      "GlmOcrPreference": {
+        "additionalProperties": false,
+        "description": "Select the application-owned GLM-OCR runtime.",
+        "properties": {
+          "provider": {
+            "const": "glmocr",
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "GlmOcrPreference",
+        "type": "object"
+      },
       "LineRegion": {
         "description": "API line-region payload resolved by geometry or line identity.",
         "properties": {
@@ -2380,6 +2396,34 @@
           "messageMetadata"
         ],
         "title": "MessageMetadataChunk",
+        "type": "object"
+      },
+      "MineruOcrPreference": {
+        "additionalProperties": false,
+        "description": "Select MinerU, optionally through one explicit native executable path.",
+        "properties": {
+          "mineru_executable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mineru Executable"
+          },
+          "provider": {
+            "const": "mineru",
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "mineru_executable"
+        ],
+        "title": "MineruOcrPreference",
         "type": "object"
       },
       "ObservabilityTimelineEventItem": {
@@ -2907,6 +2951,59 @@
           "total_cost"
         ],
         "title": "ObservabilityTimelineSummary",
+        "type": "object"
+      },
+      "OcrSettingsStatus": {
+        "additionalProperties": false,
+        "description": "Startup OCR state compared with the currently saved preference.",
+        "properties": {
+          "active": {
+            "discriminator": {
+              "mapping": {
+                "glmocr": "#/components/schemas/GlmOcrPreference",
+                "mineru": "#/components/schemas/MineruOcrPreference"
+              },
+              "propertyName": "provider"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GlmOcrPreference"
+              },
+              {
+                "$ref": "#/components/schemas/MineruOcrPreference"
+              }
+            ],
+            "title": "Active"
+          },
+          "configured": {
+            "discriminator": {
+              "mapping": {
+                "glmocr": "#/components/schemas/GlmOcrPreference",
+                "mineru": "#/components/schemas/MineruOcrPreference"
+              },
+              "propertyName": "provider"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GlmOcrPreference"
+              },
+              {
+                "$ref": "#/components/schemas/MineruOcrPreference"
+              }
+            ],
+            "title": "Configured"
+          },
+          "restart_required": {
+            "title": "Restart Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "active",
+          "configured",
+          "restart_required"
+        ],
+        "title": "OcrSettingsStatus",
         "type": "object"
       },
       "PdfRegion": {
@@ -9762,6 +9859,211 @@
         "summary": "Remove Project Document",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/settings/ocr": {
+      "get": {
+        "operationId": "getOcrSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OcrSettingsStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Ocr Settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "updateOcrSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "glmocr": "#/components/schemas/GlmOcrPreference",
+                    "mineru": "#/components/schemas/MineruOcrPreference"
+                  },
+                  "propertyName": "provider"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/GlmOcrPreference"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MineruOcrPreference"
+                  }
+                ],
+                "title": "Preference"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OcrSettingsStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Ocr Settings",
+        "tags": [
+          "settings"
         ]
       }
     }

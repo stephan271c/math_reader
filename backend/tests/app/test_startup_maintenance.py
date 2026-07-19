@@ -3,22 +3,76 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 import logging
+import os
+from pathlib import Path
 
 from fastapi import FastAPI
+import pytest
 
 from app.chat.runs.coordinator import ThreadRunCoordinator
 from app.core.config import Settings
 import app.main as main_module
-from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.settings.ocr import (
+    MineruOcrPreference,
+    OcrConfigRepository,
+    OcrConfigurationError,
+)
 
 
-def test_create_app_composes_glm_ocr_provider() -> None:
+def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
     app = main_module.create_app(Settings(_env_file=None, ocr_enabled=False))
 
-    assert isinstance(app.state.ocr_provider, GlmOcrProvider)
+    assert not hasattr(app.state, "ocr_provider")
 
 
-async def test_lifespan_preserves_shallow_ocr_startup_readiness(
+async def test_lifespan_captures_one_active_ocr_preference(
+    monkeypatch,
+    session_factory,
+) -> None:
+    repository = OcrConfigRepository()
+    active = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/opt/mineru/bin/mineru",
+    )
+    repository.write(active)
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
+    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
+    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=False)
+    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+
+    async with main_module._lifespan(app):
+        service = app.state.ocr_settings_service
+        assert service.active == active
+
+        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+        status = service.status()
+
+        assert status.active == active
+        assert status.configured == MineruOcrPreference(
+            provider="mineru",
+            mineru_executable=None,
+        )
+        assert status.restart_required is True
+
+
+async def test_lifespan_rejects_present_malformed_ocr_config() -> None:
+    path = Path(os.environ["MATH_READER_CONFIG_PATH"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{invalid", encoding="utf-8")
+
+    with pytest.raises(OcrConfigurationError, match="is invalid"):
+        async with main_module._lifespan(FastAPI()):
+            raise AssertionError("lifespan must not start")
+
+
+async def test_lifespan_does_not_probe_ocr_provider_readiness(
     monkeypatch,
     session_factory,
 ) -> None:
@@ -41,9 +95,9 @@ async def test_lifespan_preserves_shallow_ocr_startup_readiness(
     app.state.ocr_provider = _Provider()
 
     async with main_module._lifespan(app):
-        assert readiness_calls == [False]
+        assert readiness_calls == []
 
-    assert readiness_calls == [False]
+    assert readiness_calls == []
 
 
 async def test_startup_maintenance_logs_and_swallows_step_failures(

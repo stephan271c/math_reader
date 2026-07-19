@@ -1201,6 +1201,18 @@ export type FinishStepChunk = {
 };
 
 /**
+ * GlmOcrPreference
+ *
+ * Select the application-owned GLM-OCR runtime.
+ */
+export type GlmOcrPreference = {
+    /**
+     * Provider
+     */
+    provider: 'glmocr';
+};
+
+/**
  * LineRegion
  *
  * API line-region payload resolved by geometry or line identity.
@@ -1268,6 +1280,22 @@ export type MessageMetadataChunk = {
      * Type
      */
     type?: 'message-metadata';
+};
+
+/**
+ * MineruOcrPreference
+ *
+ * Select MinerU, optionally through one explicit native executable path.
+ */
+export type MineruOcrPreference = {
+    /**
+     * Mineru Executable
+     */
+    mineru_executable: string | null;
+    /**
+     * Provider
+     */
+    provider: 'mineru';
 };
 
 /**
@@ -1503,6 +1531,34 @@ export type ObservabilityTimelineSummary = {
      * Total Tokens
      */
     total_tokens: number;
+};
+
+/**
+ * OcrSettingsStatus
+ *
+ * Startup OCR state compared with the currently saved preference.
+ */
+export type OcrSettingsStatus = {
+    /**
+     * Active
+     */
+    active: ({
+        provider: 'glmocr';
+    } & GlmOcrPreference) | ({
+        provider: 'mineru';
+    } & MineruOcrPreference);
+    /**
+     * Configured
+     */
+    configured: ({
+        provider: 'glmocr';
+    } & GlmOcrPreference) | ({
+        provider: 'mineru';
+    } & MineruOcrPreference);
+    /**
+     * Restart Required
+     */
+    restart_required: boolean;
 };
 
 /**
@@ -5137,3 +5193,108 @@ export type RemoveProjectDocumentResponses = {
 };
 
 export type RemoveProjectDocumentResponse = RemoveProjectDocumentResponses[keyof RemoveProjectDocumentResponses];
+
+export type GetOcrSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/ocr';
+};
+
+export type GetOcrSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetOcrSettingsError = GetOcrSettingsErrors[keyof GetOcrSettingsErrors];
+
+export type GetOcrSettingsResponses = {
+    /**
+     * Successful Response
+     */
+    200: OcrSettingsStatus;
+};
+
+export type GetOcrSettingsResponse = GetOcrSettingsResponses[keyof GetOcrSettingsResponses];
+
+export type UpdateOcrSettingsData = {
+    /**
+     * Preference
+     */
+    body: ({
+        provider: 'glmocr';
+    } & GlmOcrPreference) | ({
+        provider: 'mineru';
+    } & MineruOcrPreference);
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/ocr';
+};
+
+export type UpdateOcrSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateOcrSettingsError = UpdateOcrSettingsErrors[keyof UpdateOcrSettingsErrors];
+
+export type UpdateOcrSettingsResponses = {
+    /**
+     * Successful Response
+     */
+    200: OcrSettingsStatus;
+};
+
+export type UpdateOcrSettingsResponse = UpdateOcrSettingsResponses[keyof UpdateOcrSettingsResponses];

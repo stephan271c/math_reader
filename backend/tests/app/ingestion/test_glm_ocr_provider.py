@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import builtins
 from pathlib import Path
 
 import pytest
 
 from app.core.config import Settings
-from app.ingestion.ocr_providers.composition import build_default_ocr_provider
+from app.ingestion.ocr_providers.composition import (
+    OcrProviderUnavailableError,
+    build_default_ocr_provider,
+)
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.settings.ocr import (
+    GlmOcrPreference,
+    get_process_boot_ocr_preference,
+    MineruOcrPreference,
+    OcrConfigRepository,
+)
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -114,3 +124,42 @@ def test_default_ocr_composition_selects_glm() -> None:
 
     assert isinstance(provider, GlmOcrProvider)
     assert provider.identity.name == "glmocr"
+
+
+def test_manual_worker_fallback_captures_preference_once_across_file_edit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = OcrConfigRepository(tmp_path / "config.json")
+    repository.write(GlmOcrPreference(provider="glmocr"))
+    monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
+    get_process_boot_ocr_preference.cache_clear()
+
+    try:
+        first = build_default_ocr_provider(Settings(_env_file=None))
+        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+        second = build_default_ocr_provider(Settings(_env_file=None))
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+
+    assert isinstance(first, GlmOcrProvider)
+    assert isinstance(second, GlmOcrProvider)
+
+
+def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_import = builtins.__import__
+
+    def guarded_import(name: str, *args, **kwargs):
+        if name == "app.ingestion.ocr_providers.glm":
+            pytest.fail("MinerU composition imported the GLM provider")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+
+    with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
+        build_default_ocr_provider(
+            Settings(_env_file=None),
+            MineruOcrPreference(provider="mineru", mineru_executable=None),
+        )

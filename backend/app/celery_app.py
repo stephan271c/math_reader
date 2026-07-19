@@ -18,6 +18,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
 from app.observability.logging import configure_logging
+from app.settings.ocr import get_process_boot_ocr_preference
 
 
 settings = get_settings()
@@ -45,6 +46,13 @@ def _configure_celery_logging(**_: object) -> None:
     """Apply app logging when Celery initializes worker logging."""
 
     configure_logging(settings)
+
+
+@signals.worker_init.connect
+def _capture_worker_boot_ocr_preference(**_: object) -> None:
+    """Freeze direct-launch OCR fallback state before this worker accepts tasks."""
+
+    get_process_boot_ocr_preference()
 
 
 # Task modules register Celery tasks at import time; keep this after app
