@@ -668,6 +668,7 @@ test("new-thread create and admission use one identical captured workspace", asy
     run?: Record<string, unknown>;
   } = {};
   let createdThreadId = "";
+  let runThreadId = "";
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
@@ -688,6 +689,7 @@ test("new-thread create and admission use one identical captured workspace", asy
       });
     }
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      runThreadId = url.pathname.split("/").at(-2) ?? "";
       bodies.run = (await request.clone().json()) as Record<string, unknown>;
       return jsonResponse(
         {
@@ -711,6 +713,8 @@ test("new-thread create and admission use one identical captured workspace", asy
     await user.click(view.getByRole("button", { name: "Send" }));
     await waitFor(() => assert.ok(bodies.run));
     assert.equal(captureControls.calls, 1);
+    assert.notEqual(createdThreadId, "");
+    assert.equal(runThreadId, createdThreadId);
     assert.deepEqual(bodies.create?.workspaceState, bodies.run?.workspaceState);
   } finally {
     view.unmount();

@@ -45,7 +45,6 @@ const context: ChatRunContext = {
   agentModel: "model-1",
   agentProvider: "provider-1",
   agentReasoningEffort: "high",
-  project_id: "project-1",
   selections: [
     {
       document_id: "document-1",
@@ -152,6 +151,7 @@ test("chat command adapters send one generated command with stable human identit
   assert.equal("currentPdfName" in requests[0].jsonBody!, false);
   assert.equal("currentPdfDocumentId" in requests[0].jsonBody!, false);
   assert.equal("currentPdfPage" in requests[0].jsonBody!, false);
+  assert.equal("project_id" in requests[0].jsonBody!, false);
 });
 
 test("start serialization preserves empty, same-document, and cross-document selection order", async () => {
@@ -480,6 +480,10 @@ test("edit selections mutation distinguishes preserve, replace, and clear", asyn
   assert.deepEqual(
     (bodies[2] as { workspaceState: unknown }).workspaceState,
     workspaceState,
+  );
+  assert.equal(
+    bodies.every((body) => !("project_id" in (body as object))),
+    true,
   );
 });
 

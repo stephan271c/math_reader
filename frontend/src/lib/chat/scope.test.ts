@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   applyResolvedPendingSelectionData,
+  backendSelectionsForChat,
   buildHumanMessage,
-  buildRunContext,
   buildRunContextFromBackendSelections,
   createPendingSelection,
   parseDocumentIds,
@@ -14,11 +14,10 @@ import {
   serializeDocumentIds,
 } from "@/lib/chat/scope";
 
-test("scope helpers keep project scope stable", () => {
+test("scope helpers and empty run context use canonical values", () => {
   assert.deepEqual(parseDocumentIds("a,b,,c"), ["a", "b", "c"]);
   assert.equal(serializeDocumentIds(["a", "b", "a"]), "a,b");
-  assert.deepEqual(buildRunContext("project-1", []), {
-    project_id: "project-1",
+  assert.deepEqual(buildRunContextFromBackendSelections([]), {
     selections: [],
     agentModel: null,
     agentApiKey: null,
@@ -28,11 +27,10 @@ test("scope helpers keep project scope stable", () => {
   });
 });
 
-test("run context includes transient selection and model settings", () => {
+test("run context includes backend selections and model settings", () => {
   assert.deepEqual(
-    buildRunContext(
-      "project-1",
-      [
+    buildRunContextFromBackendSelections(
+      backendSelectionsForChat([
         createPendingSelection({
           identity: {
             type: "backend",
@@ -43,7 +41,7 @@ test("run context includes transient selection and model settings", () => {
           pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
           text: "Selected text",
         }),
-      ],
+      ]),
       {
         agentModel: " glm-5.1 ",
         agentApiKey: " sk-test ",
@@ -53,7 +51,6 @@ test("run context includes transient selection and model settings", () => {
       },
     ),
     {
-      project_id: "project-1",
       selections: [
         {
           document_id: "doc-1",
@@ -83,11 +80,7 @@ test("run context detaches captured backend selections", () => {
       text: "Selection A",
     },
   ];
-  const context = buildRunContextFromBackendSelections(
-    "project-1",
-    selections,
-    {},
-  );
+  const context = buildRunContextFromBackendSelections(selections, {});
   selections[0]!.text = "mutated";
   selections[0]!.pages[0]!.rects[0]!.x1 = 99;
 
@@ -97,11 +90,10 @@ test("run context detaches captured backend selections", () => {
 
 test("run context keeps unknown provider strings for backend validation", () => {
   assert.deepEqual(
-    buildRunContext("project-1", [], {
+    buildRunContextFromBackendSelections([], {
       agentProvider: " custom-backend-provider ",
     }),
     {
-      project_id: "project-1",
       selections: [],
       agentModel: null,
       agentApiKey: null,
@@ -114,7 +106,7 @@ test("run context keeps unknown provider strings for backend validation", () => 
 
 test("run context normalizes blank provider strings to null", () => {
   assert.equal(
-    buildRunContext("project-1", [], {
+    buildRunContextFromBackendSelections([], {
       agentProvider: "   ",
     }).agentProvider,
     null,
@@ -133,7 +125,7 @@ test("pending selection keeps local identity separate from API document id", () 
 
   assert.equal("document_id" in selection, false);
   assert.throws(
-    () => buildRunContext("project-1", [selection]),
+    () => backendSelectionsForChat([selection]),
     /backend document identity/,
   );
 });

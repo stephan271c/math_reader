@@ -16,7 +16,11 @@ import {
   backendSelectionsForChat,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat/scope";
-import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
+import {
+  chatSubmissionSourceScope,
+  createChatSubmissionTarget,
+  sameVisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import { ChatHeader } from "@/sections/chat/chat-header";
@@ -107,7 +111,7 @@ export function ChatPanel() {
     buildCurrentRunContext,
     buildRunContextForSelectionRequests,
     settingsPayload,
-  } = useChatRunContext({ projectId });
+  } = useChatRunContext();
   const citationMessages = chatActions.liveAssistant
     ? [...chatActions.canonicalMessages, chatActions.liveAssistant]
     : chatActions.canonicalMessages;
@@ -161,17 +165,16 @@ export function ChatPanel() {
       const capturedSelections = backendSelectionsForChat(
         pendingSelections.map((entry) => entry.selection),
       );
-      const sourceScope = { ...routeScopeRef.current };
-      const intentThreadId = sourceScope.threadId ?? uuidv4();
+      const target = createChatSubmissionTarget(routeScopeRef.current);
+      const sourceScope = chatSubmissionSourceScope(target);
       const humanMessageId = uuidv4();
       const context = buildRunContextForSelectionRequests(capturedSelections);
       const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
       const submissionIntent = {
         context,
         humanMessageId,
-        sourceScope,
+        target,
         text: input,
-        threadId: intentThreadId,
         workspaceCapture,
       } as const;
       if (

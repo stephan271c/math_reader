@@ -1,316 +1,35 @@
 import "@/test/dom-test-setup";
 
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import {
-  createElement,
-  useEffect,
-  useState,
-  type ComponentProps,
-  type ComponentType,
-  type ReactNode,
-} from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { act, render, waitFor } from "@testing-library/react";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { act, waitFor } from "@testing-library/react";
 
 import { jsonResponse } from "@/test/fetch";
 import { ApiError } from "@/lib/api/errors";
 import { queryKeys } from "@/lib/query-keys";
-import type { ChatRunContext } from "@/lib/chat/scope";
 import type { ChatThread, Message } from "@/lib/chat/types";
-import { projectThreadsFromCachedQueryData } from "@/lib/chat/threads/list-cache";
-import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import {
-  useWorkspaceScope,
-  WorkspaceScopeProvider,
-} from "@/sections/workspace/workspace-scope";
-import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { useChatActions, type ChatActions } from "./use-chat-actions";
-
-const apiUrl = "http://api.test";
-const threadId = "thread-1";
-const now = "2026-07-13T12:00:00.000Z";
-
-type NuqsProps = Omit<ComponentProps<typeof NuqsTestingAdapter>, "children"> & {
-  children?: ReactNode;
-};
-const OptionalChildrenNuqsTestingAdapter =
-  NuqsTestingAdapter as ComponentType<NuqsProps>;
-
-const context: ChatRunContext = {
-  agentApiKey: null,
-  agentBaseUrl: null,
-  agentModel: null,
-  agentProvider: null,
-  agentReasoningEffort: null,
-  project_id: "project-1",
-  selections: [],
-};
-
-function workspaceCapture(
-  capturedThreadId: string | null = threadId,
-  projectId = "project-1",
-) {
-  return {
-    scope: { apiUrl, projectId, threadId: capturedThreadId },
-    payload: {
-      activeDocumentId: "document-1",
-      openDocumentIds: ["document-1", "document-2"],
-      pageByDocumentId: { "document-1": 4, "document-2": 9 },
-    },
-  };
-}
-
-function submissionSourceScope(
-  capturedThreadId: string | null = threadId,
-  projectId = "project-1",
-) {
-  return { apiUrl, projectId, threadId: capturedThreadId };
-}
-
-function cachedProjectThread(
-  queryClient: QueryClient,
-  projectId: string,
-  expectedThreadId: string,
-): ChatThread | undefined {
-  for (const [, data] of queryClient.getQueriesData({
-    queryKey: queryKeys.projectThreadsRoot(apiUrl, projectId),
-  })) {
-    const thread = projectThreadsFromCachedQueryData(data).find(
-      (candidate) => candidate.id === expectedThreadId,
-    );
-    if (thread) return thread;
-  }
-  return undefined;
-}
-
-type InvalidationFilters = Parameters<QueryClient["invalidateQueries"]>[0];
-
-function recordQueryInvalidations(
-  testContext: TestContext,
-  queryClient: QueryClient,
-): InvalidationFilters[] {
-  const invalidations: InvalidationFilters[] = [];
-  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
-  testContext.mock.method(
-    queryClient,
-    "invalidateQueries",
-    (filters: InvalidationFilters) => {
-      invalidations.push(filters);
-      return invalidateQueries(filters);
-    },
-  );
-  return invalidations;
-}
-
-function invalidationForQueryKey(
-  invalidations: InvalidationFilters[],
-  queryKey: readonly unknown[],
-): InvalidationFilters | undefined {
-  return invalidations.find((filters) =>
-    isDeepStrictEqual(filters?.queryKey, queryKey),
-  );
-}
-
-function contextWithSelection(documentId: string): ChatRunContext {
-  return {
-    ...context,
-    selections: [
-      {
-        document_id: documentId,
-        pages: [{ page_index: 0, rects: [] }],
-        sentence_indices: null,
-        source_offsets: null,
-        text: "Selected text",
-      },
-    ],
-  };
-}
-
-function human(id: string, text: string): Message {
-  return { id, role: "user", parts: [{ type: "text", text }] };
-}
-
-function assistant(id: string, text: string): Message {
-  return {
-    id,
-    role: "assistant",
-    parts: [{ type: "text", text, state: "done" }],
-  };
-}
-
-function threadFixture(
-  id: string = threadId,
-  projectId: string = "project-1",
-): ChatThread {
-  return {
-    created_at: now,
-    id,
-    preview: "Question",
-    project_id: projectId,
-    title: "Question",
-    updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
-    },
-  };
-}
-
-function liveEventStream(initialStatus: Record<string, unknown>) {
-  const encoder = new TextEncoder();
-  let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const response = new Response(
-    new ReadableStream<Uint8Array>({
-      start(nextController) {
-        controller = nextController;
-        nextController.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({
-              type: "thread.run.status",
-              ...initialStatus,
-            })}\n\n`,
-          ),
-        );
-      },
-    }),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-  return {
-    emit(type: string, payload: Record<string, unknown>) {
-      controller.enqueue(
-        encoder.encode(`data: ${JSON.stringify({ type, ...payload })}\n\n`),
-      );
-    },
-    response,
-  };
-}
-
-function runEvent(
-  status: "cancelled" | "failed" | "idle" | "running",
-  overrides: Record<string, unknown> = {},
-) {
-  return {
-    activeRunId: status === "running" ? "run-1" : null,
-    activity: status === "running" ? "running" : "idle",
-    error: null,
-    regeneration: {
-      availability: status === "running" ? "unavailable" : "ineligible",
-    },
-    runId: "run-1",
-    threadId,
-    ...overrides,
-  };
-}
-
-function createHarness(
-  initialMessages: Message[],
-  initialThreadId: string | null = threadId,
-) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false, staleTime: Infinity },
-    },
-  });
-  const thread = threadFixture();
-  installWorkspaceQueryFixture(queryClient, {
-    activeProjectId: "project-1",
-    apiUrl,
-    projectDocuments: [],
-    projects: [
-      { id: "project-1", name: "Project 1" },
-      { id: "project-2", name: "Project 2" },
-    ],
-    threads: [thread],
-  });
-  if (initialThreadId) {
-    queryClient.setQueryData(
-      queryKeys.chatThread(apiUrl, initialThreadId),
-      thread,
-    );
-    queryClient.setQueryData(
-      queryKeys.threadMessages(apiUrl, initialThreadId),
-      initialMessages,
-    );
-  }
-  const latest: { current: ChatActions | null } = { current: null };
-  const searchParams = new URLSearchParams({
-    apiUrl,
-    projectId: "project-1",
-  });
-  if (initialThreadId) searchParams.set("threadId", initialThreadId);
-  let replaceParams: ((params: URLSearchParams) => void) | null = null;
-  let currentParams = searchParams;
-
-  function Probe() {
-    const scope = useWorkspaceScope();
-    const actions = useChatActions({
-      apiUrl: scope.apiUrl,
-      projectId: scope.activeProjectId,
-      threadId: scope.threadId ?? null,
-    });
-    useEffect(() => {
-      latest.current = actions;
-    }, [actions]);
-    return null;
-  }
-
-  function Harness() {
-    const [params, setParams] = useState(searchParams);
-    replaceParams = setParams;
-    currentParams = params;
-    return createElement(
-      OptionalChildrenNuqsTestingAdapter,
-      {
-        hasMemory: true,
-        searchParams: params,
-        onUrlUpdate: (event) =>
-          setParams(new URLSearchParams(event.searchParams)),
-      },
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(
-          SearchParamsContext.Provider,
-          { value: params },
-          createElement(
-            WorkspaceScopeProvider,
-            null,
-            createElement(
-              WorkspaceNavigationProvider,
-              null,
-              createElement(Probe),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  const view = render(createElement(Harness));
-  return {
-    get actions() {
-      assert.ok(latest.current);
-      return latest.current;
-    },
-    queryClient,
-    get searchParams() {
-      return currentParams;
-    },
-    replaceRoute(params: URLSearchParams) {
-      const replace = replaceParams;
-      assert.ok(replace);
-      act(() => replace(params));
-    },
-    unmount: view.unmount,
-  };
-}
+  apiUrl,
+  assistant,
+  cachedProjectThread,
+  context,
+  contextWithSelection,
+  createHarness,
+  existingSubmissionTarget,
+  human,
+  invalidationForQueryKey,
+  liveEventStream,
+  newSubmissionTarget,
+  now,
+  recordQueryInvalidations,
+  runEvent,
+  threadFixture,
+  threadId,
+  workspaceCapture,
+  type InvalidationFilters,
+} from "./use-chat-actions.test-support";
+import type { ChatActions } from "./use-chat-actions";
 
 test("204 Stop ends request pending while backend running status remains authoritative", async () => {
   const live = liveEventStream(
@@ -805,12 +524,17 @@ test("terminal completion remains authoritative while the Stop request is pendin
 test("accepted submit ends command pending before assistant completion", async (t) => {
   const live = liveEventStream(runEvent("idle"));
   const originalFetch = globalThis.fetch;
+  let ensureCalls = 0;
   let startCalls = 0;
   const captured: { runBody?: Record<string, unknown> } = {};
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return live.response;
+    if (request.method === "PUT") {
+      ensureCalls += 1;
+      return new Response("Unexpected thread creation", { status: 500 });
+    }
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
       startCalls += 1;
       captured.runBody = (await request.clone().json()) as Record<
@@ -839,14 +563,14 @@ test("accepted submit ends command pending before assistant completion", async (
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-new",
-        sourceScope: submissionSourceScope(),
+        target: existingSubmissionTarget(),
         text: "Question",
-        threadId,
         workspaceCapture: capture,
       });
     });
 
     assert.equal(outcome.kind, "admitted");
+    assert.equal(ensureCalls, 0);
     assert.equal(startCalls, 1);
     assert.deepEqual(captured.runBody?.workspaceState, capture.payload);
     assert.deepEqual(
@@ -955,9 +679,8 @@ for (const failureMode of ["synchronous", "rejected"] as const) {
         outcome = await harness.actions.submit({
           context,
           humanMessageId: "human-new",
-          sourceScope: submissionSourceScope(),
+          target: existingSubmissionTarget(),
           text: "Question",
-          threadId,
           workspaceCapture: workspaceCapture(),
         });
       });
@@ -1034,9 +757,8 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-stable",
-        sourceScope: submissionSourceScope(),
+        target: existingSubmissionTarget(),
         text: "Question",
-        threadId,
         workspaceCapture: capture,
       });
     });
@@ -1145,9 +867,8 @@ test("500 submit with the exact canonical human refreshes every API-scoped selec
       outcome = await harness.actions.submit({
         context: pluralContext,
         humanMessageId: "human-stable",
-        sourceScope: submissionSourceScope(),
+        target: existingSubmissionTarget(),
         text: "Question",
-        threadId,
         workspaceCapture: workspaceCapture(),
       });
     });
@@ -1167,169 +888,6 @@ test("500 submit with the exact canonical human refreshes every API-scoped selec
       harness.queryClient.getQueryState(otherApiAnchorKey)?.isInvalidated,
       false,
     );
-  } finally {
-    harness.unmount();
-    globalThis.fetch = originalFetch;
-    harness.queryClient.clear();
-  }
-});
-
-test("unresolved new-thread transport failure remains ambiguous without a run", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let ensureCalls = 0;
-  let startCalls = 0;
-  t.mock.method(console, "error", () => undefined);
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (request.method === "PUT") {
-      ensureCalls += 1;
-      throw new TypeError("offline");
-    }
-    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
-      startCalls += 1;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const harness = createHarness([], null);
-
-  try {
-    let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
-    await act(async () => {
-      outcome = await harness.actions.submit({
-        context,
-        humanMessageId: "human-stable",
-        sourceScope: submissionSourceScope(null),
-        text: "Question",
-        threadId: "thread-stable",
-        workspaceCapture: workspaceCapture(null),
-      });
-    });
-    assert.equal(outcome.kind, "ambiguous");
-    assert.equal(ensureCalls, 1);
-    assert.equal(startCalls, 0);
-    assert.equal(outcome.createdThreadId, null);
-  } finally {
-    harness.unmount();
-    globalThis.fetch = originalFetch;
-    harness.queryClient.clear();
-  }
-});
-
-test("mismatched ensure responses never seed caches, navigate, or start a run", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let startCalls = 0;
-  t.mock.method(console, "error", () => undefined);
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (request.method === "PUT") {
-      return jsonResponse(threadFixture("wrong-thread"));
-    }
-    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
-      startCalls += 1;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const harness = createHarness([], null);
-
-  try {
-    let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
-    await act(async () => {
-      outcome = await harness.actions.submit({
-        context,
-        humanMessageId: "human-stable",
-        sourceScope: submissionSourceScope(null),
-        text: "Question",
-        threadId: "thread-stable",
-        workspaceCapture: workspaceCapture(null),
-      });
-    });
-    assert.equal(outcome.kind, "ambiguous");
-    assert.equal(startCalls, 0);
-    assert.equal(
-      harness.queryClient.getQueryData(
-        queryKeys.chatThread(apiUrl, "thread-stable"),
-      ),
-      undefined,
-    );
-    assert.equal(harness.searchParams.get("threadId"), null);
-  } finally {
-    harness.unmount();
-    globalThis.fetch = originalFetch;
-    harness.queryClient.clear();
-  }
-});
-
-test("route replacement during thread ensure does not navigate the replacement route", async () => {
-  const newThreadId = "thread-new";
-  const canonicalCreatedThread = threadFixture(newThreadId);
-  const originalFetch = globalThis.fetch;
-  let resolveEnsure!: (response: Response) => void;
-  let markEnsureStarted!: () => void;
-  const ensureResponse = new Promise<Response>((resolve) => {
-    resolveEnsure = resolve;
-  });
-  const ensureStarted = new Promise<void>((resolve) => {
-    markEnsureStarted = resolve;
-  });
-  let startCalls = 0;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (request.method === "PUT") {
-      markEnsureStarted();
-      return ensureResponse;
-    }
-    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
-      startCalls += 1;
-      return jsonResponse(
-        { humanMessageId: "human-stable", threadId: newThreadId },
-        { status: 202 },
-      );
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/chat/threads")) {
-      return jsonResponse([]);
-    }
-    return new Response("Unexpected request", { status: 500 });
-  };
-  const harness = createHarness([], null);
-
-  try {
-    const sourceActions = harness.actions;
-    let submission!: Promise<Awaited<ReturnType<ChatActions["submit"]>>>;
-    act(() => {
-      submission = sourceActions.submit({
-        context,
-        humanMessageId: "human-stable",
-        sourceScope: submissionSourceScope(null),
-        text: "Question",
-        threadId: newThreadId,
-        workspaceCapture: workspaceCapture(null),
-      });
-    });
-    await ensureStarted;
-    harness.replaceRoute(
-      new URLSearchParams({ apiUrl, projectId: "project-2" }),
-    );
-    await act(async () => {
-      resolveEnsure(jsonResponse(canonicalCreatedThread));
-      assert.equal((await submission).kind, "admitted");
-    });
-
-    assert.equal(startCalls, 1);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(
-        queryKeys.chatThread(apiUrl, newThreadId),
-      ),
-      canonicalCreatedThread,
-    );
-    assert.deepEqual(
-      cachedProjectThread(harness.queryClient, "project-1", newThreadId),
-      canonicalCreatedThread,
-    );
-    assert.equal(harness.searchParams.get("projectId"), "project-2");
-    assert.equal(harness.searchParams.get("threadId"), null);
   } finally {
     harness.unmount();
     globalThis.fetch = originalFetch;
@@ -1396,9 +954,8 @@ test("route-scoped command pending does not leak or let stale completion clear n
       firstSubmission = firstActions.submit({
         context,
         humanMessageId: "human-first",
-        sourceScope: submissionSourceScope(),
+        target: existingSubmissionTarget(),
         text: "First question",
-        threadId,
         workspaceCapture: workspaceCapture(),
       });
     });
@@ -1416,11 +973,10 @@ test("route-scoped command pending does not leak or let stale completion clear n
     let secondSubmission!: Promise<Awaited<ReturnType<ChatActions["submit"]>>>;
     act(() => {
       secondSubmission = harness.actions.submit({
-        context: { ...context, project_id: "project-2" },
+        context,
         humanMessageId: "human-second",
-        sourceScope: submissionSourceScope(null, "project-2"),
+        target: newSubmissionTarget(secondThreadId, "project-2"),
         text: "Second question",
-        threadId: secondThreadId,
         workspaceCapture: workspaceCapture(null, "project-2"),
       });
     });
@@ -1494,9 +1050,8 @@ test("definitive pre-admission rejection is classified without reconciliation", 
       outcome = await harness.actions.submit({
         context,
         humanMessageId: "human-rejected",
-        sourceScope: submissionSourceScope(),
+        target: existingSubmissionTarget(),
         text: "Question",
-        threadId,
         workspaceCapture: workspaceCapture(),
       });
     });

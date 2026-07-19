@@ -21,8 +21,11 @@ import type { ChatThread, Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  chatSubmissionCommandScope,
+  chatSubmissionSourceScope,
   sameVisibleWorkspaceScope,
   visibleWorkspaceScopeBelongsToCommand,
+  type ChatSubmissionTarget,
   type VisibleWorkspaceScope,
 } from "@/lib/workspace/visible-scope";
 import {
@@ -55,9 +58,8 @@ export type SubmitOutcome = Readonly<{
 export type ChatSubmissionIntent = Readonly<{
   context: ChatRunContext;
   humanMessageId: string;
-  sourceScope: VisibleWorkspaceScope;
+  target: ChatSubmissionTarget;
   text: string;
-  threadId: string;
   workspaceCapture: ThreadWorkspaceCapture | null;
 }>;
 
@@ -126,8 +128,16 @@ function isDefinitivePreAdmissionRejection(error: unknown): boolean {
 
 function requireSubmissionIntent(intent: ChatSubmissionIntent): string {
   const text = intent.text.trim();
-  if (!text || !intent.humanMessageId || !intent.threadId) {
+  const sourceScope = chatSubmissionSourceScope(intent.target);
+  const commandScope = chatSubmissionCommandScope(intent.target);
+  if (!text) {
     throw new Error("Cannot submit an empty chat message.");
+  }
+  if (!sourceScope.projectId.trim()) {
+    throw new Error("Cannot submit a chat message without a project.");
+  }
+  if (!intent.humanMessageId.trim() || !commandScope.threadId.trim()) {
+    throw new Error("Cannot submit a chat message with a blank identity.");
   }
   return text;
 }
@@ -369,27 +379,23 @@ export function useChatActions({
 
   const submit = useCallback<ChatActions["submit"]>(
     async (intent) => {
-      const sourceScope = { ...intent.sourceScope };
+      const target = intent.target;
+      const sourceScope = chatSubmissionSourceScope(target);
+      const commandScope = chatSubmissionCommandScope(target);
       let createdThreadId: string | null = null;
       let text: string;
       let workspaceState: ThreadWorkspacePayload;
       try {
+        text = requireSubmissionIntent(intent);
         if (!sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
           throw new Error(
             "The visible chat route changed before the command could be sent.",
           );
         }
-        text = requireSubmissionIntent(intent);
         workspaceState = requireWorkspaceCapture(
           intent.workspaceCapture,
           sourceScope,
         );
-        if (
-          sourceScope.threadId !== null &&
-          sourceScope.threadId !== intent.threadId
-        ) {
-          throw new Error("Chat submission intent does not match its route.");
-        }
       } catch (error) {
         const rejection =
           error instanceof Error ? error : new Error(String(error));
@@ -401,7 +407,7 @@ export function useChatActions({
           sourceScope,
         };
       }
-      const command = sourceScope.projectId ? beginCommand(sourceScope) : null;
+      const command = beginCommand(sourceScope);
       if (!command) {
         return {
           createdThreadId,
@@ -412,56 +418,60 @@ export function useChatActions({
       }
 
       try {
-        let commandScope: VisibleWorkspaceScope & { threadId: string };
-        if (sourceScope.threadId) {
-          commandScope = {
-            ...sourceScope,
-            threadId: sourceScope.threadId,
-          };
-        } else {
-          let createdThread: ChatThread;
-          try {
-            createdThread = await ensureProjectChatThreadForApi(
-              sourceScope.apiUrl,
-              sourceScope.projectId,
-              intent.threadId,
-              {
-                title: text,
-                workspaceState,
-              },
+        switch (target.kind) {
+          case "existing-thread":
+            break;
+          case "new-thread": {
+            let createdThread: ChatThread;
+            try {
+              createdThread = await ensureProjectChatThreadForApi(
+                target.sourceScope.apiUrl,
+                target.sourceScope.projectId,
+                target.newThreadId,
+                {
+                  title: text,
+                  workspaceState,
+                },
+              );
+              createdThreadId = createdThread.id;
+              markCommandThreadCreated(command, createdThreadId);
+            } catch (error) {
+              const rejection =
+                error instanceof Error ? error : new Error(String(error));
+              publishCommandError(rejection, sourceScope);
+              return {
+                createdThreadId,
+                error: rejection,
+                kind: isDefinitivePreAdmissionRejection(rejection)
+                  ? "definitive-rejection"
+                  : "ambiguous",
+                sourceScope,
+              };
+            }
+            publishCreatedThread(sourceScope, createdThread);
+            invalidateThreadMessages({
+              ...sourceScope,
+              threadId: createdThread.id,
+            });
+            refreshProjectThreads(sourceScope);
+            if (sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
+              void navigation
+                .selectCreatedChatThread(
+                  sourceScope.projectId,
+                  createdThread.id,
+                )
+                .catch((error) => {
+                  logApiError("Failed to select created chat thread", error);
+                });
+            }
+            break;
+          }
+          default: {
+            const unhandledTarget: never = target;
+            throw new Error(
+              `Unexpected chat submission target: ${String(unhandledTarget)}`,
             );
-            createdThreadId = createdThread.id;
-            markCommandThreadCreated(command, createdThreadId);
-          } catch (error) {
-            const rejection =
-              error instanceof Error ? error : new Error(String(error));
-            publishCommandError(rejection, sourceScope);
-            return {
-              createdThreadId,
-              error: rejection,
-              kind: isDefinitivePreAdmissionRejection(rejection)
-                ? "definitive-rejection"
-                : "ambiguous",
-              sourceScope,
-            };
           }
-          publishCreatedThread(sourceScope, createdThread);
-          invalidateThreadMessages({
-            ...sourceScope,
-            threadId: createdThread.id,
-          });
-          refreshProjectThreads(sourceScope);
-          if (sameVisibleWorkspaceScope(routeScopeRef.current, sourceScope)) {
-            void navigation
-              .selectCreatedChatThread(sourceScope.projectId, createdThread.id)
-              .catch((error) => {
-                logApiError("Failed to select created chat thread", error);
-              });
-          }
-          commandScope = {
-            ...sourceScope,
-            threadId: intent.threadId,
-          };
         }
 
         try {

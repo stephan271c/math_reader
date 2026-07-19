@@ -12,9 +12,7 @@ test("chat run context owns settings and selections but no reader snapshot", () 
   let buildCurrentRunContext: (() => ChatRunContext) | undefined;
 
   function Consumer() {
-    buildCurrentRunContext = useChatRunContext({
-      projectId: "project-1",
-    }).buildCurrentRunContext;
+    buildCurrentRunContext = useChatRunContext().buildCurrentRunContext;
     return null;
   }
 
@@ -27,9 +25,9 @@ test("chat run context owns settings and selections but no reader snapshot", () 
     agentModel: null,
     agentProvider: null,
     agentReasoningEffort: null,
-    project_id: "project-1",
     selections: [],
   });
+  assert.equal("project_id" in context, false);
   assert.equal("currentPdfName" in context, false);
   assert.equal("currentPdfDocumentId" in context, false);
   assert.equal("currentPdfPage" in context, false);

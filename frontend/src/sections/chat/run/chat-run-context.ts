@@ -3,20 +3,13 @@
 import { useCallback, useMemo } from "react";
 
 import {
-  buildRunContext,
   buildRunContextFromBackendSelections,
   type AgentSettingsInput,
-  type PendingSelection,
 } from "@/lib/chat/scope";
 import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 import { useSettingsStore } from "@/lib/settings-store";
 
-interface UseChatRunContextOptions {
-  projectId: string;
-}
-
-export function useChatRunContext(options: UseChatRunContextOptions) {
-  const { projectId } = options;
+export function useChatRunContext() {
   const {
     agentApiKey,
     agentModel,
@@ -42,32 +35,20 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     ],
   );
 
-  const buildRunContextForSelections = useCallback(
-    (selections: readonly PendingSelection[]) => {
-      return buildRunContext(projectId, selections, settingsPayload);
-    },
-    [projectId, settingsPayload],
-  );
-
   const buildCurrentRunContext = useCallback(
-    () => buildRunContextForSelections([]),
-    [buildRunContextForSelections],
+    () => buildRunContextFromBackendSelections([], settingsPayload),
+    [settingsPayload],
   );
 
   const buildRunContextForSelectionRequests = useCallback(
     (selections: readonly ActiveSelectionRequest[]) => {
-      return buildRunContextFromBackendSelections(
-        projectId,
-        selections,
-        settingsPayload,
-      );
+      return buildRunContextFromBackendSelections(selections, settingsPayload);
     },
-    [projectId, settingsPayload],
+    [settingsPayload],
   );
 
   return {
     buildCurrentRunContext,
-    buildRunContextForSelections,
     buildRunContextForSelectionRequests,
     settingsPayload,
   };

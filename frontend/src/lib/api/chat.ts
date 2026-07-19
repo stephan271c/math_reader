@@ -313,10 +313,6 @@ function agentSettingsBody(
   };
 }
 
-function runContextBody(context: ChatRunContext) {
-  return agentSettingsBody(context);
-}
-
 function editSelectionsRequestFields(
   mutation: ChatEditSelectionsMutation,
 ): Pick<ChatEditRequest, "selections"> {
@@ -411,7 +407,7 @@ export async function startChatRunForApi({
   workspaceState,
 }: StartChatRunForApiOptions): Promise<ChatRunAdmissionRead> {
   const body: ChatRunRequest = {
-    ...runContextBody(context),
+    ...agentSettingsBody(context),
     message,
     selections: context.selections,
     message_id: humanMessageId,
@@ -479,7 +475,7 @@ export async function editChatMessageForApi({
   workspaceState,
 }: EditChatMessageForApiOptions): Promise<ChatRunAdmissionRead> {
   const body: ChatEditRequest = {
-    ...runContextBody(context),
+    ...agentSettingsBody(context),
     message,
     workspaceState,
     ...editSelectionsRequestFields(selectionsMutation),

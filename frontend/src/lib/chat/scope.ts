@@ -434,7 +434,6 @@ export interface SelectionDocumentTitleSource {
 }
 
 export interface ChatRunContext {
-  project_id: string;
   selections: ActiveSelectionRequest[];
   agentModel: string | null;
   agentApiKey: string | null;
@@ -539,25 +538,11 @@ function providerToNull(value: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
-export function buildRunContext(
-  projectId: string,
-  selections: readonly PendingSelection[],
-  settings: AgentSettingsInput = {},
-): ChatRunContext {
-  return buildRunContextFromBackendSelections(
-    projectId,
-    backendSelectionsForChat(selections),
-    settings,
-  );
-}
-
 export function buildRunContextFromBackendSelections(
-  projectId: string,
   selections: readonly ActiveSelectionRequest[],
   settings: AgentSettingsInput = {},
 ): ChatRunContext {
   return {
-    project_id: projectId,
     selections: structuredClone([...selections]),
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
