@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
@@ -21,7 +22,14 @@ class ThreadWorkspaceState:
     schema_version: int
     open_document_ids: tuple[UUID, ...]
     active_document_id: UUID | None
-    page_by_document_id: dict[UUID, int]
+    page_by_document_id: Mapping[UUID, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "page_by_document_id",
+            MappingProxyType(dict(self.page_by_document_id)),
+        )
 
 
 class ThreadWorkspaceStateInvariantError(RuntimeError):
