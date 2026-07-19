@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.project_scope import ProjectScope
 from app.chat.agent.tool.artifacts import (
     retrieval_citation_refs,
     retrieval_model_result,
@@ -28,7 +27,7 @@ from app.statement_index.service import StatementIndexService
 async def retrieve_project_context_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    scope: ProjectScope,
+    project_id: UUID,
     query: str,
     document_id: str | None = None,
     limit: int = 5,
@@ -42,7 +41,7 @@ async def retrieve_project_context_impl(
         if document_id is not None:
             scoped_document_id = await require_project_document(
                 session,
-                project_id=scope.project_id,
+                project_id=project_id,
                 document_id=document_id,
             )
         retrieval_results = await RetrievalService(
@@ -50,7 +49,7 @@ async def retrieve_project_context_impl(
             allow_non_postgres_fallback=allow_non_postgres_fallback,
         ).retrieve(
             query=query,
-            project_id=scope.project_id,
+            project_id=project_id,
             document_id=scoped_document_id,
             limit=limit,
         )

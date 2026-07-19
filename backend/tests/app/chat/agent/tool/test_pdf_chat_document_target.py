@@ -8,6 +8,7 @@ from app.chat.agent.tool.document_target import (
     resolve_retrieval_document_id,
     resolve_statement_search_document_id,
 )
+from app.chat.context.current_pdf import CurrentPdfContext
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
@@ -37,7 +38,9 @@ def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> N
 def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-        current_pdf_document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 ",
+        current_pdf=CurrentPdfContext(
+            document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 "
+        ),
     )
 
     assert (
@@ -49,7 +52,9 @@ def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
 def test_resolve_statement_search_document_id_defaults_to_current_pdf() -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-        current_pdf_document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 ",
+        current_pdf=CurrentPdfContext(
+            document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 "
+        ),
     )
 
     assert (

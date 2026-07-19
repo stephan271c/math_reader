@@ -7,7 +7,6 @@ from langchain_core.runnables import Runnable
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.chat.agent.project_scope import ProjectScope
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
@@ -146,10 +145,6 @@ def _observability_uuid_or_default(value: str | object) -> str:
     if not isinstance(value, str):
         raise TypeError("Observability UUID test value must be a string.")
     return value
-
-
-def _project_scope(project_id: str) -> ProjectScope:
-    return ProjectScope(project_id=UUID(project_id))
 
 
 async def _seed_ready_document(

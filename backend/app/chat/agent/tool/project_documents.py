@@ -6,9 +6,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.project_scope import ProjectScope
+from app.chat.agent.tool.types import ProjectDocumentToolResult
 from app.chat.context.model_document_status import model_document_status
-from app.chat.context.project_document_context_types import DocumentSummary
 from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
 
@@ -29,16 +28,14 @@ async def load_project_documents(
 async def list_project_documents_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    scope: ProjectScope,
-) -> list[DocumentSummary]:
+    project_id: UUID,
+) -> list[ProjectDocumentToolResult]:
     """Return summaries the model can use to choose explicit document ids."""
 
     async with session_factory() as session:
-        documents = await load_project_documents(
-            session=session, project_id=scope.project_id
-        )
+        documents = await load_project_documents(session=session, project_id=project_id)
     return [
-        DocumentSummary(
+        ProjectDocumentToolResult(
             id=str(document.id),
             title=document.title,
             status=model_document_status(

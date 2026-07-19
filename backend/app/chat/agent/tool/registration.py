@@ -49,18 +49,10 @@ def build_pdf_chat_tools(
             runtime,
             session_factory_provider=session_factory_provider,
         )
-        documents = await list_project_documents_impl(
+        return await list_project_documents_impl(
             session_factory=tool_runtime.session_factory,
-            scope=tool_runtime.scope,
+            project_id=tool_runtime.project_id,
         )
-        return [
-            {
-                "id": document.id,
-                "title": document.title,
-                "status": document.status,
-            }
-            for document in documents
-        ]
 
     @tool(response_format="content_and_artifact")
     async def retrieve_project_context(
@@ -89,7 +81,7 @@ def build_pdf_chat_tools(
         )
         model_result, artifact = await retrieve_project_context_impl(
             session_factory=tool_runtime.session_factory,
-            scope=tool_runtime.scope,
+            project_id=tool_runtime.project_id,
             query=query,
             document_id=resolved_document_id,
             limit=limit,
@@ -122,7 +114,7 @@ def build_pdf_chat_tools(
         )
         result = await statement_search_impl(
             session_factory=tool_runtime.session_factory,
-            scope=tool_runtime.scope,
+            project_id=tool_runtime.project_id,
             query=query,
             document_id=resolved_document_id,
             tool_call_id=tool_runtime.tool_call_id,
@@ -150,7 +142,7 @@ def build_pdf_chat_tools(
         )
         return await read_file_impl(
             session_factory=tool_runtime.session_factory,
-            scope=tool_runtime.scope,
+            project_id=tool_runtime.project_id,
             document_id=resolved_document_id,
             offset=offset,
             limit=limit,

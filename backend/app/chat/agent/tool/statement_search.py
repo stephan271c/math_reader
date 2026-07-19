@@ -6,9 +6,10 @@ retrieval fallback for arbitrary prose queries.
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.project_scope import ProjectScope
 from app.chat.agent.tool.document_access import require_project_document
 from app.statement_index.service import StatementIndexService
 from app.statement_index.types import (
@@ -20,7 +21,7 @@ from app.statement_index.types import (
 async def statement_search_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    scope: ProjectScope,
+    project_id: UUID,
     query: str,
     document_id: str,
     tool_call_id: str | None = None,
@@ -30,7 +31,7 @@ async def statement_search_impl(
     async with session_factory() as session:
         requested_document_id = await require_project_document(
             session,
-            project_id=scope.project_id,
+            project_id=project_id,
             document_id=document_id,
         )
         return await StatementIndexService(

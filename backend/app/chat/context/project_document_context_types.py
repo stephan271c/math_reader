@@ -16,13 +16,6 @@ from app.projects.snapshots import (
 )
 
 
-@dataclass(slots=True)
-class DocumentSummary:
-    id: str
-    title: str
-    status: ModelDocumentStatus
-
-
 class ProjectDocumentContextItem(TypedDict):
     id: str
     title: str

@@ -51,9 +51,6 @@ from app.chat.agent.turn_input import (
     build_current_turn_agent_messages_from_drafts,
     build_pdf_turn_agent_input,
 )
-from app.chat.agent.project_scope import (
-    project_scope_from_context,
-)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.documents.enums import DocumentStatus
@@ -126,14 +123,6 @@ def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
         + overflow
     )
     return [str(index) + "s" * (length - 1) for index, length in enumerate(lengths)]
-
-
-def test_project_scope_from_context_reads_project_id() -> None:
-    scope = project_scope_from_context(
-        _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
-    )
-
-    assert str(scope.project_id) == "9db6430f-139d-4c7d-a5ea-1659c16fe3d4"
 
 
 def test_pdf_chat_prompt_excludes_turn_context() -> None:
