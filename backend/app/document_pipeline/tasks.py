@@ -30,7 +30,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigResolver,
 )
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.runtime import OcrRuntimeManager
+from app.ingestion.ocr_providers.composition import build_default_ocr_provider
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.statements import StatementExtractionService
 from app.observability.contracts import CorrelationSnapshot
@@ -89,7 +89,7 @@ async def _run_document_ocr_task(
         service = DocumentOcrService(
             session_factory,
             settings=settings,
-            runtime_manager=OcrRuntimeManager(settings),
+            provider=build_default_ocr_provider(settings),
         )
         outcome = await service.process_document(
             document_uuid,

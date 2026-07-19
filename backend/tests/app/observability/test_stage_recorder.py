@@ -104,6 +104,103 @@ async def test_stage_recorder_preserves_stage_identity_in_record_and_log(
     assert log_record.duration_ms == 12
 
 
+async def test_stage_recorder_adds_static_log_and_payload_fields(
+    session_factory,
+    monkeypatch,
+    caplog,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    logger = logging.getLogger("tests.stage_recorder.static_fields")
+    document_id = uuid4()
+    recorder = PipelineStageRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        document_id=document_id,
+        correlation=CorrelationSnapshot(document_id=document_id),
+        logger=logger,
+        logger_name=logger.name,
+        config=StageRecorderConfig(
+            pipeline_phase="ocr",
+            event_type_prefix="document_pipeline.ocr",
+            stage_log_extra_key="ocr_stage",
+        ),
+        static_log_extra={"ocr_provider": "fake-ocr"},
+        static_payload_json={"ocr_provider": "fake-ocr"},
+    )
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        await recorder.record(
+            stage="parse",
+            status="completed",
+            message="OCR parse completed.",
+            payload_json={"page_count": 2},
+        )
+
+    assert calls[0].payload_json == {
+        "stage": "parse",
+        "status": "completed",
+        "ocr_provider": "fake-ocr",
+        "page_count": 2,
+    }
+    assert caplog.records[0].ocr_provider == "fake-ocr"
+
+
+async def test_stage_recorder_rejects_static_payload_override(
+    session_factory,
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    document_id = uuid4()
+    recorder = PipelineStageRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        document_id=document_id,
+        correlation=CorrelationSnapshot(document_id=document_id),
+        logger=logging.getLogger("tests.stage_recorder.static_collision"),
+        logger_name="tests.stage_recorder.static_collision",
+        config=StageRecorderConfig(
+            pipeline_phase="ocr",
+            event_type_prefix="document_pipeline.ocr",
+            stage_log_extra_key="ocr_stage",
+        ),
+        static_payload_json={"ocr_provider": "fake-ocr"},
+    )
+
+    with pytest.raises(ValueError, match="cannot override static field"):
+        await recorder.record(
+            stage="parse",
+            status="completed",
+            message="OCR parse completed.",
+            payload_json={"ocr_provider": "other"},
+        )
+
+    assert calls == []
+
+
 async def test_stage_recorder_rejects_unknown_level_before_persistence(
     session_factory,
     monkeypatch,

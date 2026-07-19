@@ -14,7 +14,7 @@ from app.documents.ocr_source import (
 )
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
-    parse_glm_ocr_blocks_payload,
+    parse_external_ocr_blocks_payload,
 )
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block
@@ -85,7 +85,7 @@ async def test_pdf_backed_layout_source_trusts_provider_rejected_persisted_block
     document_id = uuid4()
     blocks = _provider_rejected_persisted_blocks("Document text.")
     with pytest.raises(ValueError, match="extra keys"):
-        parse_glm_ocr_blocks_payload(blocks)
+        parse_external_ocr_blocks_payload(blocks)
 
     await _seed_document(
         session_factory,

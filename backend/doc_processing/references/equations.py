@@ -22,7 +22,7 @@ from doc_processing.layout.bbox_index import (
     IndexedOcrBlock,
     build_document_statement_bbox_index,
     is_equation_like_bbox_block,
-    parse_glm_ocr_blocks_payload,
+    parse_external_ocr_blocks_payload,
 )
 from doc_processing.matching.scoring import score_statements
 from doc_processing.references.equation_link import (
@@ -77,9 +77,9 @@ def load_bbox_index(source_files: list[str]) -> DocumentBboxIndex | None:
 
     try:
         raw_payload: object = json.loads(bbox_file.read_text(encoding="utf-8"))
-        payload = parse_glm_ocr_blocks_payload(raw_payload)
+        payload = parse_external_ocr_blocks_payload(raw_payload)
     except (OSError, json.JSONDecodeError, ValueError):
-        logger.warning("Could not parse GLM-OCR bbox file: %s", bbox_file)
+        logger.warning("Could not parse OCR bbox file: %s", bbox_file)
         return None
 
     index = build_document_statement_bbox_index(paper_id, payload)

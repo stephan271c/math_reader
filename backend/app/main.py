@@ -31,7 +31,8 @@ from app.db.session import get_session_factory
 from app.ingestion.maintenance import (
     best_effort_prune_extraction_pipeline_configs_once_per_day,
 )
-from app.ingestion.runtime import OcrRuntimeManager
+from app.ingestion.ocr_providers.composition import build_default_ocr_provider
+from app.ingestion.ocr_providers.contracts import OcrProvider
 from app.observability.logging import configure_logging
 from app.observability.maintenance import (
     best_effort_prune_observability_logs_once_per_day,
@@ -82,13 +83,13 @@ async def _lifespan(app: FastAPI):
     startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
     try:
         await start_pdf_chat_agent(app)
-        runtime_manager: OcrRuntimeManager | None = getattr(
+        ocr_provider: OcrProvider | None = getattr(
             app.state,
-            "ocr_runtime_manager",
+            "ocr_provider",
             None,
         )
-        if runtime_manager is not None and runtime_manager.settings.ocr_enabled:
-            await runtime_manager.ensure_runtime_async(verify_generation=False)
+        if ocr_provider is not None and app.state.settings.ocr_enabled:
+            await ocr_provider.ensure_ready(verify_generation=False)
         yield
     finally:
         if not startup_maintenance_task.done():
@@ -120,7 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers
     # requires a new approved authorization/fencing design.
     app.state.thread_run_coordinator = ThreadRunCoordinator(get_session_factory())
-    app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
+    app.state.ocr_provider = build_default_ocr_provider(settings)
     app.state.observability_service = ObservabilityService(
         get_session_factory(),
         settings,

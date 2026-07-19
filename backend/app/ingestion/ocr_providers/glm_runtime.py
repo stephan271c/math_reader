@@ -1,3 +1,5 @@
+"""Readiness and Docker lifecycle for the self-hosted GLM-OCR provider."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,11 +13,11 @@ import requests
 from app.core.config import Settings, get_settings
 
 
-class OcrRuntimeError(RuntimeError):
+class GlmOcrRuntimeError(RuntimeError):
     pass
 
 
-class OcrRuntimeProbe:
+class GlmOcrRuntimeProbe:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
@@ -42,7 +44,7 @@ class OcrRuntimeProbe:
 
             time.sleep(poll_interval)
 
-        raise OcrRuntimeError(
+        raise GlmOcrRuntimeError(
             f"OCR runtime at {api_base} was not ready within {timeout_seconds} seconds. "
             f"Last error: {last_error}"
         )
@@ -142,7 +144,7 @@ class OcrRuntimeProbe:
         return None
 
 
-class OcrDockerRuntime:
+class GlmOcrDockerRuntime:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
@@ -170,7 +172,7 @@ class OcrDockerRuntime:
 
         script_path = self.settings.ocr_build_script_path
         if not script_path.exists():
-            raise OcrRuntimeError(
+            raise GlmOcrRuntimeError(
                 f"OCR Docker image '{image_name}' was not found and build script is missing: {script_path}"
             )
 
@@ -295,15 +297,15 @@ class OcrDockerRuntime:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
             detail = result.stderr.strip() or result.stdout.strip() or "unknown error"
-            raise OcrRuntimeError(f"{error_prefix}: {detail}")
+            raise GlmOcrRuntimeError(f"{error_prefix}: {detail}")
         return result.stdout.strip()
 
 
-class OcrRuntimeManager:
+class GlmOcrRuntimeManager:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-        self.probe = OcrRuntimeProbe(self.settings)
-        self.docker_runtime = OcrDockerRuntime(self.settings)
+        self.probe = GlmOcrRuntimeProbe(self.settings)
+        self.docker_runtime = GlmOcrDockerRuntime(self.settings)
 
     async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
         await asyncio.to_thread(

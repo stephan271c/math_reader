@@ -12,7 +12,7 @@ from doc_processing.layout.bbox_index import (
     is_equation_like_bbox_block,
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
-    parse_glm_ocr_blocks_payload,
+    parse_external_ocr_blocks_payload,
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
@@ -212,7 +212,7 @@ def test_is_equation_like_bbox_block_uses_label_native_label_and_content() -> No
     )
 
 
-def test_parse_glm_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:
+def test_parse_external_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:
     payload = [
         [
             _block(index=0, label="text", content="Text."),
@@ -221,7 +221,7 @@ def test_parse_glm_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:
         ]
     ]
 
-    parsed = parse_glm_ocr_blocks_payload(payload)
+    parsed = parse_external_ocr_blocks_payload(payload)
 
     assert parsed == payload
     assert parsed is not payload
@@ -236,15 +236,15 @@ def test_parse_glm_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:
         ([[object()]], "OCR block [0][0] must be a dict; got object"),
     ],
 )
-def test_parse_glm_ocr_blocks_payload_rejects_bad_container_shapes(
+def test_parse_external_ocr_blocks_payload_rejects_bad_container_shapes(
     payload: object,
     message: str,
 ) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
-        parse_glm_ocr_blocks_payload(payload)
+        parse_external_ocr_blocks_payload(payload)
 
 
-def test_parse_glm_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
+def test_parse_external_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
     missing_polygon = _block()
     del missing_polygon["polygon"]
 
@@ -252,7 +252,7 @@ def test_parse_glm_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
         ValueError,
         match=r"OCR block \[0\]\[0\] missing keys: \['polygon'\]",
     ):
-        parse_glm_ocr_blocks_payload([[missing_polygon]])
+        parse_external_ocr_blocks_payload([[missing_polygon]])
 
     extra_key = _block()
     extra_key["confidence"] = 1
@@ -261,7 +261,7 @@ def test_parse_glm_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
         ValueError,
         match=r"OCR block \[0\]\[0\] has extra keys: \['confidence'\]",
     ):
-        parse_glm_ocr_blocks_payload([[extra_key]])
+        parse_external_ocr_blocks_payload([[extra_key]])
 
 
 @pytest.mark.parametrize(
@@ -285,7 +285,7 @@ def test_parse_glm_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
         ),
     ],
 )
-def test_parse_glm_ocr_blocks_payload_rejects_bad_scalar_fields(
+def test_parse_external_ocr_blocks_payload_rejects_bad_scalar_fields(
     field: str,
     value: object,
     message: str,
@@ -294,17 +294,17 @@ def test_parse_glm_ocr_blocks_payload_rejects_bad_scalar_fields(
     block[field] = value
 
     with pytest.raises(ValueError, match=message):
-        parse_glm_ocr_blocks_payload([[block]])
+        parse_external_ocr_blocks_payload([[block]])
 
 
-def test_parse_glm_ocr_blocks_payload_rejects_image_content() -> None:
+def test_parse_external_ocr_blocks_payload_rejects_image_content() -> None:
     block = _block(label="image", native_label="figure", content="not-none")
 
     with pytest.raises(
         ValueError,
         match=r"OCR block \[0\]\[0\]\.content must be None for image blocks",
     ):
-        parse_glm_ocr_blocks_payload([[block]])
+        parse_external_ocr_blocks_payload([[block]])
 
 
 @pytest.mark.parametrize(
@@ -314,14 +314,14 @@ def test_parse_glm_ocr_blocks_payload_rejects_image_content() -> None:
         ([1, 2, True, 4], r"bbox_2d must contain exactly 4 integer coordinates"),
     ],
 )
-def test_parse_glm_ocr_blocks_payload_rejects_bad_bbox(
+def test_parse_external_ocr_blocks_payload_rejects_bad_bbox(
     bbox_2d: object,
     message: str,
 ) -> None:
     block = _block(bbox_2d=deepcopy(bbox_2d))
 
     with pytest.raises(ValueError, match=message):
-        parse_glm_ocr_blocks_payload([[block]])
+        parse_external_ocr_blocks_payload([[block]])
 
 
 @pytest.mark.parametrize(
@@ -341,11 +341,11 @@ def test_parse_glm_ocr_blocks_payload_rejects_bad_bbox(
         ),
     ],
 )
-def test_parse_glm_ocr_blocks_payload_rejects_bad_polygon(
+def test_parse_external_ocr_blocks_payload_rejects_bad_polygon(
     polygon: object,
     message: str,
 ) -> None:
     block = _block(polygon=deepcopy(polygon))
 
     with pytest.raises(ValueError, match=message):
-        parse_glm_ocr_blocks_payload([[block]])
+        parse_external_ocr_blocks_payload([[block]])

@@ -9,6 +9,41 @@ from fastapi import FastAPI
 from app.chat.runs.coordinator import ThreadRunCoordinator
 from app.core.config import Settings
 import app.main as main_module
+from app.ingestion.ocr_providers.glm import GlmOcrProvider
+
+
+def test_create_app_composes_glm_ocr_provider() -> None:
+    app = main_module.create_app(Settings(_env_file=None, ocr_enabled=False))
+
+    assert isinstance(app.state.ocr_provider, GlmOcrProvider)
+
+
+async def test_lifespan_preserves_shallow_ocr_startup_readiness(
+    monkeypatch,
+    session_factory,
+) -> None:
+    readiness_calls: list[bool] = []
+
+    class _Provider:
+        async def ensure_ready(self, *, verify_generation: bool = True) -> None:
+            readiness_calls.append(verify_generation)
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
+    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
+    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=True)
+    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.ocr_provider = _Provider()
+
+    async with main_module._lifespan(app):
+        assert readiness_calls == [False]
+
+    assert readiness_calls == [False]
 
 
 async def test_startup_maintenance_logs_and_swallows_step_failures(

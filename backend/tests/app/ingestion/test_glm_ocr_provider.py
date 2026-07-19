@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.core.config import Settings
+from app.ingestion.ocr_providers.composition import build_default_ocr_provider
+from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from tests.ocr_fixtures import canonical_ocr_payload
+
+
+class _ParseResponse:
+    def __init__(self, *, markdown_result: str, json_result: object) -> None:
+        self.markdown_result = markdown_result
+        self.json_result = json_result
+
+
+async def test_glm_provider_preserves_invocation_and_canonical_output(
+    monkeypatch,
+) -> None:
+    constructor_kwargs: dict[str, object] = {}
+    parsed_path: Path | None = None
+
+    class _Parser:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback) -> None:
+            return None
+
+        def parse(self, path: str, *, save_layout_visualization: bool):
+            nonlocal parsed_path
+            parsed_path = Path(path)
+            assert parsed_path.read_bytes() == b"%PDF-1.4 fake"
+            assert save_layout_visualization is False
+            return _ParseResponse(
+                markdown_result="# Parsed \x00OCR",
+                json_result=canonical_ocr_payload("Parsed \x00OCR", index=7),
+            )
+
+    def build_parser(**kwargs: object) -> _Parser:
+        constructor_kwargs.update(kwargs)
+        return _Parser()
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm._build_glm_ocr_parser",
+        build_parser,
+    )
+    settings = Settings(
+        _env_file=None,
+        ocr_api_host="ocr.internal",
+        ocr_api_port=9012,
+        ocr_layout_device="cpu",
+        ocr_enable_layout=False,
+    )
+
+    result = await GlmOcrProvider(settings).parse_pdf(b"%PDF-1.4 fake")
+
+    assert constructor_kwargs == {
+        "mode": "selfhosted",
+        "model": "glm-ocr",
+        "ocr_api_host": "ocr.internal",
+        "ocr_api_port": 9012,
+        "layout_device": "cpu",
+        "enable_layout": False,
+    }
+    assert parsed_path is not None
+    assert not parsed_path.exists()
+    assert result.markdown == "# Parsed OCR"
+    assert result.blocks == canonical_ocr_payload("Parsed OCR", index=7)
+    assert result.provider_name == "glmocr"
+    assert result.provider_version == "0.1.5"
+    assert result.provider_metadata.model == "glm-ocr"
+
+
+@pytest.mark.parametrize(
+    ("raw_blocks", "message"),
+    [
+        ({"pages": []}, "OCR payload must be a list of pages"),
+        ([[{"content": "missing fields"}]], "missing keys"),
+    ],
+)
+async def test_glm_provider_rejects_malformed_raw_blocks(
+    monkeypatch,
+    raw_blocks: object,
+    message: str,
+) -> None:
+    class _Parser:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback) -> None:
+            return None
+
+        def parse(self, path: str, *, save_layout_visualization: bool):
+            del path, save_layout_visualization
+            return _ParseResponse(
+                markdown_result="# Parsed OCR",
+                json_result=raw_blocks,
+            )
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm._build_glm_ocr_parser",
+        lambda **kwargs: _Parser(),
+    )
+
+    with pytest.raises(ValueError, match=message):
+        await GlmOcrProvider(Settings(_env_file=None)).parse_pdf(b"pdf")
+
+
+def test_default_ocr_composition_selects_glm() -> None:
+    provider = build_default_ocr_provider(Settings(_env_file=None))
+
+    assert isinstance(provider, GlmOcrProvider)
+    assert provider.identity.name == "glmocr"

@@ -6,20 +6,13 @@ bundle reused to build selection alignment pages.
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass
 import logging
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any
 from uuid import UUID
 
-from glmocr import GlmOcr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.db.sanitization import strip_nul_chars
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -33,7 +26,7 @@ from app.documents.alignment.sources import (
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
-from app.ingestion.runtime import OcrRuntimeManager
+from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrProvider
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.stage_recorder import (
@@ -41,10 +34,7 @@ from app.observability.stage_recorder import (
     PipelineStageRecorder,
     run_observed_stage,
 )
-from doc_processing.layout.bbox_index import (
-    OcrBlocksPayload,
-    parse_glm_ocr_blocks_payload,
-)
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
@@ -54,36 +44,23 @@ class OcrSourcePdfMissingError(ValueError):
     """Raised when OCR cannot start because the source PDF artifact is missing."""
 
 
-@dataclass(frozen=True, slots=True)
-class _OcrParseResult:
-    """Validated OCR output before it is committed to document artifacts."""
-
-    markdown: str
-    blocks: OcrBlocksPayload
-
-    def __post_init__(self) -> None:
-        if not self.markdown.strip():
-            raise ValueError("OCR markdown output was empty.")
-
-    def summary_payload(self) -> dict[str, int]:
-        return {
-            "markdown_char_count": len(self.markdown),
-            "page_count": len(self.blocks),
-            "block_count": sum(len(page) for page in self.blocks),
-        }
-
-
 class DocumentOcrService:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
         settings: Settings | None = None,
-        runtime_manager: OcrRuntimeManager | None = None,
+        provider: OcrProvider | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings or get_settings()
-        self.runtime_manager = runtime_manager or OcrRuntimeManager(self.settings)
+        if provider is None:
+            from app.ingestion.ocr_providers.composition import (
+                build_default_ocr_provider,
+            )
+
+            provider = build_default_ocr_provider(self.settings)
+        self.provider = provider
 
     async def process_document(
         self,
@@ -152,6 +129,7 @@ class DocumentOcrService:
             self.session_factory,
             self.settings,
             document_id=document_id,
+            provider_identity=self.provider.identity,
             correlation=correlation,
             logger=logger,
             logger_name=__name__,
@@ -169,7 +147,7 @@ class DocumentOcrService:
             started_message="OCR runtime ensure started.",
             completed_status="ready",
             completed_message="OCR runtime ready.",
-            operation=self.runtime_manager.ensure_runtime_async,
+            operation=self.provider.ensure_ready,
             started_payload=payload,
             completed_payload=payload,
             failed_message=f"OCR {stage} failed.",
@@ -179,7 +157,7 @@ class DocumentOcrService:
         self,
         source_pdf: bytes,
         recorder: PipelineStageRecorder,
-    ) -> _OcrParseResult:
+    ) -> OcrParseResult:
         stage = "parse"
         return await run_observed_stage(
             recorder=recorder,
@@ -187,10 +165,7 @@ class DocumentOcrService:
             started_message="OCR parse started.",
             completed_status="succeeded",
             completed_message="OCR parse succeeded.",
-            operation=lambda: asyncio.to_thread(
-                self._run_ocr_with_tempfile,
-                source_pdf,
-            ),
+            operation=lambda: self.provider.parse_pdf(source_pdf),
             completed_payload=lambda result: result.summary_payload(),
             failed_message=f"OCR {stage} failed.",
         )
@@ -199,7 +174,7 @@ class DocumentOcrService:
         self,
         *,
         document_id: UUID,
-        parse_result: _OcrParseResult,
+        parse_result: OcrParseResult,
         source_pdf: bytes,
         recorder: PipelineStageRecorder,
     ) -> None:
@@ -248,33 +223,6 @@ class DocumentOcrService:
                     f"Document {document_id} does not have source PDF bytes."
                 )
             return document.artifact.source_pdf
-
-    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> _OcrParseResult:
-        with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
-            input_pdf_path = Path(temp_dir) / "source.pdf"
-            input_pdf_path.write_bytes(source_pdf)
-            return self._run_ocr(input_pdf_path)
-
-    def _run_ocr(self, input_pdf_path: Path) -> _OcrParseResult:
-        with GlmOcr(
-            mode="selfhosted",
-            model="glm-ocr",
-            ocr_api_host=self.settings.ocr_api_host,
-            ocr_api_port=self.settings.ocr_api_port,
-            layout_device=self.settings.ocr_layout_device,
-            enable_layout=self.settings.ocr_enable_layout,
-        ) as parser:
-            result = parser.parse(str(input_pdf_path), save_layout_visualization=False)
-
-        markdown = result.markdown_result or ""
-        markdown = strip_nul_chars(markdown)
-
-        # GLM layout blocks preserve page order used later for PDF/OCR
-        # provenance and alignment geometry.
-        raw_blocks = strip_nul_chars(result.json_result)
-        blocks = parse_glm_ocr_blocks_payload(raw_blocks)
-
-        return _OcrParseResult(markdown=markdown, blocks=blocks)
 
     async def _store_ocr_success_and_build_or_replace_alignment_pages(
         self,
@@ -325,6 +273,7 @@ class DocumentOcrService:
                 logger.warning(
                     "Failed to build alignment for document %s; storing OCR without alignment.",
                     document_id,
+                    extra=self.provider.identity.observability_fields(),
                     exc_info=True,
                 )
                 await recorder.record(
@@ -364,13 +313,12 @@ class DocumentOcrService:
                 return
             await session.commit()
 
-    def _runtime_payload(self, *, verify_generation: bool) -> dict[str, Any]:
-        return {
-            "ocr_api_host": self.settings.ocr_api_host,
-            "ocr_api_port": self.settings.ocr_api_port,
-            "ocr_manage_container": self.settings.ocr_manage_container,
-            "verify_generation": verify_generation,
-        }
+    def _runtime_payload(self, *, verify_generation: bool) -> dict[str, object]:
+        return dict(
+            self.provider.runtime_observability_payload(
+                verify_generation=verify_generation
+            )
+        )
 
 
 def _duration_ms(start: float) -> int:

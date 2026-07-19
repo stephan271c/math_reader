@@ -33,8 +33,8 @@ PACKAGE_ROOT_EXPORTS = {
         "DocumentIngestService",
         "DocumentOcrEnqueueError",
         "DocumentOcrService",
-        "OcrRuntimeError",
-        "OcrRuntimeManager",
+        "GlmOcrRuntimeError",
+        "GlmOcrRuntimeManager",
         "StatementExtractionService",
     },
     "app.rag": {
@@ -235,7 +235,7 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.documents.alignment.service": {"AlignmentIndexService"},
         "app.ingestion.ingest": {"DocumentIngestService"},
         "app.ingestion.ocr": {"DocumentOcrService"},
-        "app.ingestion.runtime": {"OcrRuntimeManager"},
+        "app.ingestion.ocr_providers.glm_runtime": {"GlmOcrRuntimeManager"},
         "app.ingestion.statements": {"StatementExtractionService"},
         "app.documents.selection.resolution": {"SelectionResolutionService"},
         "app.rag.indexing": {"RAGIndexingService"},
@@ -248,7 +248,7 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
     }
     expected_exceptions = {
         "app.ingestion.exceptions": {"DocumentOcrEnqueueError"},
-        "app.ingestion.runtime": {"OcrRuntimeError"},
+        "app.ingestion.ocr_providers.glm_runtime": {"GlmOcrRuntimeError"},
     }
     expected_functions = {
         "app.rag.embeddings": {"embed_query", "embed_texts"},

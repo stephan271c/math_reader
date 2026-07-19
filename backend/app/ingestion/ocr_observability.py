@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.ingestion.ocr_providers.contracts import OcrProviderIdentity
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import (
     PipelineStageRecorder,
@@ -27,12 +28,14 @@ def ocr_stage_recorder(
     settings: Settings,
     *,
     document_id: UUID,
+    provider_identity: OcrProviderIdentity,
     correlation: CorrelationSnapshot | None = None,
     logger: logging.Logger,
     logger_name: str,
 ) -> PipelineStageRecorder:
     """Build the app recorder for OCR stage events."""
 
+    provider_fields = provider_identity.observability_fields()
     return PipelineStageRecorder(
         session_factory,
         settings,
@@ -45,4 +48,6 @@ def ocr_stage_recorder(
         logger=logger,
         logger_name=logger_name,
         config=OCR_STAGE_RECORDER,
+        static_log_extra=provider_fields,
+        static_payload_json=provider_fields,
     )

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event, select
 
+from app.core.config import Settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.alignment.service import (
@@ -20,8 +24,13 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import (
     DocumentOcrService,
     OcrSourcePdfMissingError,
-    _OcrParseResult,
 )
+from app.ingestion.ocr_providers.contracts import (
+    OcrParseResult,
+    OcrProviderIdentity,
+    OcrProviderMetadata,
+)
+from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -30,31 +39,19 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
 
 
-class _FakeRuntimeManager:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def ensure_runtime_async(self) -> None:
-        self.calls += 1
-
-
-class _FailingRuntimeManager:
-    async def ensure_runtime_async(self) -> None:
-        raise RuntimeError("runtime failed")
-
-
-class _FakeParseResult:
+class _FakeGlmParseResponse:
     def __init__(self, markdown_result: str, json_result: object) -> None:
         self.markdown_result = markdown_result
         self.json_result = json_result
 
 
-class _SuccessfulParser:
+class _SuccessfulGlmParser:
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
 
@@ -68,13 +65,13 @@ class _SuccessfulParser:
         assert Path(path).exists()
         assert Path(path).read_bytes() == b"%PDF-1.4 fake"
         assert save_layout_visualization is False
-        return _FakeParseResult(
+        return _FakeGlmParseResponse(
             markdown_result="# Parsed OCR",
             json_result=canonical_ocr_payload("Parsed OCR", index=1),
         )
 
 
-class _FailingParser(_SuccessfulParser):
+class _FailingGlmParser(_SuccessfulGlmParser):
     def parse(self, path: str, save_layout_visualization: bool = False):
         raise RuntimeError("ocr failed")
 
@@ -99,13 +96,13 @@ class _SourceContractFailingAlignmentIndexService:
         raise AlignmentSourceOcrNotReadyError("OCR source is not ready")
 
 
-def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser]:
-    class _Parser(_SuccessfulParser):
+def _parser_returning_json_result(json_result: object) -> type[_SuccessfulGlmParser]:
+    class _Parser(_SuccessfulGlmParser):
         def parse(self, path: str, save_layout_visualization: bool = False):
             assert Path(path).exists()
             assert Path(path).read_bytes() == b"%PDF-1.4 fake"
             assert save_layout_visualization is False
-            return _FakeParseResult(
+            return _FakeGlmParseResponse(
                 markdown_result="# Parsed OCR",
                 json_result=json_result,
             )
@@ -113,51 +110,199 @@ def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser
     return _Parser
 
 
+class _FakeProvider:
+    identity = OcrProviderIdentity(name="fake-ocr", version="1.0")
+
+    def __init__(self) -> None:
+        self.ready_calls = 0
+        self.parse_calls = 0
+
+    async def ensure_ready(self, *, verify_generation: bool = True) -> None:
+        assert verify_generation is True
+        self.ready_calls += 1
+
+    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        assert source_pdf == b"%PDF-1.4 fake"
+        self.parse_calls += 1
+        return OcrParseResult(
+            markdown="# Parsed OCR",
+            blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            provider_name=self.identity.name,
+            provider_version=self.identity.version,
+            provider_metadata=OcrProviderMetadata(model="fake-model"),
+        )
+
+    def runtime_observability_payload(
+        self,
+        *,
+        verify_generation: bool,
+    ) -> dict[str, object]:
+        return {
+            "ocr_api_host": "127.0.0.1",
+            "ocr_api_port": 8080,
+            "ocr_manage_container": True,
+            "verify_generation": verify_generation,
+        }
+
+
+class _FailingReadyProvider(_FakeProvider):
+    async def ensure_ready(self, *, verify_generation: bool = True) -> None:
+        del verify_generation
+        raise RuntimeError("runtime failed")
+
+
+class _FailingParseProvider(_FakeProvider):
+    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        del source_pdf
+        raise RuntimeError("ocr failed")
+
+
+class _FakeGlmRuntimeManager:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
+        assert verify_generation is True
+        self.calls += 1
+
+
 def test_ocr_parse_result_rejects_empty_markdown() -> None:
     with pytest.raises(ValueError, match="OCR markdown output was empty."):
-        _OcrParseResult(
+        OcrParseResult(
             markdown=" \n\t",
             blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            provider_name="fake-ocr",
         )
 
 
 def test_ocr_parse_result_exposes_summary_payload() -> None:
-    parse_result = _OcrParseResult(
+    parse_result = OcrParseResult(
         markdown="# Parsed OCR",
         blocks=canonical_ocr_payload("Parsed OCR", index=1),
+        provider_name="fake-ocr",
+        provider_metadata=OcrProviderMetadata(model="fake-model"),
     )
 
     assert parse_result.summary_payload() == {
         "markdown_char_count": len("# Parsed OCR"),
         "page_count": 1,
         "block_count": 1,
+        "ocr_model": "fake-model",
     }
 
 
-def test_run_ocr_returns_parse_result_after_sanitizing_outputs(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    class _Parser(_SuccessfulParser):
-        def parse(self, path: str, save_layout_visualization: bool = False):
-            assert Path(path).exists()
-            assert Path(path).read_bytes() == b"%PDF-1.4 fake"
-            assert save_layout_visualization is False
-            return _FakeParseResult(
-                markdown_result="# Parsed \x00OCR",
-                json_result=canonical_ocr_payload("Parsed \x00OCR", index=1),
-            )
+def test_document_ocr_service_import_and_injected_provider_avoid_glm_imports() -> None:
+    script = """
+import asyncio
+import importlib.abc
+import sys
 
-    input_pdf_path = tmp_path / "source.pdf"
-    input_pdf_path.write_bytes(b"%PDF-1.4 fake")
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _Parser)
-    service = DocumentOcrService(object(), runtime_manager=_FakeRuntimeManager())
+BLOCKED_IMPORTS = {
+    "glmocr",
+    "app.ingestion.ocr_providers.glm",
+    "app.ingestion.ocr_providers.glm_runtime",
+}
 
-    result = service._run_ocr(input_pdf_path)
+class BlockGlmImports(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        del path, target
+        if any(
+            fullname == blocked or fullname.startswith(f"{blocked}.")
+            for blocked in BLOCKED_IMPORTS
+        ):
+            raise ImportError(f"blocked GLM import: {fullname}")
+        return None
 
-    assert isinstance(result, _OcrParseResult)
-    assert result.markdown == "# Parsed OCR"
-    assert result.blocks == canonical_ocr_payload("Parsed OCR", index=1)
+sys.meta_path.insert(0, BlockGlmImports())
+
+from app.core.config import Settings
+from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.ocr_providers.contracts import (
+    OcrParseResult,
+    OcrProviderIdentity,
+    OcrProviderMetadata,
+)
+
+assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
+
+class FakeProvider:
+    identity = OcrProviderIdentity(name="fake-ocr", version="1.0")
+
+    def __init__(self):
+        self.ready_calls = 0
+        self.parse_calls = 0
+
+    async def ensure_ready(self, *, verify_generation=True):
+        assert verify_generation is True
+        self.ready_calls += 1
+
+    async def parse_pdf(self, source_pdf):
+        assert source_pdf == b"%PDF-1.4 isolated"
+        self.parse_calls += 1
+        return OcrParseResult(
+            markdown="# Isolated OCR",
+            blocks=[[
+                {
+                    "index": 4,
+                    "label": "text",
+                    "native_label": "text",
+                    "bbox_2d": [1, 2, 3, 4],
+                    "polygon": [[1, 2], [3, 2], [3, 4], [1, 4]],
+                    "content": "Isolated OCR",
+                }
+            ]],
+            provider_name=self.identity.name,
+            provider_version=self.identity.version,
+            provider_metadata=OcrProviderMetadata(model="fake-model"),
+        )
+
+    def runtime_observability_payload(self, *, verify_generation):
+        return {"verify_generation": verify_generation}
+
+class FakeRecorder:
+    def __init__(self):
+        self.events = []
+
+    async def record(self, **kwargs):
+        self.events.append((kwargs["stage"], kwargs["status"]))
+
+provider = FakeProvider()
+service = DocumentOcrService(
+    object(),
+    settings=Settings(_env_file=None),
+    provider=provider,
+)
+assert service.provider is provider
+
+async def exercise_service_paths():
+    recorder = FakeRecorder()
+    await service._ensure_runtime_observed(recorder)
+    result = await service._parse_document_observed(
+        b"%PDF-1.4 isolated",
+        recorder,
+    )
+    assert result.markdown == "# Isolated OCR"
+    assert result.blocks[0][0]["content"] == "Isolated OCR"
+    assert recorder.events == [
+        ("runtime_ensure", "started"),
+        ("runtime_ensure", "ready"),
+        ("parse", "started"),
+        ("parse", "succeeded"),
+    ]
+
+asyncio.run(exercise_service_paths())
+assert provider.ready_calls == 1
+assert provider.parse_calls == 1
+assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 async def _events_for_document(session_factory, document_id: UUID):
@@ -191,11 +336,9 @@ def _ocr_service_with(
     monkeypatch,
     session_factory,
     *,
-    parser,
     alignment_build_or_replace=None,
-    runtime_manager=None,
+    provider=None,
 ) -> DocumentOcrService:
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", parser)
     if alignment_build_or_replace is not None:
         monkeypatch.setattr(
             AlignmentIndexService,
@@ -204,7 +347,7 @@ def _ocr_service_with(
         )
     return DocumentOcrService(
         session_factory,
-        runtime_manager=runtime_manager or _FakeRuntimeManager(),
+        provider=provider or _FakeProvider(),
     )
 
 
@@ -220,13 +363,12 @@ async def test_document_ocr_service_persists_results(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SuccessfulAlignmentIndexService,
     )
-    runtime_manager = _FakeRuntimeManager()
-    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+    provider = _FakeProvider()
+    service = DocumentOcrService(session_factory, provider=provider)
 
     await service.process_document(document_id)
 
@@ -257,8 +399,97 @@ async def test_document_ocr_service_persists_results(
             artifact.source_pdf_sha256
             == expected_source.source_hashes.source_pdf_sha256
         )
+        assert "ocr_provider" not in DocumentArtifact.__table__.columns
+        assert "ocr_provider_version" not in DocumentArtifact.__table__.columns
+
+    assert provider.ready_calls == 1
+    assert provider.parse_calls == 1
+
+
+async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixture(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    expected_markdown = "# Parsed OCR"
+    expected_blocks = canonical_ocr_payload("Parsed OCR", index=1)
+    expected_hashes = {
+        "ocr_markdown_sha256": (
+            "b375889e6866fadc5c8304906138bf1772960a03dc60a9d0f83766aabe41b2ea"
+        ),
+        "ocr_blocks_sha256": (
+            "ec8201c445f7730a3d629a411de986aae15930d2cf66da86961fc3cb99c5d574"
+        ),
+        "source_pdf_sha256": (
+            "932d2676c1e461ba50d559bba416fbc6af8da1f74309ae81370c615223d0e349"
+        ),
+    }
+    alignment_inputs: dict[str, object] = {}
+
+    async def capture_alignment_inputs(self, **kwargs):
+        del self
+        source = kwargs["source"]
+        alignment_inputs.update(
+            {
+                "document_id": source.document_id,
+                "markdown_text": source.markdown_text,
+                "ocr_blocks": source.ocr_blocks,
+                "source_pdf": source.source_pdf,
+                "source_hashes": source.source_hashes.as_alignment_json(),
+                "commit_on_success": kwargs["commit_on_success"],
+            }
+        )
+        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm._build_glm_ocr_parser",
+        _SuccessfulGlmParser,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "build_or_replace_all_alignment_pages_from_source",
+        capture_alignment_inputs,
+    )
+    runtime_manager = _FakeGlmRuntimeManager()
+    service = DocumentOcrService(
+        session_factory,
+        provider=GlmOcrProvider(
+            Settings(_env_file=None),
+            runtime_manager=runtime_manager,
+        ),
+    )
+
+    await service.process_document(document_id)
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert {
+            "source_pdf": artifact.source_pdf,
+            "ocr_markdown": artifact.ocr_markdown,
+            "ocr_blocks_json": artifact.ocr_blocks_json,
+            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+            "source_pdf_sha256": artifact.source_pdf_sha256,
+            "rag_manifest_json": artifact.rag_manifest_json,
+        } == {
+            "source_pdf": b"%PDF-1.4 fake",
+            "ocr_markdown": expected_markdown,
+            "ocr_blocks_json": expected_blocks,
+            **expected_hashes,
+            "rag_manifest_json": None,
+        }
 
     assert runtime_manager.calls == 1
+    assert alignment_inputs == {
+        "document_id": document_id,
+        "markdown_text": expected_markdown,
+        "ocr_blocks": expected_blocks,
+        "source_pdf": b"%PDF-1.4 fake",
+        "source_hashes": expected_hashes,
+        "commit_on_success": False,
+    }
 
 
 async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
@@ -268,7 +499,6 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SuccessfulAlignmentIndexService,
@@ -286,7 +516,7 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
     try:
         service = DocumentOcrService(
             session_factory,
-            runtime_manager=_FakeRuntimeManager(),
+            provider=_FakeProvider(),
         )
         await service.process_document(document_id)
     finally:
@@ -299,20 +529,21 @@ async def test_document_ocr_service_records_success_stage_events(
     session_factory,
     app_factory,
     monkeypatch,
+    caplog,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SuccessfulAlignmentIndexService,
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
-    await service.process_document(document_id)
+    with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
+        await service.process_document(document_id)
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
@@ -340,6 +571,7 @@ async def test_document_ocr_service_records_success_stage_events(
         "markdown_char_count": len("# Parsed OCR"),
         "page_count": 1,
         "block_count": 1,
+        "ocr_model": "fake-model",
     }
     parse_succeeded = by_type["document_pipeline.ocr.parse.succeeded"]
     assert parse_succeeded.duration_ms is not None
@@ -363,6 +595,15 @@ async def test_document_ocr_service_records_success_stage_events(
         assert logged_event.celery_task_id is None
         assert logged_event.parent_request_id is None
         assert logged_event.pipeline_phase == "ocr"
+        assert logged_event.payload_json["ocr_provider"] == "fake-ocr"
+        assert logged_event.payload_json["ocr_provider_version"] == "1.0"
+
+    stage_logs = [
+        record for record in caplog.records if record.name == "app.ingestion.ocr"
+    ]
+    assert stage_logs
+    assert all(record.ocr_provider == "fake-ocr" for record in stage_logs)
+    assert all(record.ocr_provider_version == "1.0" for record in stage_logs)
 
 
 async def test_document_ocr_service_clears_stale_statement_index(
@@ -402,14 +643,13 @@ async def test_document_ocr_service_clears_stale_statement_index(
         )
         await session.commit()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SuccessfulAlignmentIndexService,
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
     await service.process_document(document_id)
@@ -434,18 +674,15 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     session_factory,
     app_factory,
     monkeypatch,
+    caplog,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _FailingParser)
-    service = DocumentOcrService(session_factory, runtime_manager=_FakeRuntimeManager())
+    service = DocumentOcrService(session_factory, provider=_FailingParseProvider())
 
-    try:
-        await service.process_document(document_id)
-    except RuntimeError as exc:
-        assert str(exc) == "ocr failed"
-    else:
-        raise AssertionError("Expected OCR failure to be re-raised.")
+    with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
+        with pytest.raises(RuntimeError, match="ocr failed"):
+            await service.process_document(document_id)
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -463,6 +700,13 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     assert failure.error_message == "ocr failed"
     assert failure.duration_ms is not None
     assert failure.payload_json["stage"] == "parse"
+    assert failure.payload_json["ocr_provider"] == "fake-ocr"
+    assert failure.payload_json["ocr_provider_version"] == "1.0"
+    parse_failure_log = next(
+        record for record in caplog.records if record.message == "OCR parse failed."
+    )
+    assert parse_failure_log.ocr_provider == "fake-ocr"
+    assert parse_failure_log.ocr_provider_version == "1.0"
 
 
 async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
@@ -472,16 +716,16 @@ async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document(source_pdf=None)
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
-    runtime_manager = _FakeRuntimeManager()
-    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+    provider = _FakeProvider()
+    service = DocumentOcrService(session_factory, provider=provider)
 
     with pytest.raises(
         OcrSourcePdfMissingError, match="does not have source PDF bytes"
     ):
         await service.process_document(document_id)
 
-    assert runtime_manager.calls == 0
+    assert provider.ready_calls == 0
+    assert provider.parse_calls == 0
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -509,7 +753,7 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     monkeypatch,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
-    runtime_manager = _FakeRuntimeManager()
+    provider = _FakeProvider()
 
     async def fail_load_source_pdf(self, loaded_document_id: UUID) -> bytes:
         assert loaded_document_id == document_id
@@ -520,12 +764,13 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
         "_load_source_pdf",
         fail_load_source_pdf,
     )
-    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+    service = DocumentOcrService(session_factory, provider=provider)
 
     with pytest.raises(RuntimeError, match="load failed"):
         await service.process_document(document_id)
 
-    assert runtime_manager.calls == 0
+    assert provider.ready_calls == 0
+    assert provider.parse_calls == 0
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -560,17 +805,18 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
     session_factory,
     app_factory,
     monkeypatch,
+    caplog,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FailingRuntimeManager(),
+        provider=_FailingReadyProvider(),
     )
 
-    with pytest.raises(RuntimeError, match="runtime failed"):
-        await service.process_document(document_id)
+    with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
+        with pytest.raises(RuntimeError, match="runtime failed"):
+            await service.process_document(document_id)
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -586,6 +832,15 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
     assert failure.error_type == "RuntimeError"
     assert failure.error_message == "runtime failed"
     assert failure.payload_json["stage"] == "runtime_ensure"
+    assert failure.payload_json["ocr_provider"] == "fake-ocr"
+    assert failure.payload_json["ocr_provider_version"] == "1.0"
+    readiness_failure_log = next(
+        record
+        for record in caplog.records
+        if record.message == "OCR runtime_ensure failed."
+    )
+    assert readiness_failure_log.ocr_provider == "fake-ocr"
+    assert readiness_failure_log.ocr_provider_version == "1.0"
 
 
 async def test_document_ocr_service_records_storage_failure(
@@ -600,7 +855,6 @@ async def test_document_ocr_service_records_storage_failure(
     ):
         raise RuntimeError("storage failed")
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         DocumentOcrService,
         "_store_ocr_success_and_build_or_replace_alignment_pages",
@@ -608,7 +862,7 @@ async def test_document_ocr_service_records_storage_failure(
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
     with pytest.raises(RuntimeError, match="storage failed"):
@@ -641,7 +895,6 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
     ):
         raise DocumentPipelineDocumentMissing(f"Document {document_id} was not found.")
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         DocumentOcrService,
         "_store_ocr_success_and_build_or_replace_alignment_pages",
@@ -649,7 +902,7 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
     outcome = await service.process_document(document_id)
@@ -684,6 +937,7 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
     session_factory,
     app_factory,
     monkeypatch,
+    caplog,
     failure: str,
 ) -> None:
     """Alignment warnings catch fatal OCR regressions and lost error metadata."""
@@ -700,11 +954,11 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
     service = _ocr_service_with(
         monkeypatch,
         session_factory,
-        parser=_SuccessfulParser,
         alignment_build_or_replace=fail_build_or_replace_alignment_pages_from_source,
     )
 
-    await service.process_document(document_id)
+    with capture_app_logger(caplog, logging.WARNING, "app.ingestion.ocr"):
+        await service.process_document(document_id)
 
     await _assert_document_status(
         session_factory,
@@ -729,6 +983,11 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
     assert warning.error_message == expected_message
     assert warning.duration_ms is not None
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
+    warning_logs = [
+        record for record in caplog.records if record.name == "app.ingestion.ocr"
+    ]
+    assert warning_logs
+    assert all(record.ocr_provider == "fake-ocr" for record in warning_logs)
 
 
 async def test_document_ocr_service_fails_on_alignment_source_contract_error(
@@ -738,14 +997,13 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SourceContractFailingAlignmentIndexService,
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
@@ -774,7 +1032,6 @@ async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
     async def fail_record_event(self, **kwargs):
         raise RuntimeError("db logging failed")
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexService",
         _SuccessfulAlignmentIndexService,
@@ -785,7 +1042,7 @@ async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
     )
     service = DocumentOcrService(
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        provider=_FakeProvider(),
     )
 
     await service.process_document(document_id)
@@ -804,7 +1061,7 @@ async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
     [
         ({"pages": []}, "OCR payload must be a list of pages"),
         (
-            [[{"content": "missing required GLM-OCR block fields"}]],
+            [[{"content": "missing required OCR block fields"}]],
             "missing keys",
         ),
     ],
@@ -819,11 +1076,14 @@ async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload
     document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.GlmOcr",
+        "app.ingestion.ocr_providers.glm._build_glm_ocr_parser",
         _parser_returning_json_result(json_result),
     )
-    runtime_manager = _FakeRuntimeManager()
-    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+    runtime_manager = _FakeGlmRuntimeManager()
+    service = DocumentOcrService(
+        session_factory,
+        provider=GlmOcrProvider(runtime_manager=runtime_manager),
+    )
 
     with pytest.raises(ValueError, match=message):
         await service.process_document(document_id)

@@ -69,6 +69,8 @@ class PipelineStageRecorder:
         logger: logging.Logger,
         logger_name: str,
         config: StageRecorderConfig,
+        static_log_extra: Mapping[str, Any] | None = None,
+        static_payload_json: Mapping[str, Any] | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
@@ -80,6 +82,8 @@ class PipelineStageRecorder:
         self.logger = logger
         self.logger_name = logger_name
         self.config = config
+        self.static_log_extra = dict(static_log_extra or {})
+        self.static_payload_json = dict(static_payload_json or {})
         self.event_factory = StageEventFactory(
             pipeline_phase=config.pipeline_phase,
             event_type_prefix=config.event_type_prefix,
@@ -104,6 +108,11 @@ class PipelineStageRecorder:
     ) -> None:
         python_log_level = _log_level(level)
         correlation = self.correlation
+        event_payload = _merge_static_fields(
+            self.static_payload_json,
+            payload_json,
+            destination="stage event payload",
+        )
         record = self.event_factory.record(
             stage=stage,
             status=status,
@@ -112,10 +121,11 @@ class PipelineStageRecorder:
             duration_ms=duration_ms,
             error_type=error_type,
             error_message=error_message,
-            payload_json=payload_json,
+            payload_json=event_payload,
             correlation=correlation,
         )
         log_extra = {
+            **self.static_log_extra,
             **correlation.to_logger_extra(),
             self.config.stage_log_extra_key: stage,
             "pipeline_status": status,
@@ -302,6 +312,24 @@ def _payload_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any] | Non
     if payload is None:
         return None
     return dict(payload)
+
+
+def _merge_static_fields(
+    static_fields: Mapping[str, Any],
+    supplied_fields: Mapping[str, Any] | None,
+    *,
+    destination: str,
+) -> dict[str, Any] | None:
+    if not static_fields and supplied_fields is None:
+        return None
+    supplied = dict(supplied_fields or {})
+    collisions = set(static_fields).intersection(supplied)
+    if collisions:
+        raise ValueError(
+            f"{destination} cannot override static field(s): "
+            + ", ".join(sorted(collisions))
+        )
+    return {**static_fields, **supplied}
 
 
 def _log_level(level: str) -> int:

@@ -12,6 +12,7 @@ from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 
@@ -60,10 +61,10 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     _patch_task_session_factory_context(monkeypatch, session_factory)
 
     class _FakeService:
-        def __init__(self, session_factory, *, settings, runtime_manager) -> None:
+        def __init__(self, session_factory, *, settings, provider) -> None:
             captured["session_factory"] = session_factory
             captured["settings"] = settings
-            captured["runtime_manager"] = runtime_manager
+            captured["provider"] = provider
 
         async def process_document(self, document_id: UUID, *, correlation) -> None:
             captured["document_id"] = document_id
@@ -106,6 +107,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     assert captured["session_factory"] is session_factory
     assert captured["flow_session_factory"] is session_factory
     assert captured["document_id"] == document_id
+    assert isinstance(captured["provider"], GlmOcrProvider)
     assert captured["flow_phase"] == PipelinePhase.OCR
     assert captured["flow_document_id"] == str(document_id)
     assert captured["flow_extraction_config_reference"] == extraction_config_reference
@@ -120,7 +122,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
     _patch_task_session_factory_context(monkeypatch, object())
 
     class _FailingService:
-        def __init__(self, session_factory, *, settings, runtime_manager) -> None:
+        def __init__(self, session_factory, *, settings, provider) -> None:
             pass
 
         async def process_document(self, document_id: UUID, *, correlation) -> None:
@@ -161,7 +163,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
     )
 
     class _FakeService:
-        def __init__(self, session_factory_arg, *, settings, runtime_manager) -> None:
+        def __init__(self, session_factory_arg, *, settings, provider) -> None:
             self.session_factory = session_factory_arg
 
         async def process_document(self, document_id: UUID, *, correlation) -> None:

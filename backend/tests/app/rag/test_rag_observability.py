@@ -244,7 +244,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
         raise AssertionError("persisted OCR blocks should not be provider-parsed")
 
     monkeypatch.setattr(
-        "doc_processing.layout.bbox_index.parse_glm_ocr_blocks_payload",
+        "doc_processing.layout.bbox_index.parse_external_ocr_blocks_payload",
         fail_provider_parse,
     )
     monkeypatch.setattr(

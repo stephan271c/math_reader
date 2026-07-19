@@ -30,7 +30,7 @@ OcrPoint: TypeAlias = list[int]
 OcrPolygon: TypeAlias = list[OcrPoint]
 
 
-class GlmOcrTextBlock(TypedDict):
+class OcrTextBlock(TypedDict):
     index: int
     label: OcrTextBlockLabel
     native_label: str
@@ -39,7 +39,7 @@ class GlmOcrTextBlock(TypedDict):
     content: str
 
 
-class GlmOcrImageBlock(TypedDict):
+class OcrImageBlock(TypedDict):
     index: int
     label: Literal["image"]
     native_label: str
@@ -48,11 +48,17 @@ class GlmOcrImageBlock(TypedDict):
     content: None
 
 
-GlmOcrBlock: TypeAlias = GlmOcrTextBlock | GlmOcrImageBlock
-OcrPageBlocks: TypeAlias = list[GlmOcrBlock]
+OcrBlock: TypeAlias = OcrTextBlock | OcrImageBlock
+OcrPageBlocks: TypeAlias = list[OcrBlock]
 OcrBlocksPayload: TypeAlias = list[OcrPageBlocks]
 
-_GLM_OCR_BLOCK_KEYS = {
+# Compatibility aliases for the earlier GLM-branded names. The stored block
+# contract is provider-neutral; callers should use the Ocr* names above.
+GlmOcrTextBlock: TypeAlias = OcrTextBlock
+GlmOcrImageBlock: TypeAlias = OcrImageBlock
+GlmOcrBlock: TypeAlias = OcrBlock
+
+_OCR_BLOCK_KEYS = {
     "index",
     "label",
     "native_label",
@@ -66,7 +72,7 @@ _GLM_OCR_BLOCK_KEYS = {
 class OcrPageBlock:
     page_index: int
     page_block_seq: int
-    raw_block: GlmOcrTextBlock
+    raw_block: OcrTextBlock
     content: str
     block_index: int
 
@@ -159,13 +165,13 @@ def _parse_polygon(value: object, path: str) -> OcrPolygon:
     return polygon
 
 
-def _parse_glm_ocr_block(block: object, path: str) -> GlmOcrBlock:
+def _parse_external_ocr_block(block: object, path: str) -> OcrBlock:
     if not isinstance(block, dict):
         raise ValueError(f"OCR block {path} must be a dict; got {_type_name(block)}")
 
     keys = set(block)
-    missing_keys = _GLM_OCR_BLOCK_KEYS - keys
-    extra_keys = keys - _GLM_OCR_BLOCK_KEYS
+    missing_keys = _OCR_BLOCK_KEYS - keys
+    extra_keys = keys - _OCR_BLOCK_KEYS
     if missing_keys:
         raise ValueError(f"OCR block {path} missing keys: {_sorted_keys(missing_keys)}")
     if extra_keys:
@@ -212,7 +218,9 @@ def _parse_glm_ocr_block(block: object, path: str) -> GlmOcrBlock:
     }
 
 
-def parse_glm_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
+def parse_external_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
+    """Validate raw external OCR blocks into the canonical stored shape."""
+
     if not isinstance(payload, list):
         raise ValueError(
             f"OCR payload must be a list of pages; got {_type_name(payload)}"
@@ -227,14 +235,18 @@ def parse_glm_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
             )
         pages.append(
             [
-                _parse_glm_ocr_block(block, f"[{page_index}][{block_index}]")
+                _parse_external_ocr_block(block, f"[{page_index}][{block_index}]")
                 for block_index, block in enumerate(page)
             ]
         )
     return pages
 
 
-def is_textual_ocr_block(block: GlmOcrBlock) -> TypeGuard[GlmOcrTextBlock]:
+# Compatibility for external callers while the boundary-explicit name rolls out.
+parse_glm_ocr_blocks_payload = parse_external_ocr_blocks_payload
+
+
+def is_textual_ocr_block(block: OcrBlock) -> TypeGuard[OcrTextBlock]:
     return block["label"] != "image"
 
 
@@ -295,7 +307,7 @@ def _retained_ocr_block_start_for_page(
     return retained_start
 
 
-def is_equation_like_bbox_block(block: GlmOcrTextBlock | IndexedOcrBlock) -> bool:
+def is_equation_like_bbox_block(block: OcrTextBlock | IndexedOcrBlock) -> bool:
     label = block["label"].lower()
     native_label = block["native_label"].lower()
     if any(token in label for token in ("formula", "equation", "math")):

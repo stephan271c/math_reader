@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
     OcrBBox2D,
     OcrBlocksPayload,
     OcrPageBlocks,
     OcrPolygon,
+    OcrTextBlock,
     OcrTextBlockLabel,
 )
 
@@ -18,7 +18,7 @@ def canonical_ocr_block(
     native_label: str = "text",
     bbox_2d: OcrBBox2D | None = None,
     polygon: OcrPolygon | None = None,
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     return {
         "index": index,
         "label": label,
