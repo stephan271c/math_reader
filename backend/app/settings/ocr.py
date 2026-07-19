@@ -21,6 +21,7 @@ from pydantic import (
     ValidationInfo,
     TypeAdapter,
     field_validator,
+    model_validator,
 )
 
 from app.core.exceptions import AppError
@@ -66,6 +67,8 @@ class MineruOcrPreference(_StrictFrozenModel):
             return None
         if not value.strip():
             raise ValueError("MinerU executable must be nonblank when present.")
+        if "\x00" in value:
+            raise ValueError("MinerU executable must not contain NUL characters.")
         platform = _validation_platform(info)
         if not _pure_path(value, platform=platform).is_absolute():
             raise ValueError(
@@ -87,12 +90,41 @@ class OcrConfigFile(_StrictFrozenModel):
     ocr: OcrPreference
 
 
+class MineruRuntimeStatus(_StrictFrozenModel):
+    """Safe readiness details for the MinerU selected at process boot."""
+
+    available: bool
+    executable: str | None
+    version: str | None
+    discovery_source: Literal["configured", "path"]
+    reason: str | None
+
+    @model_validator(mode="after")
+    def validate_availability_details(self) -> MineruRuntimeStatus:
+        if self.available:
+            if self.executable is None or not self.executable.strip():
+                raise ValueError("Available MinerU runtime requires an executable.")
+            if self.version is None or not self.version.strip():
+                raise ValueError("Available MinerU runtime requires a version.")
+            if self.reason is not None:
+                raise ValueError(
+                    "Available MinerU runtime cannot have an error reason."
+                )
+        else:
+            if self.version is not None:
+                raise ValueError("Unavailable MinerU runtime cannot have a version.")
+            if self.reason is None or not self.reason.strip():
+                raise ValueError("Unavailable MinerU runtime requires an error reason.")
+        return self
+
+
 class OcrSettingsStatus(_StrictFrozenModel):
     """Startup OCR state compared with the currently saved preference."""
 
     active: OcrPreference
     configured: OcrPreference
     restart_required: bool
+    active_mineru_runtime: MineruRuntimeStatus | None
 
 
 DEFAULT_OCR_PREFERENCE = GlmOcrPreference(provider="glmocr")
@@ -339,6 +371,13 @@ class OcrSettingsService:
 
     repository: OcrConfigRepository
     active: OcrPreference
+    active_mineru_runtime: MineruRuntimeStatus | None
+
+    def __post_init__(self) -> None:
+        if self.active.provider == "mineru" and self.active_mineru_runtime is None:
+            raise ValueError("Active MinerU preference requires captured readiness.")
+        if self.active.provider != "mineru" and self.active_mineru_runtime is not None:
+            raise ValueError("Active GLM-OCR preference cannot have MinerU readiness.")
 
     def status(self) -> OcrSettingsStatus:
         return self._status(self.repository.read())
@@ -352,6 +391,7 @@ class OcrSettingsService:
             active=self.active,
             configured=configured,
             restart_required=configured != self.active,
+            active_mineru_runtime=self.active_mineru_runtime,
         )
 
 

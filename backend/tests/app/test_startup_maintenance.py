@@ -11,9 +11,11 @@ import pytest
 
 from app.chat.runs.coordinator import ThreadRunCoordinator
 from app.core.config import Settings
+import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
 from app.settings.ocr import (
     MineruOcrPreference,
+    MineruRuntimeStatus,
     OcrConfigRepository,
     OcrConfigurationError,
 )
@@ -42,6 +44,24 @@ async def test_lifespan_captures_one_active_ocr_preference(
     monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
     monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
     monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+    readiness = MineruRuntimeStatus(
+        available=True,
+        executable=active.mineru_executable,
+        version="2.7.1",
+        discovery_source="configured",
+        reason=None,
+    )
+    readiness_calls: list[object] = []
+
+    async def capture_readiness(preference):
+        readiness_calls.append(preference)
+        return readiness
+
+    monkeypatch.setattr(
+        main_module,
+        "capture_process_mineru_readiness",
+        capture_readiness,
+    )
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
@@ -50,6 +70,7 @@ async def test_lifespan_captures_one_active_ocr_preference(
     async with main_module._lifespan(app):
         service = app.state.ocr_settings_service
         assert service.active == active
+        assert service.active_mineru_runtime == readiness
 
         repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
         status = service.status()
@@ -60,6 +81,85 @@ async def test_lifespan_captures_one_active_ocr_preference(
             mineru_executable=None,
         )
         assert status.restart_required is True
+
+    assert readiness_calls == [active]
+
+
+async def test_lifespan_keeps_settings_available_when_active_mineru_is_missing(
+    monkeypatch,
+    session_factory,
+) -> None:
+    repository = OcrConfigRepository()
+    active = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    repository.write(active)
+    readiness = MineruRuntimeStatus(
+        available=False,
+        executable=None,
+        version=None,
+        discovery_source="path",
+        reason="MinerU executable was not found on PATH.",
+    )
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    async def capture_readiness(preference):
+        assert preference == active
+        return readiness
+
+    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
+    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
+    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+    monkeypatch.setattr(
+        main_module,
+        "capture_process_mineru_readiness",
+        capture_readiness,
+    )
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=True)
+    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+
+    async with main_module._lifespan(app):
+        assert (
+            app.state.ocr_settings_service.status().active_mineru_runtime == readiness
+        )
+
+
+async def test_lifespan_keeps_settings_available_when_version_spawn_is_invalid(
+    monkeypatch,
+) -> None:
+    repository = OcrConfigRepository()
+    active = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    repository.write(active)
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    async def invalid_spawn(*args, **kwargs):
+        raise ValueError("embedded null byte")
+
+    class _Coordinator:
+        async def shutdown(self) -> None:
+            return None
+
+    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
+    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
+    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+    monkeypatch.setattr(
+        mineru_runtime_module.shutil,
+        "which",
+        lambda name: "/usr/local/bin/mineru",
+    )
+    monkeypatch.setattr(mineru_runtime_module, "_run_process", invalid_spawn)
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=True)
+    app.state.thread_run_coordinator = _Coordinator()
+
+    async with main_module._lifespan(app):
+        readiness = app.state.ocr_settings_service.status().active_mineru_runtime
+        assert readiness is not None
+        assert readiness.available is False
+        assert readiness.reason == "MinerU executable could not be started."
 
 
 async def test_lifespan_rejects_present_malformed_ocr_config() -> None:

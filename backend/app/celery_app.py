@@ -6,6 +6,8 @@ registration happens after queue routing and logging hooks are configured.
 
 from __future__ import annotations
 
+import asyncio
+
 from celery import Celery, signals
 
 # Import mapped models for SQLAlchemy metadata side effects before task modules
@@ -16,6 +18,9 @@ from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
+)
+from app.ingestion.ocr_providers.mineru_runtime import (
+    capture_process_mineru_readiness,
 )
 from app.observability.logging import configure_logging
 from app.settings.ocr import get_process_boot_ocr_preference
@@ -50,9 +55,10 @@ def _configure_celery_logging(**_: object) -> None:
 
 @signals.worker_init.connect
 def _capture_worker_boot_ocr_preference(**_: object) -> None:
-    """Freeze direct-launch OCR fallback state before this worker accepts tasks."""
+    """Freeze preference and selected MinerU readiness before accepting tasks."""
 
-    get_process_boot_ocr_preference()
+    preference = get_process_boot_ocr_preference()
+    asyncio.run(capture_process_mineru_readiness(preference))
 
 
 # Task modules register Celery tasks at import time; keep this after app

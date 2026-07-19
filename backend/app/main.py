@@ -31,6 +31,9 @@ from app.db.session import get_session_factory
 from app.ingestion.maintenance import (
     best_effort_prune_extraction_pipeline_configs_once_per_day,
 )
+from app.ingestion.ocr_providers.mineru_runtime import (
+    capture_process_mineru_readiness,
+)
 from app.observability.logging import configure_logging
 from app.observability.maintenance import (
     best_effort_prune_observability_logs_once_per_day,
@@ -82,13 +85,18 @@ async def _lifespan(app: FastAPI):
     """Start process-scoped services and tear them down with the ASGI lifespan."""
 
     ocr_config_repository = OcrConfigRepository()
+    active_ocr_preference = get_process_boot_ocr_preference()
+    active_mineru_runtime = await capture_process_mineru_readiness(
+        active_ocr_preference
+    )
     app.state.ocr_settings_service = OcrSettingsService(
         ocr_config_repository,
-        active=get_process_boot_ocr_preference(),
+        active=active_ocr_preference,
+        active_mineru_runtime=active_mineru_runtime,
     )
     # Retention cleanup is best effort; serving should not wait on daily
-    # maintenance once the required chat startup checks pass. The local launcher
-    # owns selected-provider runtime readiness before it starts FastAPI.
+    # maintenance once required chat startup checks and the bounded external
+    # MinerU availability capture have completed.
     startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
     try:
         await start_pdf_chat_agent(app)

@@ -24,6 +24,9 @@ def isolate_user_configuration(
 ) -> Iterator[None]:
     """Keep every app test away from the developer's real user configuration."""
 
+    from app.ingestion.ocr_providers.mineru_runtime import (
+        clear_process_mineru_readiness_cache,
+    )
     from app.settings.ocr import get_process_boot_ocr_preference
 
     monkeypatch.setenv(
@@ -31,10 +34,12 @@ def isolate_user_configuration(
         str(tmp_path / "user-config" / "config.json"),
     )
     get_process_boot_ocr_preference.cache_clear()
+    clear_process_mineru_readiness_cache()
     try:
         yield
     finally:
         get_process_boot_ocr_preference.cache_clear()
+        clear_process_mineru_readiness_cache()
 
 
 @pytest_asyncio.fixture

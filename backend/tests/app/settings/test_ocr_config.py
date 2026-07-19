@@ -14,6 +14,7 @@ from app.settings.ocr import (
     DEFAULT_OCR_PREFERENCE,
     GlmOcrPreference,
     MineruOcrPreference,
+    MineruRuntimeStatus,
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigFile,
     OcrConfigRepository,
@@ -213,6 +214,30 @@ def test_mineru_rejects_blank_executable() -> None:
         MineruOcrPreference(provider="mineru", mineru_executable=" \t")
 
 
+@pytest.mark.parametrize(
+    ("platform", "executable"),
+    [
+        ("linux", "/opt/mineru/bin/min\x00eru"),
+        ("win32", "C:\\MinerU\\min\x00eru.exe"),
+    ],
+)
+def test_mineru_rejects_nul_in_executable_path(
+    platform: str,
+    executable: str,
+) -> None:
+    with pytest.raises(ValidationError, match="NUL characters"):
+        OcrConfigFile.model_validate(
+            {
+                "schema_version": 1,
+                "ocr": {
+                    "provider": "mineru",
+                    "mineru_executable": executable,
+                },
+            },
+            context={"platform": platform},
+        )
+
+
 def test_glm_variant_rejects_mineru_only_field() -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         OcrConfigFile.model_validate(
@@ -343,7 +368,18 @@ def test_service_compares_full_configured_preference_with_active(
         mineru_executable="/opt/mineru/bin/mineru",
     )
     repository.write(active)
-    service = OcrSettingsService(repository, active=active)
+    readiness = MineruRuntimeStatus(
+        available=True,
+        executable=active.mineru_executable,
+        version="2.7.1",
+        discovery_source="configured",
+        reason=None,
+    )
+    service = OcrSettingsService(
+        repository,
+        active=active,
+        active_mineru_runtime=readiness,
+    )
 
     changed = service.update(
         MineruOcrPreference(
@@ -354,10 +390,53 @@ def test_service_compares_full_configured_preference_with_active(
     restored = service.update(active)
 
     assert changed.active == active
+    assert changed.active_mineru_runtime == readiness
     assert changed.restart_required is True
     assert restored.active == active
     assert restored.configured == active
     assert restored.restart_required is False
+
+
+def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
+    runtime_payload = {
+        "available": True,
+        "executable": "/opt/mineru/bin/mineru",
+        "version": "2.7.1",
+        "discovery_source": "configured",
+        "reason": None,
+    }
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        OcrConfigFile.model_validate(
+            {
+                "schema_version": 1,
+                "ocr": {
+                    "provider": "mineru",
+                    "mineru_executable": "/opt/mineru/bin/mineru",
+                    "active_mineru_runtime": runtime_payload,
+                },
+            }
+        )
+
+
+def test_settings_service_rejects_runtime_for_wrong_active_provider(
+    tmp_path: Path,
+) -> None:
+    repository = OcrConfigRepository(tmp_path / "config.json")
+    readiness = MineruRuntimeStatus(
+        available=False,
+        executable=None,
+        version=None,
+        discovery_source="path",
+        reason="MinerU executable was not found on PATH.",
+    )
+
+    with pytest.raises(ValueError, match="cannot have MinerU readiness"):
+        OcrSettingsService(
+            repository,
+            active=GlmOcrPreference(provider="glmocr"),
+            active_mineru_runtime=readiness,
+        )
 
 
 def test_boot_preference_snapshot_wins_over_later_repository_edits(
@@ -411,6 +490,42 @@ def test_worker_initialization_captures_fallback_before_first_task(
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
     finally:
         get_process_boot_ocr_preference.cache_clear()
+
+
+def test_worker_initialization_captures_active_mineru_readiness_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.celery_app as celery_module
+
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/opt/mineru/bin/mineru",
+    )
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(preference),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+    calls: list[object] = []
+
+    async def capture(active_preference):
+        calls.append(active_preference)
+        return MineruRuntimeStatus(
+            available=False,
+            executable=active_preference.mineru_executable,
+            version=None,
+            discovery_source="configured",
+            reason="MinerU executable could not be started.",
+        )
+
+    monkeypatch.setattr(celery_module, "capture_process_mineru_readiness", capture)
+    try:
+        celery_module._capture_worker_boot_ocr_preference()
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+
+    assert calls == [preference]
 
 
 def test_boot_preference_rejects_invalid_or_blank_environment_payload() -> None:

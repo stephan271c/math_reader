@@ -223,6 +223,30 @@ def test_openapi_ocr_settings_uses_preference_only_request_union(
         )["responses"]["200"]["content"]["application/json"]["schema"]
         assert response_schema == {"$ref": "#/components/schemas/OcrSettingsStatus"}
 
+    status_schema = schemas["OcrSettingsStatus"]
+    assert set(status_schema["properties"]) == {
+        "active",
+        "configured",
+        "restart_required",
+        "active_mineru_runtime",
+    }
+    assert set(status_schema["required"]) == {
+        "active",
+        "active_mineru_runtime",
+        "configured",
+        "restart_required",
+    }
+    runtime_schema = schemas["MineruRuntimeStatus"]
+    assert runtime_schema["additionalProperties"] is False
+    assert set(runtime_schema["properties"]) == {
+        "available",
+        "executable",
+        "version",
+        "discovery_source",
+        "reason",
+    }
+    assert set(runtime_schema["required"]) == set(runtime_schema["properties"])
+
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
     content = _operation(
