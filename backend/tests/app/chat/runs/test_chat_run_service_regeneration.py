@@ -19,7 +19,7 @@ from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
     InvalidChatRegenerationError,
 )
-from app.documents.models import DocumentChatAnchor
+from app.documents.models import Document, DocumentChatAnchor
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -204,6 +204,10 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         ],
         "text": "Second frozen excerpt",
     }
+    submitted_selections = [
+        {key: value for key, value in selection.items() if key != "document_title"}
+        for selection in (frozen_selection, second_frozen_selection)
+    ]
     frozen_statement = {
         "document_id": original_document_id_string,
         "document_title": "original.pdf",
@@ -277,7 +281,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
             checkpoint_history=checkpoint_history,
             payload=chat_run_request(
                 message="Explain this page",
-                selections=[frozen_selection, second_frozen_selection],
+                selections=submitted_selections,
                 agentModel="admitted-model",
                 workspaceState={
                     "openDocumentIds": [
@@ -360,6 +364,12 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     )
     async with session_factory() as session:
         repository = ChatRepository(session)
+        original_document = await session.get(Document, original_document_id)
+        second_document = await session.get(Document, second_document_id)
+        assert original_document is not None
+        assert second_document is not None
+        original_document.title = "renamed-original.pdf"
+        second_document.title = "renamed-second.pdf"
         await repository.update_thread_workspace_state(
             thread_id,
             open_document_ids=[later_document_id],

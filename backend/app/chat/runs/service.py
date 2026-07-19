@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol, cast
@@ -65,6 +66,7 @@ from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
 )
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
+from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
     ResolvedTurnContext,
     resolve_new_turn_context as _resolve_new_turn_context,
@@ -336,11 +338,13 @@ class ChatRunService:
         )
         human_message_id = payload.message_id
         turn_id = uuid4()
-        selections = payload.to_chat_selection_snapshots()
-        await _require_selection_project_scope(
-            projects=ProjectsRepository(self.session),
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
             project_id=loaded.project_id,
-            selections=selections,
+        )
+        selections = await admit_chat_selections(
+            requests=payload.selections,
+            document_loader=document_loader,
         )
         _log_selection_debug_metrics(
             selections=payload.selections,
@@ -371,10 +375,7 @@ class ChatRunService:
             payload=payload,
             human_message_id=human_message_id,
             selections=selections,
-            document_loader=CachedProjectDocumentLoader(
-                session=self.session,
-                project_id=loaded.project_id,
-            ),
+            document_loader=document_loader,
             workspace_state=workspace_state,
         )
         await self.repository.replace_context_messages_for_human(
@@ -505,16 +506,24 @@ class ChatRunService:
             page_by_document_id=payload.workspace_state.page_by_document_id,
         )
 
-        selection_collection_state = _edit_selection_collection_state(payload)
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=loaded.project_id,
+        )
+        selection_collection_state = await _edit_selection_collection_state(
+            payload,
+            document_loader=document_loader,
+        )
         selections = _edit_selections_or_message_selections(
             selection_collection_state=selection_collection_state,
             human_message=human_message,
         )
-        await _require_selection_project_scope(
-            projects=ProjectsRepository(self.session),
-            project_id=loaded.project_id,
-            selections=selections,
-        )
+        if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
+            await _require_selection_project_scope(
+                projects=ProjectsRepository(self.session),
+                project_id=loaded.project_id,
+                selections=selections,
+            )
         if (
             selection_collection_state.kind
             is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
@@ -538,6 +547,7 @@ class ChatRunService:
             human_message=human_message,
             payload=payload,
             selections=selections,
+            document_loader=document_loader,
             workspace_state=workspace_state,
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
             canonical_assistant=next(
@@ -586,7 +596,8 @@ class ChatRunService:
         thread_id: UUID,
         human_message: ChatMessage,
         payload: ChatEditRequest,
-        selections: list[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelectionSnapshot],
+        document_loader: CachedProjectDocumentLoader,
         workspace_state: ThreadWorkspaceState,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
@@ -640,10 +651,7 @@ class ChatRunService:
             source_turn_id=turn_id,
             human_content=payload.message,
             selections=selections,
-            document_loader=CachedProjectDocumentLoader(
-                session=self.session,
-                project_id=loaded.project_id,
-            ),
+            document_loader=document_loader,
             workspace_state=workspace_state,
         )
         return _ReplayPreparation(
@@ -751,24 +759,30 @@ def _require_latest_human_message(
     return target
 
 
-def _edit_selection_collection_state(
+async def _edit_selection_collection_state(
     payload: ChatEditRequest,
+    *,
+    document_loader: CachedProjectDocumentLoader,
 ) -> EditSelectionCollectionState:
     """Preserve omitted/empty/non-empty collection semantics from the payload."""
 
     if "selections" not in payload.model_fields_set:
         return EditSelectionCollectionState.omitted()
-    selections = payload.to_chat_selection_snapshots()
-    if not selections:
+    if not payload.selections:
         return EditSelectionCollectionState.explicit_empty()
-    return EditSelectionCollectionState.explicit_nonempty(selections)
+    return EditSelectionCollectionState.explicit_nonempty(
+        await admit_chat_selections(
+            requests=payload.selections,
+            document_loader=document_loader,
+        )
+    )
 
 
 async def _require_selection_project_scope(
     *,
     projects: ProjectsRepository,
     project_id: UUID,
-    selections: list[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelectionSnapshot],
 ) -> None:
     """Reject a complete command when any member is outside the project."""
 

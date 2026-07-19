@@ -89,13 +89,16 @@ if (false) {
 
 type ApiSelectionWithPendingIdentity = Pick<
   ActiveSelectionRequest,
-  "document_id" | "document_title" | "pages" | "text"
+  "document_id" | "pages" | "text"
 > & {
   identity: PendingSelection["identity"];
 };
 
 type _ApiSelectionWithPendingIdentityStillHasDocumentId = Assert<
   "document_id" extends keyof ApiSelectionWithPendingIdentity ? true : false
+>;
+type _ApiSelectionHasNoDocumentTitle = Assert<
+  "document_title" extends keyof ActiveSelectionRequest ? false : true
 >;
 
 if (false) {

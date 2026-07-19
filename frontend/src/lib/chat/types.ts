@@ -10,7 +10,9 @@ import type {
 } from "@/lib/pdf/highlights";
 
 export type { ChatMessageRead };
-export type ChatMessageSelection = ActiveSelectionRequest;
+export type ChatMessageSelection = ActiveSelectionRequest & {
+  document_title?: string | null;
+};
 export type ChatThread = ChatThreadRead;
 export type ModelDocumentStatus =
   | "no_ocr_markdown"

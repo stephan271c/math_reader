@@ -6,6 +6,7 @@ that lets later chat turns return to the same source geometry.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from app.chat.exceptions import (
@@ -98,7 +99,7 @@ class DocumentChatAnchorService:
         self,
         *,
         human_message: ChatMessage,
-        selections: list[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelectionSnapshot],
     ) -> None:
         """Reconcile every indexed anchor for a saved human-message collection.
 

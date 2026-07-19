@@ -11,18 +11,13 @@ from app.chat.context.current_pdf import (
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
-from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     PdfChatContextBaseline,
 )
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.runs.baseline import (
-    ensure_context_baseline,
-    selections_with_trusted_document_titles,
-)
-from app.chat.schemas import ActiveSelectionRequest
+from app.chat.runs.baseline import ensure_context_baseline
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
@@ -173,27 +168,6 @@ def _historical_context_baseline_metadata(mutation: str) -> dict[str, Any]:
     return metadata
 
 
-def _selection_snapshot(
-    document_id: str,
-    *,
-    document_title: str | None = None,
-    text: str = "selected text",
-) -> ChatSelectionSnapshot:
-    return ActiveSelectionRequest.model_validate(
-        {
-            "document_id": document_id,
-            "document_title": document_title,
-            "text": text,
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                }
-            ],
-        }
-    ).to_chat_selection_snapshot()
-
-
 class _Session:
     def __init__(self) -> None:
         self.flush_calls = 0
@@ -225,86 +199,6 @@ def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys(
     )
 
     assert snapshot is None
-
-
-def test_selections_with_trusted_document_titles_ignores_unmatched_snapshot() -> None:
-    selection = _selection_snapshot(str(uuid4()))
-
-    enriched = selections_with_trusted_document_titles([selection], _baseline())
-
-    assert enriched == [selection]
-    assert enriched[0].document_title is None
-
-
-def test_selections_with_trusted_document_titles_uses_complete_snapshot() -> None:
-    document_id = str(uuid4())
-    selection = _selection_snapshot(document_id, document_title="Client title.pdf")
-    snapshot = _document(document_id, "  Complete\nsnapshot title.pdf  ")
-    baseline = PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 1,
-            "rendered_count": 1,
-            "truncated": False,
-            "items": [
-                {
-                    "id": document_id,
-                    "title": snapshot.title,
-                    "status": "no_ocr_markdown",
-                    "is_current": False,
-                }
-            ],
-        },
-        project_document_snapshots=(snapshot,),
-        initial_current_pdf=CurrentPdfContext(),
-    )
-
-    enriched = selections_with_trusted_document_titles([selection], baseline)
-
-    assert enriched == [selection.with_document_title("Complete snapshot title.pdf")]
-
-
-def test_selections_with_trusted_titles_enriches_each_snapshot_independently() -> None:
-    document_a_id = str(uuid4())
-    document_b_id = str(uuid4())
-    snapshots = (
-        _document(document_a_id, "Trusted A.pdf"),
-        _document(document_b_id, "Trusted B.pdf"),
-    )
-    baseline = PdfChatContextBaseline(
-        schema_version=2,
-        project_documents={
-            "total_count": 2,
-            "rendered_count": 2,
-            "truncated": False,
-            "items": [
-                {
-                    "id": snapshot.id,
-                    "title": snapshot.title,
-                    "status": "no_ocr_markdown",
-                    "is_current": False,
-                }
-                for snapshot in snapshots
-            ],
-        },
-        project_document_snapshots=snapshots,
-        initial_current_pdf=CurrentPdfContext(),
-    )
-    selections = [
-        _selection_snapshot(document_a_id, text="A"),
-        _selection_snapshot(document_b_id, text="B"),
-    ]
-
-    enriched = selections_with_trusted_document_titles(selections, baseline)
-
-    assert [str(item.document_id) for item in enriched] == [
-        document_a_id,
-        document_b_id,
-    ]
-    assert [item.document_title for item in enriched] == [
-        "Trusted A.pdf",
-        "Trusted B.pdf",
-    ]
 
 
 def test_pdf_chat_context_baseline_round_trips_one_current_pdf_value() -> None:

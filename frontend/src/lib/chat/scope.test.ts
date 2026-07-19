@@ -57,7 +57,6 @@ test("run context includes transient selection and model settings", () => {
       selections: [
         {
           document_id: "doc-1",
-          document_title: "Active Paper.pdf",
           pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
           text: "Selected text",
         },
@@ -730,11 +729,10 @@ test("pendingSelectionDocumentTitle resolves explicit backend identity", () => {
   );
 });
 
-test("human message includes sent selection metadata", () => {
+test("human message includes the submitted selection fields", () => {
   const message = buildHumanMessage("m1", "Explain this", [
     {
       document_id: "doc-1",
-      document_title: "Active Paper.pdf",
       pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
       text: "Selected text",
     },
@@ -749,7 +747,6 @@ test("human message includes sent selection metadata", () => {
       selections: [
         {
           document_id: "doc-1",
-          document_title: "Active Paper.pdf",
           pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
           text: "Selected text",
         },

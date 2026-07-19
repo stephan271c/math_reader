@@ -15,6 +15,7 @@ from app.chat.context.selection_types import (
 from app.documents.schemas import SelectionMarkdownLocation
 from app.selection.debug_metrics import sanitize_selection_debug_metrics
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _valid_pages() -> list[dict[str, object]]:
@@ -49,7 +50,7 @@ def test_active_selection_request_builds_frozen_snapshot_without_debug_metrics()
         }
     )
 
-    snapshot = request.to_chat_selection_snapshot()
+    snapshot = admitted_chat_selection(request)
 
     assert snapshot.document_id == document_id
     assert isinstance(snapshot.document_id, UUID)
@@ -67,7 +68,6 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
     request = chat_schemas.ActiveSelectionRequest.model_validate(
         {
             "document_id": str(document_id),
-            "document_title": "Document title",
             "text": " exact selected text ",
             "raw_pdf_text": "raw PDF text",
             "pages": _valid_pages(),
@@ -112,7 +112,7 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
             "debug_metrics": {"selected_line_count": 2},
         }
     )
-    snapshot = request.to_chat_selection_snapshot()
+    snapshot = admitted_chat_selection(request, document_title="Document title")
 
     metadata = snapshot.to_metadata()
     hydrated = ChatSelectionSnapshot.from_metadata(metadata)
@@ -133,14 +133,14 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
 
 def test_chat_selection_snapshot_preserves_null_only_source_offsets() -> None:
     document_id = uuid4()
-    snapshot = chat_schemas.ActiveSelectionRequest.model_validate(
+    snapshot = admitted_chat_selection(
         {
             "document_id": str(document_id),
             "text": "selected",
             "pages": _valid_pages(),
             "source_offsets": {"start": None, "end": None},
         }
-    ).to_chat_selection_snapshot()
+    )
 
     metadata = snapshot.to_metadata()
 
@@ -217,7 +217,7 @@ def test_snapshot_is_detached_from_request_and_serialized_metadata() -> None:
         }
     )
 
-    snapshot = request.to_chat_selection_snapshot()
+    snapshot = admitted_chat_selection(request)
 
     assert request.statements is not None
     assert snapshot.statements is not None

@@ -11,7 +11,6 @@ from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.schemas import ActiveSelectionRequest
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -19,6 +18,7 @@ from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from tests.app.factories import AppTestFactory
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _selection(
@@ -26,7 +26,7 @@ def _selection(
     *,
     text: str = "selected text",
 ) -> ChatSelectionSnapshot:
-    return ActiveSelectionRequest.model_validate(
+    return admitted_chat_selection(
         {
             "document_id": str(document_id),
             "pages": [
@@ -39,7 +39,7 @@ def _selection(
             "source_offsets": {"start": 2, "end": 8},
             "text": text,
         }
-    ).to_chat_selection_snapshot()
+    )
 
 
 async def _create_human_message(

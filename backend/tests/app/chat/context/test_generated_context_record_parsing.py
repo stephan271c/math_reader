@@ -53,16 +53,15 @@ from app.chat.context.selection_types import (
     hydrate_chat_selection_snapshots,
 )
 from app.chat.runs.message_metadata import message_metadata_from_selections
-from app.chat.schemas import ActiveSelectionRequest
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _selection(document_id: str):
-    return ActiveSelectionRequest.model_validate(
+    return admitted_chat_selection(
         {
             "document_id": document_id,
-            "document_title": "Paper.pdf",
             "pages": [
                 {
                     "page_index": 0,
@@ -70,8 +69,9 @@ def _selection(document_id: str):
                 }
             ],
             "text": "selected text",
-        }
-    ).to_chat_selection_snapshot()
+        },
+        document_title="Paper.pdf",
+    )
 
 
 def _project_event(document_id: str) -> ProjectDocumentContextEvent:
@@ -283,7 +283,7 @@ def test_selection_serializers_expose_precise_shared_metadata_types() -> None:
 
 def test_selection_metadata_round_trips_complete_current_writer_shape() -> None:
     document_id = str(uuid4())
-    selection = ActiveSelectionRequest.model_validate(
+    selection = admitted_chat_selection(
         {
             "document_id": document_id,
             "document_title": "Paper.pdf",
@@ -333,7 +333,7 @@ def test_selection_metadata_round_trips_complete_current_writer_shape() -> None:
                 "expanded_statement_names": ["Theorem 7"],
             },
         }
-    ).to_chat_selection_snapshot()
+    )
 
     metadata = selection.to_metadata()
     generated_metadata = ActiveSelectionsContextSnapshot(

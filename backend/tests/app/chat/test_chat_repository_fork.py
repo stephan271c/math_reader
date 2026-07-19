@@ -125,6 +125,7 @@ class _DurableSourceFacts:
 def _selection(text_value: str) -> dict[str, object]:
     return {
         "document_id": "00000000-0000-0000-0000-000000000001",
+        "document_title": "Captured selection title",
         "pages": [
             {
                 "page_index": 0,

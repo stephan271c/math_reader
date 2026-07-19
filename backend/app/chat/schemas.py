@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
-    ChatSelectionSnapshot,
     validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
@@ -189,8 +188,9 @@ class ActiveSelectionExpansionRequest(BaseModel):
 class ActiveSelectionRequest(BaseModel):
     """Client selection payload carried into chat context generation."""
 
+    model_config = ConfigDict(extra="forbid")
+
     document_id: UUID
-    document_title: str | None = None
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1, max_length=MAX_SELECTION_TEXT_CHARS)
     raw_pdf_text: str | None = None
@@ -206,11 +206,6 @@ class ActiveSelectionRequest(BaseModel):
         if not value.strip():
             raise ValueError("selection text fields must not be blank")
         return value
-
-    def to_chat_selection_snapshot(self) -> ChatSelectionSnapshot:
-        """Freeze the validated transport model as canonical chat context."""
-
-        return ChatSelectionSnapshot.from_active_selection_request(self)
 
 
 class ChatThreadCreate(BaseModel):
@@ -261,9 +256,6 @@ class _SelectionChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
     ) -> list[ActiveSelectionRequest]:
         validate_selection_collection_limits([selection.text for selection in value])
         return value
-
-    def to_chat_selection_snapshots(self) -> list[ChatSelectionSnapshot]:
-        return [selection.to_chat_selection_snapshot() for selection in self.selections]
 
 
 class ChatRunRequest(_SelectionChatRuntimeContextRequest):

@@ -52,12 +52,12 @@ from app.chat.agent.project_scope import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.chat.schemas import ActiveSelectionRequest
 from app.documents.enums import DocumentStatus
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _rendered_auxiliary_block(content: str, label: str) -> str:
@@ -87,7 +87,7 @@ def _selection_snapshot(**overrides: object) -> ChatSelectionSnapshot:
         "text": "x",
     }
     payload.update(overrides)
-    return ActiveSelectionRequest.model_validate(payload).to_chat_selection_snapshot()
+    return admitted_chat_selection(payload)
 
 
 def _selection_with_statement_names(
@@ -408,7 +408,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
 
 def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
     human_message_id = uuid4()
-    selection = ActiveSelectionRequest.model_validate(
+    selection = admitted_chat_selection(
         {
             "document_id": str(uuid4()),
             "pages": [
@@ -419,7 +419,7 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
             ],
             "text": "Selected theorem text",
         }
-    ).to_chat_selection_snapshot()
+    )
     generated_context_drafts = (
         GeneratedContextMessageDraft(
             snapshot=ActiveSelectionsContextSnapshot(selections=(selection,)),

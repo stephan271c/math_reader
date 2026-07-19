@@ -1,8 +1,8 @@
-import type { Message } from "@/lib/chat/types";
+import type { ChatMessageSelection, Message } from "@/lib/chat/types";
 import type {
   ActiveSelectionRequest,
   ActiveSelectionExpansionRequest,
-  SelectionDebugMetrics,
+  SelectionDebugMetricsInput,
   SelectionStatementInput,
 } from "@/lib/api-client/types.gen";
 
@@ -152,7 +152,7 @@ export interface PendingSelectionInput {
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };
   statements?: SelectionStatementInput[] | null;
-  debug_metrics?: SelectionDebugMetrics | null;
+  debug_metrics?: SelectionDebugMetricsInput | null;
 }
 
 export interface PendingSelection extends PendingSelectionInput {
@@ -386,7 +386,7 @@ export interface ResolvedPendingSelectionData {
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };
   statements?: SelectionStatementInput[] | null;
-  debug_metrics?: SelectionDebugMetrics | null;
+  debug_metrics?: SelectionDebugMetricsInput | null;
 }
 
 export function reidentifyPendingSelection(
@@ -491,7 +491,7 @@ function documentTitleFromId(
 }
 
 export function selectionDocumentTitle(
-  selection: Pick<ActiveSelectionRequest, "document_id" | "document_title">,
+  selection: Pick<ChatMessageSelection, "document_id" | "document_title">,
   documents: SelectionDocumentTitleSource[] = [],
 ): string {
   return documentTitleFromId(
@@ -593,10 +593,12 @@ export function backendSelectionsForChat(
       );
     }
 
-    const { identity, ...activeSelection } = selection;
+    const activeSelectionInput = { ...selection };
+    delete activeSelectionInput.document_title;
+    const { identity: _identity, ...activeSelection } = activeSelectionInput;
     return {
       ...activeSelection,
-      document_id: identity.backendDocumentId,
+      document_id: selection.identity.backendDocumentId,
     };
   });
 }

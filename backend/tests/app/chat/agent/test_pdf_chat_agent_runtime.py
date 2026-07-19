@@ -30,15 +30,15 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.schemas import ActiveSelectionRequest
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.rag.models import DocumentChunk
-
 
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
     _pdf_chat_model_call_context,
     _seed_ready_document,
 )
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
@@ -591,7 +591,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
         config={"configurable": {"thread_id": "thread-current-retrieval"}},
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
-            current_pdf_document_id=current_document["id"],
+            current_pdf=CurrentPdfContext(document_id=current_document["id"]),
         ),
     )
 
@@ -706,7 +706,7 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
         config={"configurable": {"thread_id": "thread-read-current"}},
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
-            current_pdf_document_id=document["id"],
+            current_pdf=CurrentPdfContext(document_id=document["id"]),
         ),
     )
 
@@ -889,7 +889,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
     )
     assert "theorem statement" in first["messages"][-1].content.lower()
 
-    selection = ActiveSelectionRequest.model_validate(
+    selection = admitted_chat_selection(
         {
             "document_id": document["id"],
             "pages": [
@@ -900,7 +900,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
             ],
             "text": "Selected text",
         }
-    ).to_chat_selection_snapshot()
+    )
     second = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use the selected snippet")]},
         config=config,

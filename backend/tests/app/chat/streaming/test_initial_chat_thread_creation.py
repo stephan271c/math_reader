@@ -366,7 +366,12 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         ("human", "Compare these two selections"),
         ("ai", "Answer 1: Compare these two selections"),
     ]
-    assert messages[0]["metadata_json"] == {"selections": [selection_a, selection_b]}
+    assert messages[0]["metadata_json"] == {
+        "selections": [
+            {**selection_a, "document_title": "Document A"},
+            {**selection_b, "document_title": "Document B"},
+        ]
+    }
 
     anchors_by_document: list[list[dict[str, object]]] = []
     for document_id in (document_a_id, document_b_id):
@@ -426,6 +431,65 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     assert context_message.content.index("Alpha document context") < (
         context_message.content.index("Beta document context")
     )
+
+
+async def test_public_run_rejects_client_document_title_before_persistence(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Backend title"
+    )
+    thread_id = uuid4()
+    created = await client.put(
+        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+        json={"title": "Reject spoofed selection title"},
+    )
+    assert created.status_code == 200, created.text
+
+    message_id = uuid4()
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs",
+        json={
+            "message": "Explain this selection",
+            "message_id": str(message_id),
+            "selections": [
+                {
+                    **_selection_payload(document_id),
+                    "document_title": "Spoofed title",
+                }
+            ],
+            "workspaceState": {
+                "openDocumentIds": [str(document_id)],
+                "activeDocumentId": str(document_id),
+                "pageByDocumentId": {},
+            },
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "request_validation_failed"
+    assert error["details"]["issues"] == [
+        {
+            "path": ["body", "selections", 0, "document_title"],
+            "message": "Extra inputs are not permitted",
+            "type": "extra_forbidden",
+        }
+    ]
+    async with session_factory() as session:
+        assert await ChatRepository(session).list_messages(thread_id) == []
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == message_id
+                    )
+                )
+            ).all()
+        )
+    assert anchors == []
 
 
 async def test_invalid_initial_workspace_rolls_back_new_thread_and_message(

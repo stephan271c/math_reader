@@ -9,13 +9,10 @@ from __future__ import annotations
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_documents import build_project_documents_context
-from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
-
-MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
 
 async def ensure_context_baseline(
@@ -49,45 +46,3 @@ async def ensure_context_baseline(
     )
     await document_loader.session.flush()
     return baseline
-
-
-def selections_with_trusted_document_titles(
-    selections: list[ChatSelectionSnapshot],
-    baseline: PdfChatContextBaseline,
-) -> list[ChatSelectionSnapshot]:
-    """Enrich every ordered member independently from baseline snapshots."""
-
-    return [
-        _selection_with_trusted_document_title(selection, baseline)
-        for selection in selections
-    ]
-
-
-def _selection_with_trusted_document_title(
-    selection: ChatSelectionSnapshot,
-    baseline: PdfChatContextBaseline,
-) -> ChatSelectionSnapshot:
-    document_title = _trusted_selection_document_title(
-        selection,
-        baseline,
-    ) or _normalize_selection_document_title(selection.document_title)
-    return selection.with_document_title(document_title)
-
-
-def _normalize_selection_document_title(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    title = " ".join(value.split())
-    if not title:
-        return None
-    return title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS]
-
-
-def _trusted_selection_document_title(
-    selection: ChatSelectionSnapshot,
-    baseline: PdfChatContextBaseline,
-) -> str | None:
-    for snapshot in baseline.project_document_snapshots:
-        if snapshot.id == str(selection.document_id):
-            return _normalize_selection_document_title(snapshot.title)
-    return None

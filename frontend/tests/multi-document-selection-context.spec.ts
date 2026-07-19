@@ -292,7 +292,6 @@ function canonicalChatRunRequest(documentId = DOC_INDEXED_ID): ChatRunRequest {
     selections: [
       {
         document_id: documentId,
-        document_title: "Indexed Paper",
         pages: [
           {
             page_index: 0,

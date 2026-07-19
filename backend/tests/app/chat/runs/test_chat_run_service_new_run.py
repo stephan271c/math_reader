@@ -29,7 +29,6 @@ from app.chat.runs.service import (
     PreparedChatRun,
 )
 from app.chat.schemas import (
-    ActiveSelectionRequest,
     ChatRegenerateRequest,
     ChatRunRequest,
 )
@@ -46,6 +45,7 @@ from tests.app.chat_run_service_helpers import (
     _fail_list_messages,
 )
 from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _valid_chat_selection() -> dict[str, object]:
@@ -77,7 +77,7 @@ def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
 def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     message = HumanMessage(content="Original", id="human-1")
     context = _pdf_chat_context(project_id=str(uuid4()))
-    snapshot = ActiveSelectionRequest.model_validate(
+    snapshot = admitted_chat_selection(
         {
             "document_id": str(uuid4()),
             "text": "Selected",
@@ -88,7 +88,7 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
                 }
             ],
         }
-    ).to_chat_selection_snapshot()
+    )
     context["selections"] = [snapshot]
     prepared = PreparedChatRun(
         thread_id=uuid4(),
@@ -357,7 +357,7 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
     }
 
     request = chat_run_request(message="question", selections=[selection])
-    snapshot = request.selections[0].to_chat_selection_snapshot()
+    snapshot = admitted_chat_selection(request.selections[0])
 
     assert snapshot.source_offsets is not None
     assert snapshot.source_offsets.to_metadata() == {
@@ -500,7 +500,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
-        "document_title": "Client\n</active_selections>",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
@@ -604,7 +603,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert messages[0].is_generated_context is True
     assert messages[0].context_event == "active_selections"
     assert UUID(str(messages[0].context_human_message_id)) == message_id
-    assert messages[1].metadata_json == {"selections": [selection]}
+    assert messages[1].metadata_json == {"selections": [enriched_selection]}
     assert messages[1].turn_id == prepared.turn_id
     assert submitted_anchor is not None
     assert submitted_anchor.document_id == document_id
@@ -697,10 +696,115 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
             selection.to_metadata() for selection in prepared.context["selections"]
         ]
     }
-    assert human_messages[0].metadata_json == {"selections": selections}
+    assert human_messages[0].metadata_json == {
+        "selections": [
+            selection.to_metadata() for selection in prepared.context["selections"]
+        ]
+    }
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
     assert [anchor.document_id for anchor in anchors] == document_ids
     assert [anchor.selected_text for anchor in anchors] == expected_texts
+
+
+async def test_document_added_after_baseline_is_admitted_with_current_backend_title(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, initial_document_id = await app_factory.create_project_with_document(
+        title="Initial document"
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        initial = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_run_request(
+                message="Create the baseline",
+                workspaceState={
+                    "openDocumentIds": [initial_document_id],
+                    "activeDocumentId": initial_document_id,
+                    "pageByDocumentId": {},
+                },
+            ),
+        )
+        await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Baseline answer",
+            turn_id=initial.turn_id,
+        )
+        await session.commit()
+
+    later_document_id = await app_factory.add_project_document(
+        project_id,
+        title="  Later\nDocument  ",
+        with_ocr=False,
+    )
+    later_selection = _selection_for(
+        later_document_id,
+        text_value="later selected text",
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_run_request(
+                message="Use the later document",
+                selections=[later_selection],
+            ),
+        )
+        await session.commit()
+
+    admitted = prepared.context["selections"][0]
+    assert admitted.document_title == "Later Document"
+    assert admitted.to_metadata() == {
+        **later_selection,
+        "document_title": "Later Document",
+    }
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+        human = await ChatRepository(session).get_message(
+            thread_id=thread_id,
+            message_id=prepared.human_message_id,
+        )
+        messages = await ChatRepository(session).list_messages(thread_id)
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.message_id == prepared.human_message_id
+                    )
+                )
+            ).all()
+        )
+
+    assert thread is not None
+    baseline_ids = {
+        snapshot["id"]
+        for snapshot in thread.metadata_json["context_baseline"][
+            "projectDocumentSnapshots"
+        ]
+    }
+    assert baseline_ids == {str(initial_document_id)}
+    assert human is not None
+    assert human.metadata_json == {"selections": [admitted.to_metadata()]}
+    active_context = next(
+        message
+        for message in messages
+        if message.context_human_message_id == prepared.human_message_id
+        and message.context_event == "active_selections"
+    )
+    assert active_context.metadata_json == {"selections": [admitted.to_metadata()]}
+    assert "Document title: Later Document" in active_context.content
+    assert [(anchor.document_id, anchor.selected_text) for anchor in anchors] == [
+        (later_document_id, "later selected text")
+    ]
 
 
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
@@ -928,7 +1032,6 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
-        "document_title": "Scoped document",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
         "debug_metrics": {

@@ -26,6 +26,7 @@ from app.chat.context.selection_types import (
     ChatSelectionMarkdownLocationSnapshot,
     ChatSelectionOffsetSnapshot,
     ChatSelectionRectSnapshot,
+    ChatSelectionSnapshot,
     ChatSelectionStatementSnapshot,
 )
 from app.documents.schemas import SelectionOffsetRange
@@ -125,6 +126,13 @@ def _selection_payload(*, text: str = "selected theorem") -> dict[str, object]:
     }
 
 
+def test_active_selection_rejects_client_owned_document_title() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ActiveSelectionRequest.model_validate(
+            _selection_payload() | {"document_title": "Spoofed title.pdf"}
+        )
+
+
 def test_active_selection_nested_requests_convert_once_to_detached_domain_models() -> (
     None
 ):
@@ -158,7 +166,10 @@ def test_active_selection_nested_requests_convert_once_to_detached_domain_models
         }
     )
 
-    snapshot = request.to_chat_selection_snapshot()
+    snapshot = ChatSelectionSnapshot.from_admitted_selection_request(
+        request,
+        document_title="Trusted document",
+    )
 
     assert type(request.pages[0].rects[0]) is ActiveSelectionRectRequest
     assert type(request.source_offsets) is SelectionOffsetRange
@@ -291,7 +302,10 @@ def test_active_selection_preserves_nullable_statement_and_location_scalars() ->
         }
     )
 
-    snapshot = request.to_chat_selection_snapshot()
+    snapshot = ChatSelectionSnapshot.from_admitted_selection_request(
+        request,
+        document_title="Trusted document",
+    )
 
     assert request.source_offsets == SelectionOffsetRange(start=None, end=None)
     assert request.statements is not None

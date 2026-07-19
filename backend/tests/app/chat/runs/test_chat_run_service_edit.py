@@ -33,7 +33,7 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
-from app.chat.schemas import ActiveSelectionRequest, ChatEditRequest
+from app.chat.schemas import ChatEditRequest
 
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -46,6 +46,7 @@ from tests.app.chat_run_service_helpers import (
     _expected_selection,
     _selection,
 )
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _malformed_selection_metadata(selection: dict) -> dict:
@@ -112,12 +113,8 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
             }
         ],
     }
-    selection = ActiveSelectionRequest.model_validate(
-        selection_metadata
-    ).to_chat_selection_snapshot()
-    explicit_selection = ActiveSelectionRequest.model_validate(
-        explicit_selection_metadata
-    ).to_chat_selection_snapshot()
+    selection = admitted_chat_selection(selection_metadata)
+    explicit_selection = admitted_chat_selection(explicit_selection_metadata)
     human_message = ChatMessage(
         thread_id=uuid4(),
         role=ChatMessageRole.human,
@@ -171,9 +168,7 @@ def test_selection_metadata_helpers_preserve_absent_selection_behavior(
 
 
 def test_selection_metadata_helpers_reject_present_non_object_with_identity() -> None:
-    selection = ActiveSelectionRequest.model_validate(
-        _selection()
-    ).to_chat_selection_snapshot()
+    selection = admitted_chat_selection(_selection())
     message = ChatMessage(
         thread_id=uuid4(),
         role=ChatMessageRole.human,
@@ -759,6 +754,10 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
         {**_selection(document_b_id), "text": "B replacement"},
         {**_selection(document_a_id), "text": "A replacement"},
     ]
+    admitted_replacement_selections = [
+        {**replacement_selections[0], "document_title": "Document B"},
+        {**replacement_selections[1], "document_title": "Document A"},
+    ]
 
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -777,17 +776,23 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
         "B replacement",
         "A replacement",
     ]
+    assert [
+        item.to_metadata() for item in prepared.context["selections"]
+    ] == admitted_replacement_selections
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.selection_collection_kind is (
         EditSelectionCollectionKind.EXPLICIT_NONEMPTY
     )
     assert prepared.replacement_plan.human_message_update.metadata_json == {
         "empty_response": False,
-        "selections": replacement_selections,
+        "selections": admitted_replacement_selections,
     }
     assert [
         draft.event for draft in prepared.replacement_plan.generated_context_drafts
     ] == ["active_selections"]
+    assert prepared.replacement_plan.generated_context_drafts[0].metadata_json == {
+        "selections": admitted_replacement_selections
+    }
 
 
 async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(

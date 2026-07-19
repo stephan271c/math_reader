@@ -28,13 +28,13 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
 )
-from app.chat.schemas import ActiveSelectionRequest
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
+from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _selection(document_id: str):
-    return ActiveSelectionRequest.model_validate(
+    return admitted_chat_selection(
         {
             "document_id": document_id,
             "pages": [
@@ -45,7 +45,7 @@ def _selection(document_id: str):
             ],
             "text": "selected text",
         }
-    ).to_chat_selection_snapshot()
+    )
 
 
 def _document_event(document_id: str, title: str) -> ProjectDocumentContextEvent:

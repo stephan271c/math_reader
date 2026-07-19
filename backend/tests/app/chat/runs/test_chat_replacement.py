@@ -13,7 +13,6 @@ from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.schemas import ActiveSelectionRequest
 from app.chat.runs.replacement import (
     ChatMessageUpdatePlan,
     EditReplacementPlan,
@@ -28,12 +27,13 @@ from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from tests.app.factories import AppTestFactory
+from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
-    return ActiveSelectionRequest.model_validate(
+    return admitted_chat_selection(
         {
             "document_id": str(document_id),
             "pages": [
@@ -46,7 +46,7 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
             "source_offsets": {"start": 2, "end": 8},
             "text": text,
         }
-    ).to_chat_selection_snapshot()
+    )
 
 
 def _selection_metadata(selection: ChatSelectionSnapshot) -> ChatMessageMetadata:

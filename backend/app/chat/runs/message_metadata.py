@@ -46,12 +46,12 @@ class EditSelectionCollectionState:
     """
 
     kind: EditSelectionCollectionKind
-    selections: list[ChatSelectionSnapshot] = field(default_factory=list)
+    selections: tuple[ChatSelectionSnapshot, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, EditSelectionCollectionKind):
             raise ValueError(f"unknown edit selection collection state: {self.kind!r}")
-        selections = list(self.selections)
+        selections = tuple(self.selections)
         object.__setattr__(self, "selections", selections)
         if self.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
             if not selections:
@@ -71,11 +71,11 @@ class EditSelectionCollectionState:
 
     @classmethod
     def explicit_nonempty(
-        cls, selections: list[ChatSelectionSnapshot]
+        cls, selections: Sequence[ChatSelectionSnapshot]
     ) -> EditSelectionCollectionState:
         return cls(
             kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
-            selections=selections,
+            selections=tuple(selections),
         )
 
 
@@ -151,15 +151,15 @@ def edit_selections_or_message_selections(
     *,
     selection_collection_state: EditSelectionCollectionState,
     human_message: ChatMessage,
-) -> list[ChatSelectionSnapshot]:
+) -> tuple[ChatSelectionSnapshot, ...]:
     """Choose the collection used to rebuild edited turn context."""
 
     if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
-        return stored_message_selections(human_message)
+        return tuple(stored_message_selections(human_message))
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_EMPTY:
-        return []
+        return ()
     if selection_collection_state.kind is EditSelectionCollectionKind.EXPLICIT_NONEMPTY:
-        return list(selection_collection_state.selections)
+        return selection_collection_state.selections
     raise AssertionError(
         f"unreachable edit selection collection state: {selection_collection_state.kind!r}"
     )

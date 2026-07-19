@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -27,10 +28,7 @@ from app.chat.context.types import (
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.chat.runs.baseline import (
-    ensure_context_baseline,
-    selections_with_trusted_document_titles,
-)
+from app.chat.runs.baseline import ensure_context_baseline
 from app.chat.runs.current_pdf import (
     resolve_current_pdf_for_workspace,
     should_add_new_reading_position,
@@ -70,7 +68,7 @@ class ResolvedTurnContext:
 def chat_context(
     *,
     project_id: UUID,
-    selections: list[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
     payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
@@ -79,7 +77,7 @@ def chat_context(
 
     return {
         "project_id": str(project_id),
-        "selections": selections,
+        "selections": list(selections),
         "currentPdf": current_pdf.to_metadata(),
         "contextBaseline": baseline.to_metadata(),
         **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
@@ -94,7 +92,7 @@ async def resolve_new_turn_context(
     project_id: UUID,
     payload: ChatRunRequest,
     human_message_id: UUID,
-    selections: list[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
@@ -116,7 +114,6 @@ async def resolve_new_turn_context(
         current_pdf=current_pdf,
         document_loader=document_loader,
     )
-    selections = selections_with_trusted_document_titles(selections, baseline)
     project_document_context_records = (
         await repository.list_project_document_generated_context_records(
             thread_id=thread_id,
@@ -172,7 +169,7 @@ async def resolve_replay_turn_context(
     human_message_id: UUID,
     source_turn_id: UUID,
     human_content: str,
-    selections: list[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
@@ -200,7 +197,6 @@ async def resolve_replay_turn_context(
         current_pdf=current_pdf,
         document_loader=document_loader,
     )
-    selections = selections_with_trusted_document_titles(selections, baseline)
     # Edits change user text, so statement mentions must be recomputed.
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
@@ -250,7 +246,7 @@ async def resolve_regeneration_turn_context(
     human_message,
     human_message_id: UUID,
     source_turn_id: UUID,
-    selections: list[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelectionSnapshot],
 ) -> ResolvedTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
@@ -268,7 +264,6 @@ async def resolve_regeneration_turn_context(
         )
         or baseline.initial_current_pdf
     )
-    selections = selections_with_trusted_document_titles(selections, baseline)
     drafts = await repository.list_generated_context_drafts_for_human_turn(
         thread_id=thread.id,
         human_message_id=human_message_id,

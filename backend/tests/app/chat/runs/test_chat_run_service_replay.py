@@ -329,9 +329,11 @@ async def test_prepare_edit_selection_contract(
     )
     original_metadata = deepcopy(scenario.original_metadata)
     original_metadata["selections"][0]["document_id"] = str(document_id)
+    original_metadata["selections"][0]["document_title"] = "Captured A"
     second_selection = {
         **deepcopy(original_metadata["selections"][0]),
         "document_id": str(document_b_id),
+        "document_title": "Captured B",
         "text": "second selected text",
     }
     original_metadata["selections"].append(second_selection)
@@ -341,11 +343,11 @@ async def test_prepare_edit_selection_contract(
             {
                 **scenario.expected_context_selections[0],
                 "document_id": str(document_id),
-                "document_title": "Document A",
+                "document_title": "Captured A",
             },
             {
                 **_expected_selection(second_selection),
-                "document_title": "Document B",
+                "document_title": "Captured B",
                 "text": "second selected text",
             },
         ],

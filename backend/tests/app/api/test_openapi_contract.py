@@ -339,7 +339,11 @@ def test_openapi_chat_selection_nested_models_remain_transport_owned(
     openapi_schema: dict,
 ) -> None:
     components = openapi_schema["components"]["schemas"]
+    selection_schema = components["ActiveSelectionRequest"]
     selection = _schema_properties(openapi_schema, "ActiveSelectionRequest")
+
+    assert selection_schema["additionalProperties"] is False
+    assert "document_title" not in selection
 
     selection_expansion = _schema_candidates(selection["selection_expansion"])
     assert {

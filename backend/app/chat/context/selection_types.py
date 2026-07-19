@@ -392,15 +392,17 @@ class ChatSelectionSnapshot(BaseModel):
         )
 
     @classmethod
-    def from_active_selection_request(
+    def from_admitted_selection_request(
         cls,
         request: ActiveSelectionRequest,
+        *,
+        document_title: str,
     ) -> ChatSelectionSnapshot:
-        """Freeze one already validated HTTP selection request."""
+        """Freeze one validated request with its backend-owned document title."""
 
         return cls(
             document_id=request.document_id,
-            document_title=request.document_title,
+            document_title=document_title,
             pages=tuple(
                 ChatSelectionPageSnapshot(
                     page_index=page.page_index,
@@ -551,11 +553,6 @@ class ChatSelectionSnapshot(BaseModel):
             raise ChatSelectionSnapshotDecodeError(
                 "Stored chat selection metadata is mechanically undecodable."
             ) from exc
-
-    def with_document_title(self, document_title: str | None) -> ChatSelectionSnapshot:
-        """Return the same immutable snapshot with a trusted title projection."""
-
-        return self.model_copy(update={"document_title": document_title})
 
     def to_metadata(self) -> ChatSelectionSnapshotMetadata:
         """Serialize the canonical persisted/model-visible JSON representation."""

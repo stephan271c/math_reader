@@ -895,7 +895,6 @@ test("admitted submit removes its captured card once when visual cleanup is refu
     assert.deepEqual(runBodies[0]?.selections, [
       {
         document_id: "document-1",
-        document_title: "document-1.pdf",
         pages: [
           {
             page_index: 2,
