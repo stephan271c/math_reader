@@ -513,6 +513,242 @@ async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
     } <= bound_tool_names
 
 
+async def test_agent_list_project_documents_uses_runtime_project_scope(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Captured project document"
+    )
+    _, external_document_id = await app_factory.create_project_with_document(
+        title="External project document"
+    )
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_project_documents",
+                        "args": {},
+                        "id": "call-list-project-documents",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The captured project document is available."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="List the project documents")]},
+        config={"configurable": {"thread_id": "thread-list-project-documents"}},
+        context=_pdf_chat_model_call_context(project_id=str(project_id)),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].name == "list_project_documents"
+    assert json.loads(tool_messages[0].content) == [
+        {
+            "id": str(document_id),
+            "title": "Captured project document",
+            "status": "no_ocr_markdown",
+        }
+    ]
+    assert str(external_document_id) not in tool_messages[0].content
+
+
+async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id = await app_factory.create_project(name="Captured statements")
+    document_id = await app_factory.create_statement_ready_document(
+        title="Captured statement document",
+        ocr_markdown="Theorem 1.1. Captured project result.",
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1.1",
+                    "statement": "Theorem 1.1. Captured project result.",
+                }
+            ]
+        },
+    )
+    await app_factory.link_document(project_id, document_id)
+    external_project_id = await app_factory.create_project(name="External statements")
+    external_document_id = await app_factory.create_statement_ready_document(
+        title="External statement document",
+        ocr_markdown="Theorem 1.1. External project result.",
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1.1",
+                    "statement": "Theorem 1.1. External project result.",
+                }
+            ]
+        },
+    )
+    await app_factory.link_document(external_project_id, external_document_id)
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "statement_search",
+                        "args": {"query": "Theorem 1.1"},
+                        "id": "call-statement-current",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The captured theorem was found."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Find Theorem 1.1")]},
+        config={"configurable": {"thread_id": "thread-statement-current"}},
+        context=_pdf_chat_model_call_context(
+            project_id=str(project_id),
+            current_pdf=CurrentPdfContext(document_id=str(document_id)),
+        ),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert len(tool_messages) == 1
+    statement_message = tool_messages[0]
+    assert statement_message.name == "statement_search"
+    assert json.loads(statement_message.content) == {
+        "document_id": str(document_id),
+        "document_title": "Captured statement document",
+        "name": "Theorem 1.1",
+        "statement": "Theorem 1.1. Captured project result.",
+        "proof": None,
+        "markdown_location": {
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
+        "proof_markdown_location": {
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
+        "equations": [],
+        "references": [],
+        "used_by": [],
+    }
+    assert statement_message.artifact == {
+        "toolCallId": "call-statement-current",
+        "document_id": str(document_id),
+        "document_title": "Captured statement document",
+        "statement_index": 0,
+        "name": "Theorem 1.1",
+        "targets": [],
+    }
+    assert str(external_document_id) not in statement_message.content
+    assert "External project result" not in statement_message.content
+
+
+async def test_agent_statement_search_rejects_document_from_other_project(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id = await app_factory.create_project(name="Captured statements")
+    document_id = await app_factory.create_statement_ready_document(
+        title="Captured statement document",
+        ocr_markdown="Theorem 1.1. Captured project result.",
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1.1",
+                    "statement": "Theorem 1.1. Captured project result.",
+                }
+            ]
+        },
+    )
+    await app_factory.link_document(project_id, document_id)
+    external_project_id = await app_factory.create_project(name="External statements")
+    external_document_id = await app_factory.create_statement_ready_document(
+        title="External statement document",
+        ocr_markdown="Theorem 9.9. External project secret.",
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "9.9",
+                    "statement": "Theorem 9.9. External project secret.",
+                }
+            ]
+        },
+    )
+    await app_factory.link_document(external_project_id, external_document_id)
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "statement_search",
+                        "args": {
+                            "query": "Theorem 9.9",
+                            "document_id": str(external_document_id),
+                        },
+                        "id": "call-statement-external",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The external theorem should not be visible."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        await agent.ainvoke(
+            {"messages": [HumanMessage(content="Find Theorem 9.9")]},
+            config={"configurable": {"thread_id": "thread-statement-external"}},
+            context=_pdf_chat_model_call_context(
+                project_id=str(project_id),
+                current_pdf=CurrentPdfContext(document_id=str(document_id)),
+            ),
+        )
+    assert str(exc_info.value) == (
+        "Requested document is not linked to the configured project."
+    )
+    assert "External project secret" not in str(exc_info.value)
+
+
 async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
     client,
     session_factory,
