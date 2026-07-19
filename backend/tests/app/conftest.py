@@ -1,25 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from pathlib import Path
-import threading
+from typing import TYPE_CHECKING
 
-import pymupdf
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
-import app.db.models  # noqa: F401
-from app.api.dependencies import get_session
-from app.core.config import get_settings
-from app.db.base import Base
-from app.db.session import get_engine, get_session_factory
-from app.main import create_app
-from tests.app.factories import AppTestFactory
-from tests.app.task_captures import CapturedDocumentTasks
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fastapi import FastAPI
+    from httpx import AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from tests.app.factories import AppTestFactory
+    from tests.app.task_captures import CapturedDocumentTasks
 
 
 @pytest_asyncio.fixture
@@ -27,6 +22,15 @@ async def session_factory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    import app.db.models  # noqa: F401
+    from app.core.config import get_settings
+    from app.db.base import Base
+    from app.db.session import get_engine, get_session_factory
+
     database_path = tmp_path / "test.sqlite3"
     database_url = f"sqlite+aiosqlite:///{database_path}"
     monkeypatch.setenv("DATABASE_URL", database_url)
@@ -61,6 +65,10 @@ async def session_factory(
 def captured_document_tasks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> CapturedDocumentTasks:
+    import threading
+
+    from tests.app.task_captures import CapturedDocumentTasks
+
     captures = CapturedDocumentTasks()
 
     def enqueue_ocr(
@@ -107,7 +115,11 @@ async def app(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     captured_document_tasks: CapturedDocumentTasks,
-):
+) -> AsyncIterator[FastAPI]:
+    from app.api.dependencies import get_session
+    from app.core.config import get_settings
+    from app.main import create_app
+
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
     monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
@@ -129,6 +141,8 @@ async def app(
 
 @pytest_asyncio.fixture
 async def client(app) -> AsyncIterator[AsyncClient]:
+    from httpx import ASGITransport, AsyncClient
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",
@@ -140,11 +154,15 @@ async def client(app) -> AsyncIterator[AsyncClient]:
 def app_factory(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AppTestFactory:
+    from tests.app.factories import AppTestFactory
+
     return AppTestFactory(session_factory)
 
 
 @pytest.fixture
 def pdf_bytes() -> bytes:
+    import pymupdf
+
     document = pymupdf.open()
     try:
         document.new_page(width=360, height=400)

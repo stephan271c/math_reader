@@ -75,7 +75,11 @@ def test_load_model_uses_same_cache_key_for_default_model(monkeypatch) -> None:
         "get_settings",
         lambda: SimpleNamespace(embedding_model_name="configured-model"),
     )
-    monkeypatch.setattr(embeddings, "SentenceTransformer", fake_sentence_transformer)
+    monkeypatch.setattr(
+        embeddings,
+        "_create_sentence_transformer",
+        fake_sentence_transformer,
+    )
     embeddings._load_model_cached.cache_clear()
 
     try:

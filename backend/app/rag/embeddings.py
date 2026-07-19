@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 from functools import lru_cache
-
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
+
+def _create_sentence_transformer(model_name: str) -> SentenceTransformer:
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(model_name)
 
 
 @lru_cache(maxsize=1)
 def _load_model_cached(model_name: str) -> SentenceTransformer:
     """Cache the most recently used process-local embedding model."""
 
-    return SentenceTransformer(model_name)
+    return _create_sentence_transformer(model_name)
 
 
 def _load_model(model_name: str | None = None) -> SentenceTransformer:

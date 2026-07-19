@@ -17,7 +17,6 @@ from app.chat.context.types import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -189,9 +188,7 @@ async def _seed_ready_document(
                     }
                 ],
                 line_regions_json=[],
-                embedding=embed_query(
-                    "This theorem statement is stored for retrieval."
-                ),
+                embedding=[1.0, 0.0],
             )
         )
         await session.commit()

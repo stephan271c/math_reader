@@ -336,8 +336,12 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
 
 
 async def test_agent_uses_retrieval_tool_for_one_turn(
-    client, session_factory, pdf_bytes: bytes
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
@@ -718,8 +722,12 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
 
 
 async def test_agent_can_make_multiple_tool_calls_before_answering(
-    client, session_factory, pdf_bytes: bytes
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
@@ -834,8 +842,12 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
 
 
 async def test_agent_uses_selection_prompt_context_and_persists_messages(
-    client, session_factory, pdf_bytes: bytes
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
