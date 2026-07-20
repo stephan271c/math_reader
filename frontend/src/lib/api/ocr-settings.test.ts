@@ -34,7 +34,7 @@ test("getOcrSettings uses the typed route and forwards cancellation", async (t) 
   assert.equal(status.configured.provider, "glmocr");
 });
 
-test("updateOcrSettings preserves explicit native paths exactly", async (t) => {
+test("updateOcrSettings preserves an explicit POSIX path exactly", async (t) => {
   const originalFetch = globalThis.fetch;
   const bodies: unknown[] = [];
   globalThis.fetch = async (input, init) => {
@@ -53,19 +53,13 @@ test("updateOcrSettings preserves explicit native paths exactly", async (t) => {
   });
 
   const posixPath = "/opt/MinerU env/bin/mineru";
-  const windowsPath = "C:\\Program Files\\MinerU\\.venv\\Scripts\\mineru.exe";
   await updateOcrSettings(apiUrl, {
     provider: "mineru",
     mineru_executable: posixPath,
   });
-  await updateOcrSettings(apiUrl, {
-    provider: "mineru",
-    mineru_executable: windowsPath,
-  });
 
   assert.deepEqual(bodies, [
     { provider: "mineru", mineru_executable: posixPath },
-    { provider: "mineru", mineru_executable: windowsPath },
   ]);
 });
 

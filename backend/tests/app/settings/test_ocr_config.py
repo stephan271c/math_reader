@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import stat
 
 import pytest
@@ -60,15 +60,15 @@ def test_macos_config_path_uses_application_support() -> None:
     )
 
 
-def test_windows_config_path_uses_appdata_with_native_spelling() -> None:
+def test_linux_config_path_supports_wsl_home_spelling() -> None:
     assert resolve_ocr_config_path(
-        platform="win32",
-        environ={"APPDATA": r"C:\Users\Reader\AppData\Roaming"},
-        home=r"C:\Users\Reader",
-    ) == PureWindowsPath(r"C:\Users\Reader\AppData\Roaming\Math Reader\config.json")
+        platform="linux",
+        environ={},
+        home="/home/wsl-reader",
+    ) == PurePosixPath("/home/wsl-reader/.config/math_reader/config.json")
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize(
     "override",
     ["portable/config.json", "/var/lib/math-reader/config.json"],
@@ -82,24 +82,24 @@ def test_explicit_config_path_override_wins_without_requiring_absolute(
         environ={
             "MATH_READER_CONFIG_PATH": override,
             "XDG_CONFIG_HOME": "/ignored",
-            "APPDATA": r"C:\ignored",
         },
         home="/ignored-home",
     )
 
-    path_type = PureWindowsPath if platform == "win32" else PurePosixPath
-    assert resolved == path_type(override)
+    assert resolved == PurePosixPath(override)
 
 
-def test_explicit_config_path_override_wins_on_other_platforms() -> None:
-    assert resolve_ocr_config_path(
-        platform="freebsd14",
-        environ={"MATH_READER_CONFIG_PATH": "portable/config.json"},
-        home="/home/reader",
-    ) == PurePosixPath("portable/config.json")
+@pytest.mark.parametrize("platform", ["win32", "cygwin_nt-10.0", "freebsd14"])
+def test_config_path_rejects_unsupported_platforms(platform: str) -> None:
+    with pytest.raises(OcrConfigurationError, match="Unsupported platform"):
+        resolve_ocr_config_path(
+            platform=platform,
+            environ={"MATH_READER_CONFIG_PATH": "portable/config.json"},
+            home="/home/reader",
+        )
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin", "win32", "freebsd14"])
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize("override", ["", " \t"])
 def test_present_blank_config_path_override_fails_explicitly(
     platform: str,
@@ -114,18 +114,8 @@ def test_present_blank_config_path_override_fails_explicitly(
             environ={
                 "MATH_READER_CONFIG_PATH": override,
                 "XDG_CONFIG_HOME": "/must-not-be-used",
-                "APPDATA": r"C:\must-not-be-used",
             },
             home="/must-not-be-used",
-        )
-
-
-def test_windows_config_path_requires_appdata() -> None:
-    with pytest.raises(OcrConfigurationError, match="APPDATA is required"):
-        resolve_ocr_config_path(
-            platform="win32",
-            environ={},
-            home=r"C:\Users\Reader",
         )
 
 
@@ -154,7 +144,7 @@ def test_valid_config_round_trip_preserves_versioned_schema(
     preference: GlmOcrPreference | MineruOcrPreference,
 ) -> None:
     path = tmp_path / "config" / "config.json"
-    repository = OcrConfigRepository(path, platform="linux")
+    repository = OcrConfigRepository(path)
 
     repository.write(preference)
 
@@ -166,8 +156,8 @@ def test_valid_config_round_trip_preserves_versioned_schema(
     }
 
 
-def test_windows_mineru_path_is_validated_natively_and_preserved_exactly() -> None:
-    executable = r"C:\Program Files\MinerU\.venv\Scripts\mineru.exe"
+def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
+    executable = "/opt/MinerU Install/.venv/bin/mineru"
 
     config = OcrConfigFile.model_validate(
         {
@@ -176,8 +166,7 @@ def test_windows_mineru_path_is_validated_natively_and_preserved_exactly() -> No
                 "provider": "mineru",
                 "mineru_executable": executable,
             },
-        },
-        context={"platform": "win32"},
+        }
     )
 
     assert config.ocr.mineru_executable == executable
@@ -185,18 +174,14 @@ def test_windows_mineru_path_is_validated_natively_and_preserved_exactly() -> No
 
 
 @pytest.mark.parametrize(
-    ("platform", "executable"),
+    "executable",
     [
-        ("linux", "bin/mineru"),
-        ("darwin", "Applications/MinerU/mineru"),
-        ("win32", r"C:relative\mineru.exe"),
+        "bin/mineru",
+        "Applications/MinerU/mineru",
     ],
 )
-def test_mineru_rejects_relative_native_executable(
-    platform: str,
-    executable: str,
-) -> None:
-    with pytest.raises(ValidationError, match="absolute native path"):
+def test_mineru_rejects_relative_posix_executable(executable: str) -> None:
+    with pytest.raises(ValidationError, match="absolute POSIX path"):
         OcrConfigFile.model_validate(
             {
                 "schema_version": 1,
@@ -204,8 +189,7 @@ def test_mineru_rejects_relative_native_executable(
                     "provider": "mineru",
                     "mineru_executable": executable,
                 },
-            },
-            context={"platform": platform},
+            }
         )
 
 
@@ -214,27 +198,16 @@ def test_mineru_rejects_blank_executable() -> None:
         MineruOcrPreference(provider="mineru", mineru_executable=" \t")
 
 
-@pytest.mark.parametrize(
-    ("platform", "executable"),
-    [
-        ("linux", "/opt/mineru/bin/min\x00eru"),
-        ("win32", "C:\\MinerU\\min\x00eru.exe"),
-    ],
-)
-def test_mineru_rejects_nul_in_executable_path(
-    platform: str,
-    executable: str,
-) -> None:
+def test_mineru_rejects_nul_in_executable_path() -> None:
     with pytest.raises(ValidationError, match="NUL characters"):
         OcrConfigFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
                     "provider": "mineru",
-                    "mineru_executable": executable,
+                    "mineru_executable": "/opt/mineru/bin/min\x00eru",
                 },
-            },
-            context={"platform": platform},
+            }
         )
 
 
@@ -252,6 +225,35 @@ def test_glm_variant_rejects_mineru_only_field() -> None:
 
 
 @pytest.mark.parametrize(
+    "schema_version",
+    [
+        pytest.param(True, id="true"),
+        pytest.param(False, id="false"),
+        pytest.param(1.0, id="float"),
+        pytest.param("1", id="string"),
+        pytest.param(0, id="zero"),
+        pytest.param(2, id="future"),
+        pytest.param(-1, id="negative"),
+    ],
+)
+def test_config_file_rejects_non_exact_schema_version(schema_version: object) -> None:
+    payload = json.dumps(
+        {"schema_version": schema_version, "ocr": {"provider": "glmocr"}}
+    )
+
+    with pytest.raises(ValidationError):
+        OcrConfigFile.model_validate_json(payload)
+
+
+def test_config_file_accepts_json_integer_schema_version_one() -> None:
+    config = OcrConfigFile.model_validate_json(
+        '{"schema_version":1,"ocr":{"provider":"glmocr"}}'
+    )
+
+    assert config.schema_version == 1
+
+
+@pytest.mark.parametrize(
     ("payload", "expected_issue"),
     [
         (b"{not-json", "Invalid JSON"),
@@ -261,7 +263,7 @@ def test_glm_variant_rejects_mineru_only_field() -> None:
         ),
         (
             json.dumps({"schema_version": 2, "ocr": {"provider": "glmocr"}}).encode(),
-            "Input should be 1",
+            "Unsupported OCR configuration schema version 2",
         ),
         (
             json.dumps(
@@ -283,7 +285,7 @@ def test_glm_variant_rejects_mineru_only_field() -> None:
                     },
                 }
             ).encode(),
-            "absolute native path",
+            "absolute POSIX path",
         ),
     ],
 )
@@ -296,7 +298,7 @@ def test_present_invalid_config_fails_explicitly(
     path.write_bytes(payload)
 
     with pytest.raises(OcrConfigurationError) as exc_info:
-        OcrConfigRepository(path, platform="linux").read()
+        OcrConfigRepository(path).read()
 
     assert str(path) in str(exc_info.value)
     assert expected_issue in json.dumps(exc_info.value.details)
@@ -398,9 +400,10 @@ def test_service_compares_full_configured_preference_with_active(
 
 
 def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
+    executable = "/opt/mineru/bin/mineru"
     runtime_payload = {
         "available": True,
-        "executable": "/opt/mineru/bin/mineru",
+        "executable": executable,
         "version": "2.7.1",
         "discovery_source": "configured",
         "reason": None,
@@ -412,7 +415,7 @@ def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
                 "schema_version": 1,
                 "ocr": {
                     "provider": "mineru",
-                    "mineru_executable": "/opt/mineru/bin/mineru",
+                    "mineru_executable": executable,
                     "active_mineru_runtime": runtime_payload,
                 },
             }
@@ -451,20 +454,14 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
     payload = serialize_ocr_boot_preference(active)
 
     assert (
-        resolve_boot_ocr_preference(
-            platform="linux",
-            environ={OCR_BOOT_PREFERENCE_ENV: payload},
-        )
+        resolve_boot_ocr_preference(environ={OCR_BOOT_PREFERENCE_ENV: payload})
         == active
     )
 
     repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
 
     assert (
-        resolve_boot_ocr_preference(
-            platform="linux",
-            environ={OCR_BOOT_PREFERENCE_ENV: payload},
-        )
+        resolve_boot_ocr_preference(environ={OCR_BOOT_PREFERENCE_ENV: payload})
         == active
     )
 
@@ -579,7 +576,7 @@ def test_boot_preference_requires_valid_environment_payload(
     message: str,
 ) -> None:
     with pytest.raises(OcrConfigurationError, match=message):
-        resolve_boot_ocr_preference(platform="linux", environ=environ)
+        resolve_boot_ocr_preference(environ=environ)
 
 
 def test_boot_preference_missing_environment_never_reads_configured_file(
@@ -591,7 +588,7 @@ def test_boot_preference_missing_environment_never_reads_configured_file(
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
 
     with pytest.raises(OcrConfigurationError, match="required for process startup"):
-        resolve_boot_ocr_preference(platform="linux", environ={})
+        resolve_boot_ocr_preference(environ={})
 
 
 def test_cli_provider_and_status_use_shared_repository(

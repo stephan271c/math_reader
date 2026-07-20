@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
@@ -62,8 +62,8 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
-    ocr_task_soft_time_limit_seconds: int = 1800
-    ocr_task_time_limit_seconds: int = 2100
+    ocr_task_soft_time_limit_seconds: int = Field(default=1800, gt=0)
+    ocr_task_time_limit_seconds: int = Field(default=2100, gt=0)
     statement_task_soft_time_limit_seconds: int = 18000
     statement_task_time_limit_seconds: int = 18300
     rag_task_soft_time_limit_seconds: int = 1800
@@ -138,6 +138,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None
         return value
+
+    @model_validator(mode="after")
+    def _validate_ocr_task_time_limits(self) -> Self:
+        if self.ocr_task_time_limit_seconds <= self.ocr_task_soft_time_limit_seconds:
+            raise ValueError(
+                "OCR hard task time limit must exceed its soft time limit."
+            )
+        return self
 
 
 @lru_cache

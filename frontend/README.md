@@ -90,7 +90,9 @@ shows the active boot provider separately from the saved provider. Saving
 GLM-OCR or MinerU can set `restart required`, but neither the browser nor an API
 request switches the running worker. Stop and restart the full application to
 activate the change. MinerU must be installed independently; select `PATH`
-discovery or enter its full native executable path.
+discovery or enter its full POSIX executable path. The panel preserves that path
+exactly; the backend invokes MinerU as a trusted synchronous host CLI and keeps
+provider selection out of document and Celery task payloads.
 
 Typical local workflow:
 
@@ -98,6 +100,9 @@ Typical local workflow:
 cd /path/to/math_reader
 ./scripts/dev.sh
 ```
+
+This launcher supports Linux, macOS, and WSL2. Run it inside WSL2 on Windows;
+native Windows and Cygwin are unsupported.
 
 The shared launcher starts the frontend, API, and worker with one immutable OCR
 boot preference. Do not start the API or worker directly without explicitly

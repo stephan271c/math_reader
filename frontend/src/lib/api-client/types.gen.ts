@@ -1285,7 +1285,7 @@ export type MessageMetadataChunk = {
 /**
  * MineruOcrPreference
  *
- * Select MinerU, optionally through one explicit native executable path.
+ * Select MinerU, optionally through one explicit POSIX executable path.
  */
 export type MineruOcrPreference = {
     /**

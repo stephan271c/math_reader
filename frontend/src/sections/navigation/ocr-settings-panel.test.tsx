@@ -4,15 +4,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { OcrSettingsStatus } from "@/lib/api/ocr-settings";
+import { queryKeys } from "@/lib/query-keys";
 import { OcrSettingsPanel } from "./ocr-settings-panel";
 
 const apiUrl = "http://ocr-panel.test";
 
-function queryClient(): QueryClient {
+function createQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
@@ -21,14 +22,17 @@ function queryClient(): QueryClient {
   });
 }
 
-function renderPanel(client = queryClient()) {
+function renderPanel(client = createQueryClient(), panelApiUrl = apiUrl) {
   return {
     client,
     view: render(
       createElement(
         QueryClientProvider,
         { client },
-        createElement(OcrSettingsPanel, { apiUrl }),
+        createElement(OcrSettingsPanel, {
+          apiUrl: panelApiUrl,
+          key: panelApiUrl,
+        }),
       ),
     ),
   };
@@ -64,13 +68,35 @@ test("loading OCR settings is visible until the initial request resolves", async
   });
 
   const { view } = renderPanel();
-  assert.equal(
-    view.getByRole("status").textContent,
-    "Loading OCR settings…",
-  );
+  assert.equal(view.getByRole("status").textContent, "Loading OCR settings…");
 
   pendingGet.resolve(Response.json(glmStatus()));
   await view.findByRole("radio", { name: /^GLM-OCR/ });
+});
+
+test("GET failures are visible in the OCR page", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json(
+      {
+        error: {
+          code: "ocr_configuration_error",
+          message: "Could not load the OCR configuration.",
+          request_id: "request-load",
+        },
+      },
+      { status: 500 },
+    );
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { view } = renderPanel();
+
+  assert.equal(
+    (await view.findByRole("alert")).textContent,
+    "Could not load the OCR configuration.",
+  );
 });
 
 test("an explicit MinerU path cannot be blank", async (t) => {
@@ -95,13 +121,13 @@ test("an explicit MinerU path cannot be blank", async (t) => {
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
 
   assert.equal(
-    view.getByRole("alert").textContent,
+    (await view.findByRole("alert")).textContent,
     "Enter an absolute MinerU executable path.",
   );
   assert.equal(putCount, 0);
 });
 
-test("OCR settings come from the API and explicit saves preserve native paths", async (t) => {
+test("OCR settings come from the API and saves preserve typed payloads", async (t) => {
   window.localStorage.setItem(
     "lg:chat:settings",
     JSON.stringify({
@@ -119,21 +145,18 @@ test("OCR settings come from the API and explicit saves preserve native paths", 
     if (request.method === "GET") {
       return Response.json(status);
     }
-    if (request.method === "PUT") {
-      const configured = (await request.json()) as
-        | { provider: "glmocr" }
-        | { provider: "mineru"; mineru_executable: string | null };
-      putBodies.push(configured);
-      status = {
-        ...status,
-        configured,
-        restart_required:
-          configured.provider !== status.active.provider ||
-          JSON.stringify(configured) !== JSON.stringify(status.active),
-      };
-      return Response.json(status);
-    }
-    return new Response("Unexpected request", { status: 500 });
+    const configured = (await request.json()) as
+      | { provider: "glmocr" }
+      | { provider: "mineru"; mineru_executable: string | null };
+    putBodies.push(configured);
+    status = {
+      ...status,
+      configured,
+      restart_required:
+        configured.provider !== status.active.provider ||
+        JSON.stringify(configured) !== JSON.stringify(status.active),
+    };
+    return Response.json(status);
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -146,14 +169,15 @@ test("OCR settings come from the API and explicit saves preserve native paths", 
 
   await user.click(view.getByRole("radio", { name: /^MinerU/ }));
   await user.click(view.getByRole("radio", { name: "Use an executable path" }));
+  assert.ok(view.getByText("/opt/mineru/.venv/bin/mineru"));
   const pathInput = view.getByLabelText("Executable path") as HTMLInputElement;
-  const windowsPath = "C:\\Program Files\\MinerU\\.venv\\Scripts\\mineru.exe";
-  await user.type(pathInput, windowsPath);
+  const posixPath = "/opt/MinerU env/bin/mineru";
+  await user.type(pathInput, posixPath);
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
 
   await view.findByText(/Please restart the app/);
   assert.deepEqual(putBodies, [
-    { provider: "mineru", mineru_executable: windowsPath },
+    { provider: "mineru", mineru_executable: posixPath },
   ]);
   assert.match(
     view.getByRole("status").textContent ?? "",
@@ -169,7 +193,44 @@ test("OCR settings come from the API and explicit saves preserve native paths", 
   assert.deepEqual(putBodies.at(-1), { provider: "glmocr" });
 });
 
-test("unavailable MinerU and mutation failures stay visible without selecting GLM", async (t) => {
+test("active MinerU availability details render from the server status", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({
+      active: {
+        provider: "mineru",
+        mineru_executable: "/opt/MinerU env/bin/mineru",
+      },
+      configured: {
+        provider: "mineru",
+        mineru_executable: "/opt/MinerU env/bin/mineru",
+      },
+      restart_required: false,
+      active_mineru_runtime: {
+        available: true,
+        executable: "/opt/MinerU env/bin/mineru",
+        version: "2.7.1",
+        discovery_source: "configured",
+        reason: null,
+      },
+    } satisfies OcrSettingsStatus);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { view } = renderPanel();
+
+  await view.findByText("Availability:");
+  assert.ok(view.getByText("Available"));
+  assert.ok(view.getByText("Executable: /opt/MinerU env/bin/mineru"));
+  assert.ok(view.getByText("Version: 2.7.1"));
+  assert.match(
+    view.getByText(/Discovery:/).textContent ?? "",
+    /configured path/,
+  );
+});
+
+test("unavailable MinerU and failed PUT stay visible without selecting GLM", async (t) => {
   const unavailableStatus: OcrSettingsStatus = {
     active: {
       provider: "mineru",
@@ -213,11 +274,7 @@ test("unavailable MinerU and mutation failures stay visible without selecting GL
   const { view } = renderPanel();
   await view.findByText("MinerU failed its startup version check.");
   assert.equal(
-    (
-      view.getByRole("radio", {
-        name: /^MinerU/,
-      }) as HTMLInputElement
-    ).checked,
+    (view.getByRole("radio", { name: /^MinerU/ }) as HTMLInputElement).checked,
     true,
   );
 
@@ -231,47 +288,43 @@ test("unavailable MinerU and mutation failures stay visible without selecting GL
   assert.equal(view.queryByText(/Please restart the app/), null);
 });
 
-test("cache publication failure cannot reclassify or repeat a successful PUT", async (t) => {
-  let status = glmStatus();
+test("duplicate save clicks start one mutation", async (t) => {
   let putCount = 0;
+  const pendingPut = deferredResponse();
+  t.after(() => pendingPut.resolve(Response.json(glmStatus())));
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
-      return Response.json(status);
+      return Response.json(glmStatus());
     }
     putCount += 1;
-    status = {
-      ...status,
-      configured: { provider: "mineru", mineru_executable: null },
-      restart_required: true,
-    };
-    return Response.json(status);
+    return pendingPut.promise;
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
 
-  const client = queryClient();
   const user = userEvent.setup();
-  const { view } = renderPanel(client);
-  await view.findByRole("radio", { name: /^GLM-OCR/ });
-  t.mock.method(client, "setQueryData", () => {
-    throw new Error("cache publication failed");
-  });
-
-  await user.click(view.getByRole("radio", { name: /^MinerU/ }));
+  const { view } = renderPanel();
+  await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
   const saveButton = view.getByRole("button", { name: "Save OCR settings" });
-  fireEvent.click(saveButton);
-  fireEvent.click(saveButton);
 
-  await view.findByText(/local settings cache could not be updated/);
-  assert.equal(putCount, 1);
-  assert.ok(view.getByText(/Please restart the app/));
-  assert.equal(view.queryByText(/Failed to save OCR settings/), null);
+  await user.dblClick(saveButton);
+
+  await waitFor(() => assert.equal(putCount, 1));
+  assert.equal((saveButton as HTMLButtonElement).disabled, true);
+  pendingPut.resolve(
+    Response.json({
+      ...glmStatus(),
+      configured: { provider: "mineru", mineru_executable: null },
+      restart_required: true,
+    }),
+  );
+  await view.findByText(/Please restart the app/);
 });
 
-test("edits made while a save is pending survive its successful response", async (t) => {
+test("edits made while a save is pending survive its response", async (t) => {
   let status = glmStatus();
   let putCount = 0;
   const pendingPut = deferredResponse();
@@ -296,6 +349,11 @@ test("edits made while a save is pending survive its successful response", async
   await user.click(view.getByRole("radio", { name: "Use an executable path" }));
   const pathInput = view.getByLabelText("Executable path") as HTMLInputElement;
   await user.type(pathInput, "/newer/mineru");
+  const savingButton = view.getByRole("button", { name: "Saving…" });
+
+  assert.equal((savingButton as HTMLButtonElement).disabled, true);
+  savingButton.click();
+  assert.equal(putCount, 1);
 
   status = {
     ...status,
@@ -314,10 +372,85 @@ test("edits made while a save is pending survive its successful response", async
     ).checked,
     true,
   );
-  assert.equal(putCount, 1);
 });
 
-test("a pending PUT cannot publish backend A state into backend B", async (t) => {
+test("query cache refreshes a pristine draft but preserves newer edits", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(glmStatus());
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const client = createQueryClient();
+  const user = userEvent.setup();
+  const { view } = renderPanel(client);
+  await view.findByRole("radio", { name: /^GLM-OCR/ });
+
+  act(() => {
+    client.setQueryData(queryKeys.ocrSettings(apiUrl), {
+      ...glmStatus(),
+      configured: {
+        provider: "mineru",
+        mineru_executable: "/canonical/mineru",
+      },
+      restart_required: true,
+    } satisfies OcrSettingsStatus);
+  });
+  const input = await view.findByLabelText("Executable path");
+  assert.equal((input as HTMLInputElement).value, "/canonical/mineru");
+
+  await user.clear(input);
+  await user.type(input, "/newer/user/input");
+  act(() => {
+    client.setQueryData(queryKeys.ocrSettings(apiUrl), {
+      ...glmStatus(),
+      configured: {
+        provider: "mineru",
+        mineru_executable: "/stale/cache/path",
+      },
+      restart_required: true,
+    } satisfies OcrSettingsStatus);
+  });
+
+  assert.equal((input as HTMLInputElement).value, "/newer/user/input");
+});
+
+test("reopening refreshes a pristine draft from the canonical GET", async (t) => {
+  let status = glmStatus();
+  let getCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    getCount += 1;
+    return Response.json(status);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const client = createQueryClient();
+  const first = renderPanel(client);
+  await first.view.findByRole("radio", { name: /^GLM-OCR/ });
+  first.view.unmount();
+
+  status = {
+    ...status,
+    configured: {
+      provider: "mineru",
+      mineru_executable: "/canonical/after-reopen/mineru",
+    },
+    restart_required: true,
+  };
+  const reopened = renderPanel(client);
+
+  const input = await reopened.view.findByLabelText("Executable path");
+  assert.equal(
+    (input as HTMLInputElement).value,
+    "/canonical/after-reopen/mineru",
+  );
+  assert.equal(getCount, 2);
+});
+
+test("an obsolete response updates only its original API URL query", async (t) => {
   const backendAUrl = "http://ocr-panel-a.test";
   const backendBUrl = "http://ocr-panel-b.test";
   const pendingBackendAPut = deferredResponse();
@@ -327,32 +460,31 @@ test("a pending PUT cannot publish backend A state into backend B", async (t) =>
     configured: { provider: "mineru", mineru_executable: null },
     restart_required: true,
   };
-  const backendBPutBodies: unknown[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
-    const requestUrl = new URL(request.url);
     if (request.method === "GET") {
       return Response.json(glmStatus());
     }
-    if (requestUrl.origin === backendAUrl) {
+    if (new URL(request.url).origin === backendAUrl) {
       return pendingBackendAPut.promise;
     }
-    const body = await request.json();
-    backendBPutBodies.push(body);
     return Response.json(glmStatus());
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
 
-  const client = queryClient();
+  const client = createQueryClient();
   const user = userEvent.setup();
   const view = render(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(OcrSettingsPanel, { apiUrl: backendAUrl }),
+      createElement(OcrSettingsPanel, {
+        apiUrl: backendAUrl,
+        key: backendAUrl,
+      }),
     ),
   );
   await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
@@ -362,203 +494,25 @@ test("a pending PUT cannot publish backend A state into backend B", async (t) =>
     createElement(
       QueryClientProvider,
       { client },
-      createElement(OcrSettingsPanel, { apiUrl: backendBUrl }),
+      createElement(OcrSettingsPanel, {
+        apiUrl: backendBUrl,
+        key: backendBUrl,
+      }),
     ),
   );
   const backendBRadio = await view.findByRole("radio", { name: /^GLM-OCR/ });
   pendingBackendAPut.resolve(Response.json(backendAStatus));
+
   await waitFor(() => {
-    assert.equal(
-      (view.getByRole("button", {
-        name: "Save OCR settings",
-      }) as HTMLButtonElement).disabled,
-      false,
+    assert.deepEqual(
+      client.getQueryData(queryKeys.ocrSettings(backendAUrl)),
+      backendAStatus,
     );
   });
-
+  assert.deepEqual(
+    client.getQueryData(queryKeys.ocrSettings(backendBUrl)),
+    glmStatus(),
+  );
   assert.equal((backendBRadio as HTMLInputElement).checked, true);
   assert.equal(view.queryByText(/Please restart the app/), null);
-  await user.click(view.getByRole("button", { name: "Save OCR settings" }));
-  await waitFor(() => assert.equal(backendBPutBodies.length, 1));
-  assert.deepEqual(backendBPutBodies, [{ provider: "glmocr" }]);
-});
-
-test("a failed refresh preserves the authoritative saved status", async (t) => {
-  let status = glmStatus();
-  let getCount = 0;
-  let putCount = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (request.method === "GET") {
-      getCount += 1;
-      if (getCount === 1) {
-        return Response.json(status);
-      }
-      return Response.json(
-        {
-          error: {
-            code: "ocr_status_error",
-            message: "Could not refresh OCR settings.",
-            request_id: "request-refresh",
-          },
-        },
-        { status: 500 },
-      );
-    }
-    putCount += 1;
-    status = {
-      ...status,
-      configured: { provider: "mineru", mineru_executable: null },
-      restart_required: true,
-    };
-    return Response.json(status);
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  const user = userEvent.setup();
-  const { view } = renderPanel();
-  await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
-  await user.click(view.getByRole("button", { name: "Save OCR settings" }));
-
-  await view.findByText(/latest status could not be refreshed/);
-  assert.equal(
-    (view.getByRole("radio", { name: /^MinerU/ }) as HTMLInputElement).checked,
-    true,
-  );
-  assert.ok(view.getByText(/Please restart the app/));
-  assert.equal(view.queryByText("Could not refresh OCR settings."), null);
-  assert.equal(putCount, 1);
-});
-
-test("a delayed refresh from save one cannot publish after save two", async (t) => {
-  const pendingFirstRefresh = deferredResponse();
-  t.after(() => pendingFirstRefresh.resolve(Response.json(glmStatus())));
-  const firstSavedStatus: OcrSettingsStatus = {
-    ...glmStatus(),
-    configured: { provider: "mineru", mineru_executable: null },
-    restart_required: true,
-  };
-  let getCount = 0;
-  let putCount = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (request.method === "GET") {
-      getCount += 1;
-      if (getCount === 2) {
-        return pendingFirstRefresh.promise;
-      }
-      return Response.json(glmStatus());
-    }
-    putCount += 1;
-    return Response.json(putCount === 1 ? firstSavedStatus : glmStatus());
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  const user = userEvent.setup();
-  const { view } = renderPanel();
-  await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
-  await user.click(view.getByRole("button", { name: "Save OCR settings" }));
-  await view.findByText(/Please restart the app/);
-  await waitFor(() => assert.equal(getCount, 2));
-
-  await user.click(view.getByRole("radio", { name: /^GLM-OCR/ }));
-  await user.click(view.getByRole("button", { name: "Save OCR settings" }));
-  await waitFor(() => {
-    assert.equal(view.queryByText(/Please restart the app/), null);
-    assert.equal(getCount, 3);
-  });
-
-  await act(async () => {
-    pendingFirstRefresh.resolve(
-      Response.json(
-        {
-          error: {
-            code: "ocr_status_error",
-            message: "Stale refresh failed.",
-            request_id: "request-stale-refresh",
-          },
-        },
-        { status: 500 },
-      ),
-    );
-    await pendingFirstRefresh.promise;
-  });
-
-  assert.equal(view.queryByText(/latest status could not be refreshed/), null);
-  assert.equal(
-    (view.getByRole("radio", { name: /^GLM-OCR/ }) as HTMLInputElement).checked,
-    true,
-  );
-  assert.equal(view.queryByText(/Please restart the app/), null);
-  assert.equal(putCount, 2);
-});
-
-test("query-cache updates and an obsolete open request cannot replace newer input", async (t) => {
-  const firstResponse = deferredResponse();
-  t.after(() => firstResponse.resolve(Response.json(glmStatus())));
-  let getCount = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (request.method !== "GET") {
-      return new Response("Unexpected request", { status: 500 });
-    }
-    getCount += 1;
-    if (getCount === 1) {
-      return firstResponse.promise;
-    }
-    return Response.json(glmStatus());
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  const client = queryClient();
-  const first = renderPanel(client);
-  await waitFor(() => assert.equal(getCount, 1));
-  first.view.unmount();
-  const second = renderPanel(client);
-  const glmRadio = await second.view.findByRole("radio", {
-    name: /^GLM-OCR/,
-  });
-  firstResponse.resolve(
-    Response.json({
-      active: { provider: "mineru", mineru_executable: null },
-      configured: { provider: "mineru", mineru_executable: null },
-      restart_required: false,
-      active_mineru_runtime: {
-        available: true,
-        executable: "/usr/bin/mineru",
-        version: "2.5.0",
-        discovery_source: "path",
-        reason: null,
-      },
-    }),
-  );
-  await Promise.resolve();
-  assert.equal((glmRadio as HTMLInputElement).checked, true);
-
-  const user = userEvent.setup();
-  await user.click(second.view.getByRole("radio", { name: /^MinerU/ }));
-  await user.click(
-    second.view.getByRole("radio", { name: "Use an executable path" }),
-  );
-  const input = second.view.getByLabelText(
-    "Executable path",
-  ) as HTMLInputElement;
-  await user.type(input, "/newer/user/input");
-  client.setQueryData(["backend", apiUrl, "settings", "ocr"], {
-    active: { provider: "glmocr" },
-    configured: { provider: "mineru", mineru_executable: "/stale/cache/path" },
-    restart_required: true,
-    active_mineru_runtime: null,
-  });
-
-  assert.equal(input.value, "/newer/user/input");
 });

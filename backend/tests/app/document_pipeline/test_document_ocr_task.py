@@ -14,6 +14,7 @@ from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
@@ -314,6 +315,9 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
     get_process_boot_ocr_preference.cache_clear()
     clear_process_mineru_readiness_cache()
     asyncio.run(capture_process_mineru_readiness(preference, resolver=_Resolver()))
+    provider = build_boot_ocr_provider(document_pipeline_tasks.settings)
+    assert isinstance(provider, MineruProvider)
+    assert provider.runner is None
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr(MineruProvider, "parse_pdf", unexpected_parse)
     monkeypatch.setattr(

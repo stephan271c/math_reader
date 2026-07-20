@@ -244,6 +244,17 @@ namespace. The launcher reads one OCR preference per boot and passes that exact
 snapshot to the API and worker. Celery messages remain provider-neutral; tasks
 retained across a restart use the provider active in the newly started worker.
 Saving another preference changes configured state only until the next restart.
+The launcher supports Linux, macOS, and WSL2 through one POSIX command and
+process-group path. WSL2 follows Linux without special detection. Native Windows
+and Cygwin are unsupported.
+
+The MinerU runtime is one trusted synchronous CLI call per document: it writes
+the source PDF in a per-call temporary directory, awaits one fixed shell-free
+argv, eagerly reads the deterministic Markdown and v2 content-list artifacts,
+and deletes the directory. Its adapter strips NULs and temporary image-only
+links, omits non-emitting members, orders compound text by Markdown position,
+and validates monotonic alignment before producing the provider-neutral result.
+Generated MinerU images are not persisted.
 
 ### 2.5 Runtime Document Processing (`backend/doc_processing`)
 
@@ -401,7 +412,6 @@ Generated data directories, caches, dependency folders, and large experiment out
 ├── compose.yaml                                   # Postgres, Redis, migrations, optional GLM-OCR
 ├── scripts/
 │   ├── dev.sh                                     # POSIX wrapper for the shared launcher
-│   ├── dev.ps1                                    # PowerShell wrapper for the shared launcher
 │   └── build_glmocr_image.sh                      # local OCR image build helper
 ├── docs/
 │   └── research_pipeline/                         # OCR/reference research notes
@@ -799,7 +809,8 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
   - optional `glmocr`-profile GLM-OCR/vLLM service
 - The shared local launcher runs FastAPI, Next.js, and the existing Celery
   OCR/pipeline worker as exact host-owned process groups. The MinerU adapter
-  therefore runs in the same namespace as its native executable.
+  therefore runs in the same namespace as its POSIX executable. Linux, macOS,
+  and WSL2 use this same launcher path; native Windows and Cygwin are unsupported.
 - FastAPI allows local frontend CORS origins on `localhost:3000` and `127.0.0.1:3000`.
 - OCR boot selection uses either the optional launcher-managed GLM Compose
   service or an externally installed host MinerU executable; both adapters

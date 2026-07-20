@@ -26,11 +26,12 @@ async def test_get_ocr_settings_reports_default_active_and_configured(client) ->
 async def test_put_changes_configured_without_changing_active_and_can_revert(
     client,
 ) -> None:
+    executable = "/opt/mineru/.venv/bin/mineru"
     changed = await client.put(
         "/api/v1/settings/ocr",
         json={
             "provider": "mineru",
-            "mineru_executable": "/opt/mineru/.venv/bin/mineru",
+            "mineru_executable": executable,
         },
     )
 
@@ -39,7 +40,7 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
         "active": {"provider": "glmocr"},
         "configured": {
             "provider": "mineru",
-            "mineru_executable": "/opt/mineru/.venv/bin/mineru",
+            "mineru_executable": executable,
         },
         "restart_required": True,
         "active_mineru_runtime": None,
@@ -111,7 +112,7 @@ async def test_get_and_put_reuse_cached_active_mineru_readiness(
 
     expected_runtime = {
         "available": True,
-        "executable": "/opt/MinerU Install/bin/mineru",
+        "executable": active.mineru_executable,
         "version": "2.7.1",
         "discovery_source": "configured",
         "reason": None,
@@ -151,7 +152,23 @@ async def test_active_mineru_unavailable_status_still_succeeds(client, app) -> N
     }
 
 
-async def test_put_body_is_only_the_discriminated_preference(client) -> None:
+async def test_invalid_put_preserves_existing_config_bytes_and_status(
+    client,
+    app,
+) -> None:
+    service = app.state.ocr_settings_service
+    existing = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/opt/Existing MinerU/bin/mineru",
+    )
+    service.repository.write(existing)
+    config_path = Path(service.repository.path)
+    previous_bytes = config_path.read_bytes()
+    previous_response = await client.get("/api/v1/settings/ocr")
+    assert previous_response.status_code == 200
+    previous_status = previous_response.json()
+    assert previous_status["configured"] == existing.model_dump(mode="json")
+
     invalid_bodies = [
         {"schema_version": 1, "ocr": {"provider": "glmocr"}},
         {
@@ -169,6 +186,11 @@ async def test_put_body_is_only_the_discriminated_preference(client) -> None:
         response = await client.put("/api/v1/settings/ocr", json=body)
         assert response.status_code == 422, body
         assert response.json()["error"]["code"] == "request_validation_failed"
+        assert config_path.read_bytes() == previous_bytes, body
+
+        current = await client.get("/api/v1/settings/ocr")
+        assert current.status_code == 200
+        assert current.json() == previous_status, body
 
 
 async def test_present_malformed_config_fails_explicitly(client, app) -> None:

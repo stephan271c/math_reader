@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useState } from "react";
 import { Settings } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,7 +15,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model-settings-panel";
 import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
-import { queryKeys } from "@/lib/query-keys";
 
 type SettingsSection = "language-models" | "ocr-service";
 
@@ -26,51 +24,20 @@ function isSettingsSection(value: string): value is SettingsSection {
 
 export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   const [open, setOpen] = useState(false);
-  const [ocrSavePendingApiUrl, setOcrSavePendingApiUrl] = useState<
-    string | null
-  >(null);
-  const [openToken, setOpenToken] = useState(0);
   const [section, setSection] = useState<SettingsSection>("language-models");
-  const nextOpenTokenRef = useRef(0);
-  const queryClient = useQueryClient();
-  const ocrSavePending = ocrSavePendingApiUrl === apiUrl;
 
-  const handleOcrSavePendingChange = useCallback(
-    (isPending: boolean) => {
-      setOcrSavePendingApiUrl((currentApiUrl) => {
-        if (isPending) {
-          return apiUrl;
-        }
-        return currentApiUrl === apiUrl ? null : currentApiUrl;
-      });
-    },
-    [apiUrl],
-  );
+  function handleOpenChange(nextOpen: boolean) {
+    if (nextOpen) {
+      setSection("language-models");
+    }
+    setOpen(nextOpen);
+  }
 
-  const handleOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen && ocrSavePending) {
-        return;
-      }
-      if (nextOpen) {
-        queryClient.removeQueries({
-          exact: true,
-          queryKey: queryKeys.ocrSettings(apiUrl),
-        });
-        nextOpenTokenRef.current += 1;
-        setOpenToken(nextOpenTokenRef.current);
-        setSection("language-models");
-      }
-      setOpen(nextOpen);
-    },
-    [apiUrl, ocrSavePending, queryClient],
-  );
-
-  const handleSectionChange = useCallback((value: string) => {
+  function handleSectionChange(value: string) {
     if (isSettingsSection(value)) {
       setSection(value);
     }
-  }, []);
+  }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -86,31 +53,13 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
       </DialogTrigger>
 
       {open ? (
-        <DialogContent
-          className="flex h-[720px] max-h-[85vh] w-[900px] max-w-[900px] flex-col overflow-hidden"
-          onEscapeKeyDown={(event) => {
-            if (ocrSavePending) {
-              event.preventDefault();
-            }
-          }}
-          onInteractOutside={(event) => {
-            if (ocrSavePending) {
-              event.preventDefault();
-            }
-          }}
-        >
+        <DialogContent className="flex h-[720px] max-h-[85vh] w-[900px] max-w-[900px] flex-col overflow-hidden">
           <DialogHeader>
             <DialogTitle>Configuration</DialogTitle>
             <DialogDescription>
               Manage language-model connections and the application-wide OCR
               service.
             </DialogDescription>
-            {ocrSavePending ? (
-              <p role="status" className="text-sm text-muted-foreground">
-                Saving OCR settings. You can close Settings after the save
-                finishes.
-              </p>
-            ) : null}
           </DialogHeader>
 
           <Tabs
@@ -150,12 +99,7 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 value="ocr-service"
                 className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
               >
-                <OcrSettingsPanel
-                  key={apiUrl}
-                  apiUrl={apiUrl}
-                  onSavePendingChange={handleOcrSavePendingChange}
-                  openToken={openToken}
-                />
+                <OcrSettingsPanel key={apiUrl} apiUrl={apiUrl} />
               </TabsContent>
             </div>
           </Tabs>

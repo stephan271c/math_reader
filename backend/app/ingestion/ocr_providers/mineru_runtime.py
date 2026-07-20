@@ -1,20 +1,19 @@
-"""Discovery and scoped CLI execution for an externally owned MinerU runtime."""
+"""Discovery and synchronous CLI execution for a trusted MinerU runtime."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from time import perf_counter
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from app.core.config import Settings, get_settings
 from app.observability.redaction import sanitize_observability_text
@@ -25,12 +24,8 @@ logger = logging.getLogger(__name__)
 
 MINERU_PROVIDER_NAME = "mineru"
 MINERU_VERSION_PROBE_TIMEOUT_SECONDS = 5.0
-MINERU_DIAGNOSTIC_TAIL_BYTES = 4096
 MINERU_TERMINATION_GRACE_SECONDS = 5.0
-MINERU_MAX_OUTPUT_ENTRIES = 4096
-MINERU_MAX_OUTPUT_DEPTH = 8
-MINERU_MAX_MARKDOWN_BYTES = 16 * 1024 * 1024
-MINERU_MAX_CONTENT_LIST_BYTES = 64 * 1024 * 1024
+MINERU_DIAGNOSTIC_TAIL_BYTES = 4096
 _VERSION_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
     re.IGNORECASE,
@@ -82,55 +77,20 @@ class MineruRawOutputMetadata:
         }
 
 
-class MineruRawOutputDescriptor:
-    """Paths that remain valid only while the runner's context is open."""
-
-    __slots__ = ("_content_list_path", "_is_open", "_markdown_path", "metadata")
-
-    def __init__(
-        self,
-        *,
-        markdown_path: Path,
-        content_list_path: Path,
-        metadata: MineruRawOutputMetadata,
-    ) -> None:
-        self._markdown_path = markdown_path
-        self._content_list_path = content_list_path
-        self.metadata = metadata
-        self._is_open = True
-
-    @property
-    def markdown_path(self) -> Path:
-        self._require_open()
-        return self._markdown_path
-
-    @property
-    def content_list_path(self) -> Path:
-        self._require_open()
-        return self._content_list_path
-
-    def close(self) -> None:
-        self._is_open = False
-
-    def _require_open(self) -> None:
-        if not self._is_open:
-            raise RuntimeError("MinerU raw output is no longer in its owning scope.")
+@dataclass(frozen=True, slots=True)
+class MineruRawOutput:
+    markdown: str
+    content_list: object
+    metadata: MineruRawOutputMetadata
 
 
 @dataclass(frozen=True, slots=True)
-class _CompletedProcess:
+class _CommandResult:
     returncode: int
-    stdout_tail: str
-    stderr_tail: str
-
-    @property
-    def diagnostic_tail(self) -> str:
-        return "\n".join(tail for tail in (self.stdout_tail, self.stderr_tail) if tail)
+    diagnostic_tail: str
 
 
 def _safe_tail_text(payload: bytes, *, tail_bytes: int) -> str:
-    if tail_bytes <= 0:
-        return ""
     text = payload[-tail_bytes:].decode("utf-8", errors="replace")
     control_cleaned = "".join(
         character
@@ -152,24 +112,14 @@ def _safe_tail_text(payload: bytes, *, tail_bytes: int) -> str:
     ).strip()
 
 
-def _read_diagnostic_tail(path: Path, *, tail_bytes: int) -> str:
-    if tail_bytes <= 0:
-        return ""
-    with path.open("rb") as stream:
-        stream.seek(0, os.SEEK_END)
-        stream.seek(max(0, stream.tell() - tail_bytes))
-        return _safe_tail_text(stream.read(tail_bytes), tail_bytes=tail_bytes)
-
-
-def _safe_backend_detail(exc: OSError | ValueError) -> str:
-    detail = _safe_tail_text(
-        str(exc).encode("utf-8", errors="replace"),
+def _read_diagnostic_tail(output_stream: BinaryIO) -> str:
+    output_stream.seek(0, os.SEEK_END)
+    output_size = output_stream.tell()
+    output_stream.seek(max(0, output_size - MINERU_DIAGNOSTIC_TAIL_BYTES))
+    return _safe_tail_text(
+        output_stream.read(MINERU_DIAGNOSTIC_TAIL_BYTES),
         tail_bytes=MINERU_DIAGNOSTIC_TAIL_BYTES,
     )
-    printable_detail = "".join(
-        character if character.isprintable() else "?" for character in detail
-    )
-    return printable_detail or type(exc).__name__
 
 
 async def _wait_bounded(process: asyncio.subprocess.Process, timeout: float) -> bool:
@@ -198,10 +148,11 @@ async def _terminate_and_reap(
     if await _wait_bounded(process, grace_seconds):
         return
 
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    if process.returncode is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     if not await _wait_bounded(process, grace_seconds):
         raise MineruRuntimeError("MinerU process could not be reaped after SIGKILL.")
 
@@ -209,20 +160,14 @@ async def _terminate_and_reap(
 async def _run_process(
     argv: tuple[str, ...],
     *,
-    stdout_path: Path,
-    stderr_path: Path,
     timeout_seconds: float,
     termination_grace_seconds: float,
-    diagnostic_tail_bytes: int = MINERU_DIAGNOSTIC_TAIL_BYTES,
-) -> _CompletedProcess:
-    with (
-        stdout_path.open("wb") as stdout_stream,
-        stderr_path.open("wb") as stderr_stream,
-    ):
+) -> _CommandResult:
+    with TemporaryFile() as output_stream:
         process = await asyncio.create_subprocess_exec(
             *argv,
-            stdout=stdout_stream,
-            stderr=stderr_stream,
+            stdout=output_stream,
+            stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
         )
         try:
@@ -248,18 +193,10 @@ async def _run_process(
                 grace_seconds=termination_grace_seconds,
             )
             raise
-
-    return _CompletedProcess(
-        returncode=returncode,
-        stdout_tail=_read_diagnostic_tail(
-            stdout_path,
-            tail_bytes=diagnostic_tail_bytes,
-        ),
-        stderr_tail=_read_diagnostic_tail(
-            stderr_path,
-            tail_bytes=diagnostic_tail_bytes,
-        ),
-    )
+        return _CommandResult(
+            returncode=returncode,
+            diagnostic_tail=_read_diagnostic_tail(output_stream),
+        )
 
 
 class MineruExecutableResolver:
@@ -293,15 +230,11 @@ class MineruExecutableResolver:
                 )
 
         try:
-            with TemporaryDirectory(prefix="math-reader-mineru-probe-") as probe_dir:
-                probe_root = Path(probe_dir)
-                completed = await _run_process(
-                    (executable, "--version"),
-                    stdout_path=probe_root / "stdout.log",
-                    stderr_path=probe_root / "stderr.log",
-                    timeout_seconds=self.version_timeout_seconds,
-                    termination_grace_seconds=MINERU_TERMINATION_GRACE_SECONDS,
-                )
+            result = await _run_process(
+                (executable, "--version"),
+                timeout_seconds=self.version_timeout_seconds,
+                termination_grace_seconds=MINERU_TERMINATION_GRACE_SECONDS,
+            )
         except MineruRuntimeTimeoutError:
             return MineruRuntimeStatus(
                 available=False,
@@ -319,7 +252,7 @@ class MineruExecutableResolver:
                 reason="MinerU executable could not be started.",
             )
 
-        if completed.returncode != 0:
+        if result.returncode != 0:
             return MineruRuntimeStatus(
                 available=False,
                 executable=executable,
@@ -327,7 +260,7 @@ class MineruExecutableResolver:
                 discovery_source=source,
                 reason="MinerU version probe exited unsuccessfully.",
             )
-        version_match = _VERSION_PATTERN.search(completed.diagnostic_tail)
+        version_match = _VERSION_PATTERN.search(result.diagnostic_tail)
         if version_match is None:
             return MineruRuntimeStatus(
                 available=False,
@@ -398,11 +331,6 @@ class MineruRawRunner:
         if readiness.version is None:
             raise ValueError("Available MinerU runtime must include a version.")
         app_settings = settings or get_settings()
-        if (
-            app_settings.ocr_task_time_limit_seconds
-            <= app_settings.ocr_task_soft_time_limit_seconds
-        ):
-            raise ValueError("OCR hard time limit must exceed its soft time limit.")
         self.readiness = readiness
         self._version = readiness.version
         self.invocation = invocation
@@ -416,16 +344,11 @@ class MineruRawRunner:
             max(0.1, hard_limit_margin / 2),
         )
 
-    @asynccontextmanager
-    async def run_pdf(
-        self, source_pdf: bytes
-    ) -> AsyncIterator[MineruRawOutputDescriptor]:
+    async def run_pdf(self, source_pdf: bytes) -> MineruRawOutput:
         with TemporaryDirectory(prefix="math-reader-mineru-") as temporary_dir:
             job_root = Path(temporary_dir)
             input_path = job_root / "source.pdf"
             output_root = job_root / "output"
-            stdout_path = job_root / "stdout.log"
-            stderr_path = job_root / "stderr.log"
             input_path.write_bytes(source_pdf)
             output_root.mkdir()
             argv = self._command(input_path=input_path, output_root=output_root)
@@ -435,74 +358,76 @@ class MineruRawRunner:
             }
             started_at = perf_counter()
             logger.info("MinerU execution started.", extra=fields)
-            failed_exit_status: int | None = None
-            failed_diagnostic_tail: str | None = None
-            start_failure_logged = False
             try:
-                try:
-                    completed = await _run_process(
-                        argv,
-                        stdout_path=stdout_path,
-                        stderr_path=stderr_path,
-                        timeout_seconds=self.timeout_seconds,
-                        termination_grace_seconds=self.termination_grace_seconds,
-                    )
-                except (OSError, ValueError) as exc:
-                    start_failure_logged = True
-                    logger.warning(
-                        "MinerU executable could not be started. Backend detail: %s",
-                        _safe_backend_detail(exc),
-                        extra=fields,
-                    )
-                    raise MineruRuntimeError(
-                        "MinerU executable could not be started."
-                    ) from exc
-                if completed.returncode != 0:
-                    failed_exit_status = completed.returncode
-                    failed_diagnostic_tail = (
-                        completed.diagnostic_tail or "no diagnostic output"
-                    )
-                    raise MineruRuntimeError(
-                        f"MinerU exited with status {completed.returncode}."
-                    )
-                descriptor = _discover_raw_output(
-                    output_root,
-                    job_root=job_root,
-                    version=self._version,
-                    invocation=self.invocation,
+                result = await _run_process(
+                    argv,
+                    timeout_seconds=self.timeout_seconds,
+                    termination_grace_seconds=self.termination_grace_seconds,
                 )
-                logger.info(
-                    "MinerU execution completed.",
-                    extra={
-                        **descriptor.metadata.observability_fields(),
-                        "duration_ms": max(
-                            0,
-                            round((perf_counter() - started_at) * 1000),
-                        ),
-                    },
-                )
-                try:
-                    yield descriptor
-                finally:
-                    descriptor.close()
             except asyncio.CancelledError:
                 logger.info("MinerU execution cancelled.", extra=fields)
                 raise
-            except Exception:
-                if not start_failure_logged:
-                    if failed_exit_status is None:
-                        logger.warning(
-                            "MinerU execution failed.", extra=fields, exc_info=True
-                        )
-                    else:
-                        logger.warning(
-                            "MinerU execution failed with status %d. Diagnostic tail: %s",
-                            failed_exit_status,
-                            failed_diagnostic_tail,
-                            extra=fields,
-                            exc_info=True,
-                        )
-                raise
+            except (OSError, ValueError) as exc:
+                raise MineruRuntimeError(
+                    "MinerU executable could not be started."
+                ) from exc
+
+            if result.returncode != 0:
+                if result.diagnostic_tail:
+                    logger.warning(
+                        "MinerU execution failed with status %d. Output tail: %s",
+                        result.returncode,
+                        result.diagnostic_tail,
+                        extra=fields,
+                    )
+                else:
+                    logger.warning(
+                        "MinerU execution failed with status %d.",
+                        result.returncode,
+                        extra=fields,
+                    )
+                raise MineruRuntimeError(
+                    f"MinerU exited with status {result.returncode}."
+                )
+
+            artifact_root = output_root / input_path.stem / self.invocation.method
+            try:
+                markdown = (artifact_root / "source.md").read_text(encoding="utf-8")
+                content_list = json.loads(
+                    (artifact_root / "source_content_list_v2.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+            except OSError as exc:
+                raise MineruRuntimeError(
+                    "MinerU did not produce its expected output files."
+                ) from exc
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise MineruRuntimeError("MinerU produced malformed output.") from exc
+
+            output = MineruRawOutput(
+                markdown=markdown,
+                content_list=content_list,
+                metadata=MineruRawOutputMetadata(
+                    provider=MINERU_PROVIDER_NAME,
+                    version=self._version,
+                    method=self.invocation.method,
+                    backend=self.invocation.backend,
+                    effort=self.invocation.effort,
+                    content_list_version="v2",
+                ),
+            )
+            logger.info(
+                "MinerU execution completed.",
+                extra={
+                    **output.metadata.observability_fields(),
+                    "duration_ms": max(
+                        0,
+                        round((perf_counter() - started_at) * 1000),
+                    ),
+                },
+            )
+            return output
 
     def _command(self, *, input_path: Path, output_root: Path) -> tuple[str, ...]:
         executable = self.readiness.executable
@@ -520,146 +445,3 @@ class MineruRawRunner:
             "--effort",
             self.invocation.effort,
         )
-
-
-def _discover_raw_output(
-    output_root: Path,
-    *,
-    job_root: Path,
-    version: str,
-    invocation: MineruInvocationSettings,
-) -> MineruRawOutputDescriptor:
-    if not _is_owned_output_root(output_root, job_root):
-        raise MineruRuntimeError(
-            "MinerU output directory was not a safe owned directory."
-        )
-
-    candidates: list[tuple[Path, Path]] = []
-    for markdown_path in _bounded_output_files(output_root):
-        if markdown_path.name != "source.md":
-            continue
-        if not _is_owned_regular_file(markdown_path, output_root):
-            raise MineruRuntimeError(
-                "MinerU Markdown output was not a safe regular file."
-            )
-        parent = markdown_path.parent
-        v2_path = parent / "source_content_list_v2.json"
-        if os.path.lexists(v2_path):
-            if not _is_owned_regular_file(v2_path, output_root):
-                raise MineruRuntimeError(
-                    "MinerU v2 content-list output was not a safe regular file."
-                )
-            _require_bounded_file_size(
-                markdown_path,
-                limit=MINERU_MAX_MARKDOWN_BYTES,
-                description="Markdown",
-            )
-            _require_bounded_file_size(
-                v2_path,
-                limit=MINERU_MAX_CONTENT_LIST_BYTES,
-                description="v2 content-list",
-            )
-            candidates.append((markdown_path, v2_path))
-
-    if not candidates:
-        raise MineruRuntimeError(
-            "MinerU output did not contain co-located Markdown and v2 content-list files."
-        )
-    if len(candidates) != 1:
-        raise MineruRuntimeError("MinerU output contained multiple matching documents.")
-
-    markdown_path, content_list_path = candidates[0]
-
-    return MineruRawOutputDescriptor(
-        markdown_path=markdown_path,
-        content_list_path=content_list_path,
-        metadata=MineruRawOutputMetadata(
-            provider=MINERU_PROVIDER_NAME,
-            version=version,
-            method=invocation.method,
-            backend=invocation.backend,
-            effort=invocation.effort,
-            content_list_version="v2",
-        ),
-    )
-
-
-def _bounded_output_files(output_root: Path) -> list[Path]:
-    files: list[Path] = []
-    pending: list[tuple[Path, int]] = [(output_root, 0)]
-    entries_seen = 0
-
-    while pending:
-        directory, depth = pending.pop()
-        try:
-            entries = directory.iterdir()
-        except OSError as exc:
-            raise MineruRuntimeError(
-                "MinerU output directory could not be traversed safely."
-            ) from exc
-        try:
-            for entry in entries:
-                entries_seen += 1
-                if entries_seen > MINERU_MAX_OUTPUT_ENTRIES:
-                    raise MineruRuntimeError(
-                        "MinerU output contained too many filesystem entries."
-                    )
-                if entry.is_symlink():
-                    if entry.name in {"source.md", "source_content_list_v2.json"}:
-                        raise MineruRuntimeError(
-                            "MinerU selected output was not a safe regular file."
-                        )
-                    continue
-                if entry.is_dir():
-                    if depth >= MINERU_MAX_OUTPUT_DEPTH:
-                        raise MineruRuntimeError(
-                            "MinerU output exceeded the maximum traversal depth."
-                        )
-                    pending.append((entry, depth + 1))
-                elif entry.is_file():
-                    files.append(entry)
-        except OSError as exc:
-            raise MineruRuntimeError(
-                "MinerU output directory could not be traversed safely."
-            ) from exc
-    return files
-
-
-def _require_bounded_file_size(
-    path: Path,
-    *,
-    limit: int,
-    description: str,
-) -> None:
-    try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise MineruRuntimeError(
-            f"MinerU {description} output size could not be inspected."
-        ) from exc
-    if size > limit:
-        raise MineruRuntimeError(
-            f"MinerU {description} output exceeded the {limit}-byte limit."
-        )
-
-
-def _is_owned_output_root(output_root: Path, job_root: Path) -> bool:
-    if output_root.is_symlink() or not output_root.is_dir():
-        return False
-    try:
-        relative_output_root = output_root.resolve(strict=True).relative_to(
-            job_root.resolve(strict=True)
-        )
-    except (OSError, ValueError):
-        return False
-    return relative_output_root != Path(".")
-
-
-def _is_owned_regular_file(path: Path, output_root: Path) -> bool:
-    if not path.is_file() or path.is_symlink():
-        return False
-    try:
-        path.resolve().relative_to(output_root.resolve())
-    except (OSError, ValueError):
-        return False
-    return True

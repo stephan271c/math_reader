@@ -1,22 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
 from pathlib import Path
 import shutil
 import signal
 import sys
+from typing import BinaryIO, cast
 
 import pytest
 
 from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
+    MINERU_DIAGNOSTIC_TAIL_BYTES,
     MineruExecutableResolver,
-    MineruInvocationSettings,
     MineruRawRunner,
     MineruRuntimeError,
     MineruRuntimeTimeoutError,
-    _discover_raw_output,
     _run_process,
     _terminate_and_reap,
     capture_process_mineru_readiness,
@@ -38,6 +39,19 @@ def _ready_runtime(executable: str = "/opt/MinerU Install/bin/mineru"):
     )
 
 
+def test_valid_custom_task_limits_construct_mineru_runner() -> None:
+    settings = Settings(
+        _env_file=None,
+        ocr_task_soft_time_limit_seconds=10,
+        ocr_task_time_limit_seconds=11,
+    )
+
+    runner = MineruRawRunner(_ready_runtime(), settings=settings)
+
+    assert runner.timeout_seconds == 10.0
+    assert runner.termination_grace_seconds == 0.5
+
+
 async def test_configured_executable_wins_over_path_and_parses_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -49,7 +63,7 @@ async def test_configured_executable_wins_over_path_and_parses_version(
     async def fake_run(argv: tuple[str, ...], **kwargs):
         del kwargs
         calls.append(argv)
-        return runtime_module._CompletedProcess(0, "mineru, version 2.7.1", "")
+        return runtime_module._CommandResult(0, "mineru, version 2.7.1")
 
     monkeypatch.setattr(runtime_module.shutil, "which", fail_which)
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
@@ -65,21 +79,44 @@ async def test_configured_executable_wins_over_path_and_parses_version(
     assert calls == [("/opt/MinerU Install/bin/mineru", "--version")]
 
 
-async def test_version_probe_recognizes_version_in_stderr_when_stdout_has_text(
+async def test_version_probe_recognizes_version_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_run(*args, **kwargs):
         del args, kwargs
-        return runtime_module._CompletedProcess(
-            0,
-            "MinerU diagnostic banner without a version",
-            "mineru, version 3.2.1",
-        )
+        return runtime_module._CommandResult(0, "mineru, version 3.2.1")
 
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
 
     status = await MineruExecutableResolver().resolve(
         MineruOcrPreference(provider="mineru", mineru_executable="/mineru")
+    )
+
+    assert status is not None
+    assert status.available is True
+    assert status.version == "3.2.1"
+
+
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+async def test_version_probe_recognizes_either_combined_output_stream(
+    tmp_path: Path,
+    stream_name: str,
+) -> None:
+    executable = tmp_path / "MinerU Install" / "mineru"
+    executable.parent.mkdir()
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"print('mineru, version 3.2.1', file=sys.{stream_name})\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+
+    status = await MineruExecutableResolver().resolve(
+        MineruOcrPreference(
+            provider="mineru",
+            mineru_executable=str(executable),
+        )
     )
 
     assert status is not None
@@ -95,14 +132,12 @@ async def test_path_discovery_and_stable_missing_status(
         "which",
         lambda name: "/usr/local/bin/mineru" if name == "mineru" else None,
     )
-    monkeypatch.setattr(
-        runtime_module,
-        "_run_process",
-        lambda *args, **kwargs: asyncio.sleep(
-            0,
-            result=runtime_module._CompletedProcess(0, "MinerU version v3.1.0", ""),
-        ),
-    )
+
+    async def version_run(*args, **kwargs):
+        del args, kwargs
+        return runtime_module._CommandResult(0, "MinerU version v3.1.0")
+
+    monkeypatch.setattr(runtime_module, "_run_process", version_run)
 
     found = await MineruExecutableResolver().resolve(
         MineruOcrPreference(provider="mineru", mineru_executable=None)
@@ -159,26 +194,32 @@ async def test_configured_failure_never_falls_back_to_path(
 
 
 @pytest.mark.parametrize(
-    ("result", "reason"),
+    ("returncode", "output", "reason"),
     [
         (
-            runtime_module._CompletedProcess(9, "", "private host failure"),
+            9,
+            b"private host failure",
             "MinerU version probe exited unsuccessfully.",
         ),
         (
-            runtime_module._CompletedProcess(0, "MinerU development build", ""),
+            0,
+            b"MinerU development build",
             "MinerU version output was not recognized.",
         ),
     ],
 )
 async def test_version_probe_failures_are_sanitized(
     monkeypatch: pytest.MonkeyPatch,
-    result: runtime_module._CompletedProcess,
+    returncode: int,
+    output: bytes,
     reason: str,
 ) -> None:
     async def fake_run(*args, **kwargs):
         del args, kwargs
-        return result
+        return runtime_module._CommandResult(
+            returncode,
+            output.decode("utf-8"),
+        )
 
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
     status = await MineruExecutableResolver().resolve(
@@ -262,30 +303,34 @@ class _ImmediateProcess:
         return self.returncode
 
 
-async def test_direct_process_uses_one_argv_file_redirection_and_exact_wait(
-    tmp_path: Path,
+class _TrackingBytesIO(BytesIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self.read_sizes: list[int] = []
+
+    def read(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        return super().read(size)
+
+
+async def test_direct_process_combines_output_and_returns_bounded_tail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _ImmediateProcess()
+    process = _ImmediateProcess(returncode=7)
     calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
 
     async def create_process(*argv: str, **kwargs: object):
         calls.append((tuple(argv), kwargs))
-        stdout = kwargs["stdout"]
-        stderr = kwargs["stderr"]
-        stdout.write(b"stdout tail")  # type: ignore[union-attr]
-        stderr.write(b"stderr tail")  # type: ignore[union-attr]
+        cast(BinaryIO, kwargs["stdout"]).write(
+            b"stdout api_key=secret\nstderr detail\n"
+        )
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-    stdout_path = tmp_path / "stdout.log"
-    stderr_path = tmp_path / "stderr.log"
     argv = ("/opt/MinerU Install/bin/mineru", "--version")
 
-    completed = await _run_process(
+    result = await _run_process(
         argv,
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
         timeout_seconds=1,
         termination_grace_seconds=0.01,
     )
@@ -295,88 +340,49 @@ async def test_direct_process_uses_one_argv_file_redirection_and_exact_wait(
     assert called_argv == argv
     assert kwargs["start_new_session"] is True
     assert "shell" not in kwargs
-    assert kwargs["stdout"] is not asyncio.subprocess.PIPE
-    assert kwargs["stderr"] is not asyncio.subprocess.PIPE
-    assert kwargs["stdout"].closed  # type: ignore[union-attr]
-    assert kwargs["stderr"].closed  # type: ignore[union-attr]
+    assert kwargs["stdout"] is not None
+    assert kwargs["stderr"] is asyncio.subprocess.STDOUT
     assert process.wait_calls == 1
-    assert completed == runtime_module._CompletedProcess(
-        returncode=0,
-        stdout_tail="stdout tail",
-        stderr_tail="stderr tail",
-    )
+    assert result.returncode == 7
+    assert result.diagnostic_tail == "stdout api_key=[redacted]\nstderr detail"
 
 
-async def test_file_redirection_handles_output_larger_than_pipe_capacity(
-    tmp_path: Path,
+async def test_direct_process_reads_only_a_bounded_command_output_tail(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stdout_path = tmp_path / "stdout.log"
-    stderr_path = tmp_path / "stderr.log"
-    output_bytes = 256 * 1024
-    script = (
-        "import sys; "
-        f"sys.stdout.buffer.write(b'\\xff' * {output_bytes} + b'stdout-end'); "
-        f"sys.stderr.buffer.write(b'\\xfe' * {output_bytes} + b'stderr-end')"
+    process = _ImmediateProcess(returncode=1)
+    output_stream = _TrackingBytesIO()
+    omitted_prefix = b"prefix-must-not-be-read-" + (b"x" * MINERU_DIAGNOSTIC_TAIL_BYTES)
+    expected_tail = b"tail"
+
+    async def create_process(*argv: str, **kwargs: object):
+        del argv
+        cast(BinaryIO, kwargs["stdout"]).write(omitted_prefix + expected_tail)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(runtime_module, "TemporaryFile", lambda: output_stream)
+
+    result = await _run_process(
+        ("/mineru", "--version"),
+        timeout_seconds=1,
+        termination_grace_seconds=0.01,
     )
 
-    completed = await _run_process(
-        (sys.executable, "-c", script),
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
-        timeout_seconds=5,
-        termination_grace_seconds=0.1,
-    )
-
-    assert completed.returncode == 0
-    assert completed.stdout_tail.endswith("stdout-end")
-    assert completed.stderr_tail.endswith("stderr-end")
-    assert (
-        len(completed.stdout_tail.encode())
-        <= runtime_module.MINERU_DIAGNOSTIC_TAIL_BYTES
-    )
-    assert (
-        len(completed.stderr_tail.encode())
-        <= runtime_module.MINERU_DIAGNOSTIC_TAIL_BYTES
-    )
-    assert stdout_path.stat().st_size > output_bytes
-    assert stderr_path.stat().st_size > output_bytes
+    assert len(result.diagnostic_tail.encode()) <= MINERU_DIAGNOSTIC_TAIL_BYTES
+    assert "prefix-must-not-be-read" not in result.diagnostic_tail
+    assert result.diagnostic_tail.endswith("tail")
+    assert output_stream.read_sizes == [MINERU_DIAGNOSTIC_TAIL_BYTES]
 
 
-async def test_process_diagnostic_tails_redact_credentials_within_final_byte_bound(
-    tmp_path: Path,
-) -> None:
-    stdout_path = tmp_path / "stdout.log"
-    stderr_path = tmp_path / "stderr.log"
-    script = (
-        "import sys; "
-        "sys.stdout.write('api_key=x ' * 12); "
-        "sys.stderr.write('Authorization: Bearer stderr-secret "
-        "api_key=stderr-api-secret "
-        "https://mineru-user:mineru-password@example.com/path')"
+def test_diagnostic_tail_remains_bounded_after_expanding_redaction() -> None:
+    tail = runtime_module._safe_tail_text(
+        ("api_key=x " * 100).encode(),
+        tail_bytes=64,
     )
 
-    completed = await _run_process(
-        (sys.executable, "-c", script),
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
-        timeout_seconds=5,
-        termination_grace_seconds=0.1,
-        diagnostic_tail_bytes=128,
-    )
-
-    assert completed.returncode == 0
-    assert "api_key=x" not in completed.stdout_tail
-    assert "stderr-secret" not in completed.stderr_tail
-    assert "stderr-api-secret" not in completed.stderr_tail
-    assert "mineru-user" not in completed.stderr_tail
-    assert "mineru-password" not in completed.stderr_tail
-    assert "[redacted]" in completed.stdout_tail
-    assert "Authorization: [redacted]" in completed.stderr_tail
-    assert "api_key=[redacted]" in completed.stderr_tail
-    assert "https://[redacted]@example.com/path" in completed.stderr_tail
-    assert 0 < completed.stdout_tail.count("[redacted]") < 12
-    assert len(completed.stdout_tail.encode("utf-8")) <= 128
-    assert len(completed.stderr_tail.encode("utf-8")) <= 128
+    assert len(tail.encode()) <= 64
+    assert "[redacted]" in tail
 
 
 async def test_posix_cleanup_sends_term_once_and_reaps_cooperative_process(
@@ -423,6 +429,36 @@ async def test_posix_cleanup_escalates_once_and_awaits_after_sigkill(
     assert process.wait_calls == 2
 
 
+async def test_posix_cleanup_does_not_kill_process_settled_at_grace_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
+    bounded_waits = 0
+
+    async def boundary_wait(*args: object, **kwargs: object) -> bool:
+        nonlocal bounded_waits
+        del args, kwargs
+        bounded_waits += 1
+        if bounded_waits == 1:
+            process.settle(-15)
+        return bounded_waits > 1
+
+    monkeypatch.setattr(runtime_module, "_wait_bounded", boundary_wait)
+    monkeypatch.setattr(
+        runtime_module.os,
+        "killpg",
+        lambda pid, sent_signal: sent_signals.append(sent_signal),
+    )
+
+    await _terminate_and_reap(
+        process,  # type: ignore[arg-type]
+        grace_seconds=0.01,
+    )
+
+    assert sent_signals == [signal.SIGTERM]
+
+
 async def test_posix_cleanup_reports_unreapable_process_after_sigkill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -446,7 +482,6 @@ async def test_posix_cleanup_reports_unreapable_process_after_sigkill(
 
 
 async def test_process_timeout_escalates_term_to_kill_then_raises_timeout(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = _ControlledProcess()
@@ -468,8 +503,6 @@ async def test_process_timeout_escalates_term_to_kill_then_raises_timeout(
     with pytest.raises(MineruRuntimeTimeoutError, match="exceeded 0.001 seconds"):
         await _run_process(
             ("/mineru", "--version"),
-            stdout_path=tmp_path / "stdout.log",
-            stderr_path=tmp_path / "stderr.log",
             timeout_seconds=0.001,
             termination_grace_seconds=0.001,
         )
@@ -479,7 +512,6 @@ async def test_process_timeout_escalates_term_to_kill_then_raises_timeout(
 
 
 async def test_process_cancellation_uses_same_cleanup_then_reraises(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = _ControlledProcess()
@@ -500,8 +532,6 @@ async def test_process_cancellation_uses_same_cleanup_then_reraises(
     task = asyncio.create_task(
         _run_process(
             ("/mineru", "--version"),
-            stdout_path=tmp_path / "stdout.log",
-            stderr_path=tmp_path / "stderr.log",
             timeout_seconds=30,
             termination_grace_seconds=0.1,
         )
@@ -555,15 +585,12 @@ class _OwnedTemporaryDirectory:
         shutil.rmtree(self.root)
 
 
-async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
+async def test_raw_runner_reads_exact_expected_artifacts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_root = tmp_path / "job with spaces"
     commands: list[tuple[str, ...]] = []
-    process_finished = False
-    discovery_called = False
-    real_discover = runtime_module._discover_raw_output
 
     monkeypatch.setattr(
         runtime_module,
@@ -572,7 +599,6 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
     )
 
     async def fake_run(argv: tuple[str, ...], **kwargs):
-        nonlocal process_finished
         del kwargs
         commands.append(argv)
         input_path = Path(argv[argv.index("-p") + 1])
@@ -588,42 +614,27 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
         (nested / "source_content_list_v2.json").write_text(
             '[[{"type":"text"}]]', encoding="utf-8"
         )
-        process_finished = True
-        return runtime_module._CompletedProcess(0, "done", "")
-
-    def checked_discover(*args, **kwargs):
-        nonlocal discovery_called
-        assert process_finished
-        discovery_called = True
-        return real_discover(*args, **kwargs)
+        return runtime_module._CommandResult(0, "")
 
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
-    monkeypatch.setattr(runtime_module, "_discover_raw_output", checked_discover)
     runner = MineruRawRunner(
         _ready_runtime(),
         settings=Settings(_env_file=None),
     )
 
-    async with runner.run_pdf(b"%PDF fixed bytes") as output:
-        markdown_path = output.markdown_path
-        content_list_path = output.content_list_path
-        assert markdown_path.exists()
-        assert content_list_path.name == "source_content_list_v2.json"
-        assert output.metadata.content_list_version == "v2"
-        assert output.metadata.observability_fields() == {
-            "ocr_provider": "mineru",
-            "ocr_provider_version": "2.7.1",
-            "ocr_method": "auto",
-            "ocr_backend": "hybrid-engine",
-            "ocr_effort": "medium",
-            "ocr_content_list_version": "v2",
-        }
+    output = await runner.run_pdf(b"%PDF fixed bytes")
 
     assert not job_root.exists()
-    assert not markdown_path.exists()
-    assert discovery_called
-    with pytest.raises(RuntimeError, match="no longer in its owning scope"):
-        _ = output.markdown_path
+    assert output.markdown == "# Parsed"
+    assert output.content_list == [[{"type": "text"}]]
+    assert output.metadata.observability_fields() == {
+        "ocr_provider": "mineru",
+        "ocr_provider_version": "2.7.1",
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "ocr_content_list_version": "v2",
+    }
     assert commands == [
         (
             "/opt/MinerU Install/bin/mineru",
@@ -641,215 +652,96 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
     ]
 
 
-def test_raw_output_requires_v2_and_never_reads_colocated_v1(
+async def test_raw_runner_requires_exact_expected_artifact_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    output_root = tmp_path / "output"
-    nested = output_root / "nested"
-    nested.mkdir(parents=True)
-    (nested / "source.md").write_text("# Parsed", encoding="utf-8")
-    (nested / "source_content_list.json").write_text(
-        '[{"type":"text"}]', encoding="utf-8"
+    job_root = tmp_path / "missing-artifacts"
+    monkeypatch.setattr(
+        runtime_module,
+        "TemporaryDirectory",
+        lambda **kwargs: _OwnedTemporaryDirectory(job_root),
     )
 
-    def fail_open(*args: object, **kwargs: object) -> None:
-        del args, kwargs
-        pytest.fail("raw-output discovery opened a selected output file")
+    async def fake_run(argv: tuple[str, ...], **kwargs: object):
+        del kwargs
+        output_root = Path(argv[argv.index("-o") + 1])
+        artifact_root = output_root / "source" / "auto"
+        artifact_root.mkdir(parents=True)
+        (artifact_root / "source.md").write_text("body", encoding="utf-8")
+        (artifact_root / "source_content_list.json").write_text("[]", encoding="utf-8")
+        return runtime_module._CommandResult(0, "")
 
-    monkeypatch.setattr(Path, "open", fail_open)
+    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
 
-    with pytest.raises(MineruRuntimeError, match="co-located Markdown and v2"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
+    with pytest.raises(MineruRuntimeError, match="expected output files"):
+        await MineruRawRunner(
+            _ready_runtime(),
+            settings=Settings(_env_file=None),
+        ).run_pdf(b"pdf")
 
 
-def test_raw_output_does_not_fall_back_when_v2_path_is_unsafe(
+async def test_raw_runner_rejects_malformed_json(
     tmp_path: Path,
-) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / "source_content_list.json").write_text(
-        '[{"type":"text"}]', encoding="utf-8"
-    )
-    (output_root / "source_content_list_v2.json").mkdir()
-
-    with pytest.raises(MineruRuntimeError, match="v2.*safe regular file"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
-
-
-def test_raw_output_reports_missing_required_files(tmp_path: Path) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-
-    with pytest.raises(MineruRuntimeError, match="co-located Markdown"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
-
-
-@pytest.mark.parametrize("content", ["not-json", "[]", "[[42]]"])
-def test_raw_output_discovery_leaves_v2_semantics_to_adapter_without_reading(
-    tmp_path: Path,
-    content: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / "source_content_list_v2.json").write_text(content, encoding="utf-8")
-
-    def fail_open(*args: object, **kwargs: object) -> None:
-        del args, kwargs
-        pytest.fail("raw-output discovery opened a selected output file")
-
-    monkeypatch.setattr(Path, "open", fail_open)
-
-    descriptor = _discover_raw_output(
-        output_root,
-        job_root=tmp_path,
-        version="2.7.1",
-        invocation=MineruInvocationSettings(),
+    job_root = tmp_path / "malformed-output"
+    monkeypatch.setattr(
+        runtime_module,
+        "TemporaryDirectory",
+        lambda **kwargs: _OwnedTemporaryDirectory(job_root),
     )
 
-    assert descriptor.metadata.content_list_version == "v2"
+    async def fake_run(argv: tuple[str, ...], **kwargs: object):
+        del kwargs
+        output_root = Path(argv[argv.index("-o") + 1])
+        artifact_root = output_root / "source" / "auto"
+        artifact_root.mkdir(parents=True)
+        (artifact_root / "source.md").write_text("body", encoding="utf-8")
+        (artifact_root / "source_content_list.json").write_text("[]", encoding="utf-8")
+        (artifact_root / "source_content_list_v2.json").write_text(
+            "not-json", encoding="utf-8"
+        )
+        return runtime_module._CommandResult(0, "")
+
+    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
+
+    with pytest.raises(MineruRuntimeError, match="malformed output"):
+        await MineruRawRunner(
+            _ready_runtime(),
+            settings=Settings(_env_file=None),
+        ).run_pdf(b"pdf")
 
 
-def test_raw_output_discovery_does_not_read_valid_selected_files(
+async def test_raw_runner_rejects_invalid_utf8_markdown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
-
-    def fail_open(*args: object, **kwargs: object) -> None:
-        del args, kwargs
-        pytest.fail("raw-output discovery opened a selected output file")
-
-    monkeypatch.setattr(Path, "open", fail_open)
-
-    descriptor = _discover_raw_output(
-        output_root,
-        job_root=tmp_path,
-        version="2.7.1",
-        invocation=MineruInvocationSettings(),
+    job_root = tmp_path / "invalid-utf8-output"
+    monkeypatch.setattr(
+        runtime_module,
+        "TemporaryDirectory",
+        lambda **kwargs: _OwnedTemporaryDirectory(job_root),
     )
 
-    assert descriptor.markdown_path.name == "source.md"
-    assert descriptor.content_list_path.name == "source_content_list_v2.json"
-
-
-def test_raw_output_rejects_oversized_selected_files(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "source.md").write_text("four", encoding="utf-8")
-    (output_root / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
-    monkeypatch.setattr(runtime_module, "MINERU_MAX_MARKDOWN_BYTES", 3)
-
-    with pytest.raises(MineruRuntimeError, match="Markdown.*3-byte limit"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
+    async def fake_run(argv: tuple[str, ...], **kwargs: object):
+        del kwargs
+        output_root = Path(argv[argv.index("-o") + 1])
+        artifact_root = output_root / "source" / "auto"
+        artifact_root.mkdir(parents=True)
+        (artifact_root / "source.md").write_bytes(b"invalid: \xff")
+        (artifact_root / "source_content_list_v2.json").write_text(
+            "[]", encoding="utf-8"
         )
+        return runtime_module._CommandResult(0, "")
 
+    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
 
-def test_raw_output_rejects_symlink_replacement_of_owned_output_root(
-    tmp_path: Path,
-) -> None:
-    job_root = tmp_path / "job"
-    job_root.mkdir()
-    external_output = tmp_path / "external"
-    external_output.mkdir()
-    (external_output / "source.md").write_text("# Parsed", encoding="utf-8")
-    (external_output / "source_content_list_v2.json").write_text(
-        "[[]]", encoding="utf-8"
-    )
-    output_root = job_root / "output"
-    output_root.mkdir()
-    output_root.rmdir()
-    output_root.symlink_to(external_output, target_is_directory=True)
-
-    with pytest.raises(MineruRuntimeError, match="safe owned directory"):
-        _discover_raw_output(
-            output_root,
-            job_root=job_root,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
-
-
-def test_raw_output_rejects_ambiguous_documents(tmp_path: Path) -> None:
-    output_root = tmp_path / "output"
-    for name in ("first", "second"):
-        nested = output_root / name
-        nested.mkdir(parents=True)
-        (nested / "source.md").write_text("# Parsed", encoding="utf-8")
-        (nested / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
-
-    with pytest.raises(MineruRuntimeError, match="multiple matching documents"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
-
-
-def test_raw_output_bounds_recursive_entry_traversal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "first").write_text("x", encoding="utf-8")
-    (output_root / "second").write_text("x", encoding="utf-8")
-    monkeypatch.setattr(runtime_module, "MINERU_MAX_OUTPUT_ENTRIES", 1)
-
-    with pytest.raises(MineruRuntimeError, match="too many filesystem entries"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
-
-
-def test_raw_output_bounds_recursive_depth(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output_root = tmp_path / "output"
-    nested = output_root / "one" / "two"
-    nested.mkdir(parents=True)
-    monkeypatch.setattr(runtime_module, "MINERU_MAX_OUTPUT_DEPTH", 1)
-
-    with pytest.raises(MineruRuntimeError, match="maximum traversal depth"):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
+    with pytest.raises(MineruRuntimeError, match="malformed output"):
+        await MineruRawRunner(
+            _ready_runtime(),
+            settings=Settings(_env_file=None),
+        ).run_pdf(b"pdf")
 
 
 async def test_runner_failure_still_cleans_job_directory(
@@ -871,96 +763,51 @@ async def test_runner_failure_still_cleans_job_directory(
     monkeypatch.setattr(runtime_module.logger, "warning", capture_warning)
     monkeypatch.setattr(
         runtime_module,
-        "_discover_raw_output",
-        lambda *args, **kwargs: pytest.fail(
-            f"output discovery ran after failed process: {args!r} {kwargs!r}"
-        ),
-    )
-    monkeypatch.setattr(
-        runtime_module,
         "_run_process",
         lambda *args, **kwargs: asyncio.sleep(
-            0,
-            result=runtime_module._CompletedProcess(4, "", "private host detail"),
+            0, result=runtime_module._CommandResult(4, "failure detail")
         ),
     )
 
-    with pytest.raises(MineruRuntimeError, match=r"status 4\.$") as exc_info:
-        async with MineruRawRunner(
+    with pytest.raises(MineruRuntimeError, match=r"status 4\.$"):
+        await MineruRawRunner(
             _ready_runtime(),
             settings=Settings(_env_file=None),
-        ).run_pdf(b"pdf"):
-            pytest.fail("failed MinerU run yielded output")
+        ).run_pdf(b"pdf")
 
     assert not job_root.exists()
-    assert "private host detail" not in str(exc_info.value)
     assert warnings == [
-        "MinerU execution failed with status 4. Diagnostic tail: private host detail"
+        "MinerU execution failed with status 4. Output tail: failure detail"
     ]
 
 
-async def test_runner_spawn_failure_is_public_safe_and_logs_bounded_detail(
+async def test_runner_spawn_failure_is_wrapped_and_cleans_job_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_root = tmp_path / "spawn-failed-job"
-    warnings: list[tuple[str, dict[str, object]]] = []
-
-    def capture_warning(message: str, *args: object, **kwargs: object) -> None:
-        warnings.append((message % args, kwargs))
 
     async def fail_start(*args: object, **kwargs: object):
         del args, kwargs
-        raise OSError(
-            "x" * 5000
-            + "\n\t\x00Authorization: Bearer spawn-secret "
-            + "api_key=spawn-api-secret "
-            + "https://mineru-user:mineru-password@example.com/path"
-        )
+        raise OSError("could not spawn")
 
     monkeypatch.setattr(
         runtime_module,
         "TemporaryDirectory",
         lambda **kwargs: _OwnedTemporaryDirectory(job_root),
     )
-    monkeypatch.setattr(runtime_module.logger, "warning", capture_warning)
     monkeypatch.setattr(runtime_module, "_run_process", fail_start)
 
     with pytest.raises(
         MineruRuntimeError,
         match=r"^MinerU executable could not be started\.$",
-    ) as exc_info:
-        async with MineruRawRunner(
+    ):
+        await MineruRawRunner(
             _ready_runtime(),
             settings=Settings(_env_file=None),
-        ).run_pdf(b"pdf"):
-            pytest.fail("failed MinerU spawn yielded output")
+        ).run_pdf(b"pdf")
 
     assert not job_root.exists()
-    assert "private host detail" not in str(exc_info.value)
-    assert len(warnings) == 1
-    warning, kwargs = warnings[0]
-    assert warning.startswith(
-        "MinerU executable could not be started. Backend detail: "
-    )
-    assert warning.endswith("https://[redacted]@example.com/path")
-    assert "Authorization: [redacted]" in warning
-    assert "api_key=[redacted]" in warning
-    assert "spawn-secret" not in warning
-    assert "spawn-api-secret" not in warning
-    assert "mineru-user" not in warning
-    assert "mineru-password" not in warning
-    assert "spawn-secret" not in str(exc_info.value)
-    assert "spawn-api-secret" not in str(exc_info.value)
-    assert "mineru-user" not in str(exc_info.value)
-    assert "mineru-password" not in str(exc_info.value)
-    assert "\x00" not in warning
-    assert "\n" not in warning
-    assert "\t" not in warning
-    assert len(warning.encode("utf-8")) <= (
-        runtime_module.MINERU_DIAGNOSTIC_TAIL_BYTES + 64
-    )
-    assert "exc_info" not in kwargs
 
 
 async def test_runner_timeout_still_cleans_job_directory(
@@ -981,10 +828,9 @@ async def test_runner_timeout_still_cleans_job_directory(
     monkeypatch.setattr(runtime_module, "_run_process", timeout)
 
     with pytest.raises(MineruRuntimeTimeoutError, match="exceeded"):
-        async with MineruRawRunner(
+        await MineruRawRunner(
             _ready_runtime(),
             settings=Settings(_env_file=None),
-        ).run_pdf(b"pdf"):
-            pytest.fail("timed-out MinerU run yielded output")
+        ).run_pdf(b"pdf")
 
     assert not job_root.exists()

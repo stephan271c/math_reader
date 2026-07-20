@@ -245,7 +245,8 @@ database migration, and then starts FastAPI, the existing Celery pipeline
 worker, and Next.js as host processes. PostgreSQL, Redis, migrations, and the
 optional GLM-OCR runtime remain Docker Compose services.
 
-On Linux, and on macOS when MinerU is selected, run from the top-level directory:
+The supported launcher platforms are Linux, macOS, and WSL2. WSL2 follows the
+same Linux process and command path. Run from the top-level directory:
 
 ```bash
 ./scripts/dev.sh
@@ -263,18 +264,10 @@ The current GLM-OCR Compose runtime requires NVIDIA and is not supported on
 macOS. Select a host MinerU configuration before launching on macOS; the
 launcher reports an actionable error instead of attempting the GLM container.
 
-Native Windows Celery is not officially supported. The PowerShell entry point
-is an explicitly best-effort development path using Celery's solo pool and one
-worker slot:
+Native Windows and Cygwin are unsupported. Windows users should use WSL2 with
+Math Reader and MinerU installed in the same WSL distribution:
 
-```powershell
-.\scripts\dev.ps1
-```
-
-WSL2, with Math Reader and MinerU installed in the same distribution, is the
-supported Windows route:
-
-```powershell
+```console
 wsl --distribution Ubuntu
 ```
 
@@ -295,7 +288,7 @@ browser is not a restart.
 See the [OCR provider how-to](ocr_how_to.md) for the configuration schema,
 platform support, troubleshooting, and GLM-OCR reuse details.
 
-Inspect the native configuration location on Linux:
+Inspect the POSIX configuration location on Linux or WSL2:
 
 ```bash
 printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/math_reader/config.json"
@@ -307,30 +300,25 @@ On macOS:
 printf '%s\n' "$HOME/Library/Application Support/Math Reader/config.json"
 ```
 
-And in Windows PowerShell:
-
-```powershell
-Join-Path $env:APPDATA "Math Reader\config.json"
-```
-
-MinerU must be installed independently. Check `PATH` discovery on Linux or
-macOS with:
+MinerU must be installed independently. Check `PATH` discovery on Linux,
+macOS, or inside WSL2 with:
 
 ```bash
 command -v mineru
 mineru --version
 ```
 
-Use the equivalent commands in Windows PowerShell:
-
-```powershell
-Get-Command mineru
-mineru --version
-```
-
 If MinerU is in an unactivated virtual environment, select **Use an executable
-path** and save its full native executable path. Do not require developers to
+path** and save its full POSIX executable path. Do not require developers to
 activate that environment before every Math Reader launch.
+
+MinerU runs as one trusted synchronous host CLI per OCR request. Math Reader
+awaits the fixed shell-free command, then eagerly reads `source.md` and
+`source_content_list_v2.json` from their deterministic output location before
+deleting the per-call temporary directory. Generated MinerU images are not
+persisted. The adapter strips NULs and temporary image-only links, omits empty
+members, orders compound text by its actual Markdown position, and verifies
+that every emitted textual block aligns monotonically with the stored Markdown.
 
 The supported runtime boundaries are:
 
@@ -338,10 +326,9 @@ The supported runtime boundaries are:
   the NVIDIA driver, Container Toolkit, and GPU prerequisites are present.
 - macOS supports host MinerU. The current NVIDIA GLM-OCR container is not
   supported there.
-- WSL2 is the supported Windows development route because Celery does not
-  officially support native Windows. Math Reader and MinerU must be installed
-  in the same WSL distribution for executable discovery.
-- The native PowerShell launcher uses Celery's solo pool and is best-effort.
+- WSL2 uses the Linux launcher and worker path. Math Reader and MinerU must be
+  installed in the same WSL distribution for executable discovery.
+- Native Windows and Cygwin are unsupported; run `scripts/dev.sh` inside WSL2.
 
 ### Manual OCR smoke checks
 
@@ -365,8 +352,8 @@ stop:
 DEV_KEEP_COMPOSE=1 ./scripts/dev.sh
 ```
 
-Manual Compose commands are portable, although environment assignment and host
-paths must use the native shell. For GLM-OCR infrastructure:
+Manual Compose commands are portable across the supported POSIX hosts. For
+GLM-OCR infrastructure:
 
 ```bash
 docker compose --profile glmocr up -d --remove-orphans postgres redis ocr

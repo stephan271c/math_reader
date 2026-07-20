@@ -1,4 +1,4 @@
-"""Cross-platform user configuration for the application-wide OCR provider."""
+"""POSIX user configuration for the application-wide OCR provider."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import json
 import os
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import sys
 from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
@@ -17,9 +17,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
-    ValidationInfo,
+    StrictInt,
     TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -30,7 +30,6 @@ from app.core.exceptions import AppError
 OCR_CONFIG_SCHEMA_VERSION = 1
 OCR_CONFIG_PATH_ENV = "MATH_READER_CONFIG_PATH"
 OCR_BOOT_PREFERENCE_ENV = "MATH_READER_OCR_BOOT_PREFERENCE"
-_VALIDATION_PLATFORM_CONTEXT_KEY = "platform"
 
 
 class OcrConfigurationError(AppError):
@@ -51,7 +50,7 @@ class GlmOcrPreference(_StrictFrozenModel):
 
 
 class MineruOcrPreference(_StrictFrozenModel):
-    """Select MinerU, optionally through one explicit native executable path."""
+    """Select MinerU, optionally through one explicit POSIX executable path."""
 
     provider: Literal["mineru"]
     mineru_executable: str | None
@@ -61,7 +60,6 @@ class MineruOcrPreference(_StrictFrozenModel):
     def validate_mineru_executable(
         cls,
         value: str | None,
-        info: ValidationInfo,
     ) -> str | None:
         if value is None:
             return None
@@ -69,10 +67,9 @@ class MineruOcrPreference(_StrictFrozenModel):
             raise ValueError("MinerU executable must be nonblank when present.")
         if "\x00" in value:
             raise ValueError("MinerU executable must not contain NUL characters.")
-        platform = _validation_platform(info)
-        if not _pure_path(value, platform=platform).is_absolute():
+        if not PurePosixPath(value).is_absolute():
             raise ValueError(
-                "MinerU executable must be an absolute native path when present."
+                "MinerU executable must be an absolute POSIX path when present."
             )
         return value
 
@@ -86,8 +83,15 @@ OcrPreference = Annotated[
 class OcrConfigFile(_StrictFrozenModel):
     """Versioned on-disk envelope for non-secret user preferences."""
 
-    schema_version: Literal[1]
+    schema_version: StrictInt
     ocr: OcrPreference
+
+    @field_validator("schema_version", mode="after")
+    @classmethod
+    def validate_schema_version(cls, value: int) -> int:
+        if value != OCR_CONFIG_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported OCR configuration schema version {value}.")
+        return value
 
 
 class MineruRuntimeStatus(_StrictFrozenModel):
@@ -139,12 +143,10 @@ def serialize_ocr_boot_preference(preference: OcrPreference) -> str:
 
 def resolve_boot_ocr_preference(
     *,
-    platform: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> OcrPreference:
     """Validate the launcher-supplied preference selected for this process boot."""
 
-    resolved_platform = platform or sys.platform
     environment = os.environ if environ is None else environ
     payload = environment.get(OCR_BOOT_PREFERENCE_ENV)
     if payload is None:
@@ -159,10 +161,7 @@ def resolve_boot_ocr_preference(
             details={"environment_variable": OCR_BOOT_PREFERENCE_ENV},
         )
     try:
-        return _OCR_PREFERENCE_ADAPTER.validate_json(
-            payload,
-            context={_VALIDATION_PLATFORM_CONTEXT_KEY: resolved_platform},
-        )
+        return _OCR_PREFERENCE_ADAPTER.validate_json(payload)
     except ValidationError as exc:
         raise OcrConfigurationError(
             f"{OCR_BOOT_PREFERENCE_ENV} contains an invalid OCR preference.",
@@ -181,40 +180,22 @@ def get_process_boot_ocr_preference() -> OcrPreference:
     return resolve_boot_ocr_preference()
 
 
-def _validation_platform(info: ValidationInfo) -> str:
-    context = info.context
-    if isinstance(context, Mapping):
-        platform = context.get(_VALIDATION_PLATFORM_CONTEXT_KEY)
-        if isinstance(platform, str):
-            return platform
-    return sys.platform
-
-
-def _path_flavor(platform: str) -> type[PurePath]:
-    if platform == "win32" or platform.startswith("cygwin"):
-        return PureWindowsPath
-    if platform == "darwin" or platform.startswith("linux"):
-        return PurePosixPath
-    raise OcrConfigurationError(
-        f"Unsupported platform for OCR configuration: {platform}.",
-        details={"platform": platform},
-    )
-
-
-def _pure_path(value: str | os.PathLike[str], *, platform: str) -> PurePath:
-    return _path_flavor(platform)(value)
-
-
 def resolve_ocr_config_path(
     *,
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
     home: str | os.PathLike[str] | None = None,
-) -> PurePath:
-    """Resolve the native user configuration path without consulting ``.env``."""
+) -> PurePosixPath:
+    """Resolve the POSIX user configuration path without consulting ``.env``."""
 
     resolved_platform = platform or sys.platform
     environment = os.environ if environ is None else environ
+
+    if resolved_platform != "darwin" and not resolved_platform.startswith("linux"):
+        raise OcrConfigurationError(
+            f"Unsupported platform for OCR configuration: {resolved_platform}.",
+            details={"platform": resolved_platform},
+        )
 
     override = environment.get(OCR_CONFIG_PATH_ENV)
     if override is not None:
@@ -223,15 +204,9 @@ def resolve_ocr_config_path(
                 f"{OCR_CONFIG_PATH_ENV} must be nonblank when present.",
                 details={"environment_variable": OCR_CONFIG_PATH_ENV},
             )
-        override_path_type = (
-            PureWindowsPath
-            if resolved_platform == "win32" or resolved_platform.startswith("cygwin")
-            else PurePosixPath
-        )
-        return override_path_type(override)
+        return PurePosixPath(override)
 
-    path_type = _path_flavor(resolved_platform)
-    resolved_home = path_type(Path.home() if home is None else home)
+    resolved_home = PurePosixPath(Path.home() if home is None else home)
     if resolved_platform.startswith("linux"):
         xdg_home = environment.get("XDG_CONFIG_HOME")
         if xdg_home:
@@ -249,13 +224,7 @@ def resolve_ocr_config_path(
             / "config.json"
         )
 
-    appdata = environment.get("APPDATA")
-    if not appdata:
-        raise OcrConfigurationError(
-            "APPDATA is required to resolve the OCR configuration path on Windows.",
-            details={"platform": resolved_platform},
-        )
-    return PureWindowsPath(appdata) / "Math Reader" / "config.json"
+    raise AssertionError("Supported OCR configuration platform was not resolved.")
 
 
 class OcrConfigRepository:
@@ -269,10 +238,9 @@ class OcrConfigRepository:
         environ: Mapping[str, str] | None = None,
         home: str | os.PathLike[str] | None = None,
     ) -> None:
-        self.platform = platform or sys.platform
         resolved_path = (
             resolve_ocr_config_path(
-                platform=self.platform,
+                platform=platform,
                 environ=environ,
                 home=home,
             )
@@ -292,10 +260,7 @@ class OcrConfigRepository:
             raise self._error("read", exc) from exc
 
         try:
-            config = OcrConfigFile.model_validate_json(
-                payload,
-                context={_VALIDATION_PLATFORM_CONTEXT_KEY: self.platform},
-            )
+            config = OcrConfigFile.model_validate_json(payload)
         except ValidationError as exc:
             raise OcrConfigurationError(
                 f"OCR configuration at {self.path} is invalid.",
@@ -377,7 +342,7 @@ class OcrSettingsService:
 
     def update(self, preference: OcrPreference) -> OcrSettingsStatus:
         self.repository.write(preference)
-        return self._status(self.repository.read())
+        return self._status(preference)
 
     def _status(self, configured: OcrPreference) -> OcrSettingsStatus:
         return OcrSettingsStatus(

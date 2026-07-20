@@ -1,8 +1,56 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import Settings
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("ocr_task_soft_time_limit_seconds", 0, id="zero-soft"),
+        pytest.param("ocr_task_soft_time_limit_seconds", -1, id="negative-soft"),
+        pytest.param("ocr_task_time_limit_seconds", 0, id="zero-hard"),
+        pytest.param("ocr_task_time_limit_seconds", -1, id="negative-hard"),
+    ],
+)
+def test_ocr_task_time_limits_must_be_positive(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("soft_limit", "hard_limit"),
+    [
+        pytest.param(10, 10, id="equal"),
+        pytest.param(11, 10, id="hard-below-soft"),
+    ],
+)
+def test_ocr_hard_task_limit_must_exceed_soft_limit(
+    soft_limit: int,
+    hard_limit: int,
+) -> None:
+    with pytest.raises(
+        ValidationError,
+        match="OCR hard task time limit must exceed its soft time limit",
+    ):
+        Settings(
+            _env_file=None,
+            ocr_task_soft_time_limit_seconds=soft_limit,
+            ocr_task_time_limit_seconds=hard_limit,
+        )
+
+
+def test_valid_ocr_task_time_limits_are_preserved() -> None:
+    settings = Settings(
+        _env_file=None,
+        ocr_task_soft_time_limit_seconds=10,
+        ocr_task_time_limit_seconds=11,
+    )
+
+    assert settings.ocr_task_soft_time_limit_seconds == 10
+    assert settings.ocr_task_time_limit_seconds == 11
 
 
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

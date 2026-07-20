@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import builtins
-from collections import Counter
-from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import shutil
@@ -22,7 +20,7 @@ from app.ingestion.ocr_providers.mineru import (
 import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruInvocationSettings,
-    MineruRawOutputDescriptor,
+    MineruRawOutput,
     MineruRawOutputMetadata,
     MineruRawRunner,
     MineruRuntimeError,
@@ -346,6 +344,32 @@ def test_unknown_v2_span_type_fails_with_span_context() -> None:
         )
 
 
+def test_unknown_nested_span_type_fails_even_when_hyperlink_parent_is_blank() -> None:
+    with pytest.raises(MineruRuntimeError, match=r"children\[0\].*future_span"):
+        normalize_mineru_output(
+            markdown="kept",
+            content_list=[
+                [
+                    _block(
+                        "paragraph",
+                        _spans(
+                            "paragraph_content",
+                            {
+                                "type": "hyperlink",
+                                "content": "",
+                                "url": "https://example.test",
+                                "children": [
+                                    {"type": "future_span", "content": "kept"}
+                                ],
+                            },
+                        ),
+                    )
+                ]
+            ],
+            metadata=_metadata(),
+        )
+
+
 def test_unalignable_text_fails_with_safe_bounded_source_context() -> None:
     missing = "private-host-detail-" + ("x" * 300)
 
@@ -373,89 +397,317 @@ def test_unalignable_text_fails_with_safe_bounded_source_context() -> None:
     assert missing not in message
 
 
+def test_empty_simple_blocks_are_omitted_and_blank_pages_remain() -> None:
+    payload = [
+        [
+            {"type": "title", "content": {"title_content": [], "level": []}},
+            {
+                "type": "paragraph",
+                "content": {
+                    "paragraph_content": [
+                        {"type": "equation_inline", "content": ""},
+                        {
+                            "type": "hyperlink",
+                            "content": "",
+                            "url": "https://unused.test",
+                        },
+                    ]
+                },
+            },
+            {
+                "type": "list",
+                "content": {
+                    "list_type": [],
+                    "list_items": [
+                        {"item_type": "text", "item_content": [_text("   ")]}
+                    ],
+                },
+            },
+            {
+                "type": "index",
+                "content": {"list_type": [], "list_items": []},
+            },
+        ],
+        [],
+        [_block("paragraph", _spans("paragraph_content", _text("kept")))],
+    ]
+
+    result = normalize_mineru_output(
+        markdown="kept",
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert len(result.blocks) == 3
+    assert result.blocks[:2] == [[], []]
+    assert len(result.blocks[2]) == 1
+    assert result.blocks[2][0]["index"] == 0
+    assert result.blocks[2][0]["content"] == "kept"
+
+
 @pytest.mark.parametrize(
-    ("block", "markdown", "message"),
+    ("native_label", "content"),
+    [
+        ("code", {"code_content": [], "code_language": []}),
+        ("algorithm", {"algorithm_content": []}),
+        ("table", {"html": "   "}),
+    ],
+)
+def test_fully_empty_compound_blocks_do_not_require_geometry(
+    native_label: str,
+    content: dict[str, object],
+) -> None:
+    result = normalize_mineru_output(
+        markdown="unrelated Markdown remains valid",
+        content_list=[[{"type": native_label, "content": content}]],
+        metadata=_metadata(),
+    )
+
+    assert result.blocks == [[]]
+
+
+@pytest.mark.parametrize(
+    ("block", "markdown", "expected_labels"),
     [
         (
-            _block("title", {"title_content": [], "level": 1}),
-            "# ",
-            r"block \[0\]\[0\]\.content\.title_content must contain meaningful content",
+            _block(
+                "code",
+                {
+                    "code_caption": [_text("Code caption")],
+                    "code_content": [],
+                    "code_footnote": [_text("Code note")],
+                    "code_language": [],
+                },
+            ),
+            "Code caption\n\nCode note",
+            ["code_caption", "code_footnote"],
         ),
         (
             _block(
-                "paragraph",
-                _spans(
-                    "paragraph_content",
-                    {"type": "equation_inline", "content": ""},
-                ),
+                "algorithm",
+                {
+                    "algorithm_caption": [_text("Algorithm caption")],
+                    "algorithm_content": [],
+                    "algorithm_footnote": [_text("Algorithm note")],
+                },
             ),
-            "$$",
-            r"paragraph_content\[0\]\.content must be non-empty",
-        ),
-        (
-            _block("code", {"code_content": [], "code_language": "python"}),
-            "```python\n\n```",
-            r"block \[0\]\[0\]\.content\.code_content must contain meaningful content",
-        ),
-        (
-            _block("algorithm", {"algorithm_content": []}),
-            '<div class="mineru-algorithm"></div>',
-            r"block \[0\]\[0\]\.content\.algorithm_content must contain meaningful content",
+            "Algorithm caption\n\nAlgorithm note",
+            ["algorithm_caption", "algorithm_footnote"],
         ),
         (
             _block(
-                "paragraph",
-                _spans(
-                    "paragraph_content",
-                    {
-                        "type": "hyperlink",
-                        "content": "",
-                        "url": "https://example.test",
-                    },
-                ),
+                "table",
+                {
+                    "table_caption": [_text("Table caption")],
+                    "html": "\t",
+                    "table_footnote": [_text("Table note")],
+                },
             ),
-            "[](https://example.test)",
-            r"paragraph_content\[0\]\.content must be non-empty",
+            "Table caption\n\nTable note",
+            ["table_caption", "table_footnote"],
         ),
     ],
-    ids=("title", "inline-equation", "code", "algorithm", "hyperlink"),
 )
-def test_v2_rejects_empty_semantic_content_before_markdown_wrapping(
+def test_empty_compound_body_preserves_nonempty_caption_and_footnote(
     block: dict[str, object],
     markdown: str,
-    message: str,
+    expected_labels: list[str],
 ) -> None:
-    with pytest.raises(MineruRuntimeError, match=message):
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[[block]],
+        metadata=_metadata(),
+    )
+
+    assert [item["native_label"] for item in result.blocks[0]] == expected_labels
+    assert [item["index"] for item in result.blocks[0]] == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected_labels"),
+    [
+        (
+            "Caption\n\n<table><tr><td>Body</td></tr></table>",
+            ["table_caption", "table"],
+        ),
+        (
+            "<table><tr><td>Body</td></tr></table>\n\nCaption",
+            ["table", "table_caption"],
+        ),
+    ],
+)
+def test_table_members_follow_markdown_order(
+    markdown: str,
+    expected_labels: list[str],
+) -> None:
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block(
+                    "table",
+                    {
+                        "html": "<table><tr><td>Body</td></tr></table>",
+                        "table_caption": [_text("Caption")],
+                    },
+                )
+            ]
+        ],
+        metadata=_metadata(),
+    )
+
+    assert [block["native_label"] for block in result.blocks[0]] == expected_labels
+
+
+def test_split_table_caption_members_can_surround_the_html_body() -> None:
+    markdown = "Running header\n\n<table>body</table>\n\nTable 4 caption"
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block(
+                    "table",
+                    {
+                        "table_caption": [
+                            _text("Running header"),
+                            _text("Table 4 caption"),
+                        ],
+                        "html": "<table>body</table>",
+                    },
+                )
+            ]
+        ],
+        metadata=_metadata(),
+    )
+
+    assert [
+        (block["native_label"], block["content"]) for block in result.blocks[0]
+    ] == [
+        ("table_caption", "Running header"),
+        ("table", "<table>body</table>"),
+        ("table_caption", "Table 4 caption"),
+    ]
+
+
+def test_compound_alignment_respects_global_and_field_local_cursors() -> None:
+    result = normalize_mineru_output(
+        markdown="repeat\n\n<table>body</table>\n\nrepeat\n\nrepeat",
+        content_list=[
+            [
+                _block("paragraph", _spans("paragraph_content", _text("repeat"))),
+                _block(
+                    "table",
+                    {
+                        "table_caption": [_text("repeat"), _text("repeat")],
+                        "html": "<table>body</table>",
+                    },
+                ),
+            ]
+        ],
+        metadata=_metadata(),
+    )
+
+    assert [block["native_label"] for block in result.blocks[0]] == [
+        "paragraph",
+        "table",
+        "table_caption",
+    ]
+    assert result.blocks[0][2]["content"] == "repeat\n\nrepeat"
+
+
+def test_overlapping_compound_members_fail_with_member_context() -> None:
+    with pytest.raises(MineruRuntimeError) as exc_info:
         normalize_mineru_output(
-            markdown=markdown,
-            content_list=[[block]],
+            markdown="same\n\nsame",
+            content_list=[
+                [
+                    _block(
+                        "table",
+                        {"html": "same", "table_caption": [_text("same")]},
+                    )
+                ]
+            ],
             metadata=_metadata(),
         )
+
+    message = str(exc_info.value)
+    assert "overlapped" in message
+    assert "page=0" in message
+    assert "source_block=0" in message
+    assert "table_caption" in message
+    assert ".html" in message
+
+
+def test_missing_compound_member_fails_with_bounded_member_context() -> None:
+    missing = "missing-caption-" + "x" * 300
+    with pytest.raises(MineruRuntimeError) as exc_info:
+        normalize_mineru_output(
+            markdown="<table>body</table>",
+            content_list=[
+                [
+                    _block(
+                        "table",
+                        {
+                            "html": "<table>body</table>",
+                            "table_caption": [_text(missing)],
+                        },
+                    )
+                ]
+            ],
+            metadata=_metadata(),
+        )
+
+    message = str(exc_info.value)
+    assert "page=0" in message
+    assert "source_block=0" in message
+    assert "table_caption" in message
+    assert len(message) < 500
+    assert missing not in message
+
+
+def test_extra_provider_fields_and_unused_nested_values_are_ignored() -> None:
+    result = normalize_mineru_output(
+        markdown="body",
+        content_list=[
+            [
+                {
+                    **_block(
+                        "paragraph",
+                        {"paragraph_content": [_text("body")], "unused": []},
+                    ),
+                    "anchor": [],
+                    "future": True,
+                }
+            ]
+        ],
+        metadata=_metadata(),
+    )
+
+    assert result.blocks[0][0]["content"] == "body"
 
 
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
         ([], "at least one page"),
-        ([[{"type": "paragraph"}]], "missing fields"),
+        ([[{"type": "paragraph"}]], "malformed shape"),
         (
-            [[{**_block("paragraph", {}), "future": True}]],
-            "unknown fields",
-        ),
-        (
-            [[{**_block("paragraph", {}), "bbox": [0, True, 10, 20]}]],
+            [
+                [
+                    {
+                        **_block(
+                            "paragraph",
+                            _spans("paragraph_content", _text("body")),
+                        ),
+                        "bbox": [0, True, 10, 20],
+                    }
+                ]
+            ],
             "four integer coordinates",
-        ),
-        (
-            [[_block("table", {"html": "<table></table>", "table_type": []})]],
-            "table_type must be a string",
         ),
     ],
 )
-def test_v2_rejects_malformed_supported_schema(
-    payload: object,
-    message: str,
-) -> None:
+def test_v2_rejects_malformed_used_values(payload: object, message: str) -> None:
     with pytest.raises(MineruRuntimeError, match=message):
         normalize_mineru_output(
             markdown="body",
@@ -481,7 +733,7 @@ def test_non_v2_metadata_is_rejected_without_translation() -> None:
         )
 
 
-class _DescriptorRunner:
+class _RawOutputRunner:
     readiness = MineruRuntimeStatus(
         available=True,
         executable="/opt/mineru",
@@ -491,26 +743,16 @@ class _DescriptorRunner:
     )
     invocation = MineruInvocationSettings()
 
-    def __init__(self, root: Path, *, v2_bytes: bytes) -> None:
-        self.markdown_path = root / "source.md"
-        self.v2_path = root / "source_content_list_v2.json"
-        self.v1_path = root / "source_content_list.json"
-        self.markdown_path.write_bytes(b"line one")
-        self.v2_path.write_bytes(v2_bytes)
-        self.v1_path.write_bytes(b"valid but unsupported v1")
+    def __init__(self, *, content_list: object) -> None:
+        self.content_list = content_list
 
-    @asynccontextmanager
-    async def run_pdf(self, source_pdf: bytes):
+    async def run_pdf(self, source_pdf: bytes) -> MineruRawOutput:
         assert source_pdf == b"pdf"
-        descriptor = MineruRawOutputDescriptor(
-            markdown_path=self.markdown_path,
-            content_list_path=self.v2_path,
+        return MineruRawOutput(
+            markdown="line one",
+            content_list=self.content_list,
             metadata=_metadata(),
         )
-        try:
-            yield descriptor
-        finally:
-            descriptor.close()
 
 
 async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary() -> (
@@ -541,10 +783,8 @@ async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary(
         await provider.parse_pdf(b"must not run")
 
 
-def test_provider_rejects_runner_with_different_captured_readiness(
-    tmp_path: Path,
-) -> None:
-    runner = _DescriptorRunner(tmp_path, v2_bytes=b"[]")
+def test_provider_rejects_runner_with_different_captured_readiness() -> None:
+    runner = _RawOutputRunner(content_list=[])
     conflicting_readiness = MineruRuntimeStatus(
         available=True,
         executable=runner.readiness.executable,
@@ -623,14 +863,12 @@ async def test_unavailable_provider_fails_through_service_runtime_recorder(
 
 
 async def test_ready_provider_reaches_parse_through_service_runtime_recorder(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = _DescriptorRunner(
-        tmp_path,
-        v2_bytes=json.dumps(
-            [[_block("paragraph", _spans("paragraph_content", _text("line one")))]]
-        ).encode(),
+    runner = _RawOutputRunner(
+        content_list=[
+            [_block("paragraph", _spans("paragraph_content", _text("line one")))]
+        ],
     )
     provider = MineruProvider(runner.readiness, runner=runner)
     service = DocumentOcrService(
@@ -670,21 +908,7 @@ class _OwnedTemporaryDirectory:
         shutil.rmtree(self.root)
 
 
-def _track_path_opens(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Counter[str]:
-    opened: Counter[str] = Counter()
-    real_open = Path.open
-
-    def tracked_open(path: Path, *args: object, **kwargs: object):
-        opened[path.name] += 1
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", tracked_open)
-    return opened
-
-
-async def test_runner_outputs_remain_owned_until_provider_finishes(
+async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -700,8 +924,7 @@ async def test_runner_outputs_remain_owned_until_provider_finishes(
 
     async def fake_run(argv: tuple[str, ...], **kwargs):
         nonlocal selected_paths
-        assert kwargs["stdout_path"] == job_root / "stdout.log"
-        assert kwargs["stderr_path"] == job_root / "stderr.log"
+        del kwargs
         output_root = Path(argv[argv.index("-o") + 1])
         nested = output_root / "source" / "auto"
         nested.mkdir(parents=True)
@@ -722,12 +945,12 @@ async def test_runner_outputs_remain_owned_until_provider_finishes(
             encoding="utf-8",
         )
         selected_paths = (markdown_path, content_list_path)
-        return runtime_module._CompletedProcess(0, "", "")
+        return runtime_module._CommandResult(0, "")
 
     def checked_normalize(**kwargs):
         assert selected_paths is not None
-        assert job_root.exists()
-        assert all(path.is_file() for path in selected_paths)
+        assert not job_root.exists()
+        assert all(not path.exists() for path in selected_paths)
         return real_normalize(**kwargs)
 
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
@@ -751,13 +974,9 @@ async def test_runner_outputs_remain_owned_until_provider_finishes(
     assert all(not path.exists() for path in selected_paths)
 
 
-async def test_provider_reads_each_selected_v2_file_once_and_carries_metadata(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = _DescriptorRunner(
-        tmp_path,
-        v2_bytes=json.dumps(
+async def test_provider_normalizes_runner_output_and_carries_metadata() -> None:
+    runner = _RawOutputRunner(
+        content_list=(
             [
                 [
                     _block(
@@ -766,14 +985,12 @@ async def test_provider_reads_each_selected_v2_file_once_and_carries_metadata(
                     )
                 ]
             ]
-        ).encode(),
+        ),
     )
-    opened = _track_path_opens(monkeypatch)
     provider = MineruProvider(runner.readiness, runner=runner)
 
     result = await provider.parse_pdf(b"pdf")
 
-    assert opened == Counter({"source.md": 1, "source_content_list_v2.json": 1})
     assert provider.identity.observability_fields() == {
         "ocr_provider": "mineru",
         "ocr_provider_version": "3.4.0",
@@ -795,19 +1012,6 @@ async def test_provider_reads_each_selected_v2_file_once_and_carries_metadata(
         "ocr_effort": "medium",
         "ocr_content_list_version": "v2",
     }
-
-
-async def test_malformed_v2_fails_without_reading_colocated_v1(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = _DescriptorRunner(tmp_path, v2_bytes=b"not-json")
-    opened = _track_path_opens(monkeypatch)
-
-    with pytest.raises(MineruRuntimeError, match="v2 content-list.*malformed"):
-        await MineruProvider(runner.readiness, runner=runner).parse_pdf(b"pdf")
-
-    assert opened == Counter({"source.md": 1, "source_content_list_v2.json": 1})
 
 
 @pytest.mark.parametrize(
@@ -839,6 +1043,11 @@ async def test_malformed_v2_fails_without_reading_colocated_v1(
             },
         ),
         ("documented_hyperlink", 1, {"paragraph"}),
+        (
+            "scanned_html_before_caption",
+            1,
+            {"table_caption", "table"},
+        ),
     ],
 )
 def test_compact_real_mineru_v2_fixture_is_admitted(
@@ -1080,6 +1289,40 @@ def test_real_ocr_fixture_preserves_exact_visual_order_and_captions() -> None:
             "Heatmaps are only rounded, not replaced with primitives.",
         ),
     ]
+
+
+def test_real_ocr_table_fixture_follows_html_before_caption_order() -> None:
+    markdown = (FIXTURE_ROOT / "scanned_html_before_caption.md").read_text(
+        encoding="utf-8"
+    )
+    payload = json.loads(
+        (FIXTURE_ROOT / "scanned_html_before_caption_content_list_v2.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert [
+        (block["index"], block["label"], block["native_label"])
+        for block in result.blocks[0]
+    ] == [
+        (0, "text", "table_caption"),
+        (1, "table", "table"),
+        (2, "text", "table_caption"),
+    ]
+    assert result.blocks[0][0]["content"] == (
+        "Discovering Interpretable Algorithms by Decompiling Transformers to RASP"
+    )
+    assert result.blocks[0][1]["content"].startswith("<table>")
+    assert result.blocks[0][2]["content"].startswith(
+        "Table 4. Our library of primitives for A, b."
+    )
+    assert all(block["bbox_2d"] == [86, 74, 893, 566] for block in result.blocks[0])
 
 
 def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:

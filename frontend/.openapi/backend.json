@@ -2400,7 +2400,7 @@
       },
       "MineruOcrPreference": {
         "additionalProperties": false,
-        "description": "Select MinerU, optionally through one explicit native executable path.",
+        "description": "Select MinerU, optionally through one explicit POSIX executable path.",
         "properties": {
           "mineru_executable": {
             "anyOf": [

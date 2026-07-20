@@ -10,29 +10,20 @@ function providerLabel(provider: OcrPreference["provider"]): string {
   return provider === "glmocr" ? "GLM-OCR" : "MinerU";
 }
 
-export function OcrSettingsPanel({
-  apiUrl,
-  onSavePendingChange,
-  openToken = 0,
-}: {
-  apiUrl: string;
-  onSavePendingChange?: (isPending: boolean) => void;
-  openToken?: number;
-}) {
+export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
   const {
-    confirmedStatus,
     draft,
     isLoading,
     isSaving,
-    publicationWarning,
     queryError,
     save,
     saveError,
+    status,
     updateDraft,
-  } = useOcrSettings({ apiUrl, onSavePendingChange, openToken });
-  const activeProvider = confirmedStatus?.active.provider ?? null;
-  const configuredProvider = confirmedStatus?.configured.provider ?? null;
-  const activeMineruRuntime = confirmedStatus?.active_mineru_runtime ?? null;
+  } = useOcrSettings({ apiUrl });
+  const activeProvider = status?.active.provider ?? null;
+  const configuredProvider = status?.configured.provider ?? null;
+  const activeMineruRuntime = status?.active_mineru_runtime ?? null;
 
   return (
     <div className="space-y-6 pb-5 pr-3">
@@ -54,19 +45,19 @@ export function OcrSettingsPanel({
         >
           {queryError}
         </div>
-      ) : draft && confirmedStatus ? (
+      ) : draft && status ? (
         <>
           <div className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/25 p-4 text-sm">
             <div>
               <p className="font-medium">Active provider</p>
               <p className="mt-1 text-muted-foreground">
-                {providerLabel(confirmedStatus.active.provider)}
+                {providerLabel(status.active.provider)}
               </p>
             </div>
             <div>
               <p className="font-medium">Configured provider</p>
               <p className="mt-1 text-muted-foreground">
-                {providerLabel(confirmedStatus.configured.provider)}
+                {providerLabel(status.configured.provider)}
               </p>
             </div>
           </div>
@@ -148,12 +139,7 @@ export function OcrSettingsPanel({
               ) : null}
               <div className="space-y-1 text-xs text-muted-foreground">
                 <p>
-                  Linux/macOS example:{" "}
-                  <code>/path/to/mineru/.venv/bin/mineru</code>
-                </p>
-                <p>
-                  Windows example:{" "}
-                  <code>C:\path\to\mineru\.venv\Scripts\mineru.exe</code>
+                  POSIX example: <code>/opt/mineru/.venv/bin/mineru</code>
                 </p>
                 <p>
                   Install MinerU independently. Math Reader only invokes the
@@ -212,7 +198,7 @@ export function OcrSettingsPanel({
               after the full app is restarted.
             </p>
           ) : null}
-          {confirmedStatus.restart_required && activeProvider ? (
+          {status.restart_required && activeProvider ? (
             <p
               role="status"
               className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
@@ -225,11 +211,6 @@ export function OcrSettingsPanel({
           {saveError ? (
             <p role="alert" className="text-sm text-destructive">
               {saveError}
-            </p>
-          ) : null}
-          {publicationWarning ? (
-            <p role="status" className="text-sm text-amber-700">
-              {publicationWarning}
             </p>
           ) : null}
           <div className="flex justify-end">
