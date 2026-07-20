@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import logging
@@ -13,6 +14,7 @@ import shutil
 import signal
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import perf_counter
+from types import MappingProxyType
 from typing import BinaryIO, Literal
 
 from app.core.config import Settings, get_settings
@@ -21,6 +23,16 @@ from app.settings.ocr import MineruRuntimeStatus, OcrPreference
 
 
 logger = logging.getLogger(__name__)
+
+type MineruJsonValue = (
+    None
+    | bool
+    | int
+    | float
+    | str
+    | tuple[MineruJsonValue, ...]
+    | Mapping[str, MineruJsonValue]
+)
 
 MINERU_PROVIDER_NAME = "mineru"
 MINERU_VERSION_PROBE_TIMEOUT_SECONDS = 5.0
@@ -80,7 +92,7 @@ class MineruRawOutputMetadata:
 @dataclass(frozen=True, slots=True)
 class MineruRawOutput:
     markdown: str
-    content_list: object
+    content_list: MineruJsonValue
     metadata: MineruRawOutputMetadata
 
 
@@ -157,6 +169,22 @@ async def _terminate_and_reap(
         raise MineruRuntimeError("MinerU process could not be reaped after SIGKILL.")
 
 
+async def _settle_process(
+    process: asyncio.subprocess.Process,
+    *,
+    grace_seconds: float,
+) -> None:
+    cleanup = asyncio.create_task(
+        _terminate_and_reap(process, grace_seconds=grace_seconds)
+    )
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            continue
+    cleanup.result()
+
+
 async def _run_process(
     argv: tuple[str, ...],
     *,
@@ -174,7 +202,7 @@ async def _run_process(
             async with asyncio.timeout(timeout_seconds):
                 returncode = await process.wait()
         except TimeoutError as exc:
-            await _terminate_and_reap(
+            await _settle_process(
                 process,
                 grace_seconds=termination_grace_seconds,
             )
@@ -182,13 +210,13 @@ async def _run_process(
                 f"MinerU execution exceeded {timeout_seconds:g} seconds."
             ) from exc
         except asyncio.CancelledError:
-            await _terminate_and_reap(
+            await _settle_process(
                 process,
                 grace_seconds=termination_grace_seconds,
             )
             raise
         except BaseException:
-            await _terminate_and_reap(
+            await _settle_process(
                 process,
                 grace_seconds=termination_grace_seconds,
             )
@@ -393,9 +421,11 @@ class MineruRawRunner:
             artifact_root = output_root / input_path.stem / self.invocation.method
             try:
                 markdown = (artifact_root / "source.md").read_text(encoding="utf-8")
-                content_list = json.loads(
-                    (artifact_root / "source_content_list_v2.json").read_text(
-                        encoding="utf-8"
+                content_list = _freeze_json(
+                    json.loads(
+                        (artifact_root / "source_content_list_v2.json").read_text(
+                            encoding="utf-8"
+                        )
                     )
                 )
             except OSError as exc:
@@ -445,3 +475,18 @@ class MineruRawRunner:
             "--effort",
             self.invocation.effort,
         )
+
+
+def _freeze_json(value: object) -> MineruJsonValue:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, list):
+        return tuple(_freeze_json(item) for item in value)
+    if isinstance(value, dict):
+        frozen: dict[str, MineruJsonValue] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("JSON object keys must be strings.")
+            frozen[key] = _freeze_json(item)
+        return MappingProxyType(frozen)
+    raise TypeError(f"Unsupported decoded JSON value: {type(value).__name__}.")

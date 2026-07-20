@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from collections.abc import Mapping
 import json
 from pathlib import Path
 import shutil
@@ -200,7 +201,7 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
         "![](images/image.png)  \n", "\n"
     ).replace("![](./images/chart.png)\n", "\n")
     assert result.blocks[1] == []
-    assert [block["index"] for block in result.blocks[0]] == list(range(15))
+    assert [block["index"] for block in result.blocks[0]] == list(range(8))
     assert [
         (block["label"], block["native_label"], block["content"])
         for block in result.blocks[0]
@@ -214,11 +215,8 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
         ("text", "list", "\\- first\\_name\\*  \nsecond"),
         ("text", "index", "reference one\n\nreference two"),
         ("formula", "equation_interline", "$$\nz = 1\n$$"),
-        ("text", "table_caption", "Table caption"),
         ("table", "table", "<table><tr><td>A</td></tr></table>"),
-        ("text", "code_caption", "Code caption"),
         ("text", "code", "```python\nspecial_op = 1\n```"),
-        ("text", "code_footnote", "Code note"),
         (
             "text",
             "algorithm",
@@ -226,11 +224,12 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
             'style="white-space: pre-wrap; font-family:monospace;">\n'
             "step $n_1 &gt; 0$\n</div>",
         ),
-        ("image", "image", None),
-        ("text", "image_caption", "Image caption"),
-        ("image", "chart", None),
-        ("text", "chart_caption", "Chart  \ncaption"),
     ]
+    assert "Table caption" in result.markdown
+    assert "Code caption\n\n" in result.markdown
+    assert "\n\nCode note" in result.markdown
+    assert "Image caption" in result.markdown
+    assert "Chart  \ncaption" in result.markdown
     assert result.blocks[0][0]["bbox_2d"] == [11, 21, 301, 61]
     assert result.blocks[0][0]["polygon"] == [
         [11, 21],
@@ -272,9 +271,10 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
         ]
     ]
 
+    raw_content_list = runtime_module._freeze_json(payload)
     result = normalize_mineru_output(
         markdown=markdown,
-        content_list=payload,
+        content_list=raw_content_list,
         metadata=_metadata(),
     )
 
@@ -284,6 +284,18 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
     assert "![](https://example.test/image.png)\r\n" in result.markdown
     assert "inline ![](images/inline.png) stays\r\n" in result.markdown
     assert result.blocks[0][0]["content"] == "before"
+    assert isinstance(raw_content_list, tuple)
+    raw_page = raw_content_list[0]
+    assert isinstance(raw_page, tuple)
+    raw_block = raw_page[0]
+    assert isinstance(raw_block, Mapping)
+    raw_content = raw_block["content"]
+    assert isinstance(raw_content, Mapping)
+    raw_spans = raw_content["paragraph_content"]
+    assert isinstance(raw_spans, tuple)
+    raw_span = raw_spans[0]
+    assert isinstance(raw_span, Mapping)
+    assert raw_span["content"] == "before\x00"
 
 
 @pytest.mark.parametrize(
@@ -451,6 +463,8 @@ def test_empty_simple_blocks_are_omitted_and_blank_pages_remain() -> None:
         ("code", {"code_content": [], "code_language": []}),
         ("algorithm", {"algorithm_content": []}),
         ("table", {"html": "   "}),
+        ("image", {"content": ""}),
+        ("chart", {"content": "\t"}),
     ],
 )
 def test_fully_empty_compound_blocks_do_not_require_geometry(
@@ -467,100 +481,157 @@ def test_fully_empty_compound_blocks_do_not_require_geometry(
 
 
 @pytest.mark.parametrize(
-    ("block", "markdown", "expected_labels"),
+    ("native_label", "content"),
     [
         (
-            _block(
-                "code",
-                {
-                    "code_caption": [_text("Code caption")],
-                    "code_content": [],
-                    "code_footnote": [_text("Code note")],
-                    "code_language": [],
-                },
-            ),
-            "Code caption\n\nCode note",
-            ["code_caption", "code_footnote"],
+            "code",
+            {
+                "code_caption": [{"type": "unknown_caption_span"}],
+                "code_content": [],
+                "code_footnote": "not-a-list",
+                "code_language": [],
+            },
         ),
         (
-            _block(
-                "algorithm",
-                {
-                    "algorithm_caption": [_text("Algorithm caption")],
-                    "algorithm_content": [],
-                    "algorithm_footnote": [_text("Algorithm note")],
-                },
-            ),
-            "Algorithm caption\n\nAlgorithm note",
-            ["algorithm_caption", "algorithm_footnote"],
+            "algorithm",
+            {
+                "algorithm_caption": [{"type": "unknown_caption_span"}],
+                "algorithm_content": [],
+                "algorithm_footnote": "not-a-list",
+            },
         ),
         (
-            _block(
-                "table",
-                {
-                    "table_caption": [_text("Table caption")],
-                    "html": "\t",
-                    "table_footnote": [_text("Table note")],
-                },
-            ),
-            "Table caption\n\nTable note",
-            ["table_caption", "table_footnote"],
+            "table",
+            {
+                "table_caption": [{"type": "unknown_caption_span"}],
+                "html": "\t",
+                "table_footnote": "not-a-list",
+            },
+        ),
+        (
+            "image",
+            {
+                "content": "",
+                "image_caption": [{"type": "unknown_caption_span"}],
+                "image_footnote": "not-a-list",
+            },
+        ),
+        (
+            "chart",
+            {
+                "content": "",
+                "chart_caption": [{"type": "unknown_caption_span"}],
+                "chart_footnote": "not-a-list",
+            },
         ),
     ],
 )
-def test_empty_compound_body_preserves_nonempty_caption_and_footnote(
-    block: dict[str, object],
-    markdown: str,
-    expected_labels: list[str],
+def test_empty_compound_bodies_ignore_caption_and_footnote_shapes_without_geometry(
+    native_label: str,
+    content: dict[str, object],
 ) -> None:
+    markdown = "Caption and footnote text remains in Markdown"
     result = normalize_mineru_output(
         markdown=markdown,
-        content_list=[[block]],
+        content_list=[[{"type": native_label, "content": content}]],
         metadata=_metadata(),
     )
 
-    assert [item["native_label"] for item in result.blocks[0]] == expected_labels
-    assert [item["index"] for item in result.blocks[0]] == [0, 1]
+    assert result.markdown == markdown
+    assert result.blocks == [[]]
 
 
 @pytest.mark.parametrize(
-    ("markdown", "expected_labels"),
+    ("native_label", "content", "markdown", "expected_label", "expected_native"),
     [
         (
-            "Caption\n\n<table><tr><td>Body</td></tr></table>",
-            ["table_caption", "table"],
+            "table",
+            {
+                "html": "<table>body</table>",
+                "table_caption": [_text("Caption")],
+                "table_footnote": [{"type": "ignored_unknown_span"}],
+            },
+            "Caption\n\n<table>body</table>\n\nNote",
+            "table",
+            "table",
         ),
         (
-            "<table><tr><td>Body</td></tr></table>\n\nCaption",
-            ["table", "table_caption"],
+            "code",
+            {
+                "code_caption": [_text("Caption")],
+                "code_content": [_text("print(1)")],
+                "code_language": "python",
+                "code_footnote": [_text("Note")],
+            },
+            "Caption\n\n```python\nprint(1)\n```\n\nNote",
+            "text",
+            "code",
+        ),
+        (
+            "algorithm",
+            {
+                "algorithm_caption": [_text("Caption")],
+                "algorithm_content": [_text("step")],
+                "algorithm_footnote": [_text("Note")],
+            },
+            'Caption\n\n<div class="mineru-algorithm" '
+            'style="white-space: pre-wrap; font-family:monospace;">\n'
+            "step\n</div>\n\nNote",
+            "text",
+            "algorithm",
+        ),
+        (
+            "image",
+            {
+                "content": "recognized diagram text",
+                "image_caption": [_text("Caption")],
+                "image_footnote": [_text("Note")],
+            },
+            "Caption\n\nrecognized diagram text\n\nNote",
+            "text",
+            "image_content",
+        ),
+        (
+            "chart",
+            {
+                "content": "<table><tr><td>chart data</td></tr></table>",
+                "chart_caption": [_text("Caption")],
+                "chart_footnote": [_text("Note")],
+            },
+            "Caption\n\n<table><tr><td>chart data</td></tr></table>\n\nNote",
+            "table",
+            "chart_content",
         ),
     ],
 )
-def test_table_members_follow_markdown_order(
+def test_compounds_emit_only_the_geometry_bearing_body(
+    native_label: str,
+    content: dict[str, object],
     markdown: str,
-    expected_labels: list[str],
+    expected_label: str,
+    expected_native: str,
 ) -> None:
     result = normalize_mineru_output(
         markdown=markdown,
-        content_list=[
-            [
-                _block(
-                    "table",
-                    {
-                        "html": "<table><tr><td>Body</td></tr></table>",
-                        "table_caption": [_text("Caption")],
-                    },
-                )
-            ]
-        ],
+        content_list=[[_block(native_label, content)]],
         metadata=_metadata(),
     )
 
-    assert [block["native_label"] for block in result.blocks[0]] == expected_labels
+    assert result.markdown == markdown
+    assert len(result.blocks[0]) == 1
+    block = result.blocks[0][0]
+    assert (block["index"], block["label"], block["native_label"]) == (
+        0,
+        expected_label,
+        expected_native,
+    )
+    assert block["content"] == markdown.removeprefix("Caption\n\n").removesuffix(
+        "\n\nNote"
+    )
 
 
-def test_split_table_caption_members_can_surround_the_html_body() -> None:
-    markdown = "Running header\n\n<table>body</table>\n\nTable 4 caption"
+def test_retained_table_does_not_traverse_ordered_caption_or_footnote_spans() -> None:
+    markdown = "repeat $x$ repeat\n\n<table>body</table>\n\nNote"
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=[
@@ -569,10 +640,12 @@ def test_split_table_caption_members_can_surround_the_html_body() -> None:
                     "table",
                     {
                         "table_caption": [
-                            _text("Running header"),
-                            _text("Table 4 caption"),
+                            _text("repeat "),
+                            {"type": "equation_inline", "content": "x"},
+                            _text(" repeat"),
                         ],
                         "html": "<table>body</table>",
+                        "table_footnote": [_text("Note")],
                     },
                 )
             ]
@@ -580,76 +653,51 @@ def test_split_table_caption_members_can_surround_the_html_body() -> None:
         metadata=_metadata(),
     )
 
+    assert result.markdown == markdown
     assert [
-        (block["native_label"], block["content"]) for block in result.blocks[0]
-    ] == [
-        ("table_caption", "Running header"),
-        ("table", "<table>body</table>"),
-        ("table_caption", "Table 4 caption"),
-    ]
+        (block["index"], block["label"], block["native_label"], block["content"])
+        for block in result.blocks[0]
+    ] == [(0, "table", "table", "<table>body</table>")]
 
 
-def test_compound_alignment_respects_global_and_field_local_cursors() -> None:
+def test_omitted_compounds_are_reindexed_around_retained_bodies() -> None:
     result = normalize_mineru_output(
-        markdown="repeat\n\n<table>body</table>\n\nrepeat\n\nrepeat",
+        markdown="Caption\n\n<table>body</table>\n\nafter",
         content_list=[
             [
-                _block("paragraph", _spans("paragraph_content", _text("repeat"))),
+                _block("image", {"image_caption": [_text("Caption")]}),
                 _block(
                     "table",
-                    {
-                        "table_caption": [_text("repeat"), _text("repeat")],
-                        "html": "<table>body</table>",
-                    },
+                    {"html": "<table>body</table>", "table_caption": []},
                 ),
+                _block("chart", {"content": ""}),
+                _block("paragraph", _spans("paragraph_content", _text("after"))),
             ]
         ],
         metadata=_metadata(),
     )
 
-    assert [block["native_label"] for block in result.blocks[0]] == [
-        "paragraph",
-        "table",
-        "table_caption",
+    assert [
+        (block["index"], block["native_label"], block["content"])
+        for block in result.blocks[0]
+    ] == [
+        (0, "table", "<table>body</table>"),
+        (1, "paragraph", "after"),
     ]
-    assert result.blocks[0][2]["content"] == "repeat\n\nrepeat"
 
 
-def test_overlapping_compound_members_fail_with_member_context() -> None:
+def test_missing_compound_body_fails_with_bounded_member_context() -> None:
+    missing = "missing-table-body-" + "x" * 300
     with pytest.raises(MineruRuntimeError) as exc_info:
         normalize_mineru_output(
-            markdown="same\n\nsame",
-            content_list=[
-                [
-                    _block(
-                        "table",
-                        {"html": "same", "table_caption": [_text("same")]},
-                    )
-                ]
-            ],
-            metadata=_metadata(),
-        )
-
-    message = str(exc_info.value)
-    assert "overlapped" in message
-    assert "page=0" in message
-    assert "source_block=0" in message
-    assert "table_caption" in message
-    assert ".html" in message
-
-
-def test_missing_compound_member_fails_with_bounded_member_context() -> None:
-    missing = "missing-caption-" + "x" * 300
-    with pytest.raises(MineruRuntimeError) as exc_info:
-        normalize_mineru_output(
-            markdown="<table>body</table>",
+            markdown="unrelated Markdown",
             content_list=[
                 [
                     _block(
                         "table",
                         {
-                            "html": "<table>body</table>",
-                            "table_caption": [_text(missing)],
+                            "html": missing,
+                            "table_caption": [{"type": "ignored_unknown_span"}],
                         },
                     )
                 ]
@@ -660,7 +708,7 @@ def test_missing_compound_member_fails_with_bounded_member_context() -> None:
     message = str(exc_info.value)
     assert "page=0" in message
     assert "source_block=0" in message
-    assert "table_caption" in message
+    assert ".html" in message
     assert len(message) < 500
     assert missing not in message
 
@@ -1025,7 +1073,6 @@ async def test_provider_normalizes_runner_output_and_carries_metadata() -> None:
                 "paragraph",
                 "equation_interline",
                 "list",
-                "table_caption",
                 "table",
             },
         ),
@@ -1035,18 +1082,14 @@ async def test_provider_normalizes_runner_output_and_carries_metadata() -> None:
             {
                 "paragraph",
                 "code",
-                "chart",
-                "chart_caption",
                 "algorithm",
-                "image",
-                "image_caption",
             },
         ),
         ("documented_hyperlink", 1, {"paragraph"}),
         (
             "scanned_html_before_caption",
             1,
-            {"table_caption", "table"},
+            {"table"},
         ),
     ],
 )
@@ -1123,6 +1166,7 @@ def test_real_hybrid_fixture_preserves_exact_markdown_blocks_and_geometry() -> N
 
     assert result.markdown == markdown.replace(image_line, "\n")
     assert image_line.strip() not in result.markdown
+    assert caption in result.markdown
     assert result.blocks[1] == []
     assert result.blocks[13] == []
     assert result.blocks[15] == []
@@ -1179,15 +1223,6 @@ def test_real_hybrid_fixture_preserves_exact_markdown_blocks_and_geometry() -> N
         (
             17,
             0,
-            "text",
-            "table_caption",
-            [372, 330, 625, 470],
-            [[372, 330], [625, 330], [625, 470], [372, 470]],
-            caption,
-        ),
-        (
-            17,
-            1,
             "table",
             "table",
             [372, 330, 625, 470],
@@ -1197,7 +1232,7 @@ def test_real_hybrid_fixture_preserves_exact_markdown_blocks_and_geometry() -> N
     ]
 
 
-def test_real_ocr_fixture_preserves_exact_visual_order_and_captions() -> None:
+def test_real_ocr_fixture_omits_visual_markers_and_keeps_markdown_captions() -> None:
     markdown = (FIXTURE_ROOT / "scanned_ocr.md").read_text(encoding="utf-8")
     payload = json.loads(
         (FIXTURE_ROOT / "scanned_ocr_content_list_v2.json").read_text(encoding="utf-8")
@@ -1216,6 +1251,9 @@ def test_real_ocr_fixture_preserves_exact_visual_order_and_captions() -> None:
     assert "images/" not in result.markdown
     assert result.blocks[0] == []
     assert result.blocks[42] == []
+    assert result.blocks[43] == []
+    assert "(a) k==q-1" in result.markdown
+    assert "Figure 15. Heatmaps supporting the program" in result.markdown
     assert [
         (
             page_index,
@@ -1251,47 +1289,10 @@ def test_real_ocr_fixture_preserves_exact_visual_order_and_captions() -> None:
             "        logits2)\n"
             "```",
         ),
-        (
-            5,
-            1,
-            "image",
-            "chart",
-            [88, 299, 209, 361],
-            [[88, 299], [209, 299], [209, 361], [88, 361]],
-            None,
-        ),
-        (
-            5,
-            2,
-            "text",
-            "chart_caption",
-            [88, 299, 209, 361],
-            [[88, 299], [209, 299], [209, 361], [88, 361]],
-            "(a) k==q-1",
-        ),
-        (
-            43,
-            0,
-            "image",
-            "image",
-            [93, 85, 885, 607],
-            [[93, 85], [885, 85], [885, 607], [93, 607]],
-            None,
-        ),
-        (
-            43,
-            1,
-            "text",
-            "image_caption",
-            [93, 85, 885, 607],
-            [[93, 85], [885, 85], [885, 607], [93, 607]],
-            "Figure 15. Heatmaps supporting the program for unique\\_copy model. "
-            "Heatmaps are only rounded, not replaced with primitives.",
-        ),
     ]
 
 
-def test_real_ocr_table_fixture_follows_html_before_caption_order() -> None:
+def test_real_ocr_table_fixture_retains_only_the_html_body_geometry() -> None:
     markdown = (FIXTURE_ROOT / "scanned_html_before_caption.md").read_text(
         encoding="utf-8"
     )
@@ -1310,19 +1311,13 @@ def test_real_ocr_table_fixture_follows_html_before_caption_order() -> None:
     assert [
         (block["index"], block["label"], block["native_label"])
         for block in result.blocks[0]
-    ] == [
-        (0, "text", "table_caption"),
-        (1, "table", "table"),
-        (2, "text", "table_caption"),
-    ]
-    assert result.blocks[0][0]["content"] == (
-        "Discovering Interpretable Algorithms by Decompiling Transformers to RASP"
+    ] == [(0, "table", "table")]
+    assert result.blocks[0][0]["content"].startswith("<table>")
+    assert result.blocks[0][0]["bbox_2d"] == [86, 74, 893, 566]
+    assert "Discovering Interpretable Algorithms by Decompiling Transformers" in (
+        result.markdown
     )
-    assert result.blocks[0][1]["content"].startswith("<table>")
-    assert result.blocks[0][2]["content"].startswith(
-        "Table 4. Our library of primitives for A, b."
-    )
-    assert all(block["bbox_2d"] == [86, 74, 893, 566] for block in result.blocks[0])
+    assert "Table 4. Our library of primitives for A, b." in result.markdown
 
 
 def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:

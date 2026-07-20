@@ -361,15 +361,16 @@ def test_write_applies_restrictive_posix_permissions(tmp_path: Path) -> None:
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_service_compares_full_configured_preference_with_active(
+def test_service_update_persists_and_returns_preference_without_rereading(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
+    path = tmp_path / "config.json"
+    repository = OcrConfigRepository(path)
     active = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    repository.write(active)
     readiness = MineruRuntimeStatus(
         available=True,
         executable=active.mineru_executable,
@@ -382,20 +383,34 @@ def test_service_compares_full_configured_preference_with_active(
         active=active,
         active_mineru_runtime=readiness,
     )
-
-    changed = service.update(
-        MineruOcrPreference(
-            provider="mineru",
-            mineru_executable="/srv/mineru/bin/mineru",
-        )
+    configured = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/srv/mineru/bin/mineru",
     )
+
+    def fail_on_read() -> None:
+        pytest.fail("OcrSettingsService.update reread the repository after writing")
+
+    monkeypatch.setattr(repository, "read", fail_on_read)
+
+    changed = service.update(configured)
+
+    assert OcrConfigRepository(path).read() == configured
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "schema_version": 1,
+        "ocr": configured.model_dump(mode="json"),
+    }
+    assert changed.configured is configured
+    assert changed.active is active
+    assert changed.active_mineru_runtime is readiness
+    assert changed.restart_required is True
+
     restored = service.update(active)
 
-    assert changed.active == active
-    assert changed.active_mineru_runtime == readiness
-    assert changed.restart_required is True
-    assert restored.active == active
-    assert restored.configured == active
+    assert OcrConfigRepository(path).read() == active
+    assert restored.configured is active
+    assert restored.active is active
+    assert restored.active_mineru_runtime is readiness
     assert restored.restart_required is False
 
 

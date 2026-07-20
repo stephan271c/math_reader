@@ -504,8 +504,14 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
 ) -> None:
     document_id = uuid4()
     source_pdf = b"%PDF-1.4 fake"
-    raw_markdown = "# MinerU OCR\n\n![](images/chart.png)\n"
-    expected_markdown = "# MinerU OCR\n\n\n"
+    raw_markdown = (
+        "# MinerU OCR\n\nTable caption\n\n"
+        "<table><tr><td>A</td></tr></table>\n\n"
+        "![](images/chart.png)\n"
+    )
+    expected_markdown = (
+        "# MinerU OCR\n\nTable caption\n\n<table><tr><td>A</td></tr></table>\n\n\n"
+    )
     expected_blocks = [
         [
             {
@@ -518,11 +524,11 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
             },
             {
                 "index": 1,
-                "label": "image",
-                "native_label": "image",
+                "label": "table",
+                "native_label": "table",
                 "bbox_2d": [20, 80, 200, 300],
                 "polygon": [[20, 80], [200, 80], [200, 300], [20, 300]],
-                "content": None,
+                "content": "<table><tr><td>A</td></tr></table>",
             },
         ]
     ]
@@ -538,9 +544,16 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
                     "bbox": [10, 20, 300, 60],
                 },
                 {
+                    "type": "table",
+                    "content": {
+                        "table_caption": [{"type": "text", "content": "Table caption"}],
+                        "html": "<table><tr><td>A</td></tr></table>",
+                    },
+                    "bbox": [20, 80, 200, 300],
+                },
+                {
                     "type": "image",
                     "content": {},
-                    "bbox": [20, 80, 200, 300],
                 },
             ]
         ],

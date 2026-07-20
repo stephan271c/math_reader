@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
 import shutil
@@ -546,6 +547,187 @@ async def test_process_cancellation_uses_same_cleanup_then_reraises(
     assert process.wait_calls == 2
 
 
+async def test_repeated_cancellation_cannot_interrupt_one_cleanup_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
+    grace_started = asyncio.Event()
+    release_grace = asyncio.Event()
+    bounded_wait_calls = 0
+    cleanup_calls = 0
+    real_cleanup = runtime_module._terminate_and_reap
+
+    async def create_process(*argv: str, **kwargs: object):
+        del argv, kwargs
+        return process
+
+    async def controlled_wait(*args: object, **kwargs: object) -> bool:
+        nonlocal bounded_wait_calls
+        del args, kwargs
+        bounded_wait_calls += 1
+        if bounded_wait_calls == 1:
+            grace_started.set()
+            await release_grace.wait()
+            return False
+        await process.wait()
+        return True
+
+    async def counted_cleanup(*args: object, **kwargs: object) -> None:
+        nonlocal cleanup_calls
+        cleanup_calls += 1
+        await real_cleanup(*args, **kwargs)  # type: ignore[arg-type]
+
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            process.settle(-9)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(runtime_module, "_wait_bounded", controlled_wait)
+    monkeypatch.setattr(runtime_module, "_terminate_and_reap", counted_cleanup)
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
+    task = asyncio.create_task(
+        _run_process(
+            ("/mineru", "--version"),
+            timeout_seconds=30,
+            termination_grace_seconds=1,
+        )
+    )
+    await process.wait_started.wait()
+    task.cancel()
+    await grace_started.wait()
+
+    task.cancel()
+    task.cancel()
+    await asyncio.sleep(0)
+
+    assert not task.done()
+    assert cleanup_calls == 1
+    assert sent_signals == [signal.SIGTERM]
+
+    release_grace.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cleanup_calls == 1
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert bounded_wait_calls == 2
+
+
+async def test_cancellation_during_timeout_cleanup_waits_for_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _TimedOutProcess(_ControlledProcess):
+        async def wait(self) -> int:
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise TimeoutError
+            self.wait_started.set()
+            await self._settled.wait()
+            assert self.returncode is not None
+            return self.returncode
+
+    process = _TimedOutProcess()
+    sent_signals: list[signal.Signals] = []
+    grace_started = asyncio.Event()
+    release_grace = asyncio.Event()
+    bounded_wait_calls = 0
+
+    async def create_process(*argv: str, **kwargs: object):
+        del argv, kwargs
+        return process
+
+    async def controlled_wait(*args: object, **kwargs: object) -> bool:
+        nonlocal bounded_wait_calls
+        del args, kwargs
+        bounded_wait_calls += 1
+        if bounded_wait_calls == 1:
+            grace_started.set()
+            await release_grace.wait()
+            return False
+        await process.wait()
+        return True
+
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            process.settle(-9)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(runtime_module, "_wait_bounded", controlled_wait)
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
+    task = asyncio.create_task(
+        _run_process(
+            ("/mineru", "--version"),
+            timeout_seconds=30,
+            termination_grace_seconds=1,
+        )
+    )
+    await grace_started.wait()
+
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+
+    release_grace.set()
+    with pytest.raises(MineruRuntimeTimeoutError, match="exceeded 30 seconds"):
+        await task
+
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert process.wait_calls == 2
+
+
+@pytest.mark.parametrize("failure_mode", ["cancellation", "timeout"])
+async def test_cleanup_failure_takes_precedence_over_original_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+) -> None:
+    process = _ControlledProcess()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def create_process(*argv: str, **kwargs: object):
+        del argv, kwargs
+        return process
+
+    async def fail_cleanup(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        cleanup_started.set()
+        await release_cleanup.wait()
+        raise MineruRuntimeError("MinerU process could not be reaped after SIGKILL.")
+
+    if failure_mode == "timeout":
+
+        async def timeout_wait() -> int:
+            raise TimeoutError
+
+        process.wait = timeout_wait  # type: ignore[method-assign]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(runtime_module, "_terminate_and_reap", fail_cleanup)
+    task = asyncio.create_task(
+        _run_process(
+            ("/mineru", "--version"),
+            timeout_seconds=30,
+            termination_grace_seconds=1,
+        )
+    )
+    if failure_mode == "cancellation":
+        await process.wait_started.wait()
+        task.cancel()
+    await cleanup_started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+
+    release_cleanup.set()
+    with pytest.raises(MineruRuntimeError, match="reaped after SIGKILL"):
+        await task
+
+
 def test_command_preserves_posix_paths_with_spaces_as_single_arguments() -> None:
     executable = "/opt/MinerU Install/bin/mineru"
     input_path = Path("/tmp/OCR Jobs/source.pdf")
@@ -612,7 +794,7 @@ async def test_raw_runner_reads_exact_expected_artifacts(
             '[{"type":"text"}]', encoding="utf-8"
         )
         (nested / "source_content_list_v2.json").write_text(
-            '[[{"type":"text"}]]', encoding="utf-8"
+            '[[{"type":"text","nested":{"names":["one"]}}]]', encoding="utf-8"
         )
         return runtime_module._CommandResult(0, "")
 
@@ -626,7 +808,18 @@ async def test_raw_runner_reads_exact_expected_artifacts(
 
     assert not job_root.exists()
     assert output.markdown == "# Parsed"
-    assert output.content_list == [[{"type": "text"}]]
+    assert output.content_list == (({"type": "text", "nested": {"names": ("one",)}},),)
+    assert isinstance(output.content_list, tuple)
+    block = output.content_list[0][0]
+    assert isinstance(block, Mapping)
+    with pytest.raises(TypeError):
+        block["type"] = "changed"  # type: ignore[index]
+    nested = block["nested"]
+    assert isinstance(nested, Mapping)
+    names = nested["names"]
+    assert isinstance(names, tuple)
+    with pytest.raises(AttributeError):
+        names.append("two")  # type: ignore[attr-defined]
     assert output.metadata.observability_fields() == {
         "ocr_provider": "mineru",
         "ocr_provider_version": "2.7.1",
