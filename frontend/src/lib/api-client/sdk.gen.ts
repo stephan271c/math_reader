@@ -2,7 +2,7 @@
 
 import { type Client, formDataBodySerializer, type Options as Options2, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateDocumentChatAnchorData, CreateDocumentChatAnchorErrors, CreateDocumentChatAnchorResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteDocumentChatAnchorData, DeleteDocumentChatAnchorErrors, DeleteDocumentChatAnchorResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, EditChatMessageData, EditChatMessageErrors, EditChatMessageResponses, EnsureProjectChatThreadData, EnsureProjectChatThreadErrors, EnsureProjectChatThreadResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentData, GetDocumentErrors, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentResponses, GetDocumentStatementDetailData, GetDocumentStatementDetailErrors, GetDocumentStatementDetailResponses, GetObservabilityUsageSummaryData, GetObservabilityUsageSummaryErrors, GetObservabilityUsageSummaryResponses, GetOriginalDocumentPdfData, GetOriginalDocumentPdfErrors, GetOriginalDocumentPdfResponses, GetProjectData, GetProjectErrors, GetProjectResponses, LinkExistingDocumentsData, LinkExistingDocumentsErrors, LinkExistingDocumentsResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentsData, ListDocumentsErrors, ListDocumentsResponses, ListDocumentStatementCatalogData, ListDocumentStatementCatalogErrors, ListDocumentStatementCatalogResponses, ListObservabilityEventsData, ListObservabilityEventsErrors, ListObservabilityEventsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadEventsData, ObserveChatThreadEventsErrors, ObserveChatThreadEventsResponse, ObserveChatThreadEventsResponses, RegenerateChatResponseData, RegenerateChatResponseErrors, RegenerateChatResponseResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResetAnnotatedDocumentPdfData, ResetAnnotatedDocumentPdfErrors, ResetAnnotatedDocumentPdfResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, SaveAnnotatedDocumentPdfData, SaveAnnotatedDocumentPdfErrors, SaveAnnotatedDocumentPdfResponses, StartChatRunData, StartChatRunErrors, StartChatRunResponses, StopCurrentChatRunData, StopCurrentChatRunErrors, StopCurrentChatRunResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
+import type { CreateDocumentChatAnchorData, CreateDocumentChatAnchorErrors, CreateDocumentChatAnchorResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteDocumentChatAnchorData, DeleteDocumentChatAnchorErrors, DeleteDocumentChatAnchorResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, EnsureProjectChatThreadData, EnsureProjectChatThreadErrors, EnsureProjectChatThreadResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentData, GetDocumentErrors, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentResponses, GetDocumentStatementDetailData, GetDocumentStatementDetailErrors, GetDocumentStatementDetailResponses, GetObservabilityUsageSummaryData, GetObservabilityUsageSummaryErrors, GetObservabilityUsageSummaryResponses, GetOriginalDocumentPdfData, GetOriginalDocumentPdfErrors, GetOriginalDocumentPdfResponses, GetProjectData, GetProjectErrors, GetProjectResponses, LinkExistingDocumentsData, LinkExistingDocumentsErrors, LinkExistingDocumentsResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentsData, ListDocumentsErrors, ListDocumentsResponses, ListDocumentStatementCatalogData, ListDocumentStatementCatalogErrors, ListDocumentStatementCatalogResponses, ListObservabilityEventsData, ListObservabilityEventsErrors, ListObservabilityEventsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResetAnnotatedDocumentPdfData, ResetAnnotatedDocumentPdfErrors, ResetAnnotatedDocumentPdfResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, SaveAnnotatedDocumentPdfData, SaveAnnotatedDocumentPdfErrors, SaveAnnotatedDocumentPdfResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -41,15 +41,6 @@ export const updateChatThread = <ThrowOnError extends boolean = false>(options: 
 });
 
 /**
- * Observe Chat Thread Events
- */
-export const observeChatThreadEvents = <ThrowOnError extends boolean = false>(options: Options<ObserveChatThreadEventsData, ThrowOnError, ObserveChatThreadEventsResponse>) => (options.client ?? client).sse.get<ObserveChatThreadEventsResponses, ObserveChatThreadEventsErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/chat/threads/{thread_id}/events',
-    ...options
-});
-
-/**
  * List Chat Thread Messages
  */
 export const listChatThreadMessages = <ThrowOnError extends boolean = false>(options: Options<ListChatThreadMessagesData, ThrowOnError>) => (options.client ?? client).get<ListChatThreadMessagesResponses, ListChatThreadMessagesErrors, ThrowOnError, 'data'>({
@@ -72,51 +63,18 @@ export const forkChatThreadAtMessage = <ThrowOnError extends boolean = false>(op
 });
 
 /**
- * Edit Chat Message
+ * Stream Chat Response
+ *
+ * Execute one canonical chat generation for this response's lifetime.
  */
-export const editChatMessage = <ThrowOnError extends boolean = false>(options: Options<EditChatMessageData, ThrowOnError>) => (options.client ?? client).post<EditChatMessageResponses, EditChatMessageErrors, ThrowOnError, 'data'>({
+export const streamChatResponse = <ThrowOnError extends boolean = false>(options: Options<StreamChatResponseData, ThrowOnError, unknown>) => (options.client ?? client).sse.post<StreamChatResponseResponses, StreamChatResponseErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit',
+    url: '/api/v1/chat/threads/{thread_id}/stream',
     ...options,
     headers: {
         'Content-Type': 'application/json',
         ...options.headers
     }
-});
-
-/**
- * Regenerate Chat Response
- */
-export const regenerateChatResponse = <ThrowOnError extends boolean = false>(options: Options<RegenerateChatResponseData, ThrowOnError>) => (options.client ?? client).post<RegenerateChatResponseResponses, RegenerateChatResponseErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
- * Start Chat Run
- */
-export const startChatRun = <ThrowOnError extends boolean = false>(options: Options<StartChatRunData, ThrowOnError>) => (options.client ?? client).post<StartChatRunResponses, StartChatRunErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/chat/threads/{thread_id}/runs',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
- * Stop Current Chat Run
- */
-export const stopCurrentChatRun = <ThrowOnError extends boolean = false>(options: Options<StopCurrentChatRunData, ThrowOnError>) => (options.client ?? client).delete<StopCurrentChatRunResponses, StopCurrentChatRunErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/chat/threads/{thread_id}/runs/current',
-    ...options
 });
 
 /**

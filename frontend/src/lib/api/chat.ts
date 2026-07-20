@@ -1,26 +1,16 @@
 import {
   deleteProjectChatThread,
-  editChatMessage as editChatMessageCommand,
   ensureProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
-  observeChatThreadEvents,
-  regenerateChatResponse,
-  startChatRun,
-  stopCurrentChatRun,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
 import { createClient } from "@/lib/api-client/client";
 import type {
-  ActiveSelectionRequest,
-  ChatEditRequest,
   ChatForkRequest,
   ChatMessageRead,
-  ChatRegenerateRequest,
-  ChatRunAdmissionRead,
-  ChatRunRequest,
   ChatThreadCreate,
   ChatThreadRead,
   ChatThreadWorkspaceStateRead,
@@ -29,10 +19,8 @@ import type {
   GetChatThreadData,
   ForkChatThreadAtMessageData,
   ListProjectChatThreadsData,
-  ObserveChatThreadEventsResponse,
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
-import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat/scope";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import {
@@ -49,21 +37,6 @@ export type EnsureProjectChatThreadInput = {
   title: string;
   workspaceState?: ChatThreadWorkspaceStateUpdate;
 };
-
-export type ChatEditSelectionsMutation =
-  | Readonly<{ kind: "preserve" }>
-  | Readonly<{ kind: "replace"; selections: ActiveSelectionRequest[] }>
-  | Readonly<{ kind: "clear" }>;
-
-export const PRESERVE_CHAT_EDIT_SELECTIONS = {
-  kind: "preserve",
-} as const satisfies ChatEditSelectionsMutation;
-
-export type ChatThreadRunEvent = ObserveChatThreadEventsResponse;
-
-export type ChatThreadEventConnection = Readonly<{
-  events: AsyncIterable<ChatThreadRunEvent>;
-}>;
 
 export type ProjectThreadListPagination = NonNullable<
   ListProjectChatThreadsData["query"]
@@ -294,38 +267,6 @@ export async function listChatThreadMessagesForApi(
   }
 }
 
-function agentSettingsBody(
-  settings: AgentSettingsInput | ChatRunContext,
-): Pick<
-  ChatRunRequest,
-  | "agentApiKey"
-  | "agentBaseUrl"
-  | "agentModel"
-  | "agentProvider"
-  | "agentReasoningEffort"
-> {
-  return {
-    agentModel: settings.agentModel || null,
-    agentApiKey: settings.agentApiKey || null,
-    agentProvider: settings.agentProvider || null,
-    agentBaseUrl: settings.agentBaseUrl || null,
-    agentReasoningEffort: settings.agentReasoningEffort || null,
-  };
-}
-
-function editSelectionsRequestFields(
-  mutation: ChatEditSelectionsMutation,
-): Pick<ChatEditRequest, "selections"> {
-  switch (mutation.kind) {
-    case "preserve":
-      return {};
-    case "replace":
-      return { selections: mutation.selections };
-    case "clear":
-      return { selections: [] };
-  }
-}
-
 function toApiErrorWithStatus(
   error: unknown,
   fallback: string,
@@ -351,186 +292,4 @@ function commandClient(apiUrl: string, fallback: string) {
     toApiErrorWithStatus(error, fallback, response),
   );
   return client;
-}
-
-function validateChatRunAdmissionIdentity(
-  admission: ChatRunAdmissionRead,
-  expectedThreadId: string,
-  expectedHumanMessageId: string,
-): ChatRunAdmissionRead {
-  if (
-    admission.threadId !== expectedThreadId ||
-    admission.humanMessageId !== expectedHumanMessageId
-  ) {
-    throw new ApiError("Chat admission returned mismatched identity.");
-  }
-  return admission;
-}
-
-export type StartChatRunForApiOptions = {
-  apiUrl: string;
-  context: ChatRunContext;
-  humanMessageId: string;
-  message: string;
-  signal?: AbortSignal;
-  threadId: string;
-  workspaceState: ChatThreadWorkspaceStateUpdate;
-};
-
-export type RegenerateChatResponseForApiOptions = {
-  apiUrl: string;
-  expectedAssistantMessageId: string | null;
-  humanMessageId: string;
-  settings: AgentSettingsInput;
-  signal?: AbortSignal;
-  threadId: string;
-};
-
-export type EditChatMessageForApiOptions = {
-  apiUrl: string;
-  context: ChatRunContext;
-  humanMessageId: string;
-  message: string;
-  selectionsMutation?: ChatEditSelectionsMutation;
-  signal?: AbortSignal;
-  threadId: string;
-  workspaceState: ChatThreadWorkspaceStateUpdate;
-};
-
-export async function startChatRunForApi({
-  apiUrl,
-  context,
-  humanMessageId,
-  message,
-  signal,
-  threadId,
-  workspaceState,
-}: StartChatRunForApiOptions): Promise<ChatRunAdmissionRead> {
-  const body: ChatRunRequest = {
-    ...agentSettingsBody(context),
-    message,
-    selections: context.selections,
-    message_id: humanMessageId,
-    workspaceState,
-  };
-  try {
-    const admission = await startChatRun({
-      body,
-      client: commandClient(apiUrl, "Failed to start chat response"),
-      path: { thread_id: threadId },
-      signal,
-      throwOnError: true,
-    });
-    return validateChatRunAdmissionIdentity(
-      admission,
-      threadId,
-      humanMessageId,
-    );
-  } catch (error) {
-    throw toApiError(error, "Failed to start chat response");
-  }
-}
-
-export async function regenerateChatResponseForApi({
-  apiUrl,
-  expectedAssistantMessageId,
-  humanMessageId,
-  settings,
-  signal,
-  threadId,
-}: RegenerateChatResponseForApiOptions): Promise<ChatRunAdmissionRead> {
-  const body: ChatRegenerateRequest = {
-    ...agentSettingsBody(settings),
-    expected_assistant_message_id: expectedAssistantMessageId,
-  };
-  try {
-    const admission = await regenerateChatResponse({
-      body,
-      client: commandClient(apiUrl, "Failed to regenerate response"),
-      path: {
-        human_message_id: humanMessageId,
-        thread_id: threadId,
-      },
-      signal,
-      throwOnError: true,
-    });
-    return validateChatRunAdmissionIdentity(
-      admission,
-      threadId,
-      humanMessageId,
-    );
-  } catch (error) {
-    throw toApiError(error, "Failed to regenerate response");
-  }
-}
-
-export async function editChatMessageForApi({
-  apiUrl,
-  context,
-  humanMessageId,
-  message,
-  selectionsMutation = PRESERVE_CHAT_EDIT_SELECTIONS,
-  signal,
-  threadId,
-  workspaceState,
-}: EditChatMessageForApiOptions): Promise<ChatRunAdmissionRead> {
-  const body: ChatEditRequest = {
-    ...agentSettingsBody(context),
-    message,
-    workspaceState,
-    ...editSelectionsRequestFields(selectionsMutation),
-  };
-  try {
-    const admission = await editChatMessageCommand({
-      body,
-      client: commandClient(apiUrl, "Failed to edit chat message"),
-      path: {
-        human_message_id: humanMessageId,
-        thread_id: threadId,
-      },
-      signal,
-      throwOnError: true,
-    });
-    return validateChatRunAdmissionIdentity(
-      admission,
-      threadId,
-      humanMessageId,
-    );
-  } catch (error) {
-    throw toApiError(error, "Failed to edit chat message");
-  }
-}
-
-export async function stopCurrentChatRunForApi(
-  apiUrl: string,
-  threadId: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  try {
-    await stopCurrentChatRun({
-      client: commandClient(apiUrl, "Failed to stop chat response"),
-      path: { thread_id: threadId },
-      signal,
-      throwOnError: true,
-    });
-  } catch (error) {
-    throw toApiError(error, "Failed to stop chat response");
-  }
-}
-
-export async function connectChatThreadEventsForApi(
-  apiUrl: string,
-  threadId: string,
-  signal: AbortSignal,
-  onConnectionError: (error: Error) => void,
-): Promise<ChatThreadEventConnection> {
-  const result = await observeChatThreadEvents({
-    baseUrl: apiUrl,
-    onSseError: (error) =>
-      onConnectionError(toApiError(error, "Chat live updates disconnected")),
-    path: { thread_id: threadId },
-    signal,
-    sseMaxRetryAttempts: 1,
-  });
-  return { events: result.stream };
 }

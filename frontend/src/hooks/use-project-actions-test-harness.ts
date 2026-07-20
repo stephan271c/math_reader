@@ -35,6 +35,10 @@ import {
   useProjectActions,
   type ProjectActions,
 } from "./use-project-actions";
+import {
+  SessionChatRuntimeDestructiveActionsProvider,
+  type SessionChatRuntimeDestructiveActions,
+} from "@/sections/chat/runtime/session-chat-runtime";
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,
@@ -52,6 +56,7 @@ export interface ProjectActionHarnessProps {
   activeProjectId: string;
   apiUrl: string;
   projectId?: string;
+  runtimeActions?: SessionChatRuntimeDestructiveActions;
 }
 
 export function projectFixture(id: string, name = id): ProjectRead {
@@ -168,6 +173,11 @@ function searchParamsForProps({
   return searchParams;
 }
 
+const defaultRuntimeActions: SessionChatRuntimeDestructiveActions = {
+  cancelProjectRuns: () => undefined,
+  cancelThreadRun: () => undefined,
+};
+
 export function renderProjectActionsHarness(
   initialProps: ProjectActionHarnessProps,
 ) {
@@ -243,20 +253,24 @@ export function renderProjectActionsHarness(
               WorkspaceNavigationProvider,
               null,
               createElement(
-                ProjectActionsProvider,
-                null,
-                createElement(ProjectActionsProbe, {
-                  onControls: observeControls,
-                  onNavigation: observeNavigation,
-                  onPresentation: observePresentation,
-                  onRouteState: observeRouteState,
-                }),
-                createElement(SecondaryProjectActionsProbe, {
-                  onControls: observeSecondaryControls,
-                }),
-                createElement(UploadRuntimeProjectProbe, {
-                  onGetUploadProjectId: observeGetUploadProjectId,
-                }),
+                SessionChatRuntimeDestructiveActionsProvider,
+                { actions: props.runtimeActions ?? defaultRuntimeActions },
+                createElement(
+                  ProjectActionsProvider,
+                  null,
+                  createElement(ProjectActionsProbe, {
+                    onControls: observeControls,
+                    onNavigation: observeNavigation,
+                    onPresentation: observePresentation,
+                    onRouteState: observeRouteState,
+                  }),
+                  createElement(SecondaryProjectActionsProbe, {
+                    onControls: observeSecondaryControls,
+                  }),
+                  createElement(UploadRuntimeProjectProbe, {
+                    onGetUploadProjectId: observeGetUploadProjectId,
+                  }),
+                ),
               ),
             ),
           ),

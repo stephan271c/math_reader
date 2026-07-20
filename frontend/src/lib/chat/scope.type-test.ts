@@ -6,7 +6,6 @@ import {
   type PendingSelection,
 } from "@/lib/chat/scope";
 import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
-import type { ChatSubmissionIntent } from "@/sections/chat/run/use-chat-actions";
 
 type Assert<T extends true> = T;
 
@@ -15,16 +14,6 @@ type _ChatRunContextHasNoDestinationKeys = Assert<
     "apiUrl" | "project_id" | "projectId" | "threadId",
     keyof ChatRunContext
   > extends never
-    ? true
-    : false
->;
-
-type _ChatSubmissionIntentHasTarget = Assert<
-  "target" extends keyof ChatSubmissionIntent ? true : false
->;
-
-type _ChatSubmissionIntentHasNoLegacyDestinationKeys = Assert<
-  Extract<"sourceScope" | "threadId", keyof ChatSubmissionIntent> extends never
     ? true
     : false
 >;

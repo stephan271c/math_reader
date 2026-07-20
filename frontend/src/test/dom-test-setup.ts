@@ -1,4 +1,4 @@
-import { afterEach } from "node:test";
+import { after, afterEach } from "node:test";
 import { cleanup } from "@testing-library/react";
 import { JSDOM } from "jsdom";
 
@@ -45,6 +45,7 @@ type GlobalInstallKey =
   | "requestAnimationFrame"
   | "cancelAnimationFrame"
   | "ResizeObserver"
+  | "MessageChannel"
   | "IS_REACT_ACT_ENVIRONMENT";
 
 type CapturedDescriptor = PropertyDescriptor | undefined;
@@ -59,6 +60,7 @@ const resizeObserverState = new WeakMap<ResizeObserver, Set<Element>>();
 const activeResizeObservers = new Set<ResizeObserver>();
 const noopAttachEvent = () => {};
 const noopDetachEvent = () => {};
+let domEnvironmentClosed = false;
 
 function captureDescriptor(target: object, key: PropertyKey) {
   let targetDescriptors = capturedDescriptors.get(target);
@@ -264,7 +266,19 @@ function installReactInputEventFallbacks() {
   }
 }
 
+function installScrollToFallback() {
+  const prototype = window.HTMLElement.prototype;
+  if (typeof prototype.scrollTo === "function") {
+    return;
+  }
+  defineOwnedProperty(prototype, "scrollTo", {
+    value: () => undefined,
+    writable: true,
+  });
+}
+
 function installDomEnvironment() {
+  installGlobal("MessageChannel", undefined);
   installPointerEventFallback();
   installAnimationFrameFallback();
   installResizeObserverFake();
@@ -307,6 +321,37 @@ function installDomEnvironment() {
   installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
   installReactInputEventFallbacks();
+  installScrollToFallback();
+}
+
+function teardownDomEnvironment() {
+  cleanup();
+  clearOwnedAnimationFrames();
+  resetResizeObserverFake();
+  resetBrowserState();
+  restoreOwnedProperties();
+}
+
+function resetDomEnvironment() {
+  if (domEnvironmentClosed) {
+    return;
+  }
+
+  teardownDomEnvironment();
+  installDomEnvironment();
+}
+
+function closeDomEnvironment() {
+  if (domEnvironmentClosed) {
+    return;
+  }
+
+  domEnvironmentClosed = true;
+  try {
+    teardownDomEnvironment();
+  } finally {
+    dom.window.close();
+  }
 }
 
 export function observedResizeElements(
@@ -326,10 +371,9 @@ export function triggerResize(target: Element, rect: ResizeTriggerRect = {}) {
 installDomEnvironment();
 
 afterEach(() => {
-  cleanup();
-  clearOwnedAnimationFrames();
-  resetBrowserState();
-  resetResizeObserverFake();
-  restoreOwnedProperties();
-  installDomEnvironment();
+  resetDomEnvironment();
+});
+
+after(() => {
+  closeDomEnvironment();
 });

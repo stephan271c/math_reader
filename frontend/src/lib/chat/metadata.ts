@@ -259,10 +259,9 @@ function decodePersistedUiPart(
   const parsed = persistedUiPartSchema.safeParse(part);
   if (!parsed.success) return null;
 
-  // Backend ChatMessageRead.metadata_json intentionally remains extensible
-  // persisted JSON. The frontend owns the exact persisted ui_parts contract
-  // here, so anything rendered from historical metadata must pass this strict
-  // decoder boundary first.
+  // The public backend DTO allowlists metadata families, while the frontend
+  // still owns the exact renderer-level ui_parts variants. Historical parts
+  // must pass this strict decoder before product components consume them.
   return parsed.data as PdfChatMessage["parts"][number];
 }
 

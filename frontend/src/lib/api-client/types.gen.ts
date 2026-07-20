@@ -100,50 +100,6 @@ export type ActiveSelectionRequest = {
 };
 
 /**
- * AppLineRegionPayload
- *
- * JSON-compatible line region payload resolved by geometry or line identity.
- */
-export type AppLineRegionPayload = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d: Array<number> | null;
-    /**
-     * Block Index
-     */
-    block_index?: number;
-    /**
-     * Global Line Index
-     */
-    global_line_index?: number;
-    /**
-     * Line Index
-     */
-    line_index?: number;
-    /**
-     * Page Index
-     */
-    page_index: number;
-};
-
-/**
- * AppPdfRegionPayload
- *
- * JSON-compatible PDF-space region payload for one page.
- */
-export type AppPdfRegionPayload = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d: Array<number>;
-    /**
-     * Page Index
-     */
-    page_index: number;
-};
-
-/**
  * Body_saveAnnotatedDocumentPdf
  */
 export type BodySaveAnnotatedDocumentPdf = {
@@ -192,41 +148,6 @@ export type BodyUploadProjectDocument = {
 };
 
 /**
- * ChatEditRequest
- */
-export type ChatEditRequest = {
-    /**
-     * Agentapikey
-     */
-    agentApiKey?: string | null;
-    /**
-     * Agentbaseurl
-     */
-    agentBaseUrl?: string | null;
-    /**
-     * Agentmodel
-     */
-    agentModel?: string | null;
-    /**
-     * Agentprovider
-     */
-    agentProvider?: string | null;
-    /**
-     * Agentreasoningeffort
-     */
-    agentReasoningEffort?: string | null;
-    /**
-     * Message
-     */
-    message: string;
-    /**
-     * Selections
-     */
-    selections?: Array<ActiveSelectionRequest>;
-    workspaceState: ChatThreadWorkspaceStateUpdate;
-};
-
-/**
  * ChatForkRequest
  *
  * Current reader snapshot installed on a conversation fork.
@@ -238,7 +159,7 @@ export type ChatForkRequest = {
 /**
  * ChatMessageRead
  *
- * Public message shape; generated context rows are filtered by routes.
+ * Public visible message shape with projected rendering metadata.
  */
 export type ChatMessageRead = {
     /**
@@ -253,12 +174,7 @@ export type ChatMessageRead = {
      * Id
      */
     id: string;
-    /**
-     * Metadata Json
-     */
-    metadata_json?: {
-        [key: string]: unknown;
-    } | null;
+    metadata_json?: PublicChatMessageMetadata | null;
     role: ChatMessageRole;
     /**
      * Thread Id
@@ -278,11 +194,230 @@ export type ChatMessageRead = {
 export type ChatMessageRole = 'context' | 'human' | 'ai';
 
 /**
- * ChatRegenerateRequest
- *
- * Regenerate the latest human turn with an optimistic answer guard.
+ * ChatSelectionExpansionSnapshotMetadata
  */
-export type ChatRegenerateRequest = {
+export type ChatSelectionExpansionSnapshotMetadata = {
+    expanded_offsets: ChatSelectionOffsetSnapshotMetadata;
+    /**
+     * Expanded Statement Indices
+     */
+    expanded_statement_indices: Array<number>;
+    /**
+     * Expanded Statement Names
+     */
+    expanded_statement_names?: Array<string>;
+    original_offsets: ChatSelectionOffsetSnapshotMetadata;
+    /**
+     * Threshold
+     */
+    threshold: number;
+};
+
+/**
+ * ChatSelectionMarkdownLocationSnapshotMetadata
+ */
+export type ChatSelectionMarkdownLocationSnapshotMetadata = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset: number | null;
+};
+
+/**
+ * ChatSelectionOffsetSnapshotMetadata
+ */
+export type ChatSelectionOffsetSnapshotMetadata = {
+    /**
+     * End
+     */
+    end: number | null;
+    /**
+     * Start
+     */
+    start: number | null;
+};
+
+/**
+ * ChatSelectionPageSnapshotMetadata
+ */
+export type ChatSelectionPageSnapshotMetadata = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<ChatSelectionRectSnapshotMetadata>;
+};
+
+/**
+ * ChatSelectionRectSnapshotMetadata
+ */
+export type ChatSelectionRectSnapshotMetadata = {
+    /**
+     * X0
+     */
+    x0: number;
+    /**
+     * X1
+     */
+    x1: number;
+    /**
+     * Y0
+     */
+    y0: number;
+    /**
+     * Y1
+     */
+    y1: number;
+};
+
+/**
+ * ChatSelectionSnapshotMetadata
+ */
+export type ChatSelectionSnapshotMetadata = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title?: string;
+    /**
+     * Pages
+     */
+    pages: Array<ChatSelectionPageSnapshotMetadata>;
+    /**
+     * Raw Pdf Text
+     */
+    raw_pdf_text?: string;
+    selection_expansion?: ChatSelectionExpansionSnapshotMetadata;
+    /**
+     * Sentence Indices
+     */
+    sentence_indices?: Array<number>;
+    source_offsets?: ChatSelectionOffsetSnapshotMetadata;
+    /**
+     * Statements
+     */
+    statements?: Array<ChatSelectionStatementSnapshotMetadata>;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * ChatSelectionStatementLabelSnapshotMetadata
+ */
+export type ChatSelectionStatementLabelSnapshotMetadata = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Type
+     */
+    type: string;
+};
+
+/**
+ * ChatSelectionStatementSnapshotMetadata
+ */
+export type ChatSelectionStatementSnapshotMetadata = {
+    /**
+     * Author Label
+     */
+    author_label?: string;
+    /**
+     * Coverage
+     */
+    coverage?: number;
+    /**
+     * Labels
+     */
+    labels?: Array<ChatSelectionStatementLabelSnapshotMetadata>;
+    markdown_location?: ChatSelectionMarkdownLocationSnapshotMetadata;
+    /**
+     * Matched Parts
+     */
+    matched_parts?: Array<string>;
+    /**
+     * Name
+     */
+    name: string;
+    proof_markdown_location?: ChatSelectionMarkdownLocationSnapshotMetadata;
+    /**
+     * Reference Names
+     */
+    reference_names?: Array<string>;
+    /**
+     * References
+     */
+    references?: Array<number>;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Type
+     */
+    statement_type?: string;
+    /**
+     * System Number
+     */
+    system_number?: string;
+    /**
+     * Used By
+     */
+    used_by?: Array<number>;
+    /**
+     * Used By Names
+     */
+    used_by_names?: Array<string>;
+};
+
+/**
+ * ChatStreamEditActionRequest
+ *
+ * Small extension needed because assistant-ui Edit has no native target.
+ */
+export type ChatStreamEditActionRequest = {
+    /**
+     * Targetmessageid
+     */
+    targetMessageId: string;
+    /**
+     * Type
+     */
+    type: 'edit';
+};
+
+/**
+ * ChatStreamRequest
+ *
+ * Configured AI SDK 6 request body for one request-owned chat stream.
+ */
+export type ChatStreamRequest = {
+    action?: ChatStreamEditActionRequest | null;
     /**
      * Agentapikey
      */
@@ -304,111 +439,23 @@ export type ChatRegenerateRequest = {
      */
     agentReasoningEffort?: string | null;
     /**
-     * Expected Assistant Message Id
+     * Id
      */
-    expected_assistant_message_id?: string | null;
-};
-
-/**
- * ChatRegenerateResponseTargetRead
- *
- * Latest canonical human turn that may regenerate once quiescent.
- */
-export type ChatRegenerateResponseTargetRead = {
+    id: string;
+    message?: PdfChatSubmittedMessageRequest | null;
     /**
-     * Expectedassistantmessageid
+     * Messageid
      */
-    expectedAssistantMessageId?: string | null;
-    /**
-     * Humanmessageid
-     */
-    humanMessageId: string;
-};
-
-/**
- * ChatRegenerationEligibleRead
- */
-export type ChatRegenerationEligibleRead = {
-    /**
-     * Availability
-     */
-    availability?: 'eligible';
-    target: ChatRegenerateResponseTargetRead;
-};
-
-/**
- * ChatRegenerationIneligibleRead
- */
-export type ChatRegenerationIneligibleRead = {
-    /**
-     * Availability
-     */
-    availability?: 'ineligible';
-};
-
-/**
- * ChatRegenerationUnavailableRead
- */
-export type ChatRegenerationUnavailableRead = {
-    /**
-     * Availability
-     */
-    availability?: 'unavailable';
-};
-
-/**
- * ChatRunAdmissionRead
- *
- * Stable canonical identity for a newly admitted or replayed human turn.
- */
-export type ChatRunAdmissionRead = {
-    /**
-     * Humanmessageid
-     */
-    humanMessageId: string;
-    /**
-     * Threadid
-     */
-    threadId: string;
-};
-
-/**
- * ChatRunRequest
- */
-export type ChatRunRequest = {
-    /**
-     * Agentapikey
-     */
-    agentApiKey?: string | null;
-    /**
-     * Agentbaseurl
-     */
-    agentBaseUrl?: string | null;
-    /**
-     * Agentmodel
-     */
-    agentModel?: string | null;
-    /**
-     * Agentprovider
-     */
-    agentProvider?: string | null;
-    /**
-     * Agentreasoningeffort
-     */
-    agentReasoningEffort?: string | null;
-    /**
-     * Message
-     */
-    message: string;
-    /**
-     * Message Id
-     */
-    message_id: string;
+    messageId?: string | null;
     /**
      * Selections
      */
-    selections: Array<ActiveSelectionRequest>;
-    workspaceState: ChatThreadWorkspaceStateUpdate;
+    selections?: Array<ActiveSelectionRequest>;
+    /**
+     * Trigger
+     */
+    trigger: 'submit-message' | 'regenerate-message';
+    workspaceState?: ChatThreadWorkspaceStateUpdate | null;
 };
 
 /**
@@ -422,24 +469,6 @@ export type ChatThreadCreate = {
      */
     title: string;
     workspaceState?: ChatThreadWorkspaceStateUpdate | null;
-};
-
-/**
- * ChatThreadMessagesChangedEventRead
- */
-export type ChatThreadMessagesChangedEventRead = {
-    /**
-     * Runid
-     */
-    runId?: string | null;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.messages.changed';
 };
 
 /**
@@ -471,192 +500,6 @@ export type ChatThreadRead = {
      */
     updated_at: string;
     workspaceState: ChatThreadWorkspaceStateRead;
-};
-
-/**
- * ChatThreadRunCancelledEventRead
- */
-export type ChatThreadRunCancelledEventRead = {
-    /**
-     * Runid
-     */
-    runId: string;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.cancelled';
-};
-
-/**
- * ChatThreadRunChunkEventRead
- */
-export type ChatThreadRunChunkEventRead = {
-    /**
-     * Chunk
-     */
-    chunk: ({
-        type: 'start';
-    } & StartChunk) | ({
-        type: 'text-start';
-    } & TextStartChunk) | ({
-        type: 'text-delta';
-    } & TextDeltaChunk) | ({
-        type: 'text-end';
-    } & TextEndChunk) | ({
-        type: 'reasoning-start';
-    } & ReasoningStartChunk) | ({
-        type: 'reasoning-delta';
-    } & ReasoningDeltaChunk) | ({
-        type: 'reasoning-end';
-    } & ReasoningEndChunk) | ({
-        type: 'start-step';
-    } & StartStepChunk) | ({
-        type: 'finish-step';
-    } & FinishStepChunk) | ({
-        type: 'tool-input-available';
-    } & ToolInputAvailableChunk) | ({
-        type: 'tool-output-available';
-    } & ToolOutputAvailableChunk) | ({
-        type: 'tool-output-error';
-    } & ToolOutputErrorChunk) | ({
-        type: 'message-metadata';
-    } & MessageMetadataChunk) | ({
-        type: 'error';
-    } & ErrorChunk) | ({
-        type: 'finish';
-    } & FinishChunk) | ({
-        type: 'data-statement-search-source';
-    } & DataStatementSearchSourceChunk) | ({
-        type: 'data-rag-sources';
-    } & DataRagSourcesChunk);
-    /**
-     * Runid
-     */
-    runId: string;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.chunk';
-};
-
-/**
- * ChatThreadRunFailedEventRead
- */
-export type ChatThreadRunFailedEventRead = {
-    /**
-     * Error
-     */
-    error: string;
-    /**
-     * Runid
-     */
-    runId: string;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.failed';
-};
-
-/**
- * ChatThreadRunIdleEventRead
- */
-export type ChatThreadRunIdleEventRead = {
-    /**
-     * Error
-     */
-    error?: string | null;
-    /**
-     * Regeneration
-     */
-    regeneration: ({
-        availability: 'eligible';
-    } & ChatRegenerationEligibleRead) | ({
-        availability: 'ineligible';
-    } & ChatRegenerationIneligibleRead) | ({
-        availability: 'unavailable';
-    } & ChatRegenerationUnavailableRead);
-    /**
-     * Runid
-     */
-    runId?: string | null;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.idle';
-};
-
-/**
- * ChatThreadRunStartedEventRead
- */
-export type ChatThreadRunStartedEventRead = {
-    /**
-     * Assistantid
-     */
-    assistantId: string;
-    /**
-     * Runid
-     */
-    runId: string;
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.started';
-};
-
-/**
- * ChatThreadRunStatusEventRead
- */
-export type ChatThreadRunStatusEventRead = {
-    /**
-     * Activerunid
-     */
-    activeRunId?: string | null;
-    /**
-     * Activity
-     */
-    activity: 'idle' | 'running';
-    /**
-     * Error
-     */
-    error?: string | null;
-    /**
-     * Regeneration
-     */
-    regeneration: ({
-        availability: 'eligible';
-    } & ChatRegenerationEligibleRead) | ({
-        availability: 'ineligible';
-    } & ChatRegenerationIneligibleRead) | ({
-        availability: 'unavailable';
-    } & ChatRegenerationUnavailableRead);
-    /**
-     * Threadid
-     */
-    threadId: string;
-    /**
-     * Type
-     */
-    type?: 'thread.run.status';
 };
 
 /**
@@ -721,44 +564,6 @@ export type CitationContextMetadata = {
      * Current Pdf Document Id
      */
     current_pdf_document_id: string | null;
-};
-
-/**
- * DataRagSourcesChunk
- */
-export type DataRagSourcesChunk = {
-    data: RagSourcesData;
-    /**
-     * Id
-     */
-    id?: string | null;
-    /**
-     * Transient
-     */
-    transient?: boolean | null;
-    /**
-     * Type
-     */
-    type?: 'data-rag-sources';
-};
-
-/**
- * DataStatementSearchSourceChunk
- */
-export type DataStatementSearchSourceChunk = {
-    data: StatementSearchSourceData;
-    /**
-     * Id
-     */
-    id?: string | null;
-    /**
-     * Transient
-     */
-    transient?: boolean | null;
-    /**
-     * Type
-     */
-    type?: 'data-statement-search-source';
 };
 
 /**
@@ -1123,20 +928,6 @@ export type ErrorBody = {
 };
 
 /**
- * ErrorChunk
- */
-export type ErrorChunk = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    /**
-     * Type
-     */
-    type?: 'error';
-};
-
-/**
  * ErrorResponse
  *
  * Top-level API error envelope returned by exception handlers.
@@ -1173,31 +964,6 @@ export type ExtractionPipelineConfig = {
      * Reasoning Effort
      */
     reasoning_effort?: string | null;
-};
-
-/**
- * FinishChunk
- */
-export type FinishChunk = {
-    /**
-     * Finishreason
-     */
-    finishReason?: 'stop' | 'error' | null;
-    messageMetadata?: StreamMessageMetadata | null;
-    /**
-     * Type
-     */
-    type?: 'finish';
-};
-
-/**
- * FinishStepChunk
- */
-export type FinishStepChunk = {
-    /**
-     * Type
-     */
-    type?: 'finish-step';
 };
 
 /**
@@ -1257,17 +1023,6 @@ export type MatchedBlocksByPagePayload = {
      * Page Index
      */
     page_index: number;
-};
-
-/**
- * MessageMetadataChunk
- */
-export type MessageMetadataChunk = {
-    messageMetadata: StreamMessageMetadata;
-    /**
-     * Type
-     */
-    type?: 'message-metadata';
 };
 
 /**
@@ -1506,6 +1261,42 @@ export type ObservabilityTimelineSummary = {
 };
 
 /**
+ * PdfChatSubmittedMessageRequest
+ *
+ * The one user UIMessage whose content is being submitted or edited.
+ */
+export type PdfChatSubmittedMessageRequest = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Parts
+     */
+    parts: Array<PdfChatTextPartRequest>;
+    /**
+     * Role
+     */
+    role: 'user';
+};
+
+/**
+ * PdfChatTextPartRequest
+ *
+ * Text input from the configured AI SDK UIMessage transport.
+ */
+export type PdfChatTextPartRequest = {
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'text';
+};
+
+/**
  * PdfRegion
  *
  * API region payload in PDF coordinate space for a zero-based page.
@@ -1525,6 +1316,92 @@ export type PdfRegion = {
      */
     page_index: number;
 };
+
+/**
+ * PersistedContentPart
+ *
+ * Historical durable text/reasoning part accepted by public hydration.
+ */
+export type PersistedContentPart = {
+    /**
+     * State
+     */
+    state?: 'streaming' | 'done';
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'text' | 'reasoning';
+};
+
+/**
+ * PersistedDataPart
+ */
+export type PersistedDataPart = {
+    /**
+     * Data
+     */
+    data: unknown;
+    /**
+     * Id
+     */
+    id?: string;
+    /**
+     * Type
+     */
+    type: string;
+};
+
+/**
+ * PersistedStepStartPart
+ */
+export type PersistedStepStartPart = {
+    /**
+     * Type
+     */
+    type: 'step-start';
+};
+
+/**
+ * PersistedToolPart
+ */
+export type PersistedToolPart = {
+    /**
+     * Errortext
+     */
+    errorText?: string;
+    /**
+     * Input
+     */
+    input: {
+        [key: string]: unknown;
+    };
+    /**
+     * Output
+     */
+    output?: unknown;
+    /**
+     * State
+     */
+    state: 'input-available' | 'output-available' | 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: string;
+};
+
+export type PersistedUiPart = PersistedStepStartPart | PersistedContentPart | PersistedToolPart | PersistedDataPart;
 
 /**
  * ProjectCreate
@@ -1561,127 +1438,20 @@ export type ProjectUpdate = {
 };
 
 /**
- * RagCitationSource
+ * PublicChatMessageMetadata
  *
- * RAG citation source payload streamed from tool artifacts to the UI.
+ * Allowlisted message metadata that product renderers may consume.
  */
-export type RagCitationSource = {
+export type PublicChatMessageMetadata = {
+    citation_context?: CitationContextMetadata | null;
     /**
-     * Chunkid
+     * Selections
      */
-    chunkId: string;
+    selections?: Array<ChatSelectionSnapshotMetadata> | null;
     /**
-     * Citationid
+     * Ui Parts
      */
-    citationId: string;
-    /**
-     * Documentid
-     */
-    documentId: string;
-    /**
-     * Documentref
-     */
-    documentRef: string;
-    /**
-     * Documenttitle
-     */
-    documentTitle: string;
-    /**
-     * Line Regions
-     */
-    line_regions: Array<AppLineRegionPayload>;
-    /**
-     * Markdownendline
-     */
-    markdownEndLine: number | null;
-    /**
-     * Markdownstartline
-     */
-    markdownStartLine: number | null;
-    /**
-     * Pageindices
-     */
-    pageIndices: Array<number>;
-    /**
-     * Pdf Regions
-     */
-    pdf_regions: Array<AppPdfRegionPayload>;
-    /**
-     * Snippet
-     */
-    snippet?: string | null;
-    /**
-     * Sourceid
-     */
-    sourceId: string;
-    /**
-     * Sourceref
-     */
-    sourceRef: string;
-    /**
-     * Title
-     */
-    title: string;
-};
-
-/**
- * RagSourcesData
- */
-export type RagSourcesData = {
-    /**
-     * Sources
-     */
-    sources: Array<RagCitationSource>;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-};
-
-/**
- * ReasoningDeltaChunk
- */
-export type ReasoningDeltaChunk = {
-    /**
-     * Delta
-     */
-    delta: string;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'reasoning-delta';
-};
-
-/**
- * ReasoningEndChunk
- */
-export type ReasoningEndChunk = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'reasoning-end';
-};
-
-/**
- * ReasoningStartChunk
- */
-export type ReasoningStartChunk = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'reasoning-start';
+    ui_parts?: Array<PersistedUiPart> | null;
 };
 
 /**
@@ -2180,100 +1950,6 @@ export type SelectionStatementLabelInput = {
 };
 
 /**
- * StartChunk
- */
-export type StartChunk = {
-    /**
-     * Messageid
-     */
-    messageId?: string | null;
-    messageMetadata?: StreamMessageMetadata | null;
-    /**
-     * Type
-     */
-    type?: 'start';
-};
-
-/**
- * StartStepChunk
- */
-export type StartStepChunk = {
-    /**
-     * Type
-     */
-    type?: 'start-step';
-};
-
-/**
- * StatementSearchSourceData
- */
-export type StatementSearchSourceData = {
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Statement Index
-     */
-    statement_index: number;
-    /**
-     * Targets
-     */
-    targets: Array<StatementSearchSourceTarget>;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-};
-
-/**
- * StatementSearchSourceTarget
- *
- * Statement-search target geometry emitted as source data for one hit.
- */
-export type StatementSearchSourceTarget = {
-    /**
-     * Kind
-     */
-    kind: string;
-    /**
-     * Label
-     */
-    label: string;
-    /**
-     * Line Regions
-     */
-    line_regions: Array<AppLineRegionPayload>;
-    /**
-     * Page Indices
-     */
-    page_indices: Array<number>;
-    /**
-     * Pdf Regions
-     */
-    pdf_regions: Array<AppPdfRegionPayload>;
-};
-
-/**
- * StreamMessageMetadata
- */
-export type StreamMessageMetadata = {
-    /**
-     * Backend Message Id
-     */
-    backend_message_id: string;
-    citation_context?: CitationContextMetadata;
-};
-
-/**
  * StrictSelectionRect
  *
  * Client selection rectangle with finite, positive-area PDF coordinates.
@@ -2295,116 +1971,6 @@ export type StrictSelectionRect = {
      * Y1
      */
     y1: number;
-};
-
-/**
- * TextDeltaChunk
- */
-export type TextDeltaChunk = {
-    /**
-     * Delta
-     */
-    delta: string;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'text-delta';
-};
-
-/**
- * TextEndChunk
- */
-export type TextEndChunk = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'text-end';
-};
-
-/**
- * TextStartChunk
- */
-export type TextStartChunk = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type?: 'text-start';
-};
-
-/**
- * ToolInputAvailableChunk
- */
-export type ToolInputAvailableChunk = {
-    /**
-     * Input
-     */
-    input: {
-        [key: string]: unknown;
-    };
-    /**
-     * Title
-     */
-    title?: string | null;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Toolname
-     */
-    toolName: string;
-    /**
-     * Type
-     */
-    type?: 'tool-input-available';
-};
-
-/**
- * ToolOutputAvailableChunk
- */
-export type ToolOutputAvailableChunk = {
-    /**
-     * Output
-     */
-    output: unknown;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type?: 'tool-output-available';
-};
-
-/**
- * ToolOutputErrorChunk
- */
-export type ToolOutputErrorChunk = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type?: 'tool-output-error';
 };
 
 /**
@@ -3072,76 +2638,6 @@ export type UpdateChatThreadResponses = {
 
 export type UpdateChatThreadResponse = UpdateChatThreadResponses[keyof UpdateChatThreadResponses];
 
-export type ObserveChatThreadEventsData = {
-    body?: never;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/events';
-};
-
-export type ObserveChatThreadEventsErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type ObserveChatThreadEventsError = ObserveChatThreadEventsErrors[keyof ObserveChatThreadEventsErrors];
-
-export type ObserveChatThreadEventsResponses = {
-    /**
-     * Response 200 Observechatthreadevents
-     *
-     * Server-sent chat events.
-     */
-    200: ({
-        type: 'thread.run.status';
-    } & ChatThreadRunStatusEventRead) | ({
-        type: 'thread.run.started';
-    } & ChatThreadRunStartedEventRead) | ({
-        type: 'thread.run.chunk';
-    } & ChatThreadRunChunkEventRead) | ({
-        type: 'thread.messages.changed';
-    } & ChatThreadMessagesChangedEventRead) | ({
-        type: 'thread.run.failed';
-    } & ChatThreadRunFailedEventRead) | ({
-        type: 'thread.run.cancelled';
-    } & ChatThreadRunCancelledEventRead) | ({
-        type: 'thread.run.idle';
-    } & ChatThreadRunIdleEventRead);
-};
-
-export type ObserveChatThreadEventsResponse = ObserveChatThreadEventsResponses[keyof ObserveChatThreadEventsResponses];
-
 export type ListChatThreadMessagesData = {
     body?: never;
     path: {
@@ -3256,23 +2752,19 @@ export type ForkChatThreadAtMessageResponses = {
 
 export type ForkChatThreadAtMessageResponse = ForkChatThreadAtMessageResponses[keyof ForkChatThreadAtMessageResponses];
 
-export type EditChatMessageData = {
-    body: ChatEditRequest;
+export type StreamChatResponseData = {
+    body: ChatStreamRequest;
     path: {
         /**
          * Thread Id
          */
         thread_id: string;
-        /**
-         * Human Message Id
-         */
-        human_message_id: string;
     };
     query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit';
+    url: '/api/v1/chat/threads/{thread_id}/stream';
 };
 
-export type EditChatMessageErrors = {
+export type StreamChatResponseErrors = {
     /**
      * Bad Request
      */
@@ -3303,182 +2795,14 @@ export type EditChatMessageErrors = {
     503: ErrorResponse;
 };
 
-export type EditChatMessageError = EditChatMessageErrors[keyof EditChatMessageErrors];
+export type StreamChatResponseError = StreamChatResponseErrors[keyof StreamChatResponseErrors];
 
-export type EditChatMessageResponses = {
+export type StreamChatResponseResponses = {
     /**
-     * Successful Response
+     * AI SDK UI Message Stream.
      */
-    202: ChatRunAdmissionRead;
+    200: unknown;
 };
-
-export type EditChatMessageResponse = EditChatMessageResponses[keyof EditChatMessageResponses];
-
-export type RegenerateChatResponseData = {
-    body: ChatRegenerateRequest;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-        /**
-         * Human Message Id
-         */
-        human_message_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate';
-};
-
-export type RegenerateChatResponseErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type RegenerateChatResponseError = RegenerateChatResponseErrors[keyof RegenerateChatResponseErrors];
-
-export type RegenerateChatResponseResponses = {
-    /**
-     * Successful Response
-     */
-    202: ChatRunAdmissionRead;
-};
-
-export type RegenerateChatResponseResponse = RegenerateChatResponseResponses[keyof RegenerateChatResponseResponses];
-
-export type StartChatRunData = {
-    body: ChatRunRequest;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/runs';
-};
-
-export type StartChatRunErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type StartChatRunError = StartChatRunErrors[keyof StartChatRunErrors];
-
-export type StartChatRunResponses = {
-    /**
-     * Successful Response
-     */
-    202: ChatRunAdmissionRead;
-};
-
-export type StartChatRunResponse = StartChatRunResponses[keyof StartChatRunResponses];
-
-export type StopCurrentChatRunData = {
-    body?: never;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/runs/current';
-};
-
-export type StopCurrentChatRunErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type StopCurrentChatRunError = StopCurrentChatRunErrors[keyof StopCurrentChatRunErrors];
-
-export type StopCurrentChatRunResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type StopCurrentChatRunResponse = StopCurrentChatRunResponses[keyof StopCurrentChatRunResponses];
 
 export type ListDocumentsData = {
     body?: never;

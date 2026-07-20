@@ -9,6 +9,7 @@ import {
 } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
+import { ChatRuntimeProvider } from "@/sections/chat/runtime/chat-runtime-provider";
 import { WorkspaceSelectionScope } from "./workspace-selection-scope";
 
 export function WorkspaceRuntime() {
@@ -26,14 +27,16 @@ function ScopedWorkspaceRuntime() {
   const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
 
   return (
-    <WorkspaceSelectionScope apiUrl={apiUrl} projectId={projectId}>
-      <WorkspaceNavigationProvider>
-        <ProjectActionsProvider>
-          <PdfViewerProvider>
-            <ReaderWorkspace />
-          </PdfViewerProvider>
-        </ProjectActionsProvider>
-      </WorkspaceNavigationProvider>
-    </WorkspaceSelectionScope>
+    <WorkspaceNavigationProvider>
+      <ChatRuntimeProvider>
+        <WorkspaceSelectionScope apiUrl={apiUrl} projectId={projectId}>
+          <ProjectActionsProvider>
+            <PdfViewerProvider>
+              <ReaderWorkspace />
+            </PdfViewerProvider>
+          </ProjectActionsProvider>
+        </WorkspaceSelectionScope>
+      </ChatRuntimeProvider>
+    </WorkspaceNavigationProvider>
   );
 }

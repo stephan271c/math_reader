@@ -446,6 +446,54 @@ test("deleteProject removes visible project state and persists fallback workspac
   }
 });
 
+test("deleteProject cancels only the requested project's runtimes before deleting", async () => {
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a");
+  const cancelledProjects: unknown[] = [];
+  const events: string[] = [];
+  const harness = renderProjectActionsHarness({
+    activeProjectId: projectA.id,
+    apiUrl,
+    runtimeActions: {
+      cancelProjectRuns: (target) => {
+        cancelledProjects.push(target);
+        events.push("cancel");
+      },
+      cancelThreadRun: () => undefined,
+    },
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectA]);
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (
+      request.method === "DELETE" &&
+      new URL(request.url).pathname === "/api/v1/projects/project-a"
+    ) {
+      events.push("delete");
+      return new Response(null, { status: 204 });
+    }
+    return Response.json([]);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let deletion!: Promise<void>;
+    act(() => {
+      deletion = harness.controls.deleteProject(projectA.id);
+    });
+    await act(async () => {
+      await deletion;
+    });
+    assert.deepEqual(cancelledProjects, [{ apiUrl, projectId: projectA.id }]);
+    assert.deepEqual(events, ["cancel", "delete"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
 test("deleteProject clears visible project and durable preference when deleting the only project", async () => {
   const apiUrl = "http://api.test";
   const projectA = projectFixture("project-a");

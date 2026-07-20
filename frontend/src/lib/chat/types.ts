@@ -104,6 +104,7 @@ export interface StatementSearchResult {
 
 export interface PdfChatMetadata {
   backend_message_id?: string;
+  edit_target_message_id?: string;
   selections?: ChatMessageSelection[];
   citation_context?: {
     current_pdf_document_id?: string | null;

@@ -194,71 +194,6 @@
         "title": "ActiveSelectionRequest",
         "type": "object"
       },
-      "AppLineRegionPayload": {
-        "additionalProperties": false,
-        "description": "JSON-compatible line region payload resolved by geometry or line identity.",
-        "properties": {
-          "bbox_2d": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bbox 2D"
-          },
-          "block_index": {
-            "title": "Block Index",
-            "type": "integer"
-          },
-          "global_line_index": {
-            "title": "Global Line Index",
-            "type": "integer"
-          },
-          "line_index": {
-            "title": "Line Index",
-            "type": "integer"
-          },
-          "page_index": {
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index",
-          "bbox_2d"
-        ],
-        "title": "AppLineRegionPayload",
-        "type": "object"
-      },
-      "AppPdfRegionPayload": {
-        "additionalProperties": false,
-        "description": "JSON-compatible PDF-space region payload for one page.",
-        "properties": {
-          "bbox_2d": {
-            "items": {
-              "type": "number"
-            },
-            "title": "Bbox 2D",
-            "type": "array"
-          },
-          "page_index": {
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index",
-          "bbox_2d"
-        ],
-        "title": "AppPdfRegionPayload",
-        "type": "object"
-      },
       "Body_saveAnnotatedDocumentPdf": {
         "properties": {
           "file": {
@@ -360,86 +295,6 @@
         "title": "Body_uploadProjectDocument",
         "type": "object"
       },
-      "ChatEditRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "agentApiKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentapikey"
-          },
-          "agentBaseUrl": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentbaseurl"
-          },
-          "agentModel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentmodel"
-          },
-          "agentProvider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentprovider"
-          },
-          "agentReasoningEffort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentreasoningeffort"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "selections": {
-            "items": {
-              "$ref": "#/components/schemas/ActiveSelectionRequest"
-            },
-            "title": "Selections",
-            "type": "array"
-          },
-          "workspaceState": {
-            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
-          }
-        },
-        "required": [
-          "message",
-          "workspaceState"
-        ],
-        "title": "ChatEditRequest",
-        "type": "object"
-      },
       "ChatForkRequest": {
         "additionalProperties": false,
         "description": "Current reader snapshot installed on a conversation fork.",
@@ -455,7 +310,7 @@
         "type": "object"
       },
       "ChatMessageRead": {
-        "description": "Public message shape; generated context rows are filtered by routes.",
+        "description": "Public visible message shape with projected rendering metadata.",
         "properties": {
           "content": {
             "title": "Content",
@@ -474,14 +329,12 @@
           "metadata_json": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/PublicChatMessageMetadata"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Metadata Json"
+            ]
           },
           "role": {
             "$ref": "#/components/schemas/ChatMessageRole"
@@ -518,10 +371,384 @@
         "title": "ChatMessageRole",
         "type": "string"
       },
-      "ChatRegenerateRequest": {
+      "ChatSelectionExpansionSnapshotMetadata": {
         "additionalProperties": false,
-        "description": "Regenerate the latest human turn with an optimistic answer guard.",
         "properties": {
+          "expanded_offsets": {
+            "$ref": "#/components/schemas/ChatSelectionOffsetSnapshotMetadata"
+          },
+          "expanded_statement_indices": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Expanded Statement Indices",
+            "type": "array"
+          },
+          "expanded_statement_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expanded Statement Names",
+            "type": "array"
+          },
+          "original_offsets": {
+            "$ref": "#/components/schemas/ChatSelectionOffsetSnapshotMetadata"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "original_offsets",
+          "expanded_offsets",
+          "threshold",
+          "expanded_statement_indices"
+        ],
+        "title": "ChatSelectionExpansionSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionMarkdownLocationSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "end_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Line"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset"
+          },
+          "start_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Line"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset"
+          }
+        },
+        "required": [
+          "start_line",
+          "end_line",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "ChatSelectionMarkdownLocationSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionOffsetSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ChatSelectionOffsetSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionPageSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "page_index": {
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rects": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSelectionRectSnapshotMetadata"
+            },
+            "title": "Rects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "page_index",
+          "rects"
+        ],
+        "title": "ChatSelectionPageSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionRectSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "x0": {
+            "title": "X0",
+            "type": "number"
+          },
+          "x1": {
+            "title": "X1",
+            "type": "number"
+          },
+          "y0": {
+            "title": "Y0",
+            "type": "number"
+          },
+          "y1": {
+            "title": "Y1",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x0",
+          "y0",
+          "x1",
+          "y1"
+        ],
+        "title": "ChatSelectionRectSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "document_id": {
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSelectionPageSnapshotMetadata"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "raw_pdf_text": {
+            "title": "Raw Pdf Text",
+            "type": "string"
+          },
+          "selection_expansion": {
+            "$ref": "#/components/schemas/ChatSelectionExpansionSnapshotMetadata"
+          },
+          "sentence_indices": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Sentence Indices",
+            "type": "array"
+          },
+          "source_offsets": {
+            "$ref": "#/components/schemas/ChatSelectionOffsetSnapshotMetadata"
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSelectionStatementSnapshotMetadata"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_id",
+          "pages",
+          "text"
+        ],
+        "title": "ChatSelectionSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionStatementLabelSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "label"
+        ],
+        "title": "ChatSelectionStatementLabelSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatSelectionStatementSnapshotMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "author_label": {
+            "title": "Author Label",
+            "type": "string"
+          },
+          "coverage": {
+            "title": "Coverage",
+            "type": "number"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSelectionStatementLabelSnapshotMetadata"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "markdown_location": {
+            "$ref": "#/components/schemas/ChatSelectionMarkdownLocationSnapshotMetadata"
+          },
+          "matched_parts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Parts",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "proof_markdown_location": {
+            "$ref": "#/components/schemas/ChatSelectionMarkdownLocationSnapshotMetadata"
+          },
+          "reference_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Names",
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "statement_index": {
+            "title": "Statement Index",
+            "type": "integer"
+          },
+          "statement_type": {
+            "title": "Statement Type",
+            "type": "string"
+          },
+          "system_number": {
+            "title": "System Number",
+            "type": "string"
+          },
+          "used_by": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Used By",
+            "type": "array"
+          },
+          "used_by_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Used By Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "statement_index",
+          "name"
+        ],
+        "title": "ChatSelectionStatementSnapshotMetadata",
+        "type": "object"
+      },
+      "ChatStreamEditActionRequest": {
+        "additionalProperties": false,
+        "description": "Small extension needed because assistant-ui Edit has no native target.",
+        "properties": {
+          "targetMessageId": {
+            "format": "uuid",
+            "title": "Targetmessageid",
+            "type": "string"
+          },
+          "type": {
+            "const": "edit",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "targetMessageId"
+        ],
+        "title": "ChatStreamEditActionRequest",
+        "type": "object"
+      },
+      "ChatStreamRequest": {
+        "additionalProperties": false,
+        "description": "Configured AI SDK 6 request body for one request-owned chat stream.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStreamEditActionRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agentApiKey": {
             "anyOf": [
               {
@@ -577,178 +804,32 @@
             ],
             "title": "Agentreasoningeffort"
           },
-          "expected_assistant_message_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Assistant Message Id"
-          }
-        },
-        "title": "ChatRegenerateRequest",
-        "type": "object"
-      },
-      "ChatRegenerateResponseTargetRead": {
-        "description": "Latest canonical human turn that may regenerate once quiescent.",
-        "properties": {
-          "expectedAssistantMessageId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expectedassistantmessageid"
-          },
-          "humanMessageId": {
+          "id": {
             "format": "uuid",
-            "title": "Humanmessageid",
+            "title": "Id",
             "type": "string"
-          }
-        },
-        "required": [
-          "humanMessageId"
-        ],
-        "title": "ChatRegenerateResponseTargetRead",
-        "type": "object"
-      },
-      "ChatRegenerationEligibleRead": {
-        "properties": {
-          "availability": {
-            "const": "eligible",
-            "default": "eligible",
-            "title": "Availability",
-            "type": "string"
-          },
-          "target": {
-            "$ref": "#/components/schemas/ChatRegenerateResponseTargetRead"
-          }
-        },
-        "required": [
-          "target"
-        ],
-        "title": "ChatRegenerationEligibleRead",
-        "type": "object"
-      },
-      "ChatRegenerationIneligibleRead": {
-        "properties": {
-          "availability": {
-            "const": "ineligible",
-            "default": "ineligible",
-            "title": "Availability",
-            "type": "string"
-          }
-        },
-        "title": "ChatRegenerationIneligibleRead",
-        "type": "object"
-      },
-      "ChatRegenerationUnavailableRead": {
-        "properties": {
-          "availability": {
-            "const": "unavailable",
-            "default": "unavailable",
-            "title": "Availability",
-            "type": "string"
-          }
-        },
-        "title": "ChatRegenerationUnavailableRead",
-        "type": "object"
-      },
-      "ChatRunAdmissionRead": {
-        "description": "Stable canonical identity for a newly admitted or replayed human turn.",
-        "properties": {
-          "humanMessageId": {
-            "format": "uuid",
-            "title": "Humanmessageid",
-            "type": "string"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "humanMessageId"
-        ],
-        "title": "ChatRunAdmissionRead",
-        "type": "object"
-      },
-      "ChatRunRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "agentApiKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentapikey"
-          },
-          "agentBaseUrl": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentbaseurl"
-          },
-          "agentModel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentmodel"
-          },
-          "agentProvider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentprovider"
-          },
-          "agentReasoningEffort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentreasoningeffort"
           },
           "message": {
-            "title": "Message",
-            "type": "string"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PdfChatSubmittedMessageRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "message_id": {
-            "format": "uuid",
-            "title": "Message Id",
-            "type": "string"
+          "messageId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageid"
           },
           "selections": {
             "items": {
@@ -757,17 +838,30 @@
             "title": "Selections",
             "type": "array"
           },
+          "trigger": {
+            "enum": [
+              "submit-message",
+              "regenerate-message"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
           "workspaceState": {
-            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "selections",
-          "message",
-          "message_id",
-          "workspaceState"
+          "id",
+          "trigger"
         ],
-        "title": "ChatRunRequest",
+        "title": "ChatStreamRequest",
         "type": "object"
       },
       "ChatThreadCreate": {
@@ -795,38 +889,6 @@
           "title"
         ],
         "title": "ChatThreadCreate",
-        "type": "object"
-      },
-      "ChatThreadMessagesChangedEventRead": {
-        "properties": {
-          "runId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Runid"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.messages.changed",
-            "default": "thread.messages.changed",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId"
-        ],
-        "title": "ChatThreadMessagesChangedEventRead",
         "type": "object"
       },
       "ChatThreadRead": {
@@ -879,341 +941,6 @@
           "updated_at"
         ],
         "title": "ChatThreadRead",
-        "type": "object"
-      },
-      "ChatThreadRunCancelledEventRead": {
-        "properties": {
-          "runId": {
-            "format": "uuid",
-            "title": "Runid",
-            "type": "string"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.cancelled",
-            "default": "thread.run.cancelled",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "runId"
-        ],
-        "title": "ChatThreadRunCancelledEventRead",
-        "type": "object"
-      },
-      "ChatThreadRunChunkEventRead": {
-        "properties": {
-          "chunk": {
-            "discriminator": {
-              "mapping": {
-                "data-rag-sources": "#/components/schemas/DataRagSourcesChunk",
-                "data-statement-search-source": "#/components/schemas/DataStatementSearchSourceChunk",
-                "error": "#/components/schemas/ErrorChunk",
-                "finish": "#/components/schemas/FinishChunk",
-                "finish-step": "#/components/schemas/FinishStepChunk",
-                "message-metadata": "#/components/schemas/MessageMetadataChunk",
-                "reasoning-delta": "#/components/schemas/ReasoningDeltaChunk",
-                "reasoning-end": "#/components/schemas/ReasoningEndChunk",
-                "reasoning-start": "#/components/schemas/ReasoningStartChunk",
-                "start": "#/components/schemas/StartChunk",
-                "start-step": "#/components/schemas/StartStepChunk",
-                "text-delta": "#/components/schemas/TextDeltaChunk",
-                "text-end": "#/components/schemas/TextEndChunk",
-                "text-start": "#/components/schemas/TextStartChunk",
-                "tool-input-available": "#/components/schemas/ToolInputAvailableChunk",
-                "tool-output-available": "#/components/schemas/ToolOutputAvailableChunk",
-                "tool-output-error": "#/components/schemas/ToolOutputErrorChunk"
-              },
-              "propertyName": "type"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/StartChunk"
-              },
-              {
-                "$ref": "#/components/schemas/TextStartChunk"
-              },
-              {
-                "$ref": "#/components/schemas/TextDeltaChunk"
-              },
-              {
-                "$ref": "#/components/schemas/TextEndChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ReasoningStartChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ReasoningDeltaChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ReasoningEndChunk"
-              },
-              {
-                "$ref": "#/components/schemas/StartStepChunk"
-              },
-              {
-                "$ref": "#/components/schemas/FinishStepChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ToolInputAvailableChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ToolOutputAvailableChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ToolOutputErrorChunk"
-              },
-              {
-                "$ref": "#/components/schemas/MessageMetadataChunk"
-              },
-              {
-                "$ref": "#/components/schemas/ErrorChunk"
-              },
-              {
-                "$ref": "#/components/schemas/FinishChunk"
-              },
-              {
-                "$ref": "#/components/schemas/DataStatementSearchSourceChunk"
-              },
-              {
-                "$ref": "#/components/schemas/DataRagSourcesChunk"
-              }
-            ],
-            "title": "Chunk"
-          },
-          "runId": {
-            "format": "uuid",
-            "title": "Runid",
-            "type": "string"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.chunk",
-            "default": "thread.run.chunk",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "runId",
-          "chunk"
-        ],
-        "title": "ChatThreadRunChunkEventRead",
-        "type": "object"
-      },
-      "ChatThreadRunFailedEventRead": {
-        "properties": {
-          "error": {
-            "title": "Error",
-            "type": "string"
-          },
-          "runId": {
-            "format": "uuid",
-            "title": "Runid",
-            "type": "string"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.failed",
-            "default": "thread.run.failed",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "runId",
-          "error"
-        ],
-        "title": "ChatThreadRunFailedEventRead",
-        "type": "object"
-      },
-      "ChatThreadRunIdleEventRead": {
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "regeneration": {
-            "discriminator": {
-              "mapping": {
-                "eligible": "#/components/schemas/ChatRegenerationEligibleRead",
-                "ineligible": "#/components/schemas/ChatRegenerationIneligibleRead",
-                "unavailable": "#/components/schemas/ChatRegenerationUnavailableRead"
-              },
-              "propertyName": "availability"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ChatRegenerationEligibleRead"
-              },
-              {
-                "$ref": "#/components/schemas/ChatRegenerationIneligibleRead"
-              },
-              {
-                "$ref": "#/components/schemas/ChatRegenerationUnavailableRead"
-              }
-            ],
-            "title": "Regeneration"
-          },
-          "runId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Runid"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.idle",
-            "default": "thread.run.idle",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "regeneration"
-        ],
-        "title": "ChatThreadRunIdleEventRead",
-        "type": "object"
-      },
-      "ChatThreadRunStartedEventRead": {
-        "properties": {
-          "assistantId": {
-            "format": "uuid",
-            "title": "Assistantid",
-            "type": "string"
-          },
-          "runId": {
-            "format": "uuid",
-            "title": "Runid",
-            "type": "string"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.started",
-            "default": "thread.run.started",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "runId",
-          "assistantId"
-        ],
-        "title": "ChatThreadRunStartedEventRead",
-        "type": "object"
-      },
-      "ChatThreadRunStatusEventRead": {
-        "properties": {
-          "activeRunId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Activerunid"
-          },
-          "activity": {
-            "enum": [
-              "idle",
-              "running"
-            ],
-            "title": "Activity",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "regeneration": {
-            "discriminator": {
-              "mapping": {
-                "eligible": "#/components/schemas/ChatRegenerationEligibleRead",
-                "ineligible": "#/components/schemas/ChatRegenerationIneligibleRead",
-                "unavailable": "#/components/schemas/ChatRegenerationUnavailableRead"
-              },
-              "propertyName": "availability"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ChatRegenerationEligibleRead"
-              },
-              {
-                "$ref": "#/components/schemas/ChatRegenerationIneligibleRead"
-              },
-              {
-                "$ref": "#/components/schemas/ChatRegenerationUnavailableRead"
-              }
-            ],
-            "title": "Regeneration"
-          },
-          "threadId": {
-            "format": "uuid",
-            "title": "Threadid",
-            "type": "string"
-          },
-          "type": {
-            "const": "thread.run.status",
-            "default": "thread.run.status",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "threadId",
-          "activity",
-          "regeneration"
-        ],
-        "title": "ChatThreadRunStatusEventRead",
         "type": "object"
       },
       "ChatThreadUpdate": {
@@ -1342,88 +1069,6 @@
           "current_pdf_document_id"
         ],
         "title": "CitationContextMetadata",
-        "type": "object"
-      },
-      "DataRagSourcesChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/RagSourcesData"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "transient": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Transient"
-          },
-          "type": {
-            "const": "data-rag-sources",
-            "default": "data-rag-sources",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "title": "DataRagSourcesChunk",
-        "type": "object"
-      },
-      "DataStatementSearchSourceChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/StatementSearchSourceData"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "transient": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Transient"
-          },
-          "type": {
-            "const": "data-statement-search-source",
-            "default": "data-statement-search-source",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "title": "DataStatementSearchSourceChunk",
         "type": "object"
       },
       "DocumentAnnotationMetadata": {
@@ -2097,26 +1742,6 @@
         "title": "ErrorBody",
         "type": "object"
       },
-      "ErrorChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "title": "Errortext",
-            "type": "string"
-          },
-          "type": {
-            "const": "error",
-            "default": "error",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "errorText"
-        ],
-        "title": "ErrorChunk",
-        "type": "object"
-      },
       "ErrorResponse": {
         "description": "Top-level API error envelope returned by exception handlers.",
         "properties": {
@@ -2206,57 +1831,6 @@
           }
         },
         "title": "ExtractionPipelineConfig",
-        "type": "object"
-      },
-      "FinishChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "finishReason": {
-            "anyOf": [
-              {
-                "enum": [
-                  "stop",
-                  "error"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Finishreason"
-          },
-          "messageMetadata": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/StreamMessageMetadata"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "type": {
-            "const": "finish",
-            "default": "finish",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "title": "FinishChunk",
-        "type": "object"
-      },
-      "FinishStepChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "const": "finish-step",
-            "default": "finish-step",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "title": "FinishStepChunk",
         "type": "object"
       },
       "LineRegion": {
@@ -2361,25 +1935,6 @@
           "block_indices"
         ],
         "title": "MatchedBlocksByPagePayload",
-        "type": "object"
-      },
-      "MessageMetadataChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "messageMetadata": {
-            "$ref": "#/components/schemas/StreamMessageMetadata"
-          },
-          "type": {
-            "const": "message-metadata",
-            "default": "message-metadata",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "messageMetadata"
-        ],
-        "title": "MessageMetadataChunk",
         "type": "object"
       },
       "ObservabilityTimelineEventItem": {
@@ -2909,6 +2464,58 @@
         "title": "ObservabilityTimelineSummary",
         "type": "object"
       },
+      "PdfChatSubmittedMessageRequest": {
+        "additionalProperties": false,
+        "description": "The one user UIMessage whose content is being submitted or edited.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PdfChatTextPartRequest"
+            },
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
+          },
+          "role": {
+            "const": "user",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "parts"
+        ],
+        "title": "PdfChatSubmittedMessageRequest",
+        "type": "object"
+      },
+      "PdfChatTextPartRequest": {
+        "additionalProperties": false,
+        "description": "Text input from the configured AI SDK UIMessage transport.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "const": "text",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "PdfChatTextPartRequest",
+        "type": "object"
+      },
       "PdfRegion": {
         "description": "API region payload in PDF coordinate space for a zero-based page.",
         "properties": {
@@ -2933,6 +2540,138 @@
         ],
         "title": "PdfRegion",
         "type": "object"
+      },
+      "PersistedContentPart": {
+        "additionalProperties": false,
+        "description": "Historical durable text/reasoning part accepted by public hydration.",
+        "properties": {
+          "state": {
+            "enum": [
+              "streaming",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "text",
+              "reasoning"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "PersistedContentPart",
+        "type": "object"
+      },
+      "PersistedDataPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "title": "Data"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "PersistedDataPart",
+        "type": "object"
+      },
+      "PersistedStepStartPart": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "step-start",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "PersistedStepStartPart",
+        "type": "object"
+      },
+      "PersistedToolPart": {
+        "additionalProperties": false,
+        "properties": {
+          "errorText": {
+            "title": "Errortext",
+            "type": "string"
+          },
+          "input": {
+            "additionalProperties": true,
+            "title": "Input",
+            "type": "object"
+          },
+          "output": {
+            "title": "Output"
+          },
+          "state": {
+            "enum": [
+              "input-available",
+              "output-available",
+              "output-error"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "toolCallId",
+          "state",
+          "input",
+          "title"
+        ],
+        "title": "PersistedToolPart",
+        "type": "object"
+      },
+      "PersistedUiPart": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PersistedStepStartPart"
+          },
+          {
+            "$ref": "#/components/schemas/PersistedContentPart"
+          },
+          {
+            "$ref": "#/components/schemas/PersistedToolPart"
+          },
+          {
+            "$ref": "#/components/schemas/PersistedDataPart"
+          }
+        ]
       },
       "ProjectCreate": {
         "additionalProperties": false,
@@ -2989,200 +2728,50 @@
         "title": "ProjectUpdate",
         "type": "object"
       },
-      "RagCitationSource": {
+      "PublicChatMessageMetadata": {
         "additionalProperties": false,
-        "description": "RAG citation source payload streamed from tool artifacts to the UI.",
+        "description": "Allowlisted message metadata that product renderers may consume.",
         "properties": {
-          "chunkId": {
-            "title": "Chunkid",
-            "type": "string"
-          },
-          "citationId": {
-            "title": "Citationid",
-            "type": "string"
-          },
-          "documentId": {
-            "title": "Documentid",
-            "type": "string"
-          },
-          "documentRef": {
-            "title": "Documentref",
-            "type": "string"
-          },
-          "documentTitle": {
-            "title": "Documenttitle",
-            "type": "string"
-          },
-          "line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppLineRegionPayload"
-            },
-            "title": "Line Regions",
-            "type": "array"
-          },
-          "markdownEndLine": {
+          "citation_context": {
             "anyOf": [
               {
-                "type": "integer"
+                "$ref": "#/components/schemas/CitationContextMetadata"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selections": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChatSelectionSnapshotMetadata"
+                },
+                "type": "array"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Markdownendline"
+            "title": "Selections"
           },
-          "markdownStartLine": {
+          "ui_parts": {
             "anyOf": [
               {
-                "type": "integer"
+                "items": {
+                  "$ref": "#/components/schemas/PersistedUiPart"
+                },
+                "type": "array"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Markdownstartline"
-          },
-          "pageIndices": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Pageindices",
-            "type": "array"
-          },
-          "pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppPdfRegionPayload"
-            },
-            "title": "Pdf Regions",
-            "type": "array"
-          },
-          "snippet": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Snippet"
-          },
-          "sourceId": {
-            "title": "Sourceid",
-            "type": "string"
-          },
-          "sourceRef": {
-            "title": "Sourceref",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
+            "title": "Ui Parts"
           }
         },
-        "required": [
-          "sourceId",
-          "sourceRef",
-          "documentId",
-          "documentRef",
-          "documentTitle",
-          "chunkId",
-          "citationId",
-          "title",
-          "pageIndices",
-          "markdownStartLine",
-          "markdownEndLine",
-          "line_regions",
-          "pdf_regions"
-        ],
-        "title": "RagCitationSource",
-        "type": "object"
-      },
-      "RagSourcesData": {
-        "additionalProperties": false,
-        "properties": {
-          "sources": {
-            "items": {
-              "$ref": "#/components/schemas/RagCitationSource"
-            },
-            "title": "Sources",
-            "type": "array"
-          },
-          "toolCallId": {
-            "title": "Toolcallid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "sources"
-        ],
-        "title": "RagSourcesData",
-        "type": "object"
-      },
-      "ReasoningDeltaChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "delta": {
-            "title": "Delta",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "reasoning-delta",
-            "default": "reasoning-delta",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "delta"
-        ],
-        "title": "ReasoningDeltaChunk",
-        "type": "object"
-      },
-      "ReasoningEndChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "reasoning-end",
-            "default": "reasoning-end",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "ReasoningEndChunk",
-        "type": "object"
-      },
-      "ReasoningStartChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "reasoning-start",
-            "default": "reasoning-start",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "ReasoningStartChunk",
+        "title": "PublicChatMessageMetadata",
         "type": "object"
       },
       "ResolvedSelectionResponse": {
@@ -4015,156 +3604,6 @@
         "title": "SelectionStatementLabelInput",
         "type": "object"
       },
-      "StartChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "messageId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Messageid"
-          },
-          "messageMetadata": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/StreamMessageMetadata"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "type": {
-            "const": "start",
-            "default": "start",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "title": "StartChunk",
-        "type": "object"
-      },
-      "StartStepChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "const": "start-step",
-            "default": "start-step",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "title": "StartStepChunk",
-        "type": "object"
-      },
-      "StatementSearchSourceData": {
-        "additionalProperties": false,
-        "properties": {
-          "document_id": {
-            "title": "Document Id",
-            "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "statement_index": {
-            "title": "Statement Index",
-            "type": "integer"
-          },
-          "targets": {
-            "items": {
-              "$ref": "#/components/schemas/StatementSearchSourceTarget"
-            },
-            "title": "Targets",
-            "type": "array"
-          },
-          "toolCallId": {
-            "title": "Toolcallid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "document_id",
-          "document_title",
-          "statement_index",
-          "name",
-          "targets"
-        ],
-        "title": "StatementSearchSourceData",
-        "type": "object"
-      },
-      "StatementSearchSourceTarget": {
-        "additionalProperties": false,
-        "description": "Statement-search target geometry emitted as source data for one hit.",
-        "properties": {
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppLineRegionPayload"
-            },
-            "title": "Line Regions",
-            "type": "array"
-          },
-          "page_indices": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Page Indices",
-            "type": "array"
-          },
-          "pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppPdfRegionPayload"
-            },
-            "title": "Pdf Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "label",
-          "page_indices",
-          "line_regions",
-          "pdf_regions"
-        ],
-        "title": "StatementSearchSourceTarget",
-        "type": "object"
-      },
-      "StreamMessageMetadata": {
-        "additionalProperties": false,
-        "properties": {
-          "backend_message_id": {
-            "title": "Backend Message Id",
-            "type": "string"
-          },
-          "citation_context": {
-            "$ref": "#/components/schemas/CitationContextMetadata"
-          }
-        },
-        "required": [
-          "backend_message_id"
-        ],
-        "title": "StreamMessageMetadata",
-        "type": "object"
-      },
       "StrictSelectionRect": {
         "description": "Client selection rectangle with finite, positive-area PDF coordinates.",
         "properties": {
@@ -4192,162 +3631,6 @@
           "y1"
         ],
         "title": "StrictSelectionRect",
-        "type": "object"
-      },
-      "TextDeltaChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "delta": {
-            "title": "Delta",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "text-delta",
-            "default": "text-delta",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "delta"
-        ],
-        "title": "TextDeltaChunk",
-        "type": "object"
-      },
-      "TextEndChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "text-end",
-            "default": "text-end",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "TextEndChunk",
-        "type": "object"
-      },
-      "TextStartChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "text-start",
-            "default": "text-start",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "TextStartChunk",
-        "type": "object"
-      },
-      "ToolInputAvailableChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "additionalProperties": true,
-            "title": "Input",
-            "type": "object"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
-          },
-          "toolCallId": {
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "toolName": {
-            "title": "Toolname",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-input-available",
-            "default": "tool-input-available",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "toolName",
-          "input"
-        ],
-        "title": "ToolInputAvailableChunk",
-        "type": "object"
-      },
-      "ToolOutputAvailableChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "output": {
-            "title": "Output"
-          },
-          "toolCallId": {
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-output-available",
-            "default": "tool-output-available",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "output"
-        ],
-        "title": "ToolOutputAvailableChunk",
-        "type": "object"
-      },
-      "ToolOutputErrorChunk": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "title": "Errortext",
-            "type": "string"
-          },
-          "toolCallId": {
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-output-error",
-            "default": "tool-output-error",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "errorText"
-        ],
-        "title": "ToolOutputErrorChunk",
         "type": "object"
       },
       "UsageChatTurnGroup": {
@@ -5446,145 +4729,6 @@
         ]
       }
     },
-    "/api/v1/chat/threads/{thread_id}/events": {
-      "get": {
-        "operationId": "observeChatThreadEvents",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Thread Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "discriminator": {
-                    "mapping": {
-                      "thread.messages.changed": "#/components/schemas/ChatThreadMessagesChangedEventRead",
-                      "thread.run.cancelled": "#/components/schemas/ChatThreadRunCancelledEventRead",
-                      "thread.run.chunk": "#/components/schemas/ChatThreadRunChunkEventRead",
-                      "thread.run.failed": "#/components/schemas/ChatThreadRunFailedEventRead",
-                      "thread.run.idle": "#/components/schemas/ChatThreadRunIdleEventRead",
-                      "thread.run.started": "#/components/schemas/ChatThreadRunStartedEventRead",
-                      "thread.run.status": "#/components/schemas/ChatThreadRunStatusEventRead"
-                    },
-                    "propertyName": "type"
-                  },
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunStatusEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunStartedEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunChunkEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadMessagesChangedEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunFailedEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunCancelledEventRead"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ChatThreadRunIdleEventRead"
-                    }
-                  ],
-                  "title": "Response 200 Observechatthreadevents",
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Server-sent chat events."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Observe Chat Thread Events",
-        "tags": [
-          "chat"
-        ]
-      }
-    },
     "/api/v1/chat/threads/{thread_id}/messages": {
       "get": {
         "operationId": "listChatThreadMessages",
@@ -5815,255 +4959,10 @@
         ]
       }
     },
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit": {
+    "/api/v1/chat/threads/{thread_id}/stream": {
       "post": {
-        "operationId": "editChatMessage",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "human_message_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Human Message Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatEditRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Edit Chat Message",
-        "tags": [
-          "chat"
-        ]
-      }
-    },
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate": {
-      "post": {
-        "operationId": "regenerateChatResponse",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "human_message_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Human Message Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRegenerateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Regenerate Chat Response",
-        "tags": [
-          "chat"
-        ]
-      }
-    },
-    "/api/v1/chat/threads/{thread_id}/runs": {
-      "post": {
-        "operationId": "startChatRun",
+        "description": "Execute one canonical chat generation for this response's lifetime.",
+        "operationId": "streamChatResponse",
         "parameters": [
           {
             "in": "path",
@@ -6080,22 +4979,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatRunRequest"
+                "$ref": "#/components/schemas/ChatStreamRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "202": {
+          "200": {
             "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
-                }
-              }
+              "text/event-stream": {}
             },
-            "description": "Successful Response"
+            "description": "AI SDK UI Message Stream."
           },
           "400": {
             "content": {
@@ -6168,103 +5063,7 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Start Chat Run",
-        "tags": [
-          "chat"
-        ]
-      }
-    },
-    "/api/v1/chat/threads/{thread_id}/runs/current": {
-      "delete": {
-        "operationId": "stopCurrentChatRun",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Thread Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Stop Current Chat Run",
+        "summary": "Stream Chat Response",
         "tags": [
           "chat"
         ]

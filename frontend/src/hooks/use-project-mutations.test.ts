@@ -126,7 +126,10 @@ function renderProjectMutationsHarness({
     rerenderMutations: (options: RenderProjectMutationsHarnessOptions) => {
       view.rerender(renderElement(options));
     },
-    unmount: view.unmount,
+    unmount: () => {
+      view.unmount();
+      queryClient.clear();
+    },
   };
 }
 
@@ -1062,6 +1065,9 @@ test("stale create callback remains scoped to its captured API", async () => {
     );
   } finally {
     globalThis.fetch = originalFetch;
-    harness.unmount();
+    await act(async () => {
+      harness.unmount();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
   }
 });

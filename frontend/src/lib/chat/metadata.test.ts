@@ -10,7 +10,7 @@ import {
 import type { RetrievalResult } from "@/lib/chat/types";
 
 function chatMessage(
-  metadata_json: ChatMessageRead["metadata_json"],
+  metadata_json: unknown,
   role: ChatMessageRead["role"] = "ai",
 ): ChatMessageRead {
   return {
@@ -18,7 +18,7 @@ function chatMessage(
     thread_id: "thread-1",
     role,
     content: "",
-    metadata_json,
+    metadata_json: metadata_json as ChatMessageRead["metadata_json"],
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
   };
