@@ -2,7 +2,7 @@
 
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
 import { LoaderCircle } from "lucide-react";
-import { useId, type FormEvent, type Ref } from "react";
+import { useId, type Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -13,7 +13,7 @@ interface ChatComposerProps {
   isSubmissionBlocked?: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
-  onBeforeSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onBeforeSubmit: (event: { preventDefault: () => void }) => void;
   onHideToolCallsChange: (value: boolean) => void;
   onShowReasoningChange: (value: boolean) => void;
 }
@@ -72,15 +72,12 @@ export function ChatComposer({
               Stop
             </ComposerPrimitive.Cancel>
           ) : (
-            <ComposerPrimitive.Send
-              disabled={isSubmissionBlocked}
-              render={<Button type="submit" />}
-            >
+            <Button type="submit" disabled={isSubmissionBlocked}>
               {isSubmissionBlocked ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : null}
               Send
-            </ComposerPrimitive.Send>
+            </Button>
           )}
         </div>
       </div>

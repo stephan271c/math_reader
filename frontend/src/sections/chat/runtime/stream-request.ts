@@ -14,12 +14,16 @@ export type MathReaderRunContext = Readonly<{
   workspaceState: ChatThreadWorkspaceStateUpdate;
 }>;
 
+export type MathReaderRegenerationContext = Readonly<{
+  targetMessageId: string;
+}>;
+
 type StreamRequestPreparation = Readonly<{
   apiUrl: string;
   canonicalThreadId: string;
   fallbackSettings: AgentSettingsInput;
-  messageId?: string;
   messages: PdfChatMessage[];
+  regenerationContext: MathReaderRegenerationContext | null;
   runContext: MathReaderRunContext | null;
   trigger: "submit-message" | "regenerate-message";
 }>;
@@ -63,8 +67,8 @@ export function prepareMathReaderStreamRequest({
   apiUrl,
   canonicalThreadId,
   fallbackSettings,
-  messageId,
   messages,
+  regenerationContext,
   runContext,
   trigger,
 }: StreamRequestPreparation): { api: string; body: ChatStreamRequest } {
@@ -74,7 +78,7 @@ export function prepareMathReaderStreamRequest({
   const settings = runContext?.settings ?? fallbackSettings;
   const api = `${apiUrl}/api/v1/chat/threads/${canonicalThreadId}/stream`;
   if (trigger === "regenerate-message") {
-    const targetMessageId = messageId ?? messages.at(-1)?.id;
+    const targetMessageId = regenerationContext?.targetMessageId;
     if (!targetMessageId) {
       throw new Error("Chat regeneration target is missing.");
     }
@@ -119,6 +123,16 @@ export function prepareMathReaderStreamRequest({
       workspaceState: runContext.workspaceState,
       ...settings,
     },
+  };
+}
+
+export function regenerationRunConfig(targetMessageId: string) {
+  return {
+    custom: {
+      mathReaderRegeneration: { targetMessageId },
+    },
+  } satisfies {
+    custom: { mathReaderRegeneration: MathReaderRegenerationContext };
   };
 }
 

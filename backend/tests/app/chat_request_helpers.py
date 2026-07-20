@@ -6,6 +6,12 @@ from uuid import UUID, uuid4
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatSubmitCommand,
+    ChatWorkspaceInput,
+    EditSelectionRequest,
+)
 from app.chat.schemas import ChatEditRequest, ChatRunRequest
 
 
@@ -54,27 +60,44 @@ def chat_run_request(
     *,
     message: str,
     **kwargs: Any,
-) -> ChatRunRequest:
+) -> ChatSubmitCommand:
     """Build a submit payload with a caller-owned identity for service tests."""
 
     message_id = kwargs.pop("message_id", uuid4())
     selections = kwargs.pop("selections", [])
     workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
-    return ChatRunRequest(
+    request = ChatRunRequest(
         message=message,
         message_id=message_id,
         selections=selections,
         workspaceState=workspace_state,
         **kwargs,
     )
+    return ChatSubmitCommand(
+        message=request.message,
+        message_id=request.message_id,
+        selections=tuple(request.selections),
+        workspace_state=ChatWorkspaceInput.from_request(request.workspace_state),
+        agent_runtime_override=request.agent_runtime_override,
+    )
 
 
-def chat_edit_request(*, message: str, **kwargs: Any) -> ChatEditRequest:
+def chat_edit_request(*, message: str, **kwargs: Any) -> ChatEditCommand:
     """Build an edit payload with an explicit empty command workspace."""
 
     workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
-    return ChatEditRequest(
+    request = ChatEditRequest(
         message=message,
         workspaceState=workspace_state,
         **kwargs,
+    )
+    return ChatEditCommand(
+        message=request.message,
+        selection_request=(
+            EditSelectionRequest.explicit(request.selections)
+            if "selections" in request.model_fields_set
+            else EditSelectionRequest.omitted()
+        ),
+        workspace_state=ChatWorkspaceInput.from_request(request.workspace_state),
+        agent_runtime_override=request.agent_runtime_override,
     )

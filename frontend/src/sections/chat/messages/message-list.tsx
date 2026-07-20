@@ -31,6 +31,7 @@ import {
 import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
+import { regenerationRunConfig } from "@/sections/chat/runtime/stream-request";
 
 type MessageListContextValue = Readonly<{
   assistantRendering: Readonly<{
@@ -42,9 +43,7 @@ type MessageListContextValue = Readonly<{
       StatementCitationTarget[]
     >;
   }>;
-  createEditRunContext: (
-    message: PdfChatMessage,
-  ) => MathReaderRunContext | null;
+  createEditRunContext: () => MathReaderRunContext | null;
   onFork: (assistantMessageId: string) => void;
   projectDocuments: DocumentRead[];
 }>;
@@ -122,12 +121,16 @@ function RuntimeHumanMessage() {
       messageId={message.id}
       message={message}
       isLoading={isRunning}
-      onEdit={() => {
-        context.createEditRunContext(message);
-      }}
       onRetry={
         isLast && !isRunning
-          ? () => aui.thread().startRun({ parentId: message.id })
+          ? () => {
+              runThreadActionIfIdle(aui.thread(), () => {
+                aui.thread().startRun({
+                  parentId: message.id,
+                  runConfig: regenerationRunConfig(message.id),
+                });
+              });
+            }
           : undefined
       }
       projectDocuments={context.projectDocuments}
@@ -137,6 +140,7 @@ function RuntimeHumanMessage() {
 
 function RuntimeAssistantMessage() {
   const context = useMessageListContext();
+  const aui = useAui();
   const message = usePdfChatMessage();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
@@ -145,7 +149,14 @@ function RuntimeAssistantMessage() {
   }
   return (
     <AssistantMessage
-      canReload={isLast}
+      canReload={isLast && !isRunning}
+      onReload={() => {
+        runThreadActionIfIdle(aui.thread(), () =>
+          aui.message().reload({
+            runConfig: regenerationRunConfig(message.id),
+          }),
+        );
+      }}
       messageId={message.id}
       message={message}
       isLoading={isRunning}
@@ -160,25 +171,54 @@ function RuntimeAssistantMessage() {
   );
 }
 
+type ThreadActionStateSource = Readonly<{
+  getState: () => Readonly<{ isRunning: boolean }>;
+}>;
+
+export function runThreadActionIfIdle(
+  thread: ThreadActionStateSource,
+  action: () => void,
+): void {
+  if (thread.getState().isRunning) return;
+  action();
+}
+
 function RuntimeUserEditComposer() {
   const context = useMessageListContext();
   const aui = useAui();
-  const message = usePdfChatMessage();
-  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
-    if (!message) {
-      event.preventDefault();
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const prepareEditRunContext = (
+    event: Pick<FormEvent<HTMLFormElement>, "preventDefault">,
+  ) => {
+    event.preventDefault();
+    if (aui.thread().getState().isRunning) {
       return;
     }
-    const runContext = context.createEditRunContext(message);
-    if (!runContext) {
-      event.preventDefault();
-      return;
+    const composer = aui.composer();
+    const composerState = composer.getState();
+    const messageState = aui.message().getState();
+    const sourceId = messageState.id;
+    const parentId = messageState.parentId;
+    if (!composerState.canSend) return;
+    if (parentId !== null && typeof parentId !== "string") return;
+    const runContext = context.createEditRunContext();
+    if (!runContext) return;
+    try {
+      aui.thread().append({
+        role: "user",
+        content: [{ type: "text", text: composerState.text }],
+        parentId,
+        sourceId,
+        runConfig: { custom: { mathReader: runContext } },
+      });
+      composer.cancel();
+    } catch {
+      // The edit remains open with its unsent text when admission fails.
     }
-    aui.composer().setRunConfig({ custom: { mathReader: runContext } });
   };
   return (
     <ComposerPrimitive.Root
-      onSubmitCapture={onSubmit}
+      onSubmitCapture={prepareEditRunContext}
       className="ml-auto flex w-full min-w-72 max-w-lg flex-col gap-2 rounded-3xl bg-muted p-2"
     >
       <ComposerPrimitive.Input
@@ -197,17 +237,15 @@ function RuntimeUserEditComposer() {
         >
           <X className="size-4" />
         </ComposerPrimitive.Cancel>
-        <ComposerPrimitive.Send
-          render={
-            <TooltipIconButton
-              variant="secondary"
-              className="size-8"
-              tooltip="Submit edit"
-            />
-          }
+        <TooltipIconButton
+          type="submit"
+          variant="secondary"
+          className="size-8"
+          disabled={isRunning}
+          tooltip="Submit edit"
         >
           <Check className="size-4" />
-        </ComposerPrimitive.Send>
+        </TooltipIconButton>
       </div>
     </ComposerPrimitive.Root>
   );

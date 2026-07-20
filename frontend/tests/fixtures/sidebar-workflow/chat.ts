@@ -98,7 +98,8 @@ function canonicalMessages(
 }
 
 function submittedText(body: ChatStreamRequest): string {
-  return body.message?.parts.map((part) => part.text).join("") ?? "";
+  if (body.trigger !== "submit-message") return "";
+  return body.message.parts.map((part) => part.text).join("");
 }
 
 function uiMessageStream(messageId: string, text: string): string {
@@ -158,7 +159,7 @@ export function chatHandlers(
       let answer = "Regenerated answer";
       let delayResponse = false;
 
-      if (body.trigger === "submit-message" && body.message) {
+      if (body.trigger === "submit-message") {
         const selections = body.selections ?? [];
         const projectDocumentIds = new Set(
           (state.documentsByProject[thread.project_id] ?? []).map(
@@ -244,10 +245,7 @@ export function chatHandlers(
         );
         const currentAssistant =
           messages.at(-1)?.role === "ai" ? messages.at(-1) : undefined;
-        if (
-          !body.messageId ||
-          ![lastHuman?.id, currentAssistant?.id].includes(body.messageId)
-        ) {
+        if (![lastHuman?.id, currentAssistant?.id].includes(body.messageId)) {
           await fulfillJson(
             context.route,
             errorResponse(

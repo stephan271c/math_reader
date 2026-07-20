@@ -16,9 +16,9 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    RootModel,
     ValidationInfo,
     field_validator,
-    model_validator,
 )
 
 from app.chat.context.selection_types import (
@@ -366,44 +366,34 @@ class ChatStreamEditActionRequest(BaseModel):
     target_message_id: UUID = Field(alias="targetMessageId")
 
 
-class ChatStreamRequest(_SelectionChatRuntimeContextRequest):
-    """Configured AI SDK 6 request body for one request-owned chat stream."""
+class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
+    """Submit or Edit request for one request-owned chat stream."""
 
     selections: list[ActiveSelectionRequest] = Field(default_factory=list)
     id: UUID
-    trigger: Literal["submit-message", "regenerate-message"]
-    message_id: UUID | None = Field(default=None, alias="messageId")
-    message: PdfChatSubmittedMessageRequest | None = None
+    trigger: Literal["submit-message"]
+    message: PdfChatSubmittedMessageRequest
     action: ChatStreamEditActionRequest | None = None
-    workspace_state: ChatThreadWorkspaceStateUpdate | None = Field(
-        default=None,
-        alias="workspaceState",
-    )
+    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
-    @model_validator(mode="after")
-    def validate_action_shape(self) -> ChatStreamRequest:
-        if self.trigger == "submit-message":
-            if self.message is None or self.workspace_state is None:
-                raise ValueError(
-                    "Submitted and edited messages require message and workspaceState."
-                )
-            if self.message_id is not None:
-                raise ValueError(
-                    "Math Reader submit and edit requests do not use native messageId."
-                )
-            return self
 
-        if "message" in self.model_fields_set or self.action is not None:
-            raise ValueError(
-                "Regeneration requests cannot carry a submitted message or Edit action."
-            )
-        if self.message_id is None:
-            raise ValueError("Regeneration requests require messageId.")
-        if self.workspace_state is not None or "selections" in self.model_fields_set:
-            raise ValueError(
-                "Regeneration requests cannot replace workspace or selection context."
-            )
-        return self
+class ChatStreamRegenerateRequest(_AgentRuntimeOverrideRequest):
+    """Reload or Retry request targeting one stable application message."""
+
+    id: UUID
+    trigger: Literal["regenerate-message"]
+    message_id: UUID = Field(alias="messageId")
+
+
+class ChatStreamRequest(
+    RootModel[
+        Annotated[
+            ChatStreamSubmitRequest | ChatStreamRegenerateRequest,
+            Field(discriminator="trigger"),
+        ]
+    ]
+):
+    """Trigger-discriminated request body for one request-owned chat stream."""
 
 
 class ChatForkRequest(BaseModel):

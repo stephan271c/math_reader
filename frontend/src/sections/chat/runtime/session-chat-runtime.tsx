@@ -30,12 +30,13 @@ function runtimeKey(target: SessionChatRuntimeTarget): string {
   return JSON.stringify([target.apiUrl, target.projectId, target.threadId]);
 }
 
-export class SessionChatRuntimeRegistry
-  implements SessionChatRuntimeDestructiveActions
-{
+export class SessionChatCancellationIndex implements SessionChatRuntimeDestructiveActions {
   readonly #runtimes = new Map<string, RegisteredRuntime>();
 
-  register(target: SessionChatRuntimeTarget, runtime: ThreadRuntime): () => void {
+  register(
+    target: SessionChatRuntimeTarget,
+    runtime: ThreadRuntime,
+  ): () => void {
     const key = runtimeKey(target);
     const registered = { runtime, target };
     this.#runtimes.set(key, registered);

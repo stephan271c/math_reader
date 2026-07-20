@@ -35,7 +35,11 @@ from app.chat.runs.current_pdf import (
 )
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
-from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatRegenerateCommand,
+    ChatSubmitCommand,
+)
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
@@ -70,7 +74,7 @@ def chat_context(
     selections: Sequence[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
-    payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
+    payload: ChatSubmitCommand | ChatRegenerateCommand | ChatEditCommand,
 ) -> PdfChatContext:
     """Build the model-visible context object stored with the prepared run."""
 
@@ -89,7 +93,7 @@ async def resolve_new_turn_context(
     repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatRunRequest,
+    payload: ChatSubmitCommand,
     human_message_id: UUID,
     selections: Sequence[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
@@ -164,7 +168,7 @@ async def resolve_replay_turn_context(
     repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatEditRequest,
+    payload: ChatEditCommand,
     human_message_id: UUID,
     source_turn_id: UUID,
     human_content: str,
@@ -241,7 +245,7 @@ async def resolve_regeneration_turn_context(
     repository: RegenerationContextRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatRegenerateRequest,
+    payload: ChatRegenerateCommand,
     human_message,
     human_message_id: UUID,
     source_turn_id: UUID,

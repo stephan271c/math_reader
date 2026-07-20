@@ -43,6 +43,7 @@ test("first send uses only the canonical initialized thread and final user messa
       userMessage("4ef9b60c-609a-4672-8c0f-4dbf65a295b6", "Earlier"),
       userMessage("7bd07eed-ad53-428c-962d-bb7d449f73d7", "Latest"),
     ],
+    regenerationContext: null,
     runContext,
     trigger: "submit-message",
   });
@@ -78,9 +79,13 @@ test("ordinary edit targets the original user message and omits historical selec
         targetMessageId,
       ),
     ],
+    regenerationContext: null,
     runContext,
     trigger: "submit-message",
   });
+  if (edited.body.trigger !== "submit-message") {
+    throw new Error("Expected a submit request.");
+  }
   assert.deepEqual(edited.body.action, {
     type: "edit",
     targetMessageId,
@@ -95,8 +100,8 @@ test("answered regenerate and unanswered retry carry stable canonical targets", 
     apiUrl: "http://api.test",
     canonicalThreadId,
     fallbackSettings: { agentProvider: "openai" },
-    messageId: assistantTargetId,
     messages: [userMessage(userTargetId, "Question")],
+    regenerationContext: { targetMessageId: assistantTargetId },
     runContext: null,
     trigger: "regenerate-message",
   });
@@ -112,9 +117,13 @@ test("answered regenerate and unanswered retry carry stable canonical targets", 
     canonicalThreadId,
     fallbackSettings: {},
     messages: [userMessage(userTargetId, "Unanswered question")],
+    regenerationContext: { targetMessageId: userTargetId },
     runContext: null,
     trigger: "regenerate-message",
   });
+  if (retried.body.trigger !== "regenerate-message") {
+    throw new Error("Expected a regenerate request.");
+  }
   assert.equal(retried.body.messageId, userTargetId);
 
   assert.throws(
@@ -124,6 +133,7 @@ test("answered regenerate and unanswered retry carry stable canonical targets", 
         canonicalThreadId,
         fallbackSettings: {},
         messages: [],
+        regenerationContext: null,
         runContext: null,
         trigger: "regenerate-message",
       }),
@@ -139,6 +149,7 @@ test("transient local ids are rejected and canonical hydration keeps stable ance
         canonicalThreadId: "__LOCALID_0",
         fallbackSettings: {},
         messages: [],
+        regenerationContext: null,
         runContext: null,
         trigger: "regenerate-message",
       }),

@@ -4,7 +4,9 @@ import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatForkRequest,
   ChatMessageRead,
+  ChatStreamRegenerateRequest,
   ChatStreamRequest,
+  ChatStreamSubmitRequest,
   ChatThreadCreate,
   ChatThreadRead,
   ChatThreadWorkspaceStateUpdate,
@@ -60,8 +62,8 @@ export type WorkspacePersistenceRequestLog = {
     forkedThreadId: string;
     sourceThreadId: string;
   }>;
-  regenerateBodies: ChatStreamRequest[];
-  startBodies: ChatStreamRequest[];
+  regenerateBodies: ChatStreamRegenerateRequest[];
+  startBodies: ChatStreamSubmitRequest[];
   threadCreateBodies: Array<{
     body: ChatThreadCreate;
     projectId: string;
@@ -527,7 +529,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const messages = state.messagesByThread[streamMatch.threadId] ?? [];
       let canonicalBase = messages;
       let responseText = "Regenerated workspace answer";
-      if (body.trigger === "submit-message" && body.message && body.workspaceState) {
+      if (body.trigger === "submit-message") {
         const submittedMessage = body.message.parts
           .map((part) => part.text)
           .join("");

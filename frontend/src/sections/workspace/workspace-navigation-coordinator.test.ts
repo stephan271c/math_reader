@@ -20,8 +20,6 @@ import type {
   RouteCommitOutcome,
   WorkspaceRouteCommitRequest,
 } from "./workspace-navigation-route-adapter";
-import type { ThreadRuntime } from "@assistant-ui/react";
-import { SessionChatRuntimeRegistry } from "@/sections/chat/runtime/session-chat-runtime";
 
 function createDeferred<T>() {
   let reject!: (reason?: unknown) => void;
@@ -384,33 +382,6 @@ test("matching final route values cannot upgrade a stale commit", async () => {
 
   assert.equal(await oldSelection, "stale");
   assert.equal(harness.route.projectId, "project-2");
-});
-
-test("cross-project route coordination leaves a session-owned runtime live", async () => {
-  const target = {
-    apiUrl: "http://api.test",
-    projectId: "project-1",
-    threadId: "thread-1",
-  };
-  let cancellationCount = 0;
-  const runtime = {
-    cancelRun() {
-      cancellationCount += 1;
-    },
-  } as unknown as ThreadRuntime;
-  const registry = new SessionChatRuntimeRegistry();
-  const unregister = registry.register(target, runtime);
-  const harness = coordinatorHarness();
-
-  assert.equal(
-    await harness.coordinator.selectProjectThread("project-2", "thread-2"),
-    "committed",
-  );
-  assert.equal(cancellationCount, 0);
-
-  registry.cancelThreadRun(target);
-  assert.equal(cancellationCount, 1);
-  unregister();
 });
 
 test("same-route New Chat updates presentation synchronously", async () => {

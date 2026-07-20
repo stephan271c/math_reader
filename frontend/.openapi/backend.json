@@ -459,9 +459,111 @@
         "title": "ChatStreamEditActionRequest",
         "type": "object"
       },
-      "ChatStreamRequest": {
+      "ChatStreamRegenerateRequest": {
         "additionalProperties": false,
-        "description": "Configured AI SDK 6 request body for one request-owned chat stream.",
+        "description": "Reload or Retry request targeting one stable application message.",
+        "properties": {
+          "agentApiKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agentapikey"
+          },
+          "agentBaseUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agentbaseurl"
+          },
+          "agentModel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agentmodel"
+          },
+          "agentProvider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agentprovider"
+          },
+          "agentReasoningEffort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agentreasoningeffort"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "messageId": {
+            "format": "uuid",
+            "title": "Messageid",
+            "type": "string"
+          },
+          "trigger": {
+            "const": "regenerate-message",
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "messageId"
+        ],
+        "title": "ChatStreamRegenerateRequest",
+        "type": "object"
+      },
+      "ChatStreamRequest": {
+        "description": "Trigger-discriminated request body for one request-owned chat stream.",
+        "discriminator": {
+          "mapping": {
+            "regenerate-message": "#/components/schemas/ChatStreamRegenerateRequest",
+            "submit-message": "#/components/schemas/ChatStreamSubmitRequest"
+          },
+          "propertyName": "trigger"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChatStreamSubmitRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ChatStreamRegenerateRequest"
+          }
+        ],
+        "title": "ChatStreamRequest"
+      },
+      "ChatStreamSubmitRequest": {
+        "additionalProperties": false,
+        "description": "Submit or Edit request for one request-owned chat stream.",
         "properties": {
           "action": {
             "anyOf": [
@@ -534,26 +636,7 @@
             "type": "string"
           },
           "message": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PdfChatSubmittedMessageRequest"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "messageId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Messageid"
+            "$ref": "#/components/schemas/PdfChatSubmittedMessageRequest"
           },
           "selections": {
             "items": {
@@ -563,29 +646,21 @@
             "type": "array"
           },
           "trigger": {
-            "enum": [
-              "submit-message",
-              "regenerate-message"
-            ],
+            "const": "submit-message",
             "title": "Trigger",
             "type": "string"
           },
           "workspaceState": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
           }
         },
         "required": [
           "id",
-          "trigger"
+          "trigger",
+          "message",
+          "workspaceState"
         ],
-        "title": "ChatStreamRequest",
+        "title": "ChatStreamSubmitRequest",
         "type": "object"
       },
       "ChatThreadCreate": {

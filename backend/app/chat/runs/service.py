@@ -39,6 +39,12 @@ from app.chat.runs.message_metadata import (
     stored_message_selections as _stored_message_selections,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatRegenerateCommand,
+    ChatSubmitCommand,
+    EditSelectionRequestKind,
+)
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -53,11 +59,6 @@ from app.chat.runs.regeneration import (
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
-from app.chat.schemas import (
-    ChatEditRequest,
-    ChatRegenerateRequest,
-    ChatRunRequest,
-)
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
 )
@@ -320,7 +321,7 @@ class ChatRunService:
         self,
         *,
         thread_id: UUID,
-        payload: ChatRunRequest,
+        payload: ChatSubmitCommand,
     ) -> PreparedChatRun:
         """Prepare a new human turn in the caller-owned transaction."""
 
@@ -407,7 +408,7 @@ class ChatRunService:
         *,
         thread_id: UUID,
         human_message_id: UUID,
-        payload: ChatRegenerateRequest,
+        payload: ChatRegenerateCommand,
     ) -> PreparedChatRun:
         """Prepare the latest admitted human turn without canonical mutation."""
 
@@ -430,7 +431,7 @@ class ChatRunService:
         *,
         thread_id: UUID,
         target_message_id: UUID,
-        payload: ChatRegenerateRequest,
+        payload: ChatRegenerateCommand,
     ) -> PreparedChatRun:
         """Validate an AI SDK regeneration target against canonical SQL state."""
 
@@ -458,7 +459,7 @@ class ChatRunService:
         *,
         loaded: _LoadedThread,
         thread_id: UUID,
-        payload: ChatRegenerateRequest,
+        payload: ChatRegenerateCommand,
         eligibility: RegenerationEligibility,
     ) -> PreparedChatRun:
         """Prepare one already-resolved canonical regeneration target."""
@@ -502,7 +503,7 @@ class ChatRunService:
         *,
         thread_id: UUID,
         human_message_id: UUID,
-        payload: ChatEditRequest,
+        payload: ChatEditCommand,
     ) -> PreparedChatRun:
         """Prepare a latest-human edit and defer tail replacement until success."""
 
@@ -608,7 +609,7 @@ class ChatRunService:
         loaded: _LoadedThread,
         thread_id: UUID,
         human_message: ChatMessage,
-        payload: ChatEditRequest,
+        payload: ChatEditCommand,
         selections: Sequence[ChatSelectionSnapshot],
         document_loader: CachedProjectDocumentLoader,
         workspace_state: ThreadWorkspaceState,
@@ -773,19 +774,23 @@ def _require_latest_human_message(
 
 
 async def _edit_selection_collection_state(
-    payload: ChatEditRequest,
+    payload: ChatEditCommand,
     *,
     document_loader: CachedProjectDocumentLoader,
 ) -> EditSelectionCollectionState:
     """Preserve omitted/empty/non-empty collection semantics from the payload."""
 
-    if "selections" not in payload.model_fields_set:
+    if payload.selection_request.kind is EditSelectionRequestKind.OMITTED:
         return EditSelectionCollectionState.omitted()
-    if not payload.selections:
+    if payload.selection_request.kind is EditSelectionRequestKind.EXPLICIT_EMPTY:
         return EditSelectionCollectionState.explicit_empty()
-    return EditSelectionCollectionState.explicit_nonempty(
-        await admit_chat_selections(
-            requests=payload.selections,
-            document_loader=document_loader,
+    if payload.selection_request.kind is EditSelectionRequestKind.EXPLICIT_NONEMPTY:
+        return EditSelectionCollectionState.explicit_nonempty(
+            await admit_chat_selections(
+                requests=payload.selection_request.selections,
+                document_loader=document_loader,
+            )
         )
+    raise AssertionError(
+        f"unreachable edit selection request kind: {payload.selection_request.kind!r}"
     )

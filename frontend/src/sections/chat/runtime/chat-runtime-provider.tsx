@@ -5,6 +5,7 @@
 import {
   AssistantRuntimeProvider,
   type AppendMessage,
+  type AssistantRuntime,
   type RemoteThreadListAdapter,
   useAuiState,
   useRemoteThreadListRuntime,
@@ -26,6 +27,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 
@@ -50,23 +52,15 @@ import {
   canonicalMessageRepository,
   prepareMathReaderStreamRequest,
   sanitizeChatTransportResponse,
+  type MathReaderRegenerationContext,
   type MathReaderRunContext,
 } from "./stream-request";
 import {
   SessionChatRuntimeDestructiveActionsProvider,
-  SessionChatRuntimeRegistry,
+  SessionChatCancellationIndex,
 } from "./session-chat-runtime";
 
 export type { MathReaderRunContext } from "./stream-request";
-
-type PendingInitialization = Readonly<{
-  apiUrl: string;
-  candidateRemoteId: string;
-  context: MathReaderRunContext;
-  projectId: string;
-  routeOrigin: ThreadRouteOrigin;
-  title: string;
-}>;
 
 type ThreadRouteOwner = Readonly<{
   apiUrl: string;
@@ -78,6 +72,20 @@ type ThreadRouteOrigin = ThreadRouteOwner &
     generation: number;
     localThreadId: string;
     visibleThreadId: string | null;
+  }>;
+
+type PendingInitialization = Readonly<{
+  candidateRemoteId: string;
+  routeOrigin: ThreadRouteOrigin;
+  title: string;
+}>;
+
+type ThreadOwnership = ThreadRouteOwner &
+  Readonly<{
+    canonicalThreadId: string | null;
+    initialization: PendingInitialization | null;
+    localThreadId: string;
+    pendingNavigationOrigin: ThreadRouteOrigin | null;
   }>;
 
 type ThreadNavigationIntent = Readonly<{
@@ -97,11 +105,26 @@ type ChatRuntimeContextValue = Readonly<{
     localThreadId: string,
     remoteThreadId: string | undefined,
     title: string,
-    context: MathReaderRunContext,
-  ) => void;
+  ) => boolean;
+  startNewDraft: () => Promise<void>;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
+
+function sameOwner(left: ThreadRouteOwner, right: ThreadRouteOwner) {
+  return left.apiUrl === right.apiUrl && left.projectId === right.projectId;
+}
+
+function sameNavigationIntent(
+  left: ThreadNavigationIntent,
+  right: ThreadNavigationIntent,
+) {
+  return (
+    sameOwner(left, right) &&
+    left.generation === right.generation &&
+    left.threadId === right.threadId
+  );
+}
 
 export function useMathReaderChatRuntime(): ChatRuntimeContextValue {
   const value = use(ChatRuntimeContext);
@@ -122,6 +145,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const selectCreatedChatThreadRef = useLatestRef(selectCreatedChatThread);
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const { settingsPayload } = useChatRunContext();
+  const settingsPayloadRef = useLatestRef(settingsPayload);
   const scopeRef = useLatestRef({ apiUrl, projectId, threadId });
   const navigationIntentRef = useRef<ThreadNavigationIntent>({
     apiUrl,
@@ -129,22 +153,43 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     projectId,
     threadId,
   });
-  const pendingInitializationsRef = useRef(
-    new Map<string, PendingInitialization>(),
-  );
-  const preparedRunContextsRef = useRef(
-    new Map<string, MathReaderRunContext>(),
-  );
-  const [initializedThreadIds] = useState(() => new Map<string, string>());
-  const threadRouteOwnersRef = useRef(new Map<string, ThreadRouteOwner>());
-  const pendingCreatedThreadOriginsRef = useRef(
-    new Map<string, ThreadRouteOrigin>(),
-  );
+  const [threadOwnerships] = useState(() => new Map<string, ThreadOwnership>());
   const pendingThreadNavigationRef = useRef<PendingThreadNavigation | null>(
     null,
   );
-  const [sessionRuntimeRegistry] = useState(
-    () => new SessionChatRuntimeRegistry(),
+  const [sessionCancellationIndex] = useState(
+    () => new SessionChatCancellationIndex(),
+  );
+  const runtimeRef = useRef<AssistantRuntime | null>(null);
+
+  const ownershipForCanonical = useCallback(
+    (canonicalThreadId: string) =>
+      [...threadOwnerships.values()].find(
+        (ownership) => ownership.canonicalThreadId === canonicalThreadId,
+      ) ?? null,
+    [threadOwnerships],
+  );
+
+  const claimOwnership = useCallback(
+    (
+      localThreadId: string,
+      owner: ThreadRouteOwner,
+      canonicalThreadId: string | null,
+    ) => {
+      const current = threadOwnerships.get(localThreadId);
+      const ownership = {
+        apiUrl: owner.apiUrl,
+        canonicalThreadId:
+          canonicalThreadId ?? current?.canonicalThreadId ?? null,
+        initialization: current?.initialization ?? null,
+        localThreadId,
+        pendingNavigationOrigin: current?.pendingNavigationOrigin ?? null,
+        projectId: owner.projectId,
+      } satisfies ThreadOwnership;
+      threadOwnerships.set(localThreadId, ownership);
+      return ownership;
+    },
+    [threadOwnerships],
   );
 
   useLayoutEffect(() => {
@@ -169,53 +214,55 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       localThreadId: string,
       remoteThreadId: string | undefined,
       title: string,
-      context: MathReaderRunContext,
     ) => {
-      preparedRunContextsRef.current.set(localThreadId, context);
-      if (remoteThreadId && !remoteThreadId.startsWith("__LOCALID_")) {
-        preparedRunContextsRef.current.set(remoteThreadId, context);
-      }
-      if (remoteThreadId && !remoteThreadId.startsWith("__LOCALID_")) {
-        pendingInitializationsRef.current.delete(localThreadId);
-        return;
-      }
       const scope = scopeRef.current;
-      const navigationIntent = navigationIntentRef.current;
-      const pending = pendingInitializationsRef.current.get(localThreadId);
-      pendingInitializationsRef.current.set(localThreadId, {
-        apiUrl: scope.apiUrl,
-        candidateRemoteId: pending?.candidateRemoteId ?? uuidv4(),
-        context,
-        projectId: scope.projectId,
-        routeOrigin:
-          pending?.routeOrigin ??
-          ({
-            apiUrl: navigationIntent.apiUrl,
-            generation: navigationIntent.generation,
-            localThreadId,
-            projectId: navigationIntent.projectId,
-            visibleThreadId: navigationIntent.threadId,
-          } satisfies ThreadRouteOrigin),
-        title,
-      });
-    },
-    [scopeRef],
-  );
-  const consumePreparedRunContext = useCallback(
-    (localThreadId: string, remoteThreadId: string | undefined) => {
-      const context =
-        preparedRunContextsRef.current.get(localThreadId) ??
-        (remoteThreadId
-          ? preparedRunContextsRef.current.get(remoteThreadId)
-          : null) ??
-        null;
-      preparedRunContextsRef.current.delete(localThreadId);
-      if (remoteThreadId) {
-        preparedRunContextsRef.current.delete(remoteThreadId);
+      const canonicalThreadId =
+        remoteThreadId && !remoteThreadId.startsWith("__LOCALID_")
+          ? remoteThreadId
+          : null;
+      const existing =
+        threadOwnerships.get(localThreadId) ??
+        (canonicalThreadId ? ownershipForCanonical(canonicalThreadId) : null);
+      if (
+        existing &&
+        (!sameOwner(existing, scope) ||
+          (scope.threadId !== null &&
+            existing.canonicalThreadId !== scope.threadId) ||
+          (scope.threadId === null && existing.canonicalThreadId !== null))
+      ) {
+        return false;
       }
-      return context;
+      const runtime = runtimeRef.current;
+      if (!runtime) return false;
+      const mainItem = runtime.threads.mainItem;
+      if (mainItem.getState().id !== localThreadId) return false;
+      const ownership =
+        existing ?? claimOwnership(localThreadId, scope, canonicalThreadId);
+      if (canonicalThreadId ?? ownership.canonicalThreadId) {
+        return true;
+      }
+      if (mainItem.getState().status !== "new") return false;
+      const navigationIntent = navigationIntentRef.current;
+      const pending = ownership.initialization;
+      threadOwnerships.set(localThreadId, {
+        ...ownership,
+        initialization: {
+          candidateRemoteId: pending?.candidateRemoteId ?? uuidv4(),
+          routeOrigin:
+            pending?.routeOrigin ??
+            ({
+              apiUrl: navigationIntent.apiUrl,
+              generation: navigationIntent.generation,
+              localThreadId,
+              projectId: navigationIntent.projectId,
+              visibleThreadId: navigationIntent.threadId,
+            } satisfies ThreadRouteOrigin),
+          title,
+        },
+      });
+      return true;
     },
-    [],
+    [claimOwnership, ownershipForCanonical, scopeRef, threadOwnerships],
   );
 
   const navigateToOwnedThread = useCallback(
@@ -262,13 +309,20 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   );
 
   const consumePendingCreatedThreadNavigation = useCallback(
-    (nextThreadId: string | undefined) => {
+    (localThreadId: string, nextThreadId: string | undefined) => {
       if (!nextThreadId) return;
-      const origin = pendingCreatedThreadOriginsRef.current.get(nextThreadId);
+      const ownership = ownershipForCanonical(nextThreadId);
+      const origin = ownership?.pendingNavigationOrigin;
       if (!origin) return;
-      pendingCreatedThreadOriginsRef.current.delete(nextThreadId);
+      threadOwnerships.set(ownership.localThreadId, {
+        ...ownership,
+        pendingNavigationOrigin: null,
+      });
       const current = navigationIntentRef.current;
       if (
+        localThreadId !== origin.localThreadId ||
+        runtimeRef.current?.threads.mainItem.getState().id !==
+          origin.localThreadId ||
         current.apiUrl !== origin.apiUrl ||
         current.projectId !== origin.projectId ||
         current.threadId !== origin.visibleThreadId ||
@@ -278,7 +332,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       }
       navigateToOwnedThread(origin, nextThreadId);
     },
-    [navigateToOwnedThread],
+    [navigateToOwnedThread, ownershipForCanonical, threadOwnerships],
   );
 
   const adapter = useMemo<RemoteThreadListAdapter>(
@@ -294,10 +348,11 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
             }),
         });
         for (const thread of threads) {
-          threadRouteOwnersRef.current.set(thread.id, {
-            apiUrl: scope.apiUrl,
-            projectId: thread.project_id,
-          });
+          claimOwnership(
+            thread.id,
+            { apiUrl: scope.apiUrl, projectId: thread.project_id },
+            thread.id,
+          );
         }
         return {
           threads: threads.map((thread) => ({
@@ -310,30 +365,22 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         };
       },
       async initialize(localThreadId) {
-        initializedThreadIds.delete(localThreadId);
         const scope = scopeRef.current;
-        const prepared = pendingInitializationsRef.current.get(localThreadId);
-        const projectId = prepared?.projectId ?? scope.projectId;
-        if (!projectId) {
+        const existing = threadOwnerships.get(localThreadId);
+        const ownership =
+          existing ?? claimOwnership(localThreadId, scope, null);
+        if (!ownership.projectId) {
           throw new Error("Select a project before starting a chat.");
         }
         const capturedWorkspace = captureWorkspaceRef.current?.();
-        const workspaceState =
-          prepared?.context.workspaceState ?? capturedWorkspace?.payload;
+        const workspaceState = capturedWorkspace?.payload;
         if (!workspaceState) {
           throw new Error("The reader workspace is not ready for chat.");
         }
         const pending =
-          prepared ??
+          ownership.initialization ??
           ({
-            apiUrl: scope.apiUrl,
             candidateRemoteId: uuidv4(),
-            context: {
-              selections: [],
-              settings: settingsPayload,
-              workspaceState,
-            },
-            projectId,
             routeOrigin: {
               apiUrl: navigationIntentRef.current.apiUrl,
               generation: navigationIntentRef.current.generation,
@@ -343,38 +390,46 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
             },
             title: "New chat",
           } satisfies PendingInitialization);
-        const owner = {
-          apiUrl: pending.apiUrl,
-          projectId: pending.projectId,
-        } satisfies ThreadRouteOwner;
-        pendingInitializationsRef.current.set(localThreadId, pending);
-        const thread = await ensureProjectChatThreadForApi(
-          pending.apiUrl,
-          pending.projectId,
-          pending.candidateRemoteId,
-          {
-            title: pending.title,
-            workspaceState,
-          },
-        );
-        initializedThreadIds.set(localThreadId, thread.id);
-        threadRouteOwnersRef.current.set(thread.id, owner);
-        pendingCreatedThreadOriginsRef.current.set(
-          thread.id,
-          pending.routeOrigin,
-        );
-        if (pendingInitializationsRef.current.get(localThreadId) === pending) {
-          pendingInitializationsRef.current.delete(localThreadId);
+        threadOwnerships.set(localThreadId, {
+          ...ownership,
+          initialization: pending,
+        });
+        try {
+          const thread = await ensureProjectChatThreadForApi(
+            ownership.apiUrl,
+            ownership.projectId,
+            pending.candidateRemoteId,
+            {
+              title: pending.title,
+              workspaceState,
+            },
+          );
+          const current = threadOwnerships.get(localThreadId) ?? ownership;
+          threadOwnerships.set(localThreadId, {
+            ...current,
+            canonicalThreadId: thread.id,
+            initialization: null,
+            pendingNavigationOrigin: pending.routeOrigin,
+          });
+          return { remoteId: thread.id, externalId: undefined };
+        } catch (error) {
+          const current = threadOwnerships.get(localThreadId) ?? ownership;
+          threadOwnerships.set(localThreadId, {
+            ...current,
+            initialization: pending,
+            pendingNavigationOrigin: null,
+          });
+          throw error;
         }
-        return { remoteId: thread.id, externalId: undefined };
       },
       async fetch(remoteId) {
         const scope = scopeRef.current;
         const thread = await getChatThreadForApi(scope.apiUrl, remoteId);
-        threadRouteOwnersRef.current.set(thread.id, {
-          apiUrl: scope.apiUrl,
-          projectId: thread.project_id,
-        });
+        claimOwnership(
+          thread.id,
+          { apiUrl: scope.apiUrl, projectId: thread.project_id },
+          thread.id,
+        );
         return {
           status: "regular",
           remoteId: thread.id,
@@ -384,23 +439,20 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         };
       },
       async rename(remoteId, title) {
-        const scope = scopeRef.current;
-        await updateChatThreadTitleForApi(scope.apiUrl, remoteId, title);
+        const owner = ownershipForCanonical(remoteId) ?? scopeRef.current;
+        await updateChatThreadTitleForApi(owner.apiUrl, remoteId, title);
       },
       async delete(remoteId) {
-        const scope = scopeRef.current;
-        if (!scope.projectId) return;
+        const ownership = ownershipForCanonical(remoteId);
+        const owner = ownership ?? scopeRef.current;
+        if (!owner.projectId) return;
         await deleteProjectChatThreadForApi(
-          scope.apiUrl,
-          scope.projectId,
+          owner.apiUrl,
+          owner.projectId,
           remoteId,
         );
-        threadRouteOwnersRef.current.delete(remoteId);
-        pendingCreatedThreadOriginsRef.current.delete(remoteId);
-        for (const [localThreadId, canonicalThreadId] of initializedThreadIds) {
-          if (canonicalThreadId === remoteId) {
-            initializedThreadIds.delete(localThreadId);
-          }
+        if (ownership) {
+          threadOwnerships.delete(ownership.localThreadId);
         }
       },
       archive() {
@@ -421,10 +473,11 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     }),
     [
       captureWorkspaceRef,
-      initializedThreadIds,
+      claimOwnership,
+      ownershipForCanonical,
       queryClient,
       scopeRef,
-      settingsPayload,
+      threadOwnerships,
     ],
   );
 
@@ -434,24 +487,28 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     onThreadIdChange: (nextThreadId) => {
       const scope = scopeRef.current;
       if (!nextThreadId || nextThreadId === scope.threadId) return;
-      if (pendingCreatedThreadOriginsRef.current.has(nextThreadId)) return;
-      const owner = threadRouteOwnersRef.current.get(nextThreadId);
-      if (!owner) return;
-      navigateToOwnedThread(owner, nextThreadId);
+      const ownership = ownershipForCanonical(nextThreadId);
+      if (!ownership || ownership.pendingNavigationOrigin) return;
+      navigateToOwnedThread(ownership, nextThreadId);
     },
     runtimeHook: function MathReaderThreadRuntime() {
       return useMathReaderThreadRuntime(
         apiUrl,
         projectId,
-        settingsPayload,
-        sessionRuntimeRegistry,
+        settingsPayloadRef,
+        sessionCancellationIndex,
         consumePendingCreatedThreadNavigation,
-        consumePreparedRunContext,
-        initializedThreadIds,
-        threadRouteOwnersRef.current,
+        ownershipForCanonical,
+        threadOwnerships,
       );
     },
   });
+  useLayoutEffect(() => {
+    runtimeRef.current = runtime;
+    return () => {
+      if (runtimeRef.current === runtime) runtimeRef.current = null;
+    };
+  }, [runtime]);
   const [initialThreadId] = useState(threadId);
 
   useEffect(() => {
@@ -461,10 +518,107 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     });
   }, [initialThreadId, runtime]);
 
+  const transitionToDraft = useCallback(
+    async (intent: ThreadNavigationIntent) => {
+      let previous;
+      try {
+        previous = runtime.threads.mainItem.getState();
+      } catch {
+        await runtime.threads.switchToNewThread();
+        previous = runtime.threads.mainItem.getState();
+      }
+      const previousOwnership =
+        threadOwnerships.get(previous.id) ??
+        (previous.remoteId ? ownershipForCanonical(previous.remoteId) : null);
+      const previousThreadState = runtime.thread.getState();
+      const canRescopeSingleton =
+        previous.status === "new" &&
+        !previousOwnership?.initialization &&
+        previousThreadState.messages.length === 0 &&
+        !previousThreadState.isRunning;
+
+      try {
+        await runtime.threads.switchToNewThread();
+      } catch {
+        return;
+      }
+
+      if (!sameNavigationIntent(navigationIntentRef.current, intent)) {
+        const currentScope = scopeRef.current;
+        if (currentScope.threadId) {
+          await runtime.threads
+            .switchToThread(currentScope.threadId)
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      const selected = runtime.threads.mainItem.getState();
+      if (selected.id === previous.id && !canRescopeSingleton) {
+        return;
+      }
+      claimOwnership(
+        selected.id,
+        { apiUrl: intent.apiUrl, projectId: intent.projectId },
+        selected.remoteId ?? null,
+      );
+    },
+    [
+      claimOwnership,
+      ownershipForCanonical,
+      runtime,
+      scopeRef,
+      threadOwnerships,
+    ],
+  );
+
+  const startNewDraft = useCallback(async () => {
+    const scope = scopeRef.current;
+    const intent = {
+      apiUrl: scope.apiUrl,
+      generation: navigationIntentRef.current.generation + 1,
+      projectId: scope.projectId,
+      threadId: null,
+    } satisfies ThreadNavigationIntent;
+    navigationIntentRef.current = intent;
+    await transitionToDraft(intent);
+  }, [scopeRef, transitionToDraft]);
+
+  useEffect(() => {
+    if (threadId !== null) return;
+    let selected;
+    try {
+      selected = runtime.threads.mainItem.getState();
+    } catch {
+      return;
+    }
+    const target = { apiUrl, projectId } satisfies ThreadRouteOwner;
+    const ownership =
+      threadOwnerships.get(selected.id) ??
+      (selected.remoteId ? ownershipForCanonical(selected.remoteId) : null);
+    if (!ownership) {
+      claimOwnership(selected.id, target, selected.remoteId ?? null);
+      return;
+    }
+    if (sameOwner(ownership, target) && ownership.canonicalThreadId === null) {
+      return;
+    }
+    void transitionToDraft(navigationIntentRef.current);
+  }, [
+    apiUrl,
+    claimOwnership,
+    ownershipForCanonical,
+    projectId,
+    runtime,
+    threadId,
+    threadOwnerships,
+    transitionToDraft,
+  ]);
+
   return (
-    <ChatRuntimeContext.Provider value={{ prepareRun }}>
+    <ChatRuntimeContext.Provider value={{ prepareRun, startNewDraft }}>
       <SessionChatRuntimeDestructiveActionsProvider
-        actions={sessionRuntimeRegistry}
+        actions={sessionCancellationIndex}
       >
         <AssistantRuntimeProvider runtime={runtime}>
           {children}
@@ -477,17 +631,14 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 function useMathReaderThreadRuntime(
   apiUrl: string,
   projectId: string,
-  settings: AgentSettingsInput,
-  sessionRuntimeRegistry: SessionChatRuntimeRegistry,
+  settingsRef: RefObject<AgentSettingsInput>,
+  sessionCancellationIndex: SessionChatCancellationIndex,
   consumePendingCreatedThreadNavigation: (
-    remoteThreadId: string | undefined,
-  ) => void,
-  consumePreparedRunContext: (
     localThreadId: string,
     remoteThreadId: string | undefined,
-  ) => MathReaderRunContext | null,
-  initializedThreadIds: Map<string, string>,
-  threadRouteOwners: Map<string, ThreadRouteOwner>,
+  ) => void,
+  ownershipForCanonical: (canonicalThreadId: string) => ThreadOwnership | null,
+  threadOwnerships: Map<string, ThreadOwnership>,
 ) {
   const queryClient = useQueryClient();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
@@ -502,16 +653,18 @@ function useMathReaderThreadRuntime(
   const [[initialApiUrl, initialProjectId]] = useState(
     () => [apiUrl, projectId] as const,
   );
-  const canonicalThreadId =
-    remoteId && !remoteId.startsWith("__LOCALID_")
-      ? remoteId
-      : initializedThreadIds.get(localThreadId);
-  const canonicalOwner = canonicalThreadId
-    ? threadRouteOwners.get(canonicalThreadId)
-    : undefined;
-  const ownedApiUrl = canonicalOwner?.apiUrl ?? initialApiUrl;
+  const readOwnership = useCallback(() => {
+    const canonical =
+      remoteId && !remoteId.startsWith("__LOCALID_") ? remoteId : null;
+    return (
+      threadOwnerships.get(localThreadId) ??
+      (canonical ? ownershipForCanonical(canonical) : null)
+    );
+  }, [localThreadId, ownershipForCanonical, remoteId, threadOwnerships]);
+  const ownership = readOwnership();
+  const ownedApiUrl = ownership?.apiUrl ?? initialApiUrl;
   const ownedProjectId =
-    canonicalOwner?.projectId ?? metadataProjectId ?? initialProjectId;
+    ownership?.projectId ?? metadataProjectId ?? initialProjectId;
   const messagesQuery = useThreadMessages(ownedApiUrl, remoteId ?? "", {
     enabled: Boolean(remoteId),
     staleTime: 0,
@@ -521,20 +674,16 @@ function useMathReaderThreadRuntime(
     const threadId =
       remoteId && !remoteId.startsWith("__LOCALID_")
         ? remoteId
-        : initializedThreadIds.get(localThreadId);
+        : readOwnership()?.canonicalThreadId;
     if (!threadId || threadId.startsWith("__LOCALID_")) {
       throw new Error("Chat thread initialization did not settle.");
     }
     return threadId;
-  }, [initializedThreadIds, localThreadId, remoteId]);
-
-  const releaseInitializedThreadId = useCallback(() => {
-    initializedThreadIds.delete(localThreadId);
-  }, [initializedThreadIds, localThreadId]);
+  }, [readOwnership, remoteId]);
 
   const settleCanonicalHistory = useCallback(
     (threadId: string) => {
-      const owner = threadRouteOwners.get(threadId);
+      const owner = ownershipForCanonical(threadId);
       const targetApiUrl = owner?.apiUrl ?? ownedApiUrl;
       const targetProjectId = owner?.projectId ?? ownedProjectId;
       void queryClient.invalidateQueries({
@@ -550,7 +699,7 @@ function useMathReaderThreadRuntime(
         });
       }
     },
-    [ownedApiUrl, ownedProjectId, queryClient, threadRouteOwners],
+    [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
   );
 
   const transport = useMemo(
@@ -558,36 +707,35 @@ function useMathReaderThreadRuntime(
       new AssistantChatTransport<PdfChatMessage>({
         async fetch(input, init) {
           const request = globalThis.fetch(input, init);
-          consumePendingCreatedThreadNavigation(resolveCanonicalThreadId());
+          consumePendingCreatedThreadNavigation(
+            localThreadId,
+            resolveCanonicalThreadId(),
+          );
           return sanitizeChatTransportResponse(await request);
         },
         prepareSendMessagesRequest(options) {
           const canonicalThreadId = resolveCanonicalThreadId();
-          const preparedRunContext = consumePreparedRunContext(
-            localThreadId,
-            remoteId,
-          );
+          const owner = readOwnership();
           return prepareMathReaderStreamRequest({
-            apiUrl: ownedApiUrl,
+            apiUrl: owner?.apiUrl ?? ownedApiUrl,
             canonicalThreadId,
             trigger: options.trigger,
-            messageId: options.messageId,
             messages: options.messages,
-            runContext:
-              mathReaderRunContext(options.requestMetadata) ??
-              preparedRunContext,
-            fallbackSettings: settings,
+            regenerationContext: mathReaderRegenerationContext(
+              options.requestMetadata,
+            ),
+            runContext: mathReaderRunContext(options.requestMetadata),
+            fallbackSettings: settingsRef.current,
           });
         },
       }),
     [
       consumePendingCreatedThreadNavigation,
-      consumePreparedRunContext,
       localThreadId,
       ownedApiUrl,
-      remoteId,
+      readOwnership,
       resolveCanonicalThreadId,
-      settings,
+      settingsRef,
     ],
   );
 
@@ -596,38 +744,20 @@ function useMathReaderThreadRuntime(
     try {
       canonicalThreadId = resolveCanonicalThreadId();
     } catch {
-      releaseInitializedThreadId();
       return;
     }
-    try {
-      settleCanonicalHistory(canonicalThreadId);
-    } finally {
-      releaseInitializedThreadId();
-    }
-  }, [
-    releaseInitializedThreadId,
-    resolveCanonicalThreadId,
-    settleCanonicalHistory,
-  ]);
+    settleCanonicalHistory(canonicalThreadId);
+  }, [resolveCanonicalThreadId, settleCanonicalHistory]);
 
   const handleFinish = useCallback(() => {
     let canonicalThreadId: string;
     try {
       canonicalThreadId = resolveCanonicalThreadId();
     } catch {
-      releaseInitializedThreadId();
       return;
     }
-    try {
-      settleCanonicalHistory(canonicalThreadId);
-    } finally {
-      releaseInitializedThreadId();
-    }
-  }, [
-    releaseInitializedThreadId,
-    resolveCanonicalThreadId,
-    settleCanonicalHistory,
-  ]);
+    settleCanonicalHistory(canonicalThreadId);
+  }, [resolveCanonicalThreadId, settleCanonicalHistory]);
 
   const runtime = useChatRuntime<PdfChatMessage>({
     transport,
@@ -640,7 +770,7 @@ function useMathReaderThreadRuntime(
 
   useEffect(() => {
     if (!remoteId || !ownedProjectId) return;
-    return sessionRuntimeRegistry.register(
+    return sessionCancellationIndex.register(
       {
         apiUrl: ownedApiUrl,
         projectId: ownedProjectId,
@@ -648,7 +778,13 @@ function useMathReaderThreadRuntime(
       },
       runtime.thread,
     );
-  }, [ownedApiUrl, ownedProjectId, remoteId, runtime, sessionRuntimeRegistry]);
+  }, [
+    ownedApiUrl,
+    ownedProjectId,
+    remoteId,
+    runtime,
+    sessionCancellationIndex,
+  ]);
 
   useEffect(() => {
     if (
@@ -690,4 +826,16 @@ function mathReaderRunContext(metadata: unknown): MathReaderRunContext | null {
   const custom = (metadata as { custom?: unknown }).custom;
   if (!custom || typeof custom !== "object") return null;
   return (custom as { mathReader?: MathReaderRunContext }).mathReader ?? null;
+}
+
+function mathReaderRegenerationContext(
+  metadata: unknown,
+): MathReaderRegenerationContext | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const custom = (metadata as { custom?: unknown }).custom;
+  if (!custom || typeof custom !== "object") return null;
+  return (
+    (custom as { mathReaderRegeneration?: MathReaderRegenerationContext })
+      .mathReaderRegeneration ?? null
+  );
 }

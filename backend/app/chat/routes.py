@@ -26,18 +26,24 @@ from app.chat.runs.service import (
     PreparedChatRun,
     require_thread,
 )
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatRegenerateCommand,
+    ChatSubmitCommand,
+    ChatWorkspaceInput,
+    EditSelectionRequest,
+)
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.agent.runtime import (
     get_pdf_chat_agent,
     get_pdf_chat_checkpoint_history,
 )
 from app.chat.schemas import (
-    ChatEditRequest,
     ChatForkRequest,
     ChatMessageRead,
-    ChatRegenerateRequest,
-    ChatRunRequest,
+    ChatStreamRegenerateRequest,
     ChatStreamRequest,
+    ChatStreamSubmitRequest,
     ChatThreadCreate,
     ChatThreadRead,
     ChatThreadUpdate,
@@ -268,7 +274,8 @@ async def stream_chat_response(
 ) -> OwnedStreamingResponse:
     """Execute one canonical chat generation for this response's lifetime."""
 
-    if payload.id != thread_id:
+    stream_request = payload.root
+    if stream_request.id != thread_id:
         raise ChatStreamRequestInvalidError(
             "The request chat id does not match the route thread."
         )
@@ -284,7 +291,7 @@ async def stream_chat_response(
             session=preparation_session,
             checkpoint_history=checkpoint_history,
             thread_id=thread_id,
-            payload=payload,
+            payload=stream_request,
         )
 
     prepared = await authority.prepare_stream(
@@ -353,55 +360,54 @@ async def _prepare_stream_run(
     session: AsyncSession,
     checkpoint_history: ChatCheckpointHistory,
     thread_id: UUID,
-    payload: ChatStreamRequest,
+    payload: ChatStreamSubmitRequest | ChatStreamRegenerateRequest,
 ) -> PreparedChatRun:
     service = ChatRunService(session, checkpoint_history)
-    runtime_kwargs = {
-        "agentModel": payload.agentModel,
-        "agentApiKey": payload.agentApiKey,
-        "agentProvider": payload.agentProvider,
-        "agentBaseUrl": payload.agentBaseUrl,
-        "agentReasoningEffort": payload.agentReasoningEffort,
-    }
     if payload.trigger == "regenerate-message":
-        if payload.message_id is None:
-            raise RuntimeError("Validated regeneration target is missing.")
         return await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=payload.message_id,
-            payload=ChatRegenerateRequest.model_validate(runtime_kwargs),
-        )
-
-    submitted_message = payload.message
-    workspace_state = payload.workspace_state
-    if submitted_message is None or workspace_state is None:
-        raise RuntimeError("Validated chat submission context is missing.")
-    action = payload.action
-    if action is None:
-        return await service.prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=ChatRunRequest.model_validate(
-                {
-                    "message": submitted_message.text,
-                    "message_id": submitted_message.id,
-                    "selections": payload.selections,
-                    "workspaceState": workspace_state,
-                    **runtime_kwargs,
-                }
+            payload=ChatRegenerateCommand(
+                agent_runtime_override=payload.agent_runtime_override,
             ),
         )
 
-    edit_kwargs: dict[str, Any] = {
-        "message": submitted_message.text,
-        "workspaceState": workspace_state,
-        **runtime_kwargs,
-    }
-    if "selections" in payload.model_fields_set:
-        edit_kwargs["selections"] = payload.selections
+    if payload.action is None:
+        return await service.prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=_project_submit_stream_command(payload),
+        )
+
+    edit_request = _project_edit_stream_command(payload)
     return await service.prepare_edit_for_streaming(
         thread_id=thread_id,
-        human_message_id=action.target_message_id,
-        payload=ChatEditRequest.model_validate(edit_kwargs),
+        human_message_id=payload.action.target_message_id,
+        payload=edit_request,
+    )
+
+
+def _project_submit_stream_command(
+    payload: ChatStreamSubmitRequest,
+) -> ChatSubmitCommand:
+    return ChatSubmitCommand(
+        message=payload.message.text,
+        message_id=payload.message.id,
+        selections=tuple(payload.selections),
+        workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
+        agent_runtime_override=payload.agent_runtime_override,
+    )
+
+
+def _project_edit_stream_command(payload: ChatStreamSubmitRequest) -> ChatEditCommand:
+    return ChatEditCommand(
+        message=payload.message.text,
+        workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
+        selection_request=(
+            EditSelectionRequest.explicit(payload.selections)
+            if "selections" in payload.model_fields_set
+            else EditSelectionRequest.omitted()
+        ),
+        agent_runtime_override=payload.agent_runtime_override,
     )
 
 

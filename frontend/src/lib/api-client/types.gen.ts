@@ -254,11 +254,62 @@ export type ChatStreamEditActionRequest = {
 };
 
 /**
+ * ChatStreamRegenerateRequest
+ *
+ * Reload or Retry request targeting one stable application message.
+ */
+export type ChatStreamRegenerateRequest = {
+    /**
+     * Agentapikey
+     */
+    agentApiKey?: string | null;
+    /**
+     * Agentbaseurl
+     */
+    agentBaseUrl?: string | null;
+    /**
+     * Agentmodel
+     */
+    agentModel?: string | null;
+    /**
+     * Agentprovider
+     */
+    agentProvider?: string | null;
+    /**
+     * Agentreasoningeffort
+     */
+    agentReasoningEffort?: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Messageid
+     */
+    messageId: string;
+    /**
+     * Trigger
+     */
+    trigger: 'regenerate-message';
+};
+
+/**
  * ChatStreamRequest
  *
- * Configured AI SDK 6 request body for one request-owned chat stream.
+ * Trigger-discriminated request body for one request-owned chat stream.
  */
-export type ChatStreamRequest = {
+export type ChatStreamRequest = ({
+    trigger: 'submit-message';
+} & ChatStreamSubmitRequest) | ({
+    trigger: 'regenerate-message';
+} & ChatStreamRegenerateRequest);
+
+/**
+ * ChatStreamSubmitRequest
+ *
+ * Submit or Edit request for one request-owned chat stream.
+ */
+export type ChatStreamSubmitRequest = {
     action?: ChatStreamEditActionRequest | null;
     /**
      * Agentapikey
@@ -284,11 +335,7 @@ export type ChatStreamRequest = {
      * Id
      */
     id: string;
-    message?: PdfChatSubmittedMessageRequest | null;
-    /**
-     * Messageid
-     */
-    messageId?: string | null;
+    message: PdfChatSubmittedMessageRequest;
     /**
      * Selections
      */
@@ -296,8 +343,8 @@ export type ChatStreamRequest = {
     /**
      * Trigger
      */
-    trigger: 'submit-message' | 'regenerate-message';
-    workspaceState?: ChatThreadWorkspaceStateUpdate | null;
+    trigger: 'submit-message';
+    workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
 /**

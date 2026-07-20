@@ -1,719 +1,73 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
 import {
-  Fragment,
-  createElement,
-  useCallback,
-  useEffect,
-  useState,
-  type ComponentProps,
-  type ComponentType,
-  type ReactNode,
-} from "react";
-import { act, render, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  useAssistantRuntime,
-  useAuiState,
-  type AssistantRuntime,
-} from "@assistant-ui/react";
-import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+  apiUrl,
+  appendRun,
+  boundedWait,
+  projectA,
+  projectB,
+  renderRuntimeHarness,
+  type RuntimeHarness,
+  selectHarnessRoute,
+  selectedMessageText,
+  threadA,
+  threadB,
+  threadC,
+  waitForRemoteThread,
+  waitForRunning,
+  waitForStopped,
+  waitForStream,
+} from "./chat-runtime-test-support";
 
-import type { ChatThread } from "@/lib/chat/types";
-import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
-import { MessageList } from "@/sections/chat/messages/message-list";
-import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
-import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import {
-  WorkspaceScopeProvider,
-  useWorkspaceScope,
-} from "@/sections/workspace/workspace-scope";
-import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
-import {
-  ChatRuntimeProvider,
-  type MathReaderRunContext,
-  useMathReaderChatRuntime,
-} from "./chat-runtime-provider";
-import {
-  useSessionChatRuntimeDestructiveActions,
-  type SessionChatRuntimeDestructiveActions,
-} from "./session-chat-runtime";
-
-type NuqsAdapterProps = Omit<
-  ComponentProps<typeof NuqsTestingAdapter>,
-  "children"
-> & { children?: ReactNode };
-
-const OptionalChildrenNuqsTestingAdapter =
-  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
-
-const apiUrl = "http://api.test";
-const now = "2026-07-19T12:00:00.000Z";
-const projectA = "project-a";
-const projectB = "project-b";
-const threadA = "11111111-1111-4111-8111-111111111111";
-const threadB = "22222222-2222-4222-8222-222222222222";
-const threadC = "33333333-3333-4333-8333-333333333333";
-const boundedWait = { interval: 10, timeout: 1_000 } as const;
-const runConfig = {
-  custom: {
-    mathReader: {
-      selections: [],
-      settings: {},
-      workspaceState: {
-        activeDocumentId: null,
-        openDocumentIds: [],
-        pageByDocumentId: {},
-      },
-    },
-  },
-} satisfies { custom: { mathReader: MathReaderRunContext } };
-
-function threadFixture(id: string, projectId: string): ChatThread {
-  return {
-    created_at: now,
-    id,
-    preview: id,
-    project_id: projectId,
-    title: id,
-    updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
-    },
-  };
-}
-
-const threads = [
-  threadFixture(threadA, projectA),
-  threadFixture(threadB, projectA),
-  threadFixture(threadC, projectB),
-];
-
-type ControlledStream = Readonly<{
-  abort: () => void;
-  finish: () => void;
-  pushText: (text: string) => void;
-}>;
-
-function createControlledStream(
-  messageId: string,
-  signal: AbortSignal,
-  streams: Map<string, ControlledStream>,
-  activeStreams: Set<ControlledStream>,
-  onAbort: () => void,
-): Readonly<{ response: Response; stream: ControlledStream }> {
-  const encoder = new TextEncoder();
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let settled = false;
-  const enqueue = (chunk: unknown) => {
-    if (settled || !controller) return;
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
-  };
-  const release = () => {
-    signal.removeEventListener("abort", abort);
-    activeStreams.delete(controlledStream);
-    if (streams.get(messageId) === controlledStream) streams.delete(messageId);
-  };
-  const abort = () => {
-    if (settled) return;
-    settled = true;
-    release();
-    onAbort();
-    controller?.error(
-      new DOMException("The operation was aborted.", "AbortError"),
-    );
-  };
-  const stream = new ReadableStream<Uint8Array>({
-    start(nextController) {
-      controller = nextController;
-      enqueue({ type: "start", messageId });
-      enqueue({ type: "text-start", id: "text-1" });
-    },
-    cancel() {
-      if (settled) return;
-      settled = true;
-      release();
-      onAbort();
-    },
-  });
-  const controlledStream: ControlledStream = {
-    abort,
-    finish: () => {
-      if (settled) return;
-      enqueue({ type: "text-end", id: "text-1" });
-      enqueue({ type: "finish", finishReason: "stop" });
-      settled = true;
-      release();
-      controller?.close();
-    },
-    pushText: (text) =>
-      enqueue({ type: "text-delta", id: "text-1", delta: text }),
-  };
-  streams.set(messageId, controlledStream);
-  activeStreams.add(controlledStream);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
-  return {
-    response: new Response(stream, {
-      headers: {
-        "content-type": "text/event-stream",
-        "x-vercel-ai-ui-message-stream": "v1",
-      },
-      status: 200,
-    }),
-    stream: controlledStream,
-  };
-}
-
-function selectedMessageText(runtime: AssistantRuntime): string {
-  return runtime.thread
-    .getState()
-    .messages.flatMap(
-      (message) =>
-        message.content as readonly { type: string; text?: string }[],
-    )
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("|");
-}
-
-type RuntimeSnapshot = Readonly<{
-  actions: SessionChatRuntimeDestructiveActions;
-  deleteThread: ReturnType<typeof useThreadDelete>["deleteThread"];
-  localThreadId: string;
-  prepareRun: ReturnType<typeof useMathReaderChatRuntime>["prepareRun"];
-  projectId: string;
-  runtime: AssistantRuntime;
-}>;
-
-function Probe({
-  onSnapshot,
-}: {
-  onSnapshot: (value: RuntimeSnapshot) => void;
-}) {
-  const runtime = useAssistantRuntime();
-  const actions = useSessionChatRuntimeDestructiveActions();
-  const { prepareRun } = useMathReaderChatRuntime();
-  const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const {
-    activeProjectId,
-    apiUrl: scopeApiUrl,
-    threadId,
-  } = useWorkspaceScope();
-  const clearActiveThreadId = useCallback(() => undefined, []);
-  const { deleteThread } = useThreadDelete({
-    apiUrl: scopeApiUrl,
-    clearActiveThreadId,
-    projectId: activeProjectId,
-    threadId,
-  });
-
-  useEffect(() => {
-    onSnapshot({
-      actions,
-      deleteThread,
-      localThreadId,
-      prepareRun,
-      projectId: activeProjectId,
-      runtime,
-    });
-  }, [
-    actions,
-    activeProjectId,
-    deleteThread,
-    localThreadId,
-    onSnapshot,
-    prepareRun,
-    runtime,
-  ]);
-  return null;
-}
-
-function ProjectKeyedProbe({
-  onSnapshot,
-}: {
-  onSnapshot: (value: RuntimeSnapshot) => void;
-}) {
-  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
-  return (
-    <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
-      <Probe onSnapshot={onSnapshot} />
-    </WorkspaceSelectionScope>
+async function submitComposer(
+  harness: RuntimeHarness,
+  text: string,
+): Promise<void> {
+  const { container } = harness;
+  await waitFor(
+    () => assert.equal(harness.pendingQueryCount(), 0),
+    boundedWait,
   );
-}
-
-type RuntimeHarness = Readonly<{
-  aborted: Set<string>;
-  container: HTMLElement;
-  events: string[];
-  invalidatedQueryKeys: readonly unknown[][];
-  postThreadIds: string[];
-  streamRequests: Array<
-    Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
-  >;
-  putRequests: Array<Readonly<{ projectId: string; threadId: string }>>;
-  navigationAttempts: string[];
-  rejectNavigation: () => void;
-  releaseInitialization: () => void;
-  resolveNavigation: () => void;
-  routeUpdates: URLSearchParams[];
-  runtimeIdentities: AssistantRuntime[];
-  selectRoute: (projectId: string, threadId?: string) => void;
-  snapshot: () => RuntimeSnapshot;
-  stream: (threadId: string) => ControlledStream;
-  streams: Map<string, ControlledStream>;
-}>;
-
-function renderRuntimeHarness(
-  t: TestContext,
-  options: Readonly<{
-    delayInitialization?: boolean;
-    failInitialization?: boolean;
-    gateNavigation?: boolean;
-    initialProjectId: string;
-    initialThreadId?: string;
-    renderMessages?: boolean;
-    streamError?: Readonly<{
-      code: string;
-      details: Record<string, unknown>;
-      message: string;
-    }>;
-  }>,
-): RuntimeHarness {
-  const streams = new Map<string, ControlledStream>();
-  const activeStreams = new Set<ControlledStream>();
-  const aborted = new Set<string>();
-  const deletedThreads = new Set<string>();
-  const events: string[] = [];
-  const invalidatedQueryKeys: unknown[][] = [];
-  const navigationAttempts: string[] = [];
-  const postThreadIds: string[] = [];
-  const streamRequests: Array<
-    Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
-  > = [];
-  const putRequests: Array<Readonly<{ projectId: string; threadId: string }>> =
-    [];
-  const routeUpdates: URLSearchParams[] = [];
-  const runtimeIdentities: AssistantRuntime[] = [];
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { gcTime: Infinity, retry: false },
-      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
-    },
-  });
-  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
-  queryClient.invalidateQueries = ((filters, options) => {
-    if (filters?.queryKey) {
-      invalidatedQueryKeys.push([...filters.queryKey]);
-    }
-    return invalidateQueries(filters, options);
-  }) as typeof queryClient.invalidateQueries;
-  let latest: RuntimeSnapshot | undefined;
-  let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
-  let cleanupStarted = false;
-  let rejectPendingNavigation: (() => void) | undefined;
-  let resolvePendingNavigation: (() => void) | undefined;
-  let initializationSettled = !options.delayInitialization;
-  let resolveInitializationGate: (() => void) | undefined;
-  const initializationGate = options.delayInitialization
-    ? new Promise<void>((resolve) => {
-        resolveInitializationGate = resolve;
-      })
-    : Promise.resolve();
-  const releaseInitialization = () => {
-    if (initializationSettled) return;
-    initializationSettled = true;
-    resolveInitializationGate?.();
-  };
-  const onChatThreadNavigation = (
-    nextThreadId: string,
-    commit: () => Promise<void>,
-  ) => {
-    navigationAttempts.push(nextThreadId);
-    events.push(`navigate:${nextThreadId}`);
-    if (!options.gateNavigation) return commit();
-    return new Promise<void>((resolve, reject) => {
-      resolvePendingNavigation = () => {
-        resolvePendingNavigation = undefined;
-        rejectPendingNavigation = undefined;
-        resolve();
-      };
-      rejectPendingNavigation = () => {
-        resolvePendingNavigation = undefined;
-        rejectPendingNavigation = undefined;
-        reject(new Error("Navigation rejected by the test harness."));
-      };
-    });
-  };
-  const initialSearchParams = new URLSearchParams({
-    apiUrl,
-    projectId: options.initialProjectId,
-    ...(options.initialThreadId ? { threadId: options.initialThreadId } : {}),
-  });
-  const previousWorkspaceState = useWorkspaceStateStore.getState();
-  const originalFetch = globalThis.fetch;
-  const handleSnapshot = (snapshot: RuntimeSnapshot) => {
-    latest = snapshot;
-    runtimeIdentities.push(snapshot.runtime);
-  };
-
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    const projectThreadMatch = url.pathname.match(
-      /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
-    );
-    const streamMatch = url.pathname.match(
-      /^\/api\/v1\/chat\/threads\/([^/]+)\/stream$/,
-    );
-    const knownThread = threads.find((candidate) =>
-      url.pathname.includes(candidate.id),
-    );
-
-    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
-      return Response.json([
-        { id: projectA, name: "Project A" },
-        { id: projectB, name: "Project B" },
-      ]);
-    }
-    if (
-      request.method === "GET" &&
-      /^\/api\/v1\/projects\/[^/]+\/documents$/.test(url.pathname)
-    ) {
-      return Response.json([]);
-    }
-    if (
-      request.method === "GET" &&
-      /^\/api\/v1\/projects\/[^/]+\/chat\/threads$/.test(url.pathname)
-    ) {
-      const targetProjectId = url.pathname.split("/")[4];
-      return Response.json(
-        threads.filter(
-          (candidate) =>
-            candidate.project_id === targetProjectId &&
-            !deletedThreads.has(candidate.id),
-        ),
-      );
-    }
-    if (request.method === "PUT" && projectThreadMatch) {
-      const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;
-      putRequests.push({
-        projectId: capturedProjectId,
-        threadId: candidateRemoteId,
-      });
-      await initializationGate;
-      if (cleanupStarted) {
-        throw new DOMException("The test was cleaned up.", "AbortError");
-      }
-      events.push(`put:${candidateRemoteId}`);
-      if (options.failInitialization) {
-        return Response.json(
-          {
-            error: {
-              code: "initialization_failed",
-              message: "Unable to initialize this chat.",
-            },
-          },
-          { status: 500 },
-        );
-      }
-      return Response.json(threadFixture(candidateRemoteId, capturedProjectId));
-    }
-    if (request.method === "DELETE" && projectThreadMatch) {
-      const threadId = projectThreadMatch[2];
-      events.push(`delete:${threadId}`);
-      deletedThreads.add(threadId);
-      return new Response(null, { status: 204 });
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
-      return Response.json([]);
-    }
-    if (request.method === "GET" && knownThread) {
-      return Response.json(knownThread);
-    }
-    if (
-      request.method === "GET" &&
-      /^\/api\/v1\/chat\/threads\/[^/]+$/.test(url.pathname)
-    ) {
-      const remoteId = url.pathname.split("/").at(-1)!;
-      const initialized = putRequests.find(
-        (request) => request.threadId === remoteId,
-      );
-      if (initialized) {
-        return Response.json(threadFixture(remoteId, initialized.projectId));
-      }
-    }
-    if (request.method === "POST" && streamMatch) {
-      const threadId = streamMatch[1];
-      const body = (
-        typeof init?.body === "string"
-          ? JSON.parse(init.body)
-          : await request.clone().json()
-      ) as { id?: unknown };
-      postThreadIds.push(threadId);
-      streamRequests.push({
-        bodyThreadId: body.id,
-        pathThreadId: threadId,
-      });
-      events.push(`post:${threadId}`);
-      if (options.streamError) {
-        return Response.json(
-          {
-            error: {
-              ...options.streamError,
-              request_id: "private-request-id",
-            },
-          },
-          { status: 409 },
-        );
-      }
-      const controlled = createControlledStream(
-        threadId,
-        request.signal,
-        streams,
-        activeStreams,
-        () => {
-          aborted.add(threadId);
-          events.push(`abort:${threadId}`);
-        },
-      );
-      if (cleanupStarted) controlled.stream.abort();
-      return controlled.response;
-    }
-    return new Response(`Unexpected ${request.method} ${url.pathname}`, {
-      status: 500,
-    });
-  };
-
-  function TestTree() {
-    const [searchParams, setSearchParams] = useState(initialSearchParams);
-    useEffect(() => {
-      selectRoute = (nextProjectId, nextThreadId) => {
-        setSearchParams(
-          new URLSearchParams({
-            apiUrl,
-            projectId: nextProjectId,
-            ...(nextThreadId ? { threadId: nextThreadId } : {}),
-          }),
-        );
-      };
-      return () => {
-        selectRoute = undefined;
-      };
-    }, []);
-    const onUrlUpdate = useCallback((event: UrlUpdateEvent) => {
-      const nextSearchParams = new URLSearchParams(event.searchParams);
-      routeUpdates.push(nextSearchParams);
-      setSearchParams(nextSearchParams);
-    }, []);
-
-    return createElement(
-      OptionalChildrenNuqsTestingAdapter,
-      { hasMemory: true, onUrlUpdate, searchParams },
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(
-          SearchParamsContext.Provider,
-          { value: searchParams },
-          createElement(
-            WorkspaceScopeProvider,
-            null,
-            createElement(
-              WorkspaceNavigationProvider,
-              { onChatThreadNavigation },
-              createElement(
-                ChatRuntimeProvider,
-                null,
-                createElement(
-                  Fragment,
-                  null,
-                  createElement(ProjectKeyedProbe, {
-                    onSnapshot: handleSnapshot,
-                  }),
-                  options.renderMessages
-                    ? createElement(MessageList, {
-                        assistantRendering: {
-                          hideToolCalls: false,
-                          hydrateCitationTarget: async (target) => target,
-                          showReasoning: true,
-                          statementCitationTargetsByDocument: {},
-                        },
-                        chatStarted: true,
-                        createEditRunContext: () => runConfig.custom.mathReader,
-                        footer: null,
-                        onFork: () => undefined,
-                        projectDocuments: [],
-                      })
-                    : null,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+  const panel = within(container);
+  if (panel.queryByRole("heading", { name: "Projects" })) {
+    await panel.findByRole("button", { name: "Project A" });
   }
-
-  t.after(() => {
-    if (cleanupStarted) return;
-    cleanupStarted = true;
-    const cancelKnownRuns = () => {
-      const runtime = latest?.runtime;
-      if (!runtime) return;
-      const state = runtime.threads.getState();
-      const threadIds = new Set([
-        state.mainThreadId,
-        state.newThreadId,
-        ...state.threadIds,
-        ...state.archivedThreadIds,
-      ]);
-      for (const threadId of threadIds) {
-        if (!threadId) continue;
-        try {
-          runtime.threads.getById(threadId).cancelRun();
-        } catch {
-          // A concurrent delete may remove a runtime between the state read and cancel.
-        }
-      }
-    };
-    const abortControlledStreams = () => {
-      for (const stream of [...activeStreams]) stream.abort();
-    };
-    releaseInitialization();
-    resolvePendingNavigation?.();
-    abortControlledStreams();
-    try {
-      cancelKnownRuns();
-      abortControlledStreams();
-      view.unmount();
-    } finally {
-      useWorkspaceStateStore.setState({
-        activeProjectId: previousWorkspaceState.activeProjectId,
-        projects: previousWorkspaceState.projects,
-      });
-      queryClient.clear();
-      activeStreams.clear();
-      streams.clear();
-      deletedThreads.clear();
-      globalThis.fetch = originalFetch;
-    }
-  });
-  const view = render(createElement(TestTree));
-
-  return {
-    aborted,
-    container: view.container,
-    events,
-    invalidatedQueryKeys,
-    navigationAttempts,
-    postThreadIds,
-    streamRequests,
-    putRequests,
-    rejectNavigation: () => {
-      assert.ok(rejectPendingNavigation);
-      const rejectNavigation = rejectPendingNavigation;
-      rejectNavigation();
-    },
-    releaseInitialization,
-    resolveNavigation: () => {
-      assert.ok(resolvePendingNavigation);
-      resolvePendingNavigation();
-    },
-    routeUpdates,
-    runtimeIdentities,
-    selectRoute: (projectId, threadId) => {
-      assert.ok(selectRoute);
-      selectRoute(projectId, threadId);
-    },
-    snapshot: () => {
-      assert.ok(latest);
-      return latest;
-    },
-    stream: (threadId) => {
-      const stream = streams.get(threadId);
-      assert.ok(stream, `Expected a controlled stream for ${threadId}`);
-      return stream;
-    },
-    streams,
-  };
-}
-
-async function waitForRemoteThread(
-  harness: RuntimeHarness,
-  threadId: string,
-): Promise<RuntimeSnapshot> {
+  let composer!: HTMLTextAreaElement;
   await waitFor(() => {
-    assert.equal(
-      harness.snapshot().runtime.threads.mainItem.getState().remoteId,
-      threadId,
-    );
+    composer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    assert.equal(composer.disabled, false);
+    composer.focus();
+    assert.equal(document.activeElement, composer);
   }, boundedWait);
-  return harness.snapshot();
+  const user = userEvent.setup();
+  if (composer.value) await user.clear(composer);
+  await user.type(composer, text);
+  assert.equal(composer.value, text);
+  let send!: HTMLButtonElement;
+  await waitFor(() => {
+    send = panel.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    assert.equal(send.disabled, false);
+  }, boundedWait);
+  fireEvent.click(send);
 }
 
-async function waitForStream(
-  harness: RuntimeHarness,
+async function selectProjectThreadFromControls(
+  container: HTMLElement,
+  projectName: string,
   threadId: string,
 ): Promise<void> {
-  await waitFor(() => assert.ok(harness.streams.has(threadId)), boundedWait);
-}
-
-async function waitForRunning(
-  runtime: AssistantRuntime,
-  threadIds: readonly string[],
-): Promise<void> {
-  await waitFor(() => {
-    for (const threadId of threadIds) {
-      assert.equal(
-        runtime.threads.getById(threadId).getState().isRunning,
-        true,
-      );
-    }
-  }, boundedWait);
-}
-
-async function waitForStopped(
-  runtime: AssistantRuntime,
-  threadIds: readonly string[],
-): Promise<void> {
-  await waitFor(() => {
-    for (const threadId of threadIds) {
-      assert.equal(
-        runtime.threads.getById(threadId).getState().isRunning,
-        false,
-      );
-    }
-  }, boundedWait);
-}
-
-async function appendRun(
-  runtime: AssistantRuntime,
-  prompt: string,
-): Promise<void> {
-  await act(async () => {
-    runtime.thread.append({
-      role: "user",
-      content: [{ type: "text", text: prompt }],
-      runConfig,
-    });
-  });
-}
-
-async function selectHarnessRoute(
-  harness: RuntimeHarness,
-  projectId: string,
-  threadId?: string,
-): Promise<void> {
-  await act(async () => {
-    harness.selectRoute(projectId, threadId);
-  });
+  const controls = within(container);
+  fireEvent.click(
+    await controls.findByRole("button", { name: projectName }),
+  );
+  fireEvent.click(await controls.findByRole("button", { name: threadId }));
 }
 
 test(
@@ -922,24 +276,281 @@ test(
 );
 
 test(
+  "queued New Chat waits for A acknowledgement, then selects B before A streams",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayInitialization: true,
+      initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const first = harness.snapshot();
+    const localA = first.localThreadId;
+    await submitComposer(harness, "Draft A");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalA = harness.putRequests[0]!.threadId;
+
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "New chat" }),
+    );
+    await act(async () => Promise.resolve());
+    assert.equal(harness.snapshot().localThreadId, localA);
+    assert.equal(harness.putRequests.length, 1);
+    assert.deepEqual(harness.postThreadIds, []);
+
+    await act(async () => {
+      harness.releaseInitialization();
+    });
+    await waitFor(() => {
+      assert.notEqual(harness.snapshot().localThreadId, localA);
+      assert.equal(
+        first.runtime.threads.mainItem.getState().remoteId,
+        undefined,
+      );
+    }, boundedWait);
+    await waitForStream(harness, canonicalA);
+    assert.deepEqual(harness.navigationAttempts, []);
+    assert.equal(harness.aborted.has(canonicalA), false);
+
+    await submitComposer(harness, "Draft B");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 2),
+      boundedWait,
+    );
+    const canonicalB = harness.putRequests[1]!.threadId;
+    assert.notEqual(canonicalA, canonicalB);
+    await waitForStream(harness, canonicalB);
+
+    await act(async () => {
+      harness.stream(canonicalA).pushText("A retained offscreen");
+      harness.stream(canonicalB).pushText("B visible");
+    });
+    await waitFor(() => {
+      assert.match(selectedMessageText(first.runtime), /B visible/);
+      assert.doesNotMatch(
+        selectedMessageText(first.runtime),
+        /A retained offscreen/,
+      );
+    }, boundedWait);
+
+    const controls = within(harness.container);
+    fireEvent.click(
+      await controls.findByRole("button", { name: "Project A" }),
+    );
+    fireEvent.click(
+      await controls.findByRole("button", { name: canonicalA }),
+    );
+    await waitFor(() => {
+      assert.equal(
+        first.runtime.threads.mainItem.getState().remoteId,
+        canonicalA,
+      );
+      assert.match(selectedMessageText(first.runtime), /A retained offscreen/);
+    }, boundedWait);
+    await act(async () => {
+      harness.stream(canonicalA).finish();
+      harness.stream(canonicalB).finish();
+    });
+    await waitForStopped(first.runtime, [canonicalA, canonicalB]);
+  },
+);
+
+test(
+  "threadless project B waits for A acknowledgement and owns its singleton draft",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayInitialization: true,
+      initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+      workspaceStateForCapture: (_captureNumber, projectId) => ({
+        activeDocumentId: `${projectId}-document`,
+        openDocumentIds: [`${projectId}-document`],
+        pageByDocumentId: { [`${projectId}-document`]: 1 },
+      }),
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const first = harness.snapshot();
+    const localA = first.localThreadId;
+    await submitComposer(harness, "Project A draft");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalA = harness.putRequests[0]!.threadId;
+
+    fireEvent.click(
+      await within(harness.container).findByRole("button", {
+        name: "New thread in Project B",
+      }),
+    );
+    await waitFor(() => {
+      assert.equal(harness.snapshot().projectId, projectB);
+      assert.equal(harness.snapshot().localThreadId, localA);
+    }, boundedWait);
+    assert.equal(harness.putRequests.length, 1);
+    assert.deepEqual(harness.postThreadIds, []);
+
+    await act(async () => harness.releaseInitialization());
+    await waitFor(() => {
+      assert.equal(harness.snapshot().projectId, projectB);
+      assert.notEqual(harness.snapshot().localThreadId, localA);
+      assert.equal(
+        first.runtime.threads.mainItem.getState().remoteId,
+        undefined,
+      );
+    }, boundedWait);
+    await waitForStream(harness, canonicalA);
+    assert.deepEqual(harness.navigationAttempts, []);
+
+    await submitComposer(harness, "Project B draft");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 2),
+      boundedWait,
+    );
+    assert.equal(harness.putRequests[1]!.projectId, projectB);
+    const canonicalB = harness.putRequests[1]!.threadId;
+    await waitForStream(harness, canonicalB);
+    assert.deepEqual(harness.streamRequests, [
+      { bodyThreadId: canonicalA, pathThreadId: canonicalA },
+      { bodyThreadId: canonicalB, pathThreadId: canonicalB },
+    ]);
+    assert.deepEqual(
+      harness.streamBodies.map((request) => {
+        assert.equal(request.trigger, "submit-message");
+        if (request.trigger !== "submit-message") {
+          assert.fail("Expected submit request");
+        }
+        return request.workspaceState;
+      }),
+      [
+        {
+          activeDocumentId: "project-a-document",
+          openDocumentIds: ["project-a-document"],
+          pageByDocumentId: { "project-a-document": 1 },
+        },
+        {
+          activeDocumentId: "project-b-document",
+          openDocumentIds: ["project-b-document"],
+          pageByDocumentId: { "project-b-document": 1 },
+        },
+      ],
+    );
+    assert.equal(harness.aborted.has(canonicalA), false);
+
+    await act(async () => {
+      harness.stream(canonicalA).finish();
+      harness.stream(canonicalB).finish();
+    });
+    await waitForStopped(first.runtime, [canonicalA, canonicalB]);
+  },
+);
+
+test(
+  "an untouched empty singleton draft is re-scoped to project B",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const localDraft = harness.snapshot().localThreadId;
+
+    fireEvent.click(
+      await within(harness.container).findByRole("button", {
+        name: "New thread in Project B",
+      }),
+    );
+    await waitFor(() => {
+      assert.equal(harness.snapshot().projectId, projectB);
+      assert.equal(harness.snapshot().localThreadId, localDraft);
+    }, boundedWait);
+    const draft = harness.snapshot();
+    await submitComposer(harness, "Owned by project B");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+    assert.equal(harness.putRequests[0]!.projectId, projectB);
+    const canonicalB = harness.putRequests[0]!.threadId;
+    await waitForStream(harness, canonicalB);
+    await act(async () => harness.stream(canonicalB).finish());
+    await waitForStopped(draft.runtime, [canonicalB]);
+  },
+);
+
+test(
+  "initialization failure keeps A selected and does not manufacture queued B",
+  { timeout: 5_000 },
+  async (t) => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", onUnhandled);
+    t.after(() => process.off("unhandledRejection", onUnhandled));
+    const harness = renderRuntimeHarness(t, {
+      delayInitialization: true,
+      failInitialization: true,
+      initialProjectId: projectA,
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const first = harness.snapshot();
+    const localA = first.localThreadId;
+    await submitComposer(harness, "Failing draft A");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "New chat" }),
+    );
+
+    await act(async () => {
+      harness.releaseInitialization();
+    });
+    await within(document.body).findByText("Unable to start this chat.");
+    assert.equal(harness.snapshot().localThreadId, localA);
+    assert.equal(first.runtime.threads.getState().newThreadId, localA);
+    assert.equal(harness.putRequests.length, 1);
+    assert.deepEqual(harness.postThreadIds, []);
+    assert.deepEqual(harness.navigationAttempts, []);
+    assert.deepEqual(harness.routeUpdates, []);
+    await act(async () => Promise.resolve());
+    assert.deepEqual(unhandled, []);
+  },
+);
+
+test(
   "delayed initialization auto-selects the canonical thread while its draft remains selected",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       delayInitialization: true,
       initialProjectId: projectA,
+      renderChatPanel: true,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
     const initial = harness.snapshot();
-    initial.prepareRun(
-      initial.localThreadId,
-      undefined,
-      "Delayed initialization",
-      runConfig.custom.mathReader,
-    );
-    await appendRun(initial.runtime, "Initialize under A");
+    await submitComposer(harness, "Initialize under A");
     await waitFor(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,
@@ -1004,24 +615,24 @@ test(
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
 
-    await selectHarnessRoute(harness, projectB);
+    fireEvent.click(
+      await within(harness.container).findByRole("button", {
+        name: "New thread in Project B",
+      }),
+    );
     await waitFor(() => {
       assert.equal(harness.snapshot().projectId, projectB);
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
     const draft = harness.snapshot();
-    draft.prepareRun(
-      draft.localThreadId,
-      undefined,
-      "Project B draft",
-      runConfig.custom.mathReader,
-    );
-    await appendRun(draft.runtime, "Initialize under B");
+    await submitComposer(harness, "Initialize under B");
     await waitFor(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,
@@ -1053,25 +664,25 @@ test(
     const harness = renderRuntimeHarness(t, {
       delayInitialization: true,
       initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
     const initial = harness.snapshot();
-    initial.prepareRun(
-      initial.localThreadId,
-      undefined,
-      "Same-project delayed initialization",
-      runConfig.custom.mathReader,
-    );
-    await appendRun(initial.runtime, "Initialize A before selecting B");
+    await submitComposer(harness, "Initialize A before selecting B");
     await waitFor(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,
     );
     const canonicalThreadId = harness.putRequests[0].threadId;
 
-    await selectHarnessRoute(harness, projectA, threadB);
+    await selectProjectThreadFromControls(
+      harness.container,
+      "Project A",
+      threadB,
+    );
     await waitForRemoteThread(harness, threadB);
     await act(async () => {
       harness.releaseInitialization();
@@ -1081,7 +692,7 @@ test(
     assert.equal(harness.snapshot().projectId, projectA);
     assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadB);
     assert.deepEqual(harness.navigationAttempts, []);
-    assert.deepEqual(harness.routeUpdates, []);
+    assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), threadB);
     assert.equal(
       initial.runtime.threads.getById(canonicalThreadId).getState().isRunning,
       true,
@@ -1096,88 +707,6 @@ test(
 );
 
 test(
-  "cross-project navigation keeps delayed A offscreen while C streams independently",
-  { timeout: 5_000 },
-  async (t) => {
-    const harness = renderRuntimeHarness(t, {
-      delayInitialization: true,
-      initialProjectId: projectA,
-    });
-    await waitFor(() => {
-      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
-    }, boundedWait);
-    const initial = harness.snapshot();
-    initial.prepareRun(
-      initial.localThreadId,
-      undefined,
-      "Cross-project delayed initialization",
-      runConfig.custom.mathReader,
-    );
-    await appendRun(initial.runtime, "Initialize A before selecting C");
-    await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
-      boundedWait,
-    );
-    const canonicalThreadId = harness.putRequests[0].threadId;
-
-    await selectHarnessRoute(harness, projectB, threadC);
-    await waitForRemoteThread(harness, threadC);
-    await act(async () => {
-      harness.releaseInitialization();
-    });
-    await waitForStream(harness, canonicalThreadId);
-    await appendRun(initial.runtime, "Run C while A remains live");
-    await waitForStream(harness, threadC);
-    await waitForRunning(initial.runtime, [canonicalThreadId, threadC]);
-
-    await act(async () => {
-      harness.stream(canonicalThreadId).pushText("A retained offscreen");
-      harness.stream(threadC).pushText("C progressed independently");
-    });
-    await waitFor(() => {
-      assert.equal(harness.snapshot().projectId, projectB);
-      assert.equal(
-        initial.runtime.threads.mainItem.getState().remoteId,
-        threadC,
-      );
-      assert.match(
-        selectedMessageText(initial.runtime),
-        /C progressed independently/,
-      );
-      assert.doesNotMatch(
-        selectedMessageText(initial.runtime),
-        /A retained offscreen/,
-      );
-    }, boundedWait);
-    assert.deepEqual(harness.navigationAttempts, []);
-    assert.equal(harness.aborted.has(canonicalThreadId), false);
-
-    await selectHarnessRoute(harness, projectA, canonicalThreadId);
-    await waitFor(() => {
-      assert.equal(harness.snapshot().projectId, projectA);
-      assert.equal(
-        initial.runtime.threads.mainItem.getState().remoteId,
-        canonicalThreadId,
-      );
-      assert.match(
-        selectedMessageText(initial.runtime),
-        /A retained offscreen/,
-      );
-      assert.doesNotMatch(
-        selectedMessageText(initial.runtime),
-        /C progressed independently/,
-      );
-    }, boundedWait);
-
-    await act(async () => {
-      harness.stream(canonicalThreadId).finish();
-      harness.stream(threadC).finish();
-    });
-    await waitForStopped(initial.runtime, [canonicalThreadId, threadC]);
-  },
-);
-
-test(
   "initialization failure after navigation cannot steal the newer route",
   { timeout: 5_000 },
   async (t) => {
@@ -1185,42 +714,36 @@ test(
       delayInitialization: true,
       failInitialization: true,
       initialProjectId: projectA,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+      renderToaster: true,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
     const initial = harness.snapshot();
-    initial.prepareRun(
-      initial.localThreadId,
-      undefined,
-      "Failed delayed initialization",
-      runConfig.custom.mathReader,
-    );
-    let initializationResult!: Promise<unknown>;
-    await act(async () => {
-      initializationResult = initial.runtime.threads.mainItem.initialize().then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      await Promise.resolve();
-    });
+    await submitComposer(harness, "Failed delayed initialization");
     await waitFor(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,
     );
 
-    await selectHarnessRoute(harness, projectB, threadC);
+    await selectProjectThreadFromControls(
+      harness.container,
+      "Project B",
+      threadC,
+    );
     await waitForRemoteThread(harness, threadC);
     await act(async () => {
       harness.releaseInitialization();
     });
-    const initializationError = await initializationResult;
-    assert.match(String(initializationError), /Failed to ensure thread/);
+    await within(document.body).findByText("Unable to start this chat.");
 
     assert.equal(harness.snapshot().projectId, projectB);
     assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadC);
     assert.deepEqual(harness.navigationAttempts, []);
-    assert.deepEqual(harness.routeUpdates, []);
+    assert.equal(harness.routeUpdates.at(-1)?.get("projectId"), projectB);
+    assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), threadC);
     assert.deepEqual(harness.postThreadIds, []);
   },
 );
@@ -1242,19 +765,13 @@ test(
       delayInitialization: true,
       gateNavigation: true,
       initialProjectId: projectA,
+      renderChatPanel: true,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
     const initial = harness.snapshot();
-    initial.prepareRun(
-      initial.localThreadId,
-      undefined,
-      "Rejected navigation",
-      runConfig.custom.mathReader,
-    );
-
-    await appendRun(initial.runtime, "Initialize despite rejected navigation");
+    await submitComposer(harness, "Initialize despite rejected navigation");
     await waitFor(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,

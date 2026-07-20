@@ -3,15 +3,15 @@
 import {
   getExternalStoreMessages,
   useAssistantRuntime,
-  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsBoolean, useQueryState } from "nuqs";
-import { useCallback, useMemo, useRef, type FormEvent } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 import { setChatThreadDetailCache } from "@/hooks/use-server-state";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   backendSelectionsForChat,
   pendingSelectionDocumentTitle,
@@ -44,7 +44,6 @@ const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 export function ChatPanel() {
   const queryClient = useQueryClient();
   const runtime = useAssistantRuntime();
-  const aui = useAui();
   const {
     activeProjectId: projectId,
     apiUrl,
@@ -52,7 +51,7 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { prepareRun } = useMathReaderChatRuntime();
+  const { prepareRun, startNewDraft } = useMathReaderChatRuntime();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -68,7 +67,6 @@ export function ChatPanel() {
   const { settingsPayload } = useChatRunContext();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
-  const composerText = useAuiState((state) => state.composer.text);
   const threadMessages = useAuiState((state) => state.thread.messages);
   const runtimeMessages = useMemo(
     () =>
@@ -87,12 +85,13 @@ export function ChatPanel() {
   const captureRunContext = useCallback(
     (
       selections: MathReaderRunContext["selections"],
+      captureWorkspace = captureWorkspaceRef.current,
     ): MathReaderRunContext | null => {
       if (!projectId) {
         toast.error(MISSING_PROJECT_MESSAGE);
         return null;
       }
-      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      const workspaceCapture = captureWorkspace?.() ?? null;
       const expectedScope = { apiUrl, projectId, threadId: threadId ?? null };
       if (
         !workspaceCapture ||
@@ -109,61 +108,90 @@ export function ChatPanel() {
     },
     [apiUrl, captureWorkspaceRef, projectId, settingsPayload, threadId],
   );
+  const captureRunContextRef = useLatestRef(captureRunContext);
+  const pendingSelectionsRef = useLatestRef(pendingSelections);
 
   const handleSubmit = useCallback(
-    (event: FormEvent<HTMLFormElement>) => {
-      if (hasResolvingSelection) {
-        event.preventDefault();
-        return;
-      }
-      const submittedText = composerText.trim();
-      const selections = backendSelectionsForChat(
-        pendingSelections.map((entry) => entry.selection),
-      );
-      const context = captureRunContext(selections);
-      if (!submittedText || !context) {
-        event.preventDefault();
-        return;
-      }
-      aui
-        .thread()
-        .composer()
-        .setRunConfig({
-          custom: { mathReader: context },
-        });
-      prepareRun(localThreadId, remoteThreadId, submittedText, context);
-      removePendingEntries(pendingSelections.map(({ id }) => ({ id })));
+    (event: { preventDefault: () => void }) => {
+      event.preventDefault();
+      void (async () => {
+        const initialThread = runtime.threads.getById(localThreadId);
+        const initialComposer = initialThread.composer;
+        const initialState = initialComposer.getState();
+        if (
+          initialThread.getState().isRunning ||
+          !initialState.canSend ||
+          hasResolvingSelection
+        ) {
+          return;
+        }
+        const captureActionContext = captureRunContextRef.current;
+        const captureActionWorkspace = captureWorkspaceRef.current;
+        const title = initialState.text.trim();
+        if (!title || !prepareRun(localThreadId, remoteThreadId, title)) {
+          toast.error("Wait for the selected chat to finish opening.");
+          return;
+        }
+        try {
+          if (!remoteThreadId || remoteThreadId.startsWith("__LOCALID_")) {
+            await runtime.threads.getItemById(localThreadId).initialize();
+          }
+
+          const submittingThread = runtime.threads.getById(localThreadId);
+          const submittingComposer = submittingThread.composer;
+          const composerState = submittingComposer.getState();
+          const submittedText = composerState.text.trim();
+          const pending = pendingSelectionsRef.current;
+          if (
+            submittingThread.getState().isRunning ||
+            !composerState.canSend ||
+            pending.some((entry) => entry.status === "resolving") ||
+            !submittedText
+          ) {
+            return;
+          }
+          const context = captureActionContext(
+            backendSelectionsForChat(pending.map((entry) => entry.selection)),
+            captureActionWorkspace,
+          );
+          if (!context) return;
+
+          submittingThread.append({
+            role: "user",
+            content: [{ type: "text", text: submittedText }],
+            runConfig: { custom: { mathReader: context } },
+          });
+          submittingComposer.setText("");
+          removePendingEntries(pending.map(({ id }) => ({ id })));
+        } catch (error) {
+          toast.error(
+            remoteThreadId && !remoteThreadId.startsWith("__LOCALID_")
+              ? "Unable to send this message."
+              : "Unable to start this chat.",
+            {
+              description:
+                error instanceof Error ? error.message : "Please try again.",
+            },
+          );
+        }
+      })();
     },
     [
-      aui,
-      captureRunContext,
-      composerText,
+      captureRunContextRef,
+      captureWorkspaceRef,
       hasResolvingSelection,
       localThreadId,
-      pendingSelections,
+      pendingSelectionsRef,
       prepareRun,
       remoteThreadId,
       removePendingEntries,
+      runtime,
     ],
   );
 
   const createEditRunContext = useCallback(
-    (message: PdfChatMessage) => {
-      const context = captureRunContext(message.metadata?.selections ?? []);
-      if (context) {
-        prepareRun(
-          localThreadId,
-          remoteThreadId,
-          message.parts
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join(" "),
-          context,
-        );
-      }
-      return context;
-    },
-    [captureRunContext, localThreadId, prepareRun, remoteThreadId],
+    () => captureRunContext([]),
+    [captureRunContext],
   );
 
   const handleFork = useCallback(
@@ -205,9 +233,9 @@ export function ChatPanel() {
   );
 
   const handleNewThread = useCallback(() => {
-    void runtime.threads.switchToNewThread();
+    void startNewDraft();
     navigation.startNewChatFromHeader();
-  }, [navigation, runtime]);
+  }, [navigation, startNewDraft]);
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">

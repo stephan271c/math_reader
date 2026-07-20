@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useState, type MouseEventHandler } from "react";
 import {
   ActionBarPrimitive,
   ErrorPrimitive,
@@ -30,6 +30,7 @@ interface AssistantMessageProps {
   messageId: string;
   message: AssistantChatMessage;
   isLoading: boolean;
+  onReload?: MouseEventHandler<HTMLButtonElement>;
   onFork?: (assistantMessageId: string) => void;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
@@ -165,6 +166,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   messageId,
   message,
   isLoading,
+  onReload,
   onFork,
   showReasoning = false,
   hideToolCalls = false,
@@ -211,16 +213,13 @@ export const AssistantMessage = memo(function AssistantMessage({
               </TooltipIconButton>
             ) : null}
             {canReload ? (
-              <ActionBarPrimitive.Reload
-                render={
-                  <TooltipIconButton
-                    variant="ghost"
-                    tooltip="Regenerate response"
-                  />
-                }
+              <TooltipIconButton
+                variant="ghost"
+                tooltip="Regenerate response"
+                onClick={onReload}
               >
                 <RefreshCcw />
-              </ActionBarPrimitive.Reload>
+              </TooltipIconButton>
             ) : null}
           </ActionBarPrimitive.Root>
         ) : null}

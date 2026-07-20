@@ -208,28 +208,43 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         "agentBaseUrl",
         "agentReasoningEffort",
     }
-    expected = {
-        "ChatStreamRequest": (
-            runtime_fields
-            | {
-                "action",
-                "id",
-                "message",
-                "messageId",
-                "selections",
-                "trigger",
-                "workspaceState",
-            },
-            {"id", "trigger"},
-        ),
-        "ChatForkRequest": ({"workspaceState"}, {"workspaceState"}),
-    }
+    expected = {"ChatForkRequest": ({"workspaceState"}, {"workspaceState"})}
 
     for schema_name, (properties, required) in expected.items():
         request_schema = openapi_schema["components"]["schemas"][schema_name]
         assert request_schema["additionalProperties"] is False
         assert set(request_schema["properties"]) == properties
         assert set(request_schema.get("required", [])) == required
+
+    stream_union = openapi_schema["components"]["schemas"]["ChatStreamRequest"]
+    assert stream_union["discriminator"] == {
+        "propertyName": "trigger",
+        "mapping": {
+            "regenerate-message": "#/components/schemas/ChatStreamRegenerateRequest",
+            "submit-message": "#/components/schemas/ChatStreamSubmitRequest",
+        },
+    }
+    assert stream_union["oneOf"] == [
+        {"$ref": "#/components/schemas/ChatStreamSubmitRequest"},
+        {"$ref": "#/components/schemas/ChatStreamRegenerateRequest"},
+    ]
+
+    stream_members = {
+        "ChatStreamSubmitRequest": (
+            runtime_fields
+            | {"action", "id", "message", "selections", "trigger", "workspaceState"},
+            {"id", "message", "trigger", "workspaceState"},
+        ),
+        "ChatStreamRegenerateRequest": (
+            runtime_fields | {"id", "messageId", "trigger"},
+            {"id", "messageId", "trigger"},
+        ),
+    }
+    for schema_name, (properties, required) in stream_members.items():
+        request_schema = openapi_schema["components"]["schemas"][schema_name]
+        assert request_schema["additionalProperties"] is False
+        assert set(request_schema["properties"]) == properties
+        assert set(request_schema["required"]) == required
 
     request_schemas_by_path = {
         "/api/v1/chat/threads/{thread_id}/stream": "ChatStreamRequest",

@@ -506,6 +506,16 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   await page.keyboard.press("Enter");
   try {
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    await page.getByText("Browser question", { exact: true }).hover();
+    for (const edit of await page.getByRole("button", { name: "Edit" }).all()) {
+      await expect(edit).toBeDisabled();
+    }
+    await expect(
+      page.getByRole("button", { name: "Regenerate response" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry response" }),
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "Stop" }).click();
   } finally {
     releaseSlowResponse();
@@ -529,7 +539,10 @@ test("a failed first response hydrates its canonical human tail and Retry regene
   await expect.poll(() => log.startBodies.length).toBe(1);
   const createdThreadId = log.threadCreateBodies[0]!.threadId;
   await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
-  const humanTail = page.getByText(failedQuestion, { exact: true });
+  const humanTail = page
+    .locator("aside")
+    .last()
+    .getByText(failedQuestion, { exact: true });
   await expect(humanTail).toBeVisible();
   await expect(
     page.getByText(`Streamed answer for ${failedQuestion}`),

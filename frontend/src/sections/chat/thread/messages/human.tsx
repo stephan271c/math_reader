@@ -82,7 +82,6 @@ interface HumanMessageProps {
   messageId: string;
   message: HumanChatMessage;
   isLoading: boolean;
-  onEdit?: () => void;
   onRetry?: () => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }
@@ -91,7 +90,6 @@ export const HumanMessage = memo(function HumanMessage({
   messageId,
   message,
   isLoading,
-  onEdit,
   onRetry,
   projectDocuments = emptyProjectDocuments,
 }: HumanMessageProps) {
@@ -136,7 +134,6 @@ export const HumanMessage = memo(function HumanMessage({
                 className="size-8"
                 disabled={isLoading}
                 tooltip="Edit"
-                onClickCapture={onEdit}
               />
             }
           >

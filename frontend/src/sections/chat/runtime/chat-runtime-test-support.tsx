@@ -1,0 +1,1015 @@
+import "@/test/dom-test-setup";
+
+/* eslint-disable react-refresh/only-export-components -- test support intentionally exports harness helpers beside its mounted fixture components. */
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import type { TestContext } from "node:test";
+import {
+  Fragment,
+  createElement,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import { act, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  useAssistantRuntime,
+  useAuiState,
+  type AssistantRuntime,
+} from "@assistant-ui/react";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+
+import type {
+  ChatMessageRead,
+  ChatStreamRequest,
+  PublicChatSelection,
+} from "@/lib/api-client/types.gen";
+import { createPendingSelection } from "@/lib/chat/scope";
+import type { ChatThread } from "@/lib/chat/types";
+import { useSettingsStore } from "@/lib/settings-store";
+import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import { Toaster } from "@/components/ui/sonner";
+import { ProjectActionsProvider } from "@/hooks/use-project-actions";
+import { MessageList } from "@/sections/chat/messages/message-list";
+import { ProjectFolderSidebar } from "@/sections/navigation/ProjectFolderSidebar";
+import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { PdfViewerSelectionContext } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
+import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import {
+  WorkspaceScopeProvider,
+  useWorkspaceScope,
+} from "@/sections/workspace/workspace-scope";
+import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
+import { useSelection } from "@/providers/selection";
+import {
+  ChatRuntimeProvider,
+  type MathReaderRunContext,
+} from "./chat-runtime-provider";
+import {
+  useSessionChatRuntimeDestructiveActions,
+  type SessionChatRuntimeDestructiveActions,
+} from "./session-chat-runtime";
+
+const nextImageModuleUrl = `data:text/javascript,${encodeURIComponent(
+  "export default function TestImage() { return null; }",
+)}`;
+const nextImageLoaderSource = `
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "next/image") {
+    return { shortCircuit: true, url: ${JSON.stringify(nextImageModuleUrl)} };
+  }
+  return nextResolve(specifier, context);
+}
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".css")) {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export default {};"
+    };
+  }
+  return nextLoad(url, context);
+}
+`;
+register(
+  `data:text/javascript,${encodeURIComponent(nextImageLoaderSource)}`,
+  import.meta.url,
+);
+const { ChatPanel } = await import("@/sections/chat/chat-panel");
+
+type NuqsAdapterProps = Omit<
+  ComponentProps<typeof NuqsTestingAdapter>,
+  "children"
+> & { children?: ReactNode };
+
+const OptionalChildrenNuqsTestingAdapter =
+  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+
+export const apiUrl = "http://api.test";
+const now = "2026-07-19T12:00:00.000Z";
+export const projectA = "project-a";
+export const projectB = "project-b";
+export const threadA = "11111111-1111-4111-8111-111111111111";
+export const threadB = "22222222-2222-4222-8222-222222222222";
+export const threadC = "33333333-3333-4333-8333-333333333333";
+export const boundedWait = { interval: 10, timeout: 1_000 } as const;
+export const runConfig = {
+  custom: {
+    mathReader: {
+      selections: [],
+      settings: {},
+      workspaceState: {
+        activeDocumentId: null,
+        openDocumentIds: [],
+        pageByDocumentId: {},
+      },
+    },
+  },
+} satisfies { custom: { mathReader: MathReaderRunContext } };
+
+export const oldSettings = {
+  agentApiKey: "old-key",
+  agentBaseUrl: "https://old.example/v1",
+  agentModel: "old-model",
+  agentProvider: "openai",
+  agentReasoningEffort: "low",
+} as const;
+export const newSettings = {
+  agentApiKey: "new-key",
+  agentBaseUrl: "https://new.example/v1",
+  agentModel: "new-model",
+  agentProvider: "anthropic",
+  agentReasoningEffort: "high",
+} as const;
+const historicalSelection = {
+  document_id: "document-old",
+  document_title: "Historical selection",
+  pages: [
+    {
+      page_index: 2,
+      rects: [{ x0: 1, x1: 4, y0: 2, y1: 5 }],
+    },
+  ],
+  text: "Context from the original question",
+} satisfies PublicChatSelection;
+
+export function historyMessage(
+  threadId: string,
+  id: string,
+  role: ChatMessageRead["role"],
+  content: string,
+  selections = false,
+): ChatMessageRead {
+  return {
+    content,
+    created_at: now,
+    id,
+    metadata_json: selections
+      ? {
+          selections: [
+            { ...historicalSelection, pages: [...historicalSelection.pages] },
+          ],
+        }
+      : null,
+    role,
+    thread_id: threadId,
+    updated_at: now,
+  };
+}
+
+function threadFixture(id: string, projectId: string): ChatThread {
+  return {
+    created_at: now,
+    id,
+    preview: id,
+    project_id: projectId,
+    title: id,
+    updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
+  };
+}
+
+const threads = [
+  threadFixture(threadA, projectA),
+  threadFixture(threadB, projectA),
+  threadFixture(threadC, projectB),
+];
+
+type ControlledStream = Readonly<{
+  abort: () => void;
+  finish: () => void;
+  pushText: (text: string) => void;
+}>;
+
+function createControlledStream(
+  messageId: string,
+  signal: AbortSignal,
+  streams: Map<string, ControlledStream>,
+  activeStreams: Set<ControlledStream>,
+  onAbort: () => void,
+): Readonly<{ response: Response; stream: ControlledStream }> {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let settled = false;
+  const enqueue = (chunk: unknown) => {
+    if (settled || !controller) return;
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+  };
+  const release = () => {
+    signal.removeEventListener("abort", abort);
+    activeStreams.delete(controlledStream);
+    if (streams.get(messageId) === controlledStream) streams.delete(messageId);
+  };
+  const abort = () => {
+    if (settled) return;
+    settled = true;
+    release();
+    onAbort();
+    controller?.error(
+      new DOMException("The operation was aborted.", "AbortError"),
+    );
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(nextController) {
+      controller = nextController;
+      enqueue({ type: "start", messageId });
+      enqueue({ type: "text-start", id: "text-1" });
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      release();
+      onAbort();
+    },
+  });
+  const controlledStream: ControlledStream = {
+    abort,
+    finish: () => {
+      if (settled) return;
+      enqueue({ type: "text-end", id: "text-1" });
+      enqueue({ type: "finish", finishReason: "stop" });
+      settled = true;
+      release();
+      controller?.close();
+    },
+    pushText: (text) =>
+      enqueue({ type: "text-delta", id: "text-1", delta: text }),
+  };
+  streams.set(messageId, controlledStream);
+  activeStreams.add(controlledStream);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  return {
+    response: new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream",
+        "x-vercel-ai-ui-message-stream": "v1",
+      },
+      status: 200,
+    }),
+    stream: controlledStream,
+  };
+}
+
+export function selectedMessageText(runtime: AssistantRuntime): string {
+  return runtime.thread
+    .getState()
+    .messages.flatMap(
+      (message) =>
+        message.content as readonly { type: string; text?: string }[],
+    )
+    .filter((part) => part.type === "text")
+    .map((part) => part.text ?? "")
+    .join("|");
+}
+
+export type RuntimeSnapshot = Readonly<{
+  actions: SessionChatRuntimeDestructiveActions;
+  deleteThread: ReturnType<typeof useThreadDelete>["deleteThread"];
+  localThreadId: string;
+  projectId: string;
+  runtime: AssistantRuntime;
+}>;
+
+function Probe({
+  onSnapshot,
+}: {
+  onSnapshot: (value: RuntimeSnapshot) => void;
+}) {
+  const runtime = useAssistantRuntime();
+  const actions = useSessionChatRuntimeDestructiveActions();
+  const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const {
+    activeProjectId,
+    apiUrl: scopeApiUrl,
+    threadId,
+  } = useWorkspaceScope();
+  const clearActiveThreadId = useCallback(() => undefined, []);
+  const { deleteThread } = useThreadDelete({
+    apiUrl: scopeApiUrl,
+    clearActiveThreadId,
+    projectId: activeProjectId,
+    threadId,
+  });
+
+  useEffect(() => {
+    onSnapshot({
+      actions,
+      deleteThread,
+      localThreadId,
+      projectId: activeProjectId,
+      runtime,
+    });
+  }, [
+    actions,
+    activeProjectId,
+    deleteThread,
+    localThreadId,
+    onSnapshot,
+    runtime,
+  ]);
+  return null;
+}
+
+function ProjectKeyedProbe({
+  onSnapshot,
+}: {
+  onSnapshot: (value: RuntimeSnapshot) => void;
+}) {
+  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
+  return (
+    <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
+      <Probe onSnapshot={onSnapshot} />
+    </WorkspaceSelectionScope>
+  );
+}
+
+function WorkspaceCaptureRegistration({
+  onCapture,
+}: {
+  onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
+}) {
+  const captureWorkspaceRef = useWorkspaceCaptureRef();
+  const {
+    activeProjectId: projectId,
+    apiUrl: scopeApiUrl,
+    threadId,
+  } = useWorkspaceScope();
+  const capture = useCallback(() => {
+    return {
+      payload: onCapture(projectId),
+      scope: {
+        apiUrl: scopeApiUrl,
+        projectId,
+        threadId: threadId ?? null,
+      },
+    };
+  }, [onCapture, projectId, scopeApiUrl, threadId]);
+
+  useLayoutEffect(() => {
+    captureWorkspaceRef.current = capture;
+    return () => {
+      if (captureWorkspaceRef.current === capture) {
+        captureWorkspaceRef.current = null;
+      }
+    };
+  }, [capture, captureWorkspaceRef]);
+  return null;
+}
+
+const emptyPdfViewerHighlights = {
+  clearTransientHighlightOwner: () => true,
+  highlightBackendDocumentRegions: async () => true,
+  reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+};
+
+function ChatPanelSelectionFixture({
+  pendingSelectionText,
+}: {
+  pendingSelectionText?: string;
+}) {
+  const {
+    completePendingSelectionWithRawFallback,
+    removeCapturedPendingSelections,
+    reservePendingSelection,
+  } = useSelection();
+
+  useLayoutEffect(() => {
+    if (!pendingSelectionText) return;
+    const admitted = reservePendingSelection({
+      backendDocumentId: "fixture-backend-document",
+      highlightRegions: [],
+      rawSelection: createPendingSelection({
+        document_title: "fixture.pdf",
+        identity: {
+          type: "viewer",
+          viewerDocumentId: "fixture-viewer-document",
+        },
+        pages: [
+          {
+            page_index: 0,
+            rects: [{ x0: 0, y0: 0, x1: 10, y1: 10 }],
+          },
+        ],
+        text: pendingSelectionText,
+      }),
+    });
+    assert.equal(admitted.ok, true);
+    if (admitted.ok) {
+      assert.equal(
+        completePendingSelectionWithRawFallback(admitted.entry.id),
+        true,
+      );
+    }
+  }, [
+    completePendingSelectionWithRawFallback,
+    pendingSelectionText,
+    reservePendingSelection,
+  ]);
+
+  return (
+    <PdfViewerSelectionContext.Provider
+      value={{
+        addDraftToContext: () => null,
+        removePendingEntries: (entries) => {
+          removeCapturedPendingSelections(entries.map(({ id }) => id));
+        },
+        viewerSelectionDraft: null,
+      }}
+    >
+      <ChatPanel />
+    </PdfViewerSelectionContext.Provider>
+  );
+}
+
+function ProjectKeyedChatPanel({
+  onCapture,
+  pendingSelectionText,
+}: {
+  onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
+  pendingSelectionText?: string;
+}) {
+  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
+  return (
+    <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
+      <PdfViewerHighlightContext.Provider value={emptyPdfViewerHighlights}>
+        <WorkspaceCaptureRegistration onCapture={onCapture} />
+        <ChatPanelSelectionFixture
+          pendingSelectionText={pendingSelectionText}
+        />
+      </PdfViewerHighlightContext.Provider>
+    </WorkspaceSelectionScope>
+  );
+}
+
+function ProjectNavigation() {
+  return (
+    <ProjectActionsProvider>
+      <ProjectFolderSidebar onCollapse={() => undefined} />
+    </ProjectActionsProvider>
+  );
+}
+
+export type RuntimeHarness = Readonly<{
+  aborted: Set<string>;
+  container: HTMLElement;
+  events: string[];
+  invalidatedQueryKeys: readonly unknown[][];
+  pendingQueryCount: () => number;
+  postThreadIds: string[];
+  streamRequests: Array<
+    Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
+  >;
+  putRequests: Array<Readonly<{ projectId: string; threadId: string }>>;
+  navigationAttempts: string[];
+  rejectNavigation: () => void;
+  releaseInitialization: () => void;
+  resolveNavigation: () => void;
+  routeUpdates: URLSearchParams[];
+  runtimeIdentities: AssistantRuntime[];
+  selectRoute: (projectId: string, threadId?: string) => void;
+  snapshot: () => RuntimeSnapshot;
+  stream: (threadId: string) => ControlledStream;
+  streamBodies: ChatStreamRequest[];
+  streams: Map<string, ControlledStream>;
+  workspaceCaptureCount: () => number;
+}>;
+
+export function renderRuntimeHarness(
+  t: TestContext,
+  options: Readonly<{
+    delayInitialization?: boolean;
+    failInitialization?: boolean;
+    gateNavigation?: boolean;
+    initialProjectId: string;
+    initialThreadId?: string;
+    initialMessages?: ChatMessageRead[];
+    pendingSelectionText?: string;
+    renderChatPanel?: boolean;
+    renderMessages?: boolean;
+    renderProjectNavigation?: boolean;
+    renderToaster?: boolean;
+    streamError?: Readonly<{
+      code: string;
+      details: Record<string, unknown>;
+      message: string;
+    }>;
+    workspaceStateForCapture?: (
+      captureNumber: number,
+      projectId: string,
+    ) => MathReaderRunContext["workspaceState"];
+  }>,
+): RuntimeHarness {
+  const streams = new Map<string, ControlledStream>();
+  const activeStreams = new Set<ControlledStream>();
+  const aborted = new Set<string>();
+  const deletedThreads = new Set<string>();
+  const ensuredThreads: ChatThread[] = [];
+  const events: string[] = [];
+  const invalidatedQueryKeys: unknown[][] = [];
+  const navigationAttempts: string[] = [];
+  const postThreadIds: string[] = [];
+  const streamRequests: Array<
+    Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
+  > = [];
+  const streamBodies: ChatStreamRequest[] = [];
+  const putRequests: Array<Readonly<{ projectId: string; threadId: string }>> =
+    [];
+  const routeUpdates: URLSearchParams[] = [];
+  const runtimeIdentities: AssistantRuntime[] = [];
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
+  });
+  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
+  queryClient.invalidateQueries = ((filters, options) => {
+    if (filters?.queryKey) {
+      invalidatedQueryKeys.push([...filters.queryKey]);
+    }
+    return invalidateQueries(filters, options);
+  }) as typeof queryClient.invalidateQueries;
+  let latest: RuntimeSnapshot | undefined;
+  let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
+  let cleanupStarted = false;
+  let rejectPendingNavigation: (() => void) | undefined;
+  let resolvePendingNavigation: (() => void) | undefined;
+  let initializationSettled = !options.delayInitialization;
+  let initializationFailuresRemaining = options.failInitialization ? 1 : 0;
+  let resolveInitializationGate: (() => void) | undefined;
+  let workspaceCaptureCount = 0;
+  const initializationGate = options.delayInitialization
+    ? new Promise<void>((resolve) => {
+        resolveInitializationGate = resolve;
+      })
+    : Promise.resolve();
+  const releaseInitialization = () => {
+    if (initializationSettled) return;
+    initializationSettled = true;
+    resolveInitializationGate?.();
+  };
+  const onChatThreadNavigation = (
+    nextThreadId: string,
+    commit: () => Promise<void>,
+  ) => {
+    navigationAttempts.push(nextThreadId);
+    events.push(`navigate:${nextThreadId}`);
+    if (!options.gateNavigation) return commit();
+    return new Promise<void>((resolve, reject) => {
+      resolvePendingNavigation = () => {
+        resolvePendingNavigation = undefined;
+        rejectPendingNavigation = undefined;
+        resolve();
+      };
+      rejectPendingNavigation = () => {
+        resolvePendingNavigation = undefined;
+        rejectPendingNavigation = undefined;
+        reject(new Error("Navigation rejected by the test harness."));
+      };
+    });
+  };
+  const initialSearchParams = new URLSearchParams({
+    apiUrl,
+    projectId: options.initialProjectId,
+    ...(options.initialThreadId ? { threadId: options.initialThreadId } : {}),
+  });
+  const previousWorkspaceState = useWorkspaceStateStore.getState();
+  const originalFetch = globalThis.fetch;
+  const originalMatchMedia = window.matchMedia;
+  if (options.renderToaster && typeof originalMatchMedia !== "function") {
+    window.matchMedia = (query: string) =>
+      ({
+        addEventListener: () => undefined,
+        addListener: () => undefined,
+        dispatchEvent: () => false,
+        matches: false,
+        media: query,
+        onchange: null,
+        removeEventListener: () => undefined,
+        removeListener: () => undefined,
+      }) satisfies MediaQueryList;
+  }
+  const handleSnapshot = (snapshot: RuntimeSnapshot) => {
+    latest = snapshot;
+    runtimeIdentities.push(snapshot.runtime);
+  };
+  const handleWorkspaceCapture = (projectId: string) => {
+    workspaceCaptureCount += 1;
+    return (
+      options.workspaceStateForCapture?.(workspaceCaptureCount, projectId) ?? {
+        activeDocumentId: null,
+        openDocumentIds: [],
+        pageByDocumentId: {},
+      }
+    );
+  };
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const projectThreadMatch = url.pathname.match(
+      /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
+    );
+    const streamMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/stream$/,
+    );
+    const knownThread = threads.find((candidate) =>
+      url.pathname.includes(candidate.id),
+    );
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json([
+        { id: projectA, name: "Project A" },
+        { id: projectB, name: "Project B" },
+      ]);
+    }
+    if (
+      request.method === "GET" &&
+      /^\/api\/v1\/projects\/[^/]+\/documents$/.test(url.pathname)
+    ) {
+      return Response.json([]);
+    }
+    if (
+      request.method === "GET" &&
+      /^\/api\/v1\/projects\/[^/]+\/chat\/threads$/.test(url.pathname)
+    ) {
+      const targetProjectId = url.pathname.split("/")[4];
+      return Response.json(
+        [...ensuredThreads, ...threads].filter(
+          (candidate) =>
+            candidate.project_id === targetProjectId &&
+            !deletedThreads.has(candidate.id),
+        ),
+      );
+    }
+    if (request.method === "PUT" && projectThreadMatch) {
+      const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;
+      putRequests.push({
+        projectId: capturedProjectId,
+        threadId: candidateRemoteId,
+      });
+      await initializationGate;
+      if (cleanupStarted) {
+        throw new DOMException("The test was cleaned up.", "AbortError");
+      }
+      events.push(`put:${candidateRemoteId}`);
+      if (initializationFailuresRemaining > 0) {
+        initializationFailuresRemaining -= 1;
+        return Response.json(
+          {
+            error: {
+              code: "initialization_failed",
+              message: "Unable to initialize this chat.",
+            },
+          },
+          { status: 500 },
+        );
+      }
+      const ensuredThread = threadFixture(candidateRemoteId, capturedProjectId);
+      ensuredThreads.unshift(ensuredThread);
+      return Response.json(ensuredThread);
+    }
+    if (request.method === "DELETE" && projectThreadMatch) {
+      const threadId = projectThreadMatch[2];
+      events.push(`delete:${threadId}`);
+      deletedThreads.add(threadId);
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      return Response.json(options.initialMessages ?? []);
+    }
+    if (request.method === "GET" && knownThread) {
+      return Response.json(knownThread);
+    }
+    if (
+      request.method === "GET" &&
+      /^\/api\/v1\/chat\/threads\/[^/]+$/.test(url.pathname)
+    ) {
+      const remoteId = url.pathname.split("/").at(-1)!;
+      const initialized = putRequests.find(
+        (request) => request.threadId === remoteId,
+      );
+      if (initialized) {
+        return Response.json(threadFixture(remoteId, initialized.projectId));
+      }
+    }
+    if (request.method === "POST" && streamMatch) {
+      const threadId = streamMatch[1];
+      const body = (
+        typeof init?.body === "string"
+          ? JSON.parse(init.body)
+          : await request.clone().json()
+      ) as { id?: unknown };
+      postThreadIds.push(threadId);
+      streamRequests.push({
+        bodyThreadId: body.id,
+        pathThreadId: threadId,
+      });
+      streamBodies.push(body as ChatStreamRequest);
+      events.push(`post:${threadId}`);
+      if (options.streamError) {
+        return Response.json(
+          {
+            error: {
+              ...options.streamError,
+              request_id: "private-request-id",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      const controlled = createControlledStream(
+        threadId,
+        request.signal,
+        streams,
+        activeStreams,
+        () => {
+          aborted.add(threadId);
+          events.push(`abort:${threadId}`);
+        },
+      );
+      if (cleanupStarted) controlled.stream.abort();
+      return controlled.response;
+    }
+    return new Response(`Unexpected ${request.method} ${url.pathname}`, {
+      status: 500,
+    });
+  };
+
+  function TestTree() {
+    const [searchParams, setSearchParams] = useState(initialSearchParams);
+    useEffect(() => {
+      selectRoute = (nextProjectId, nextThreadId) => {
+        setSearchParams(
+          new URLSearchParams({
+            apiUrl,
+            projectId: nextProjectId,
+            ...(nextThreadId ? { threadId: nextThreadId } : {}),
+          }),
+        );
+      };
+      return () => {
+        selectRoute = undefined;
+      };
+    }, []);
+    const onUrlUpdate = useCallback((event: UrlUpdateEvent) => {
+      const nextSearchParams = new URLSearchParams(event.searchParams);
+      routeUpdates.push(nextSearchParams);
+      setSearchParams(nextSearchParams);
+    }, []);
+
+    return createElement(
+      OptionalChildrenNuqsTestingAdapter,
+      { hasMemory: true, onUrlUpdate, searchParams },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          SearchParamsContext.Provider,
+          { value: searchParams },
+          createElement(
+            WorkspaceScopeProvider,
+            null,
+            createElement(
+              WorkspaceNavigationProvider,
+              { onChatThreadNavigation },
+              createElement(
+                ChatRuntimeProvider,
+                null,
+                createElement(
+                  Fragment,
+                  null,
+                  options.renderToaster ? createElement(Toaster) : null,
+                  createElement(ProjectKeyedProbe, {
+                    onSnapshot: handleSnapshot,
+                  }),
+                  options.renderProjectNavigation
+                    ? createElement(ProjectNavigation)
+                    : null,
+                  options.renderChatPanel
+                    ? createElement(ProjectKeyedChatPanel, {
+                        onCapture: handleWorkspaceCapture,
+                        pendingSelectionText: options.pendingSelectionText,
+                      })
+                    : null,
+                  options.renderMessages
+                    ? createElement(MessageList, {
+                        assistantRendering: {
+                          hideToolCalls: false,
+                          hydrateCitationTarget: async (target) => target,
+                          showReasoning: true,
+                          statementCitationTargetsByDocument: {},
+                        },
+                        chatStarted: true,
+                        createEditRunContext: () => runConfig.custom.mathReader,
+                        footer: null,
+                        onFork: () => undefined,
+                        projectDocuments: [],
+                      })
+                    : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  t.after(() => {
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    const cancelKnownRuns = () => {
+      const runtime = latest?.runtime;
+      if (!runtime) return;
+      const state = runtime.threads.getState();
+      const threadIds = new Set([
+        state.mainThreadId,
+        state.newThreadId,
+        ...state.threadIds,
+        ...state.archivedThreadIds,
+      ]);
+      for (const threadId of threadIds) {
+        if (!threadId) continue;
+        try {
+          runtime.threads.getById(threadId).cancelRun();
+        } catch {
+          // A concurrent delete may remove a runtime between the state read and cancel.
+        }
+      }
+    };
+    const abortControlledStreams = () => {
+      for (const stream of [...activeStreams]) stream.abort();
+    };
+    releaseInitialization();
+    resolvePendingNavigation?.();
+    abortControlledStreams();
+    try {
+      cancelKnownRuns();
+      abortControlledStreams();
+      view.unmount();
+    } finally {
+      useWorkspaceStateStore.setState({
+        activeProjectId: previousWorkspaceState.activeProjectId,
+        projects: previousWorkspaceState.projects,
+      });
+      useSettingsStore.getState().reset();
+      queryClient.clear();
+      activeStreams.clear();
+      streams.clear();
+      deletedThreads.clear();
+      ensuredThreads.length = 0;
+      globalThis.fetch = originalFetch;
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+  const view = render(createElement(TestTree));
+
+  return {
+    aborted,
+    container: view.container,
+    events,
+    invalidatedQueryKeys,
+    pendingQueryCount: () => queryClient.isFetching(),
+    navigationAttempts,
+    postThreadIds,
+    streamRequests,
+    putRequests,
+    rejectNavigation: () => {
+      assert.ok(rejectPendingNavigation);
+      const rejectNavigation = rejectPendingNavigation;
+      rejectNavigation();
+    },
+    releaseInitialization,
+    resolveNavigation: () => {
+      assert.ok(resolvePendingNavigation);
+      resolvePendingNavigation();
+    },
+    routeUpdates,
+    runtimeIdentities,
+    selectRoute: (projectId, threadId) => {
+      assert.ok(selectRoute);
+      selectRoute(projectId, threadId);
+    },
+    snapshot: () => {
+      assert.ok(latest);
+      return latest;
+    },
+    stream: (threadId) => {
+      const stream = streams.get(threadId);
+      assert.ok(stream, `Expected a controlled stream for ${threadId}`);
+      return stream;
+    },
+    streamBodies,
+    streams,
+    workspaceCaptureCount: () => workspaceCaptureCount,
+  };
+}
+
+export async function waitForRemoteThread(
+  harness: RuntimeHarness,
+  threadId: string,
+): Promise<RuntimeSnapshot> {
+  await waitFor(() => {
+    assert.equal(
+      harness.snapshot().runtime.threads.mainItem.getState().remoteId,
+      threadId,
+    );
+  }, boundedWait);
+  return harness.snapshot();
+}
+
+export async function waitForStream(
+  harness: RuntimeHarness,
+  threadId: string,
+): Promise<void> {
+  await waitFor(() => assert.ok(harness.streams.has(threadId)), boundedWait);
+}
+
+export async function waitForRunning(
+  runtime: AssistantRuntime,
+  threadIds: readonly string[],
+): Promise<void> {
+  await waitFor(() => {
+    for (const threadId of threadIds) {
+      assert.equal(
+        runtime.threads.getById(threadId).getState().isRunning,
+        true,
+      );
+    }
+  }, boundedWait);
+}
+
+export async function waitForStopped(
+  runtime: AssistantRuntime,
+  threadIds: readonly string[],
+): Promise<void> {
+  await waitFor(() => {
+    for (const threadId of threadIds) {
+      assert.equal(
+        runtime.threads.getById(threadId).getState().isRunning,
+        false,
+      );
+    }
+  }, boundedWait);
+}
+
+export async function appendRun(
+  runtime: AssistantRuntime,
+  prompt: string,
+): Promise<void> {
+  await act(async () => {
+    runtime.thread.append({
+      role: "user",
+      content: [{ type: "text", text: prompt }],
+      runConfig,
+    });
+  });
+}
+
+export async function selectHarnessRoute(
+  harness: RuntimeHarness,
+  projectId: string,
+  threadId?: string,
+): Promise<void> {
+  await act(async () => {
+    harness.selectRoute(projectId, threadId);
+  });
+}
+
+export function assertRequestSettings(
+  request: ChatStreamRequest,
+  settings: typeof newSettings,
+) {
+  assert.deepEqual(
+    {
+      agentApiKey: request.agentApiKey,
+      agentBaseUrl: request.agentBaseUrl,
+      agentModel: request.agentModel,
+      agentProvider: request.agentProvider,
+      agentReasoningEffort: request.agentReasoningEffort,
+    },
+    settings,
+  );
+}
+
+export async function applyAgentSettings(settings: typeof newSettings) {
+  await act(async () => {
+    useSettingsStore.getState().setAgentSettings(settings);
+  });
+}

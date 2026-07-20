@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
   ActiveSelectionRequest,
   ChatStreamRequest,
+  ChatStreamSubmitRequest,
   ResolvedSelectionResponse,
   SelectionResolveRequest,
 } from "../src/lib/api-client/types.gen";
@@ -413,7 +414,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(pendingCard(page, betaText)).toBeHidden();
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 
-  const startBody = log.startBodies[0] as ChatStreamRequest;
+  const startBody = log.startBodies[0] as ChatStreamSubmitRequest;
   expect(Object.keys(startBody).sort()).toEqual([
     "agentApiKey",
     "agentBaseUrl",
@@ -585,7 +586,7 @@ test("two locations in one PDF append highlights and clear independently", async
       "Streamed answer for Compare two places in the same document",
     ),
   ).toBeVisible();
-  const body = log.startBodies[0] as ChatStreamRequest;
+  const body = log.startBodies[0] as ChatStreamSubmitRequest;
   expect(
     (body.selections ?? []).map(({ document_id, text }) => ({
       document_id,

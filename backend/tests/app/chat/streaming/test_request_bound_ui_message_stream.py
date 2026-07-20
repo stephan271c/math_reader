@@ -14,8 +14,13 @@ from starlette.requests import ClientDisconnect
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
-from app.chat.routes import stream_chat_response
-from app.chat.schemas import ChatStreamRequest
+from app.chat.routes import (
+    _project_edit_stream_command,
+    _project_submit_stream_command,
+    stream_chat_response,
+)
+from app.chat.runs.commands import EditSelectionRequestKind
+from app.chat.schemas import ChatStreamRequest, ChatStreamSubmitRequest
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     ErrorChunk,
@@ -339,22 +344,52 @@ async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
     )
     assert mismatched.status_code == 422
 
+    foreign_submit = await client.post(
+        f"/api/v1/chat/threads/{wrong_thread['id']}/stream",
+        json=_submit_body(wrong_thread["id"], "Foreign canonical turn"),
+    )
+    assert foreign_submit.status_code == 200
+    foreign_messages = await _messages(client, wrong_thread["id"])
+
     submitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json=_submit_body(thread["id"], "Canonical"),
     )
     assert submitted.status_code == 200
     canonical_messages = await _messages(client, thread["id"])
+
+    foreign = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json={
+            "id": thread["id"],
+            "trigger": "regenerate-message",
+            "messageId": foreign_messages[-1]["id"],
+        },
+    )
+    assert foreign.status_code == 409
+
+    reloaded = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json={
+            "id": thread["id"],
+            "trigger": "regenerate-message",
+            "messageId": canonical_messages[-1]["id"],
+        },
+    )
+    assert reloaded.status_code == 200
+    replaced_messages = await _messages(client, thread["id"])
+    assert replaced_messages[-1]["id"] != canonical_messages[-1]["id"]
+
     stale = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
             "id": thread["id"],
             "trigger": "regenerate-message",
-            "messageId": str(uuid4()),
+            "messageId": canonical_messages[-1]["id"],
         },
     )
     assert stale.status_code == 409
-    assert await _messages(client, thread["id"]) == canonical_messages
+    assert await _messages(client, thread["id"]) == replaced_messages
 
     missing = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
@@ -364,10 +399,83 @@ async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
 
 
 def test_stream_request_schema_requires_wire_discriminators() -> None:
-    definitions = ChatStreamRequest.model_json_schema()["$defs"]
+    schema = ChatStreamRequest.model_json_schema()
+    definitions = schema["$defs"]
 
+    assert schema["discriminator"]["propertyName"] == "trigger"
+    assert "messageId" in definitions["ChatStreamRegenerateRequest"]["required"]
+    assert "messageId" not in definitions["ChatStreamSubmitRequest"]["properties"]
     assert "type" in definitions["PdfChatTextPartRequest"]["required"]
     assert "type" in definitions["ChatStreamEditActionRequest"]["required"]
+
+
+def test_stream_projection_preserves_submit_and_edit_selection_intent() -> None:
+    thread_id = str(uuid4())
+    omitted_body = _submit_body(thread_id, "Reuse historical context")
+    omitted_body.pop("selections")
+    target_message_id = str(uuid4())
+    omitted_body["action"] = {
+        "type": "edit",
+        "targetMessageId": target_message_id,
+    }
+    explicit_empty_body = _submit_body(thread_id, "Replace context")
+    explicit_empty_body["action"] = {
+        "type": "edit",
+        "targetMessageId": target_message_id,
+    }
+
+    omitted = ChatStreamRequest.model_validate(omitted_body).root
+    explicit_empty = ChatStreamRequest.model_validate(explicit_empty_body).root
+    submit = ChatStreamRequest.model_validate(
+        _submit_body(thread_id, "New question")
+    ).root
+
+    assert isinstance(omitted, ChatStreamSubmitRequest)
+    assert isinstance(explicit_empty, ChatStreamSubmitRequest)
+    assert isinstance(submit, ChatStreamSubmitRequest)
+    assert (
+        _project_edit_stream_command(omitted).selection_request.kind
+        is EditSelectionRequestKind.OMITTED
+    )
+    assert (
+        _project_edit_stream_command(explicit_empty).selection_request.kind
+        is EditSelectionRequestKind.EXPLICIT_EMPTY
+    )
+    assert _project_submit_stream_command(submit).selections == ()
+
+
+@pytest.mark.parametrize("required_field", ["message", "workspaceState"])
+async def test_stream_route_requires_submit_context(
+    client,
+    required_field: str,
+) -> None:
+    thread = await _new_thread(client, f"Missing submit {required_field}")
+    body = _submit_body(thread["id"], "Incomplete submit")
+    del body[required_field]
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=body,
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("message_id", [None, "00000000-0000-0000-0000-000000000001"])
+async def test_stream_route_rejects_native_submit_message_id(
+    client,
+    message_id: str | None,
+) -> None:
+    thread = await _new_thread(client, "Forbidden native submit message ID")
+    body = _submit_body(thread["id"], "Strict submit")
+    body["messageId"] = message_id
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=body,
+    )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize("missing_discriminator", ["text", "edit"])
@@ -409,6 +517,7 @@ async def test_stream_route_rejects_missing_wire_discriminator(
                 "targetMessageId": "00000000-0000-0000-0000-000000000001",
             },
         ),
+        ("action", None),
         (
             "workspaceState",
             {
@@ -417,7 +526,9 @@ async def test_stream_route_rejects_missing_wire_discriminator(
                 "pageByDocumentId": {},
             },
         ),
+        ("workspaceState", None),
         ("selections", []),
+        ("selections", None),
     ],
 )
 async def test_stream_route_rejects_regeneration_submission_context(
@@ -729,54 +840,6 @@ async def test_asgi_23_receive_disconnect_closes_provider_without_partial_promot
     assert [message["role"] for message in await _messages(client, thread["id"])] == [
         ChatMessageRole.human
     ]
-
-
-async def test_same_thread_streams_have_no_response_lifetime_execution_registry(
-    client,
-    app,
-) -> None:
-    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
-    thread = await _new_thread(client, "Concurrent direct edits")
-    human_id = uuid4()
-    submitted = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Original", message_id=human_id),
-    )
-    assert submitted.status_code == 200
-    canonical = await _messages(client, thread["id"])
-
-    agent = _RequestBoundGateAgent()
-    app.state.pdf_chat_agent = agent
-    first_response = await _direct_stream_response(
-        app,
-        _submit_body(
-            thread["id"],
-            "First edit",
-            action={"type": "edit", "targetMessageId": str(human_id)},
-        ),
-    )
-    first_task = _serve_direct_response(first_response)
-    second_task: asyncio.Task[None] | None = None
-    try:
-        await asyncio.wait_for(agent.started[thread["id"]].wait(), timeout=1)
-        second_response = await _direct_stream_response(
-            app,
-            _submit_body(
-                thread["id"],
-                "Second edit",
-                action={"type": "edit", "targetMessageId": str(human_id)},
-            ),
-        )
-        second_task = _serve_direct_response(second_response)
-        async with asyncio.timeout(1):
-            while agent.calls[thread["id"]] < 2:
-                await asyncio.sleep(0)
-
-        assert agent.calls[thread["id"]] == 2
-        assert await _messages(client, thread["id"]) == canonical
-    finally:
-        await _cancel_unsettled_task(first_task)
-        await _cancel_unsettled_task(second_task)
 
 
 async def test_request_abort_is_scoped_to_its_own_concurrent_thread(
