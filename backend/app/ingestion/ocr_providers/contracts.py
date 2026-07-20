@@ -12,6 +12,10 @@ from doc_processing.layout.bbox_index import OcrBlocksPayload
 OcrObservabilityValue: TypeAlias = str | int | bool | None
 
 
+class OcrProviderUnavailableError(RuntimeError):
+    """The selected OCR provider cannot execute in the current process boot."""
+
+
 @dataclass(frozen=True, slots=True)
 class OcrProviderIdentity:
     """Stable provider identity available before runtime work begins."""
@@ -37,15 +41,36 @@ class OcrProviderMetadata:
     """Narrow provider metadata attached to one canonical parse result."""
 
     model: str | None = None
+    method: str | None = None
+    backend: str | None = None
+    effort: str | None = None
+    content_list_version: str | None = None
 
     def __post_init__(self) -> None:
-        if self.model is not None and not self.model.strip():
-            raise ValueError("OCR provider model must be non-empty when present.")
+        for field_name, value in (
+            ("model", self.model),
+            ("method", self.method),
+            ("backend", self.backend),
+            ("effort", self.effort),
+            ("content-list version", self.content_list_version),
+        ):
+            if value is not None and not value.strip():
+                raise ValueError(
+                    f"OCR provider {field_name} must be non-empty when present."
+                )
 
     def observability_fields(self) -> dict[str, str]:
-        if self.model is None:
-            return {}
-        return {"ocr_model": self.model}
+        return {
+            key: value
+            for key, value in (
+                ("ocr_model", self.model),
+                ("ocr_method", self.method),
+                ("ocr_backend", self.backend),
+                ("ocr_effort", self.effort),
+                ("ocr_content_list_version", self.content_list_version),
+            )
+            if value is not None
+        }
 
 
 @dataclass(frozen=True, slots=True)

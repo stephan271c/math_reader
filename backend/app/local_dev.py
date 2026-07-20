@@ -7,6 +7,9 @@ ordering, and exact child-process ownership have one implementation.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass
 import json
 import os
@@ -36,6 +39,76 @@ from app.settings.ocr import (
 
 
 ProviderName = Literal["glmocr", "mineru"]
+
+
+if sys.platform == "win32":
+    import _winapi as _winapi_module
+else:
+    _winapi_module: Any | None = None
+
+
+_CREATE_SUSPENDED = 0x00000004
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+
+def _last_windows_error() -> OSError:
+    win_error = getattr(ctypes, "WinError", None)
+    get_last_error = getattr(ctypes, "get_last_error", lambda: 0)
+    if win_error is not None:
+        return cast(OSError, win_error(get_last_error()))
+    return OSError(get_last_error(), "Windows API call failed.")
+
+
+class _JobObjectBasicLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+
+class _JobObjectExtendedLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JobObjectBasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _JobObjectBasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
 
 
 class LocalDevError(RuntimeError):
@@ -70,18 +143,40 @@ class LauncherInterrupted(BaseException):
 
 
 class LauncherInterruptState:
-    """Translate the first signal into an exit and ignore signals during cleanup."""
+    """Translate the first signal without interrupting ownership transitions."""
 
     def __init__(self) -> None:
         self.exit_code: int | None = None
         self._cleanup_started = False
+        self._spawn_registration_active = False
+        self._deferred_interruption = False
 
     def handle_signal(self, signum: int, _frame: FrameType | None = None) -> None:
-        if self.exit_code is None:
-            self.exit_code = 128 + signum
+        if self.exit_code is not None:
+            return
+        self.exit_code = 128 + signum
         if self._cleanup_started:
             return
+        if self._spawn_registration_active:
+            self._deferred_interruption = True
+            return
         raise LauncherInterrupted(self.exit_code)
+
+    @contextmanager
+    def defer_during_spawn_registration(self):
+        """Replay one pending interruption after exact ownership is registered."""
+
+        if self._spawn_registration_active:
+            raise RuntimeError("Spawn-registration signal deferral cannot be nested.")
+        self._spawn_registration_active = True
+        try:
+            yield
+        finally:
+            self._spawn_registration_active = False
+            if self._deferred_interruption and not self._cleanup_started:
+                self._deferred_interruption = False
+                assert self.exit_code is not None
+                raise LauncherInterrupted(self.exit_code)
 
     def begin_cleanup(self) -> None:
         """Make all later signals state-only so cleanup can finish."""
@@ -137,61 +232,320 @@ class ChildProcess(Protocol):
 
     def terminate(self) -> None: ...
 
-    def kill(self) -> None: ...
-
     def wait(self, timeout: float | None = None) -> int: ...
+
+
+class WindowsJob(Protocol):
+    def assign(self, process_handle: object) -> None: ...
+
+    def terminate(self) -> None: ...
+
+    def active_process_count(self) -> int: ...
+
+    def close(self) -> None: ...
+
+
+class WindowsChildProcess(ChildProcess, Protocol):
+    process_handle: object
+
+    def resume_primary_thread(self) -> None: ...
+
+    def close_primary_thread(self) -> None: ...
+
+    def close_process_handle(self) -> None: ...
+
+
+class _WindowsJob:
+    """One native-Windows Job handle configured for kill-on-close ownership."""
+
+    def __init__(self, kernel32: Any) -> None:
+        self._kernel32 = kernel32
+        self._handle: object | None = kernel32.CreateJobObjectW(None, None)
+        if not self._handle:
+            raise _last_windows_error()
+
+    @property
+    def handle(self) -> object:
+        if self._handle is None:
+            raise LocalDevError("Windows Job handle was already released.")
+        return self._handle
+
+    def configure_kill_on_close(self) -> None:
+        information = _JobObjectExtendedLimitInformation()
+        information.BasicLimitInformation.LimitFlags = (
+            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        )
+        if not self._kernel32.SetInformationJobObject(
+            self.handle,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(information),
+            ctypes.sizeof(information),
+        ):
+            raise _last_windows_error()
+
+    def assign(self, process_handle: object) -> None:
+        if not self._kernel32.AssignProcessToJobObject(self.handle, process_handle):
+            raise _last_windows_error()
+
+    def terminate(self) -> None:
+        if not self._kernel32.TerminateJobObject(self.handle, 1):
+            raise _last_windows_error()
+
+    def active_process_count(self) -> int:
+        information = _JobObjectBasicAccountingInformation()
+        if not self._kernel32.QueryInformationJobObject(
+            self.handle,
+            _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+            ctypes.byref(information),
+            ctypes.sizeof(information),
+            None,
+        ):
+            raise _last_windows_error()
+        return int(information.ActiveProcesses)
+
+    def close(self) -> None:
+        if self._handle is None:
+            return
+        if not self._kernel32.CloseHandle(self._handle):
+            raise _last_windows_error()
+        self._handle = None
+
+
+class _WindowsProcess:
+    """The process and primary-thread handles returned by CreateProcess."""
+
+    def __init__(
+        self,
+        winapi: Any,
+        process_handle: object,
+        thread_handle: object,
+        pid: int,
+        argv: tuple[str, ...],
+    ) -> None:
+        self._winapi = winapi
+        self.process_handle: object | None = process_handle
+        self._thread_handle: object | None = thread_handle
+        self.pid = pid
+        self.argv = argv
+        self.returncode: int | None = None
+
+    @property
+    def primary_thread_open(self) -> bool:
+        return self._thread_handle is not None
+
+    def _retained_process_handle(self) -> object:
+        if self.process_handle is None:
+            raise LocalDevError("Windows process handle was already released.")
+        return self.process_handle
+
+    def poll(self) -> int | None:
+        if self.returncode is None:
+            result = self._winapi.WaitForSingleObject(
+                self._retained_process_handle(),
+                0,
+            )
+            if result == self._winapi.WAIT_OBJECT_0:
+                self.returncode = self._winapi.GetExitCodeProcess(
+                    self._retained_process_handle()
+                )
+        return self.returncode
+
+    def send_signal(self, sig: int) -> None:
+        os.kill(self.pid, sig)
+
+    def terminate(self) -> None:
+        self._winapi.TerminateProcess(self._retained_process_handle(), 1)
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is not None:
+            return self.returncode
+        if timeout is None:
+            timeout_milliseconds = self._winapi.INFINITE
+        elif timeout <= 0:
+            timeout_milliseconds = 0
+        else:
+            timeout_milliseconds = int(timeout * 1000)
+        result = self._winapi.WaitForSingleObject(
+            self._retained_process_handle(),
+            timeout_milliseconds,
+        )
+        if result == self._winapi.WAIT_TIMEOUT:
+            raise subprocess.TimeoutExpired(
+                self.argv,
+                0.0 if timeout is None else timeout,
+            )
+        if result != self._winapi.WAIT_OBJECT_0:
+            raise LocalDevError(
+                f"Unexpected Windows wait result for process {self.pid}: {result}"
+            )
+        self.returncode = self._winapi.GetExitCodeProcess(
+            self._retained_process_handle()
+        )
+        assert self.returncode is not None
+        return self.returncode
+
+    def resume_primary_thread(self) -> None:
+        if self._thread_handle is None:
+            raise LocalDevError("Windows primary-thread handle was already released.")
+        previous_suspend_count = self._winapi.ResumeThread(self._thread_handle)
+        if previous_suspend_count == 0xFFFFFFFF:
+            raise _last_windows_error()
+
+    def close_primary_thread(self) -> None:
+        if self._thread_handle is None:
+            return
+        self._winapi.CloseHandle(self._thread_handle)
+        self._thread_handle = None
+
+    def close_process_handle(self) -> None:
+        if self.process_handle is None:
+            return
+        self._winapi.CloseHandle(self.process_handle)
+        self.process_handle = None
 
 
 @dataclass(slots=True)
 class ManagedChild:
-    """One direct child and the process group created for it."""
+    """One direct child and its exact POSIX group or native-Windows Job."""
 
     name: str
     process: ChildProcess
     native_windows: bool
+    process_group_id: int | None = None
+    windows_job: WindowsJob | None = None
+    windows_job_assigned: bool = True
     termination_requested: bool = False
+    force_requested: bool = False
+    windows_process_handle_released: bool = False
+    windows_job_released: bool = False
+
+    def __post_init__(self) -> None:
+        if self.native_windows:
+            if self.windows_job is None:
+                raise ValueError("Native-Windows children require an owned Job.")
+            return
+        if self.process_group_id is None:
+            self.process_group_id = self.process.pid
 
     def request_termination(self) -> None:
-        if self.termination_requested or self.process.poll() is not None:
+        if self.termination_requested:
             return
         self.termination_requested = True
         if self.native_windows:
-            ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
-            if ctrl_break is not None:
-                self.process.send_signal(ctrl_break)
-            else:
+            if not self.windows_job_assigned:
                 self.process.terminate()
+                return
+            ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", 1)
+            try:
+                self.process.send_signal(ctrl_break)
+            except ProcessLookupError:
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 87:
+                    return
+                raise
             return
+        assert self.process_group_id is not None
         try:
-            os.killpg(self.process.pid, signal.SIGTERM)
+            os.killpg(self.process_group_id, signal.SIGTERM)
         except ProcessLookupError:
             return
 
     def force_kill(self) -> None:
-        if self.process.poll() is not None:
+        if self.force_requested:
             return
+        self.force_requested = True
         if not self.native_windows:
+            assert self.process_group_id is not None
             try:
-                os.killpg(self.process.pid, signal.SIGKILL)
+                os.killpg(self.process_group_id, signal.SIGKILL)
             except ProcessLookupError:
                 return
             return
+        assert self.windows_job is not None
+        if self.windows_job_assigned:
+            self.windows_job.terminate()
+        else:
+            self.process.terminate()
 
+    def ownership_is_active(self) -> bool:
+        root_is_active = self.process.poll() is None
+        if self.native_windows:
+            if not root_is_active:
+                self.release_reaped_root_process_handle()
+            if self.windows_job_released:
+                return root_is_active
+            assert self.windows_job is not None
+            return self.windows_job.active_process_count() != 0 or root_is_active
+        assert self.process_group_id is not None
         try:
-            result = subprocess.run(
-                ("taskkill", "/PID", str(self.process.pid), "/T", "/F"),
-                check=False,
-                capture_output=True,
-                text=True,
-                creationflags=0x00000200,
-            )
-        except FileNotFoundError:
-            result = None
-        if result is None or (result.returncode != 0 and self.process.poll() is None):
-            try:
-                self.process.kill()
-            except ProcessLookupError:
+            os.killpg(self.process_group_id, 0)
+        except ProcessLookupError:
+            return root_is_active
+        return True
+
+    def verify_settled(self) -> None:
+        root_is_active = self.process.poll() is None
+        if self.native_windows:
+            if root_is_active:
+                raise LocalDevError(
+                    f"Launcher-owned {self.name} root process was not reaped."
+                )
+            if not self.windows_process_handle_released:
+                raise LocalDevError(
+                    f"Launcher-owned {self.name} root process handle is still retained."
+                )
+            if self.windows_job_released:
                 return
+            assert self.windows_job is not None
+            active_count = self.windows_job.active_process_count()
+            if active_count != 0:
+                raise LocalDevError(
+                    f"Launcher-owned {self.name} Job still has "
+                    f"{active_count} active process(es)."
+                )
+            return
+        assert self.process_group_id is not None
+        try:
+            os.killpg(self.process_group_id, 0)
+        except ProcessLookupError:
+            if root_is_active:
+                raise LocalDevError(
+                    f"Launcher-owned {self.name} root process was not reaped."
+                )
+            return
+        if root_is_active:
+            raise LocalDevError(
+                f"Launcher-owned {self.name} root process was not reaped."
+            )
+        raise LocalDevError(
+            f"Launcher-owned {self.name} process group "
+            f"{self.process_group_id} still has live members."
+        )
+
+    def release_reaped_root_process_handle(self) -> None:
+        if not self.native_windows or self.windows_process_handle_released:
+            return
+        if self.process.returncode is None:
+            raise LocalDevError(
+                f"Launcher-owned {self.name} root process was not reaped."
+            )
+        cast(WindowsChildProcess, self.process).close_process_handle()
+        self.windows_process_handle_released = True
+
+    def release(self) -> None:
+        if not self.native_windows:
+            return
+        process = cast(WindowsChildProcess, self.process)
+        process.close_primary_thread()
+        if not self.windows_process_handle_released:
+            raise LocalDevError(
+                f"Launcher-owned {self.name} root process handle is still retained."
+            )
+        assert self.windows_job is not None
+        if not self.windows_job_released:
+            self.windows_job.close()
+            self.windows_job_released = True
 
 
 def _environment_float(
@@ -428,6 +782,88 @@ def build_launch_plan(
     )
 
 
+def _windows_kernel32() -> Any:
+    if sys.platform != "win32":
+        raise LocalDevError("Native-Windows process ownership requires Windows.")
+    windows_dll = getattr(ctypes, "WinDLL", None)
+    if windows_dll is None:
+        raise LocalDevError("ctypes.WinDLL is unavailable on native Windows.")
+    kernel32 = windows_dll("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    )
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = (
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+    )
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    )
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _create_windows_job() -> _WindowsJob:
+    job = _WindowsJob(_windows_kernel32())
+    try:
+        job.configure_kill_on_close()
+    except Exception as exc:
+        try:
+            job.close()
+        except Exception as close_error:
+            raise CleanupError([exc, close_error]) from exc
+        raise
+    return job
+
+
+def _create_suspended_windows_process(command: Command) -> _WindowsProcess:
+    if _winapi_module is None:
+        raise LocalDevError(
+            "Native-Windows child creation requires the CPython _winapi module."
+        )
+    startup_info_factory = getattr(subprocess, "STARTUPINFO", None)
+    if startup_info_factory is None:
+        raise LocalDevError(
+            "Native-Windows child creation requires subprocess.STARTUPINFO."
+        )
+    command_line = subprocess.list2cmdline(command.argv)
+    cwd = os.fsdecode(command.cwd)
+    sys.audit("subprocess.Popen", None, command_line, cwd, command.env)
+    process_handle, thread_handle, pid, _thread_id = _winapi_module.CreateProcess(
+        None,
+        command_line,
+        None,
+        None,
+        False,
+        _CREATE_SUSPENDED | _CREATE_NEW_PROCESS_GROUP,
+        command.env,
+        cwd,
+        startup_info_factory(),
+    )
+    return _WindowsProcess(
+        _winapi_module,
+        process_handle,
+        thread_handle,
+        pid,
+        command.argv,
+    )
+
+
 class LocalDevLauncher:
     """Execute one launch plan and retain ownership through complete cleanup."""
 
@@ -445,16 +881,43 @@ class LocalDevLauncher:
         self._interruptions = interruptions or LauncherInterruptState()
         self._children: list[ManagedChild] = []
         self._compose_owned = False
+        self._compose_cleanup_attempted = False
+        self._compose_cleanup_error: Exception | None = None
         self._cleanup_complete = False
 
     def run(self) -> int:
+        returncode = 1
+        primary_failure: BaseException | None = None
         try:
-            self.start()
-            returncode = self.wait()
-        finally:
+            try:
+                self.start()
+                returncode = self.wait()
+            except LauncherInterrupted:
+                pass
+            except BaseException as exc:
+                primary_failure = exc
+
             self._interruptions.begin_cleanup()
+        except LauncherInterrupted:
+            pass
+
+        cleanup_failure: CleanupError | None = None
+        try:
             self.cleanup()
-        return self._interruptions.exit_code or returncode
+        except CleanupError as exc:
+            cleanup_failure = exc
+
+        if cleanup_failure is not None and (
+            self._interruptions.exit_code is not None or primary_failure is not None
+        ):
+            print(f"[dev] {cleanup_failure}", file=sys.stderr)
+        if self._interruptions.exit_code is not None:
+            return self._interruptions.exit_code
+        if primary_failure is not None:
+            raise primary_failure
+        if cleanup_failure is not None:
+            raise cleanup_failure
+        return returncode
 
     def start(self) -> None:
         self._require_commands()
@@ -524,13 +987,44 @@ class LocalDevLauncher:
                     errors.append(exc)
 
             deadline = self._monotonic() + self.plan.shutdown_timeout_seconds
+            poll_query_failures: set[int] = set()
+            process_handle_release_failures: set[int] = set()
             while self._monotonic() < deadline:
-                if not any(child.process.poll() is None for child in self._children):
+                active = False
+                for child in self._children:
+                    if id(child) in poll_query_failures:
+                        continue
+                    try:
+                        active = child.ownership_is_active() or active
+                    except Exception as exc:
+                        errors.append(exc)
+                        poll_query_failures.add(id(child))
+                        if (
+                            child.native_windows
+                            and child.process.returncode is not None
+                            and not child.windows_process_handle_released
+                        ):
+                            process_handle_release_failures.add(id(child))
+                if not active:
                     break
                 self._sleep(0.05)
 
             for child in reversed(self._children):
-                if child.process.poll() is None:
+                if id(child) in process_handle_release_failures:
+                    continue
+                try:
+                    needs_force = child.ownership_is_active()
+                except Exception as exc:
+                    errors.append(exc)
+                    process_handle_release_failed = (
+                        child.native_windows
+                        and child.process.returncode is not None
+                        and not child.windows_process_handle_released
+                    )
+                    if process_handle_release_failed:
+                        process_handle_release_failures.add(id(child))
+                    needs_force = not process_handle_release_failed
+                if needs_force:
                     self._log(f"Force-stopping uncooperative {child.name}...")
                     try:
                         child.force_kill()
@@ -541,21 +1035,71 @@ class LocalDevLauncher:
                 self.plan.shutdown_timeout_seconds,
                 2.0,
             )
+            post_force_query_failures: set[int] = set()
+            while self._monotonic() < post_kill_deadline:
+                active = False
+                for child in self._children:
+                    child_id = id(child)
+                    if (
+                        child_id in post_force_query_failures
+                        or child_id in process_handle_release_failures
+                    ):
+                        continue
+                    try:
+                        active = child.ownership_is_active() or active
+                    except Exception as exc:
+                        errors.append(exc)
+                        post_force_query_failures.add(child_id)
+                        if (
+                            child.native_windows
+                            and child.process.returncode is not None
+                            and not child.windows_process_handle_released
+                        ):
+                            process_handle_release_failures.add(child_id)
+                if not active:
+                    break
+                self._sleep(0.05)
+
             unsettled: list[ManagedChild] = []
             for child in reversed(self._children):
+                if id(child) in process_handle_release_failures:
+                    unsettled.append(child)
+                    continue
                 remaining = max(0.0, post_kill_deadline - self._monotonic())
+                root_reaped = False
                 try:
                     child.process.wait(timeout=remaining)
+                    root_reaped = True
                 except subprocess.TimeoutExpired:
-                    errors.append(
-                        LocalDevError(
-                            f"Launcher-owned {child.name} process did not stop and "
-                            "reap after force-kill escalation."
-                        )
+                    error = LocalDevError(
+                        f"Launcher-owned {child.name} process did not stop and "
+                        "reap after force-kill escalation."
                     )
-                    unsettled.append(child)
+                    errors.append(error)
                 except Exception as exc:
                     errors.append(exc)
+                root_handle_released = not child.native_windows
+                if root_reaped:
+                    try:
+                        child.release_reaped_root_process_handle()
+                        root_handle_released = True
+                    except Exception as exc:
+                        errors.append(exc)
+                verified = False
+                if root_handle_released:
+                    try:
+                        child.verify_settled()
+                        verified = True
+                    except Exception as exc:
+                        errors.append(exc)
+                released = False
+                if verified:
+                    try:
+                        child.release()
+                        released = True
+                    except Exception as exc:
+                        errors.append(exc)
+                if not (verified and released):
                     unsettled.append(child)
             self._children = list(reversed(unsettled))
 
@@ -565,7 +1109,8 @@ class LocalDevLauncher:
                     "Leaving Docker Compose services running (DEV_KEEP_COMPOSE=1)."
                 )
                 self._compose_owned = False
-            else:
+            elif not self._compose_cleanup_attempted:
+                self._compose_cleanup_attempted = True
                 self._log("Stopping launcher-owned Docker Compose services...")
                 try:
                     result = self._execute(
@@ -574,15 +1119,16 @@ class LocalDevLauncher:
                         isolate_process_group=True,
                     )
                     if result.returncode != 0:
-                        errors.append(
-                            LaunchCommandError(
-                                self.plan.cleanup_compose,
-                                result.returncode,
-                            )
+                        self._compose_cleanup_error = LaunchCommandError(
+                            self.plan.cleanup_compose,
+                            result.returncode,
                         )
+                    else:
+                        self._compose_owned = False
                 except Exception as exc:
-                    errors.append(exc)
-                self._compose_owned = False
+                    self._compose_cleanup_error = exc
+            if self._compose_cleanup_error is not None:
+                errors.append(self._compose_cleanup_error)
 
         self._cleanup_complete = not self._children and not self._compose_owned
         if errors:
@@ -686,23 +1232,175 @@ class LocalDevLauncher:
     def _start_child(self, name: str, command: Command) -> ManagedChild:
         self._log(f"Starting {name}...")
         if self.plan.native_windows:
-            process = subprocess.Popen(
-                command.argv,
-                cwd=command.cwd,
-                env=command.env,
-                creationflags=0x00000200,  # CREATE_NEW_PROCESS_GROUP on Windows.
-            )
-        else:
-            process = subprocess.Popen(
-                command.argv,
-                cwd=command.cwd,
-                env=command.env,
-                start_new_session=True,
-            )
-        return ManagedChild(name, process, self.plan.native_windows)
+            return self._start_suspended_windows_child(name, command)
+        process = subprocess.Popen(
+            command.argv,
+            cwd=command.cwd,
+            env=command.env,
+            start_new_session=True,
+        )
+        return ManagedChild(
+            name,
+            process,
+            False,
+            process_group_id=process.pid,
+        )
 
     def _start_and_register_child(self, name: str, command: Command) -> None:
-        self._children.append(self._start_child(name, command))
+        with self._interruptions.defer_during_spawn_registration():
+            child = self._start_child(name, command)
+            self._children.append(child)
+            if not child.native_windows:
+                return
+            windows_process = cast(WindowsChildProcess, child.process)
+            try:
+                windows_process.resume_primary_thread()
+            except Exception as exc:
+                self._settle_failed_registered_windows_spawn(
+                    child,
+                    exc,
+                    close_primary_thread=True,
+                )
+            try:
+                windows_process.close_primary_thread()
+            except Exception as exc:
+                self._settle_failed_registered_windows_spawn(
+                    child,
+                    exc,
+                    close_primary_thread=False,
+                    retain_for_handle_failure=True,
+                )
+
+    def _start_suspended_windows_child(
+        self,
+        name: str,
+        command: Command,
+    ) -> ManagedChild:
+        job = _create_windows_job()
+        try:
+            process = _create_suspended_windows_process(command)
+        except Exception as exc:
+            try:
+                job.close()
+            except Exception as close_error:
+                raise CleanupError([exc, close_error]) from exc
+            raise
+
+        try:
+            job.assign(process.process_handle)
+        except Exception as exc:
+            child = ManagedChild(
+                name,
+                process,
+                True,
+                windows_job=job,
+                windows_job_assigned=False,
+            )
+            settlement_errors = self._settle_unassigned_suspended_windows_root(child)
+            if settlement_errors:
+                self._children.append(child)
+                raise CleanupError([exc, *settlement_errors]) from exc
+            raise
+
+        return ManagedChild(name, process, True, windows_job=job)
+
+    def _settle_unassigned_suspended_windows_root(
+        self,
+        child: ManagedChild,
+    ) -> list[Exception]:
+        errors: list[Exception] = []
+        child.termination_requested = True
+        child.force_requested = True
+        try:
+            child.process.terminate()
+        except Exception as exc:
+            errors.append(exc)
+        try:
+            cast(WindowsChildProcess, child.process).close_primary_thread()
+        except Exception as exc:
+            errors.append(exc)
+        try:
+            child.process.wait(timeout=self.plan.shutdown_timeout_seconds)
+        except Exception as exc:
+            errors.append(exc)
+        else:
+            try:
+                child.release_reaped_root_process_handle()
+            except Exception as exc:
+                errors.append(exc)
+            else:
+                try:
+                    child.verify_settled()
+                except Exception as exc:
+                    errors.append(exc)
+        if not errors:
+            try:
+                child.release()
+            except Exception as exc:
+                errors.append(exc)
+        return errors
+
+    def _settle_failed_registered_windows_spawn(
+        self,
+        child: ManagedChild,
+        original_failure: Exception,
+        *,
+        close_primary_thread: bool,
+        retain_for_handle_failure: bool = False,
+    ) -> None:
+        errors: list[Exception] = []
+        process = cast(WindowsChildProcess, child.process)
+        child.termination_requested = True
+        deadline = self._monotonic() + self.plan.shutdown_timeout_seconds
+        if close_primary_thread:
+            try:
+                process.close_primary_thread()
+            except Exception as exc:
+                errors.append(exc)
+        try:
+            child.force_kill()
+        except Exception as exc:
+            errors.append(exc)
+        try:
+            child.process.wait(timeout=max(0.0, deadline - self._monotonic()))
+        except Exception as exc:
+            errors.append(exc)
+            root_handle_released = False
+        else:
+            try:
+                child.release_reaped_root_process_handle()
+                root_handle_released = True
+            except Exception as exc:
+                errors.append(exc)
+                root_handle_released = False
+        if root_handle_released:
+            while self._monotonic() < deadline:
+                try:
+                    if not child.ownership_is_active():
+                        break
+                except Exception as exc:
+                    errors.append(exc)
+                    break
+                self._sleep(0.05)
+        if retain_for_handle_failure:
+            errors.insert(0, original_failure)
+        if root_handle_released:
+            try:
+                child.verify_settled()
+            except Exception as exc:
+                errors.append(exc)
+        if not errors:
+            try:
+                child.release()
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            reported_errors = errors
+            if original_failure not in errors:
+                reported_errors = [original_failure, *errors]
+            raise CleanupError(reported_errors) from original_failure
+        self._children.remove(child)
+        raise original_failure
 
     @staticmethod
     def _execute(

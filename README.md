@@ -383,19 +383,12 @@ docker compose run --rm migrate
 ```
 
 The pipeline worker is host-owned; Compose no longer defines a `celery_worker`
-service. Do not start a worker before the one-shot migration succeeds.
-
-frontend:
-```
-cd frontend
-pnpm dev
-```
-
-Backend:
-```
-cd backend
-uv run uvicorn app.main:app --reload --port 8000
-```
+service. Do not start a worker before the one-shot migration succeeds. Use the
+shared launcher for the supported frontend, backend, and worker startup flow;
+it is the sole reader of configured OCR preference for that launch. Advanced
+direct API or worker starts must explicitly provide the same serialized
+`MATH_READER_OCR_BOOT_PREFERENCE` environment value to both processes. Neither
+process reads the live configuration file to invent an active provider.
 
 Chat run, membership, and thread-metadata coordination is process-local, so the
 supported topology uses one trusted local user and exactly one chat-serving

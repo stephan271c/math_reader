@@ -1,22 +1,30 @@
 from __future__ import annotations
 
 import builtins
+from collections import Counter
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+import shutil
+from uuid import uuid4
 
 import pytest
 
 from app.core.config import Settings
+from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
+from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
+import app.ingestion.ocr_providers.mineru as mineru_module
 from app.ingestion.ocr_providers.mineru import (
     MineruProvider,
     normalize_mineru_output,
 )
+import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruInvocationSettings,
     MineruRawOutputDescriptor,
     MineruRawOutputMetadata,
+    MineruRawRunner,
     MineruRuntimeError,
     capture_process_mineru_readiness,
 )
@@ -27,88 +35,243 @@ from app.settings.ocr import (
     OCR_BOOT_PREFERENCE_ENV,
     serialize_ocr_boot_preference,
 )
+from doc_processing.matching.text_spans import find_strict_full_text_span
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
 
 
-def _metadata(version: str = "v2") -> MineruRawOutputMetadata:
+FIXTURE_ROOT = Path(__file__).parents[2] / "fixtures" / "mineru"
+
+
+def _metadata() -> MineruRawOutputMetadata:
     return MineruRawOutputMetadata(
         provider="mineru",
         version="3.4.0",
         method="auto",
         backend="hybrid-engine",
         effort="medium",
-        content_list_version=version,
+        content_list_version="v2",
     )
 
 
-def _v2_span_content(field: str, text: str) -> dict[str, object]:
-    return {field: [{"type": "text", "content": text}]}
+def _spans(field: str, *spans: dict[str, object]) -> dict[str, object]:
+    return {field: list(spans)}
 
 
-def _v2_block(native_label: str, content: object) -> dict[str, object]:
-    return {
-        "type": native_label,
-        "content": content,
-        "bbox": [10, 20, 300, 60],
-    }
+def _text(content: str) -> dict[str, object]:
+    return {"type": "text", "content": content}
 
 
-def _v2_list_content(*items: str) -> dict[str, object]:
-    return {
-        "list_items": [
-            {"item_content": [{"type": "text", "content": item}]} for item in items
-        ]
-    }
-
-
-def _v1_block(
+def _block(
     native_label: str,
-    page_index: int,
-    **fields: object,
+    content: object,
+    *,
+    bbox: list[int] | None = None,
 ) -> dict[str, object]:
     return {
         "type": native_label,
-        "bbox": [1, 2, 30, 40],
-        "page_idx": page_index,
-        **fields,
+        "content": content,
+        "bbox": bbox or [10, 20, 300, 60],
     }
 
 
-def test_v2_maps_supported_blocks_and_preserves_markdown_and_blank_pages() -> None:
-    markdown = "Title\r\n![](images/chart.png)\r\n"
+def _paired_semantics_fixture() -> tuple[str, object]:
+    markdown = (
+        "# Title\n\n"
+        "left $x_y$ and [source](https://example.test)\n\n"
+        "\\- first\\_name\\*  \nsecond\n\n"
+        "reference one\n\nreference two\n\n"
+        "$$\nz = 1\n$$\n\n"
+        "Table caption\n\n<table><tr><td>A</td></tr></table>\n\n"
+        "Code caption\n\n```python\nspecial_op = 1\n```\n\nCode note\n\n"
+        '<div class="mineru-algorithm" '
+        'style="white-space: pre-wrap; font-family:monospace;">\n'
+        "step $n_1 &gt; 0$\n</div>\n\n"
+        "![](images/image.png)  \nImage caption\n\n"
+        "![](./images/chart.png)\nChart  \ncaption\n"
+    )
     payload = [
         [
-            _v2_block("title", _v2_span_content("title_content", "Title")),
-            _v2_block(
+            _block(
+                "title",
+                {"title_content": [_text("Title")], "level": 1},
+                bbox=[11, 21, 301, 61],
+            ),
+            _block(
                 "paragraph",
+                _spans(
+                    "paragraph_content",
+                    _text("left "),
+                    {"type": "equation_inline", "content": "x_y"},
+                    _text(" and "),
+                    {
+                        "type": "hyperlink",
+                        "content": "source",
+                        "url": "https://example.test",
+                        "children": [_text("source")],
+                    },
+                ),
+            ),
+            _block(
+                "list",
                 {
-                    "paragraph_content": [
-                        {"type": "text", "content": "left "},
-                        {"type": "equation_inline", "content": "x_y"},
-                        {"type": "hyperlink", "content": " source"},
-                    ]
+                    "list_type": "text_list",
+                    "list_items": [
+                        {
+                            "item_type": "text",
+                            "item_content": [_text("- first_name*")],
+                        },
+                        {"item_type": "text", "item_content": [_text("second")]},
+                    ],
                 },
             ),
-            _v2_block("list", _v2_list_content("first", "second")),
-            _v2_block("index", _v2_list_content("entry")),
-            _v2_block(
+            _block(
+                "index",
+                {
+                    "list_type": "reference_list",
+                    "list_items": [
+                        {
+                            "item_type": "text",
+                            "item_content": [_text("reference one")],
+                        },
+                        {
+                            "item_type": "text",
+                            "item_content": [_text("reference two")],
+                        },
+                    ],
+                },
+            ),
+            _block(
                 "equation_interline",
                 {"math_content": "z = 1", "math_type": "latex"},
             ),
-            _v2_block(
+            _block(
                 "table",
                 {
-                    "html": '<table><tr><td><img src="images/a.png"></td></tr></table>',
-                    "table_caption": [{"type": "text", "content": "ignored"}],
+                    "html": "<table><tr><td>A</td></tr></table>",
+                    "table_caption": [_text("Table caption")],
                 },
             ),
-            _v2_block("code", _v2_span_content("code_content", "print(1)")),
-            _v2_block("algorithm", _v2_span_content("algorithm_content", "step 1")),
-            _v2_block("image", {}),
-            _v2_block("chart", {}),
-            {"type": "page_header", "content": "ignored without validation"},
-            {"type": "future_block", "content": "ignored without validation"},
+            _block(
+                "code",
+                {
+                    "code_caption": [_text("Code caption")],
+                    "code_content": [_text("special_op = 1")],
+                    "code_language": "python",
+                    "code_footnote": [_text("Code note")],
+                },
+            ),
+            _block(
+                "algorithm",
+                {
+                    "algorithm_content": [
+                        _text("step "),
+                        {"type": "equation_inline", "content": "n_1 > 0"},
+                    ]
+                },
+            ),
+            _block(
+                "image",
+                {
+                    "image_source": {"path": "images/image.png"},
+                    "image_caption": [_text("Image caption")],
+                },
+            ),
+            _block(
+                "chart",
+                {
+                    "image_source": {"path": "images/chart.png"},
+                    "chart_caption": [_text("Chart"), _text("caption")],
+                },
+            ),
         ],
         [],
+    ]
+    return markdown, payload
+
+
+def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> None:
+    markdown, payload = _paired_semantics_fixture()
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert result.markdown == markdown.replace(
+        "![](images/image.png)  \n", "\n"
+    ).replace("![](./images/chart.png)\n", "\n")
+    assert result.blocks[1] == []
+    assert [block["index"] for block in result.blocks[0]] == list(range(15))
+    assert [
+        (block["label"], block["native_label"], block["content"])
+        for block in result.blocks[0]
+    ] == [
+        ("text", "title", "# Title"),
+        (
+            "text",
+            "paragraph",
+            "left $x_y$ and [source](https://example.test)",
+        ),
+        ("text", "list", "\\- first\\_name\\*  \nsecond"),
+        ("text", "index", "reference one\n\nreference two"),
+        ("formula", "equation_interline", "$$\nz = 1\n$$"),
+        ("text", "table_caption", "Table caption"),
+        ("table", "table", "<table><tr><td>A</td></tr></table>"),
+        ("text", "code_caption", "Code caption"),
+        ("text", "code", "```python\nspecial_op = 1\n```"),
+        ("text", "code_footnote", "Code note"),
+        (
+            "text",
+            "algorithm",
+            '<div class="mineru-algorithm" '
+            'style="white-space: pre-wrap; font-family:monospace;">\n'
+            "step $n_1 &gt; 0$\n</div>",
+        ),
+        ("image", "image", None),
+        ("text", "image_caption", "Image caption"),
+        ("image", "chart", None),
+        ("text", "chart_caption", "Chart  \ncaption"),
+    ]
+    assert result.blocks[0][0]["bbox_2d"] == [11, 21, 301, 61]
+    assert result.blocks[0][0]["polygon"] == [
+        [11, 21],
+        [301, 21],
+        [301, 61],
+        [11, 61],
+    ]
+
+    cursor = 0
+    for page in result.blocks:
+        for block in page:
+            content = block["content"]
+            if content is None:
+                continue
+            span = find_strict_full_text_span(result.markdown, content, start_at=cursor)
+            assert span is not None
+            cursor = span[1]
+
+
+def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
+    markdown = (
+        "before\x00\r\n"
+        "![](images/temp.png)\r\n"
+        "[kept](images/not-image-only.png)\r\n"
+        "![](https://example.test/image.png)\r\n"
+        "inline ![](images/inline.png) stays\r\n"
+        "after\r\n"
+    )
+    payload = [
+        [
+            _block(
+                "paragraph",
+                _spans("paragraph_content", _text("before\x00")),
+            ),
+            _block(
+                "paragraph",
+                _spans("paragraph_content", _text("after")),
+            ),
+        ]
     ]
 
     result = normalize_mineru_output(
@@ -117,115 +280,204 @@ def test_v2_maps_supported_blocks_and_preserves_markdown_and_blank_pages() -> No
         metadata=_metadata(),
     )
 
-    assert result.markdown == markdown
-    assert result.blocks[1] == []
-    assert [block["index"] for block in result.blocks[0]] == list(range(10))
-    assert [
-        (block["label"], block["native_label"], block["content"])
-        for block in result.blocks[0]
-    ] == [
-        ("text", "title", "Title"),
-        ("text", "paragraph", "left x_y source"),
-        ("text", "list", "first\nsecond"),
-        ("text", "index", "entry"),
-        ("formula", "equation_interline", "z = 1"),
-        (
-            "table",
-            "table",
-            '<table><tr><td><img src="images/a.png"></td></tr></table>',
-        ),
-        ("text", "code", "print(1)"),
-        ("text", "algorithm", "step 1"),
-        ("image", "image", None),
-        ("image", "chart", None),
-    ]
-    assert result.blocks[0][0]["bbox_2d"] == [10, 20, 300, 60]
-    assert result.blocks[0][0]["polygon"] == [
-        [10, 20],
-        [300, 20],
-        [300, 60],
-        [10, 60],
-    ]
-
-
-def test_v1_regroups_pages_and_maps_direct_fields_in_source_order() -> None:
-    payload = [
-        _v1_block("text", 0, text="title"),
-        _v1_block("table", 0, table_body="<table></table>"),
-        _v1_block("code", 2, code_body="x = 1"),
-        _v1_block("list", 2, list_items=["a", "b"]),
-        _v1_block("equation", 2, text="$$x$$"),
-        _v1_block("chart", 2),
-        {"type": "page_number", "text": "4", "page_idx": 3},
-    ]
-
-    result = normalize_mineru_output(
-        markdown="unchanged",
-        content_list=payload,
-        metadata=_metadata("v1"),
-    )
-
-    assert len(result.blocks) == 4
-    assert result.blocks[1] == []
-    assert result.blocks[3] == []
-    assert [
-        (block["index"], block["native_label"], block["content"])
-        for block in result.blocks[0]
-    ] == [
-        (0, "text", "title"),
-        (1, "table", "<table></table>"),
-    ]
-    assert [
-        (block["index"], block["native_label"], block["content"])
-        for block in result.blocks[2]
-    ] == [
-        (0, "code", "x = 1"),
-        (1, "list", "a\nb"),
-        (2, "equation", "$$x$$"),
-        (3, "chart", None),
-    ]
+    assert "\x00" not in result.markdown
+    assert "![](images/temp.png)" not in result.markdown
+    assert "[kept](images/not-image-only.png)\r\n" in result.markdown
+    assert "![](https://example.test/image.png)\r\n" in result.markdown
+    assert "inline ![](images/inline.png) stays\r\n" in result.markdown
+    assert result.blocks[0][0]["content"] == "before"
 
 
 @pytest.mark.parametrize(
-    ("block", "message"),
+    "native_label",
+    ["page_header", "page_footer", "page_number", "page_aside_text", "page_footnote"],
+)
+def test_known_decorations_are_discarded_by_explicit_policy(
+    native_label: str,
+) -> None:
+    result = normalize_mineru_output(
+        markdown="body",
+        content_list=[
+            [
+                _block(native_label, {"opaque_provider_fields": []}),
+                _block(
+                    "paragraph",
+                    _spans("paragraph_content", _text("body")),
+                ),
+            ]
+        ],
+        metadata=_metadata(),
+    )
+
+    assert [block["native_label"] for block in result.blocks[0]] == ["paragraph"]
+
+
+def test_unknown_v2_block_type_fails_with_source_context() -> None:
+    with pytest.raises(
+        MineruRuntimeError,
+        match=r"block \[0\]\[0\]\.type has unsupported value: 'future_block'",
+    ):
+        normalize_mineru_output(
+            markdown="body",
+            content_list=[[_block("future_block", {})]],
+            metadata=_metadata(),
+        )
+
+
+def test_unknown_v2_span_type_fails_with_span_context() -> None:
+    with pytest.raises(
+        MineruRuntimeError,
+        match=r"paragraph_content\[0\]\.type has unsupported value: 'future_token'",
+    ):
+        normalize_mineru_output(
+            markdown="body",
+            content_list=[
+                [
+                    _block(
+                        "paragraph",
+                        _spans(
+                            "paragraph_content",
+                            {"type": "future_token", "content": "body"},
+                        ),
+                    )
+                ]
+            ],
+            metadata=_metadata(),
+        )
+
+
+def test_unalignable_text_fails_with_safe_bounded_source_context() -> None:
+    missing = "private-host-detail-" + ("x" * 300)
+
+    with pytest.raises(MineruRuntimeError) as exc_info:
+        normalize_mineru_output(
+            markdown="unrelated Markdown",
+            content_list=[
+                [
+                    _block(
+                        "paragraph",
+                        _spans("paragraph_content", _text(missing)),
+                    )
+                ]
+            ],
+            metadata=_metadata(),
+        )
+
+    message = str(exc_info.value)
+    assert "content_list_version=v2" in message
+    assert "page=0" in message
+    assert "source_block=0" in message
+    assert "native_label='paragraph'" in message
+    assert "private-host-detail-" in message
+    assert len(message) < 400
+    assert missing not in message
+
+
+@pytest.mark.parametrize(
+    ("block", "markdown", "message"),
     [
-        (_v2_block("paragraph", {}), "paragraph_content"),
-        (_v2_block("image", "bad"), "content must be an object"),
         (
-            {
-                **_v2_block("title", _v2_span_content("title_content", "x")),
-                "bbox": [0, True, 10, 20],
-            },
-            "four integer coordinates",
+            _block("title", {"title_content": [], "level": 1}),
+            "# ",
+            r"block \[0\]\[0\]\.content\.title_content must contain meaningful content",
         ),
         (
-            {
-                **_v2_block("title", _v2_span_content("title_content", "x")),
-                "bbox": [10, 0, 10, 20],
-            },
-            "x0 < x1",
+            _block(
+                "paragraph",
+                _spans(
+                    "paragraph_content",
+                    {"type": "equation_inline", "content": ""},
+                ),
+            ),
+            "$$",
+            r"paragraph_content\[0\]\.content must be non-empty",
+        ),
+        (
+            _block("code", {"code_content": [], "code_language": "python"}),
+            "```python\n\n```",
+            r"block \[0\]\[0\]\.content\.code_content must contain meaningful content",
+        ),
+        (
+            _block("algorithm", {"algorithm_content": []}),
+            '<div class="mineru-algorithm"></div>',
+            r"block \[0\]\[0\]\.content\.algorithm_content must contain meaningful content",
+        ),
+        (
+            _block(
+                "paragraph",
+                _spans(
+                    "paragraph_content",
+                    {
+                        "type": "hyperlink",
+                        "content": "",
+                        "url": "https://example.test",
+                    },
+                ),
+            ),
+            "[](https://example.test)",
+            r"paragraph_content\[0\]\.content must be non-empty",
         ),
     ],
+    ids=("title", "inline-equation", "code", "algorithm", "hyperlink"),
 )
-def test_v2_rejects_malformed_recognized_blocks(
+def test_v2_rejects_empty_semantic_content_before_markdown_wrapping(
     block: dict[str, object],
+    markdown: str,
     message: str,
 ) -> None:
     with pytest.raises(MineruRuntimeError, match=message):
         normalize_mineru_output(
-            markdown="x",
+            markdown=markdown,
             content_list=[[block]],
             metadata=_metadata(),
         )
 
 
-@pytest.mark.parametrize("page_idx", [True, -1, "0"])
-def test_v1_validates_every_page_index_before_filtering(page_idx: object) -> None:
-    with pytest.raises(MineruRuntimeError, match="nonnegative integer"):
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "at least one page"),
+        ([[{"type": "paragraph"}]], "missing fields"),
+        (
+            [[{**_block("paragraph", {}), "future": True}]],
+            "unknown fields",
+        ),
+        (
+            [[{**_block("paragraph", {}), "bbox": [0, True, 10, 20]}]],
+            "four integer coordinates",
+        ),
+        (
+            [[_block("table", {"html": "<table></table>", "table_type": []})]],
+            "table_type must be a string",
+        ),
+    ],
+)
+def test_v2_rejects_malformed_supported_schema(
+    payload: object,
+    message: str,
+) -> None:
+    with pytest.raises(MineruRuntimeError, match=message):
         normalize_mineru_output(
-            markdown="x",
-            content_list=[{"type": "unknown", "page_idx": page_idx}],
-            metadata=_metadata("v1"),
+            markdown="body",
+            content_list=payload,
+            metadata=_metadata(),
+        )
+
+
+def test_non_v2_metadata_is_rejected_without_translation() -> None:
+    metadata = object.__new__(MineruRawOutputMetadata)
+    object.__setattr__(metadata, "provider", "mineru")
+    object.__setattr__(metadata, "version", "3.4.0")
+    object.__setattr__(metadata, "method", "auto")
+    object.__setattr__(metadata, "backend", "hybrid-engine")
+    object.__setattr__(metadata, "effort", "medium")
+    object.__setattr__(metadata, "content_list_version", "v1")
+
+    with pytest.raises(MineruRuntimeError, match="unsupported.*'v1'"):
+        normalize_mineru_output(
+            markdown="body",
+            content_list=[],
+            metadata=metadata,
         )
 
 
@@ -239,31 +491,20 @@ class _DescriptorRunner:
     )
     invocation = MineruInvocationSettings()
 
-    def __init__(self, root: Path) -> None:
-        self.root = root
+    def __init__(self, root: Path, *, v2_bytes: bytes) -> None:
+        self.markdown_path = root / "source.md"
+        self.v2_path = root / "source_content_list_v2.json"
+        self.v1_path = root / "source_content_list.json"
+        self.markdown_path.write_bytes(b"line one")
+        self.v2_path.write_bytes(v2_bytes)
+        self.v1_path.write_bytes(b"valid but unsupported v1")
 
     @asynccontextmanager
     async def run_pdf(self, source_pdf: bytes):
         assert source_pdf == b"pdf"
-        markdown_path = self.root / "source.md"
-        content_list_path = self.root / "source_content_list_v2.json"
-        markdown_path.write_bytes(b"line one\r\n![](images/a.png)\r\n")
-        content_list_path.write_text(
-            json.dumps(
-                [
-                    [
-                        _v2_block(
-                            "paragraph",
-                            _v2_span_content("paragraph_content", "line one"),
-                        )
-                    ]
-                ]
-            ),
-            encoding="utf-8",
-        )
         descriptor = MineruRawOutputDescriptor(
-            markdown_path=markdown_path,
-            content_list_path=content_list_path,
+            markdown_path=self.markdown_path,
+            content_list_path=self.v2_path,
             metadata=_metadata(),
         )
         try:
@@ -272,17 +513,607 @@ class _DescriptorRunner:
             descriptor.close()
 
 
-async def test_provider_reads_selected_descriptor_and_preserves_identity(
+async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary() -> (
+    None
+):
+    readiness = MineruRuntimeStatus(
+        available=False,
+        executable=None,
+        version=None,
+        discovery_source="path",
+        reason="MinerU executable was not found on PATH.",
+    )
+    provider = MineruProvider(readiness, runner=None)
+
+    assert provider.identity.observability_fields() == {"ocr_provider": "mineru"}
+    assert provider.runtime_observability_payload(verify_generation=True) == {
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "verify_generation": True,
+    }
+    with pytest.raises(
+        OcrProviderUnavailableError,
+        match="MinerU executable was not found on PATH",
+    ):
+        await provider.ensure_ready()
+    with pytest.raises(OcrProviderUnavailableError):
+        await provider.parse_pdf(b"must not run")
+
+
+def test_provider_rejects_runner_with_different_captured_readiness(
     tmp_path: Path,
 ) -> None:
-    provider = MineruProvider(_DescriptorRunner(tmp_path))
+    runner = _DescriptorRunner(tmp_path, v2_bytes=b"[]")
+    conflicting_readiness = MineruRuntimeStatus(
+        available=True,
+        executable=runner.readiness.executable,
+        version="9.9.9",
+        discovery_source=runner.readiness.discovery_source,
+        reason=None,
+    )
+
+    with pytest.raises(ValueError, match="readiness must match its raw runner"):
+        MineruProvider(conflicting_readiness, runner=runner)
+
+
+def _capture_service_stage_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[object]:
+    records: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            del args, kwargs
+
+        async def record_event_record(self, record: object) -> None:
+            records.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    return records
+
+
+async def test_unavailable_provider_fails_through_service_runtime_recorder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readiness = MineruRuntimeStatus(
+        available=False,
+        executable=None,
+        version=None,
+        discovery_source="path",
+        reason="MinerU executable was not found on PATH.",
+    )
+    provider = MineruProvider(readiness, runner=None)
+    service = DocumentOcrService(
+        BrokenSessionFactory(),
+        settings=Settings(_env_file=None),
+        provider=provider,
+    )
+    records = _capture_service_stage_records(monkeypatch)
+    recorder = service._stage_recorder(uuid4(), None)
+
+    with pytest.raises(OcrProviderUnavailableError) as exc_info:
+        await service._ensure_runtime_observed(recorder)
+
+    assert str(exc_info.value) == (
+        "MinerU OCR execution is unavailable: MinerU executable was not found on PATH."
+    )
+    assert [record.event_type for record in records] == [
+        "document_pipeline.ocr.runtime_ensure.started",
+        "document_pipeline.ocr.runtime_ensure.failed",
+    ]
+    assert records[0].payload_json == {
+        "stage": "runtime_ensure",
+        "status": "started",
+        "ocr_provider": "mineru",
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "verify_generation": True,
+    }
+    assert records[1].payload_json == {
+        "stage": "runtime_ensure",
+        "status": "failed",
+        "ocr_provider": "mineru",
+    }
+    assert records[1].error_type == "OcrProviderUnavailableError"
+
+
+async def test_ready_provider_reaches_parse_through_service_runtime_recorder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _DescriptorRunner(
+        tmp_path,
+        v2_bytes=json.dumps(
+            [[_block("paragraph", _spans("paragraph_content", _text("line one")))]]
+        ).encode(),
+    )
+    provider = MineruProvider(runner.readiness, runner=runner)
+    service = DocumentOcrService(
+        BrokenSessionFactory(),
+        settings=Settings(_env_file=None),
+        provider=provider,
+    )
+    records = _capture_service_stage_records(monkeypatch)
+    recorder = service._stage_recorder(uuid4(), None)
+
+    await service._ensure_runtime_observed(recorder)
+    result = await service._parse_document_observed(b"pdf", recorder)
+
+    assert result.markdown == "line one"
+    assert [record.event_type for record in records] == [
+        "document_pipeline.ocr.runtime_ensure.started",
+        "document_pipeline.ocr.runtime_ensure.ready",
+        "document_pipeline.ocr.parse.started",
+        "document_pipeline.ocr.parse.succeeded",
+    ]
+    assert all(record.payload_json["ocr_provider"] == "mineru" for record in records)
+    assert all(
+        record.payload_json["ocr_provider_version"] == "3.4.0" for record in records
+    )
+
+
+class _OwnedTemporaryDirectory:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def __enter__(self) -> str:
+        self.root.mkdir()
+        return str(self.root)
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        del exc_type, exc, traceback
+        shutil.rmtree(self.root)
+
+
+def _track_path_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Counter[str]:
+    opened: Counter[str] = Counter()
+    real_open = Path.open
+
+    def tracked_open(path: Path, *args: object, **kwargs: object):
+        opened[path.name] += 1
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    return opened
+
+
+async def test_runner_outputs_remain_owned_until_provider_finishes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_root = tmp_path / "provider-owned-job"
+    selected_paths: tuple[Path, Path] | None = None
+    real_normalize = mineru_module.normalize_mineru_output
+
+    monkeypatch.setattr(
+        runtime_module,
+        "TemporaryDirectory",
+        lambda **kwargs: _OwnedTemporaryDirectory(job_root),
+    )
+
+    async def fake_run(argv: tuple[str, ...], **kwargs):
+        nonlocal selected_paths
+        assert kwargs["stdout_path"] == job_root / "stdout.log"
+        assert kwargs["stderr_path"] == job_root / "stderr.log"
+        output_root = Path(argv[argv.index("-o") + 1])
+        nested = output_root / "source" / "auto"
+        nested.mkdir(parents=True)
+        markdown_path = nested / "source.md"
+        content_list_path = nested / "source_content_list_v2.json"
+        markdown_path.write_text("line one", encoding="utf-8")
+        content_list_path.write_text(
+            json.dumps(
+                [
+                    [
+                        _block(
+                            "paragraph",
+                            _spans("paragraph_content", _text("line one")),
+                        )
+                    ]
+                ]
+            ),
+            encoding="utf-8",
+        )
+        selected_paths = (markdown_path, content_list_path)
+        return runtime_module._CompletedProcess(0, "", "")
+
+    def checked_normalize(**kwargs):
+        assert selected_paths is not None
+        assert job_root.exists()
+        assert all(path.is_file() for path in selected_paths)
+        return real_normalize(**kwargs)
+
+    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
+    monkeypatch.setattr(mineru_module, "normalize_mineru_output", checked_normalize)
+    readiness = MineruRuntimeStatus(
+        available=True,
+        executable="/opt/mineru",
+        version="3.4.0",
+        discovery_source="configured",
+        reason=None,
+    )
+
+    result = await MineruProvider(
+        readiness,
+        runner=MineruRawRunner(readiness, settings=Settings(_env_file=None)),
+    ).parse_pdf(b"pdf")
+
+    assert result.markdown == "line one"
+    assert selected_paths is not None
+    assert not job_root.exists()
+    assert all(not path.exists() for path in selected_paths)
+
+
+async def test_provider_reads_each_selected_v2_file_once_and_carries_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _DescriptorRunner(
+        tmp_path,
+        v2_bytes=json.dumps(
+            [
+                [
+                    _block(
+                        "paragraph",
+                        _spans("paragraph_content", _text("line one")),
+                    )
+                ]
+            ]
+        ).encode(),
+    )
+    opened = _track_path_opens(monkeypatch)
+    provider = MineruProvider(runner.readiness, runner=runner)
 
     result = await provider.parse_pdf(b"pdf")
 
-    assert provider.identity.name == "mineru"
-    assert provider.identity.version == "3.4.0"
-    assert result.markdown == "line one\r\n![](images/a.png)\r\n"
-    assert result.blocks[0][0]["content"] == "line one"
+    assert opened == Counter({"source.md": 1, "source_content_list_v2.json": 1})
+    assert provider.identity.observability_fields() == {
+        "ocr_provider": "mineru",
+        "ocr_provider_version": "3.4.0",
+    }
+    assert result.provider_name == "mineru"
+    assert result.provider_version == "3.4.0"
+    assert result.provider_metadata.observability_fields() == {
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "ocr_content_list_version": "v2",
+    }
+    assert result.summary_payload() == {
+        "markdown_char_count": 8,
+        "page_count": 1,
+        "block_count": 1,
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "ocr_content_list_version": "v2",
+    }
+
+
+async def test_malformed_v2_fails_without_reading_colocated_v1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _DescriptorRunner(tmp_path, v2_bytes=b"not-json")
+    opened = _track_path_opens(monkeypatch)
+
+    with pytest.raises(MineruRuntimeError, match="v2 content-list.*malformed"):
+        await MineruProvider(runner.readiness, runner=runner).parse_pdf(b"pdf")
+
+    assert opened == Counter({"source.md": 1, "source_content_list_v2.json": 1})
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "expected_pages", "expected_native_labels"),
+    [
+        (
+            "hybrid_text",
+            18,
+            {
+                "title",
+                "paragraph",
+                "equation_interline",
+                "list",
+                "table_caption",
+                "table",
+            },
+        ),
+        (
+            "scanned_ocr",
+            44,
+            {
+                "paragraph",
+                "code",
+                "chart",
+                "chart_caption",
+                "algorithm",
+                "image",
+                "image_caption",
+            },
+        ),
+        ("documented_hyperlink", 1, {"paragraph"}),
+    ],
+)
+def test_compact_real_mineru_v2_fixture_is_admitted(
+    fixture_name: str,
+    expected_pages: int,
+    expected_native_labels: set[str],
+) -> None:
+    markdown = (FIXTURE_ROOT / f"{fixture_name}.md").read_text(encoding="utf-8")
+    payload = json.loads(
+        (FIXTURE_ROOT / f"{fixture_name}_content_list_v2.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert len(result.blocks) == expected_pages
+    assert expected_native_labels <= {
+        block["native_label"] for page in result.blocks for block in page
+    }
+    cursor = 0
+    for page in result.blocks:
+        for block in page:
+            content = block["content"]
+            if content is not None:
+                span = find_strict_full_text_span(
+                    result.markdown,
+                    content,
+                    start_at=cursor,
+                )
+                assert span is not None
+                cursor = span[1]
+
+
+def test_real_hybrid_fixture_preserves_exact_markdown_blocks_and_geometry() -> None:
+    markdown = (FIXTURE_ROOT / "hybrid_text.md").read_text(encoding="utf-8")
+    payload = json.loads(
+        (FIXTURE_ROOT / "hybrid_text_content_list_v2.json").read_text(encoding="utf-8")
+    )
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+    image_line = "![](images/7a0712fa5e06e4b5eeb0dc94070ca6943256a73fe20284f4c2bc14c366c306f3.jpg)  \n"
+    equation = (
+        "$$\n"
+        "\\hat {A} _ {i} = \\frac {r (x , y _ {i}) - \\mathrm{mean} "
+        "(\\{r (x , y _ {j}) \\} _ {j = 1} ^ {G})}{\\mathrm{std} "
+        "(\\{r (x , y _ {j}) \\} _ {j = 1} ^ {G})}\\tag{1}\n"
+        "$$"
+    )
+    reference = (
+        "Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group "
+        "policy optimization for llm agent training, 2025. URL "
+        "https://arxiv.org/abs/2012.40084."
+    )
+    caption = "Table 9: Training hyperparameters for Qwen2.5-Math-1.5B (Dr. GRPO)."
+    table = (
+        "<table><tr><td>Hyperparameter</td><td>Value</td></tr><tr><td>RL "
+        "Algorithm</td><td>Dr. GRPO</td></tr><tr><td>Learning Rate</td><td> "
+        "$5 \\times 10^{-6}$ </td></tr><tr><td>Train Batch "
+        "Size</td><td>128</td></tr><tr><td>Group Size "
+        "(G)</td><td>8</td></tr><tr><td>Max Response "
+        "Length</td><td>3072</td></tr><tr><td>KL "
+        "Coefficient</td><td>0</td></tr><tr><td>Clip Range "
+        "(ε)</td><td>0.2</td></tr><tr><td>Epochs</td><td>8</td></tr></table>"
+    )
+
+    assert result.markdown == markdown.replace(image_line, "\n")
+    assert image_line.strip() not in result.markdown
+    assert result.blocks[1] == []
+    assert result.blocks[13] == []
+    assert result.blocks[15] == []
+    assert [
+        (
+            page_index,
+            block["index"],
+            block["label"],
+            block["native_label"],
+            block["bbox_2d"],
+            block["polygon"],
+            block["content"],
+        )
+        for page_index, page in enumerate(result.blocks)
+        for block in page
+    ] == [
+        (
+            0,
+            0,
+            "text",
+            "title",
+            [119, 119, 875, 169],
+            [[119, 119], [875, 119], [875, 169], [119, 169]],
+            "# IS ONE LAYER ENOUGH? TRAINING A SINGLE TRANSFORMERLAYER CAN MATCH "
+            "FULL-PARAMETER RL TRAINING",
+        ),
+        (
+            2,
+            0,
+            "text",
+            "paragraph",
+            [112, 415, 380, 430],
+            [[112, 415], [380, 415], [380, 430], [112, 430]],
+            "In summary, our main contributions are:",
+        ),
+        (
+            2,
+            1,
+            "formula",
+            "equation_interline",
+            [369, 773, 627, 810],
+            [[369, 773], [627, 773], [627, 810], [369, 810]],
+            equation,
+        ),
+        (
+            14,
+            0,
+            "text",
+            "list",
+            [114, 678, 883, 705],
+            [[114, 678], [883, 678], [883, 705], [114, 705]],
+            reference,
+        ),
+        (
+            17,
+            0,
+            "text",
+            "table_caption",
+            [372, 330, 625, 470],
+            [[372, 330], [625, 330], [625, 470], [372, 470]],
+            caption,
+        ),
+        (
+            17,
+            1,
+            "table",
+            "table",
+            [372, 330, 625, 470],
+            [[372, 330], [625, 330], [625, 470], [372, 470]],
+            table,
+        ),
+    ]
+
+
+def test_real_ocr_fixture_preserves_exact_visual_order_and_captions() -> None:
+    markdown = (FIXTURE_ROOT / "scanned_ocr.md").read_text(encoding="utf-8")
+    payload = json.loads(
+        (FIXTURE_ROOT / "scanned_ocr_content_list_v2.json").read_text(encoding="utf-8")
+    )
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+    chart_line = "![](images/cecfc47877c43d5ee72eaba49cdcddcabde4e571846c1f4de1e69c348fd1f263.jpg)  \n"
+    image_line = "![](images/e55d7f837da9bf95bc9c1bb8fe93dd67bbaf3f07499265ee659a0982cb441357.jpg)  \n"
+
+    assert result.markdown == markdown.replace(chart_line, "\n").replace(
+        image_line, "\n"
+    )
+    assert "images/" not in result.markdown
+    assert result.blocks[0] == []
+    assert result.blocks[42] == []
+    assert [
+        (
+            page_index,
+            block["index"],
+            block["label"],
+            block["native_label"],
+            block["bbox_2d"],
+            block["polygon"],
+            block["content"],
+        )
+        for page_index, page in enumerate(result.blocks)
+        for block in page
+        if page_index in {5, 43}
+    ] == [
+        (
+            5,
+            0,
+            "text",
+            "code",
+            [107, 133, 468, 285],
+            [[107, 133], [468, 133], [468, 285], [107, 285]],
+            "```python\n"
+            "s1 = select(q=pos, k=pos, op=(k==q-1)\n"
+            "a1 = aggregate(s=s1, v=token)\n"
+            "s2 = select(q=token, k=a1, op=(k==q),\n"
+            "        special_op=(k==BOS))\n"
+            "a2 = aggregate(s=s2, v=token)\n"
+            "logits1 = project(inp=a2,\n"
+            "            op=(inp==out),\n"
+            "            special_op=(uniform selection))\n"
+            "logits2 = project(op=\n"
+            "7. prediction = softmax(logits1+\n"
+            "        logits2)\n"
+            "```",
+        ),
+        (
+            5,
+            1,
+            "image",
+            "chart",
+            [88, 299, 209, 361],
+            [[88, 299], [209, 299], [209, 361], [88, 361]],
+            None,
+        ),
+        (
+            5,
+            2,
+            "text",
+            "chart_caption",
+            [88, 299, 209, 361],
+            [[88, 299], [209, 299], [209, 361], [88, 361]],
+            "(a) k==q-1",
+        ),
+        (
+            43,
+            0,
+            "image",
+            "image",
+            [93, 85, 885, 607],
+            [[93, 85], [885, 85], [885, 607], [93, 607]],
+            None,
+        ),
+        (
+            43,
+            1,
+            "text",
+            "image_caption",
+            [93, 85, 885, 607],
+            [[93, 85], [885, 85], [885, 607], [93, 607]],
+            "Figure 15. Heatmaps supporting the program for unique\\_copy model. "
+            "Heatmaps are only rounded, not replaced with primitives.",
+        ),
+    ]
+
+
+def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:
+    markdown = (FIXTURE_ROOT / "documented_hyperlink.md").read_text(encoding="utf-8")
+    payload = json.loads(
+        (FIXTURE_ROOT / "documented_hyperlink_content_list_v2.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert result.markdown == "See [MinerU](https://github.com/opendatalab/MinerU).\n"
+    assert result.blocks == [
+        [
+            {
+                "index": 0,
+                "label": "text",
+                "native_label": "paragraph",
+                "bbox_2d": [100, 200, 700, 240],
+                "polygon": [
+                    [100, 200],
+                    [700, 200],
+                    [700, 240],
+                    [100, 240],
+                ],
+                "content": "See [MinerU](https://github.com/opendatalab/MinerU).",
+            }
+        ]
+    ]
 
 
 @pytest.mark.parametrize(
@@ -327,7 +1158,7 @@ async def test_ready_mineru_composition_does_not_import_glm(
     await capture_process_mineru_readiness(preference, resolver=_Resolver())
     real_import = builtins.__import__
 
-    def guarded_import(name: str, *args, **kwargs):
+    def guarded_import(name: str, *args: object, **kwargs: object):
         if name == "app.ingestion.ocr_providers.glm":
             pytest.fail("MinerU composition imported the GLM provider")
         return real_import(name, *args, **kwargs)

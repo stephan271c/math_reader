@@ -25,6 +25,7 @@ from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
 )
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.ingestion.ocr import (
     DocumentOcrService,
     OcrSourcePdfMissingError,
@@ -503,7 +504,8 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
 ) -> None:
     document_id = uuid4()
     source_pdf = b"%PDF-1.4 fake"
-    expected_markdown = "# MinerU OCR\n\n![](images/chart.png)\n"
+    raw_markdown = "# MinerU OCR\n\n![](images/chart.png)\n"
+    expected_markdown = "# MinerU OCR\n\n\n"
     expected_blocks = [
         [
             {
@@ -525,7 +527,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
         ]
     ]
     normalized_result = normalize_mineru_output(
-        markdown=expected_markdown,
+        markdown=raw_markdown,
         content_list=[
             [
                 {
@@ -650,6 +652,75 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     }
     assert stored_inputs["source"].source_hashes.as_artifact_update() == expected_hashes
     assert session.commit_calls == 1
+
+
+async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    source_pdf = b"%PDF exact MinerU source"
+    result = normalize_mineru_output(
+        markdown=(
+            "Miner\x00U OCR\n\n![](images/temporary.png)\nCaption\x00 retained\n"
+        ),
+        content_list=[
+            [
+                {
+                    "type": "paragraph",
+                    "content": {
+                        "paragraph_content": [
+                            {"type": "text", "content": "Miner\x00U OCR"}
+                        ]
+                    },
+                    "bbox": [10, 20, 300, 60],
+                },
+                {
+                    "type": "image",
+                    "content": {
+                        "image_source": {"path": "images/temporary.png"},
+                        "image_caption": [
+                            {"type": "text", "content": "Caption\x00 retained"}
+                        ],
+                    },
+                    "bbox": [20, 80, 200, 300],
+                },
+            ]
+        ],
+        metadata=MineruRawOutputMetadata(
+            provider="mineru",
+            version="3.4.0",
+            method="auto",
+            backend="hybrid-engine",
+            effort="medium",
+            content_list_version="v2",
+        ),
+    )
+    source = AlignmentSourceSnapshot(
+        markdown_text=result.markdown,
+        ocr_blocks=result.blocks,
+        source_pdf=source_pdf,
+    )
+
+    async with session_factory() as session:
+        await DocumentArtifactRepository(session).store_ocr_success_artifact(
+            document_id=document_id,
+            source=source,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.ocr_markdown == result.markdown
+        assert artifact.ocr_blocks_json == result.blocks
+        assert {
+            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+            "source_pdf_sha256": artifact.source_pdf_sha256,
+        } == source.source_hashes.as_artifact_update()
+        assert "\x00" not in artifact.ocr_markdown
+        assert "images/temporary.png" not in artifact.ocr_markdown
 
 
 async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(

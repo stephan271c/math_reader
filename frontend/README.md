@@ -95,9 +95,10 @@ discovery or enter its full native executable path.
 Typical local workflow:
 
 ```bash
-cd backend
-source .venv/bin/activate
-uv run uvicorn app.main:app --reload --port 8000
+cd /path/to/math_reader
+./scripts/dev.sh
 ```
 
-Then start the frontend in a separate terminal and open the app in your browser.
+The shared launcher starts the frontend, API, and worker with one immutable OCR
+boot preference. Do not start the API or worker directly without explicitly
+providing the same serialized `MATH_READER_OCR_BOOT_PREFERENCE` value to both.

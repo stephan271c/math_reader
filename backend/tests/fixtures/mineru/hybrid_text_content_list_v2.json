@@ -1,0 +1,105 @@
+[
+  [
+    {
+      "type": "title",
+      "content": {
+        "title_content": [
+          {
+            "type": "text",
+            "content": "SYNTHETIC SPARSE-PAGE EXTRACTION ATLAS"
+          }
+        ],
+        "level": 1
+      },
+      "bbox": [119, 119, 875, 169]
+    }
+  ],
+  [
+    {
+      "type": "paragraph",
+      "content": {
+        "paragraph_content": []
+      },
+      "bbox": [111, 545, 885, 632]
+    }
+  ],
+  [
+    {
+      "type": "paragraph",
+      "content": {
+        "paragraph_content": [
+          {
+            "type": "text",
+            "content": "This invented page summarizes the fixture's parsing cases:"
+          }
+        ]
+      },
+      "bbox": [112, 415, 380, 430]
+    },
+    {
+      "type": "equation_interline",
+      "content": {
+        "math_content": "s_i = \\frac{x_i - \\operatorname{mean}(x)}{1 + \\operatorname{spread}(x)}\\tag{1}",
+        "math_type": "latex",
+        "image_source": {
+          "path": "images/synthetic-hybrid-equation.jpg"
+        }
+      },
+      "bbox": [369, 773, 627, 810]
+    }
+  ],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [
+    {
+      "type": "list",
+      "content": {
+        "list_type": "reference_list",
+        "list_items": [
+          {
+            "item_type": "text",
+            "item_content": [
+              {
+                "type": "text",
+                "content": "A. Example and B. Fixture. Synthetic parsing patterns for sparse pages, 2042."
+              }
+            ]
+          }
+        ]
+      },
+      "bbox": [114, 678, 883, 705]
+    }
+  ],
+  [],
+  [],
+  [
+    {
+      "type": "table",
+      "content": {
+        "image_source": {
+          "path": "images/synthetic-hybrid-table.jpg"
+        },
+        "table_caption": [
+          {
+            "type": "text",
+            "content": "Table 4: Synthetic parser settings."
+          }
+        ],
+        "table_footnote": [],
+        "html": "<table><tr><td>Setting</td><td>Value</td></tr><tr><td>Mode</td><td>Hybrid</td></tr><tr><td>Span Budget</td><td>128</td></tr><tr><td>Empty Pages</td><td>Preserved</td></tr></table>",
+        "table_type": "simple_table",
+        "table_nest_level": 1
+      },
+      "bbox": [372, 330, 625, 470]
+    }
+  ]
+]

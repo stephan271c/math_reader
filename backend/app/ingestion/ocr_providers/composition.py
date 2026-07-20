@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from app.core.config import Settings
-from app.ingestion.ocr_providers.contracts import OcrProvider
+from app.ingestion.ocr_providers.contracts import (
+    OcrProvider,
+    OcrProviderUnavailableError,
+)
 from app.settings.ocr import get_process_boot_ocr_preference
-
-
-class OcrProviderUnavailableError(RuntimeError):
-    """The selected boot provider has no executable adapter in this build."""
 
 
 def build_boot_ocr_provider(settings: Settings) -> OcrProvider:
@@ -38,8 +37,7 @@ def build_boot_ocr_provider(settings: Settings) -> OcrProvider:
             "MinerU OCR execution is unavailable because the boot preference "
             "did not capture a MinerU runtime."
         )
-    if not readiness.available:
-        raise OcrProviderUnavailableError(
-            f"MinerU OCR execution is unavailable: {readiness.reason}"
-        )
-    return MineruProvider(MineruRawRunner(readiness, settings=settings))
+    runner = (
+        MineruRawRunner(readiness, settings=settings) if readiness.available else None
+    )
+    return MineruProvider(readiness, runner=runner)

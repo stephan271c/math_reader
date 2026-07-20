@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 import shutil
 import signal
+import sys
 
 import pytest
 
@@ -16,7 +17,6 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MineruRuntimeError,
     MineruRuntimeTimeoutError,
     _discover_raw_output,
-    _drain_stream,
     _run_process,
     _terminate_and_reap,
     capture_process_mineru_readiness,
@@ -63,6 +63,28 @@ async def test_configured_executable_wins_over_path_and_parses_version(
 
     assert status == _ready_runtime()
     assert calls == [("/opt/MinerU Install/bin/mineru", "--version")]
+
+
+async def test_version_probe_recognizes_version_in_stderr_when_stdout_has_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_run(*args, **kwargs):
+        del args, kwargs
+        return runtime_module._CompletedProcess(
+            0,
+            "MinerU diagnostic banner without a version",
+            "mineru, version 3.2.1",
+        )
+
+    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
+
+    status = await MineruExecutableResolver().resolve(
+        MineruOcrPreference(provider="mineru", mineru_executable="/mineru")
+    )
+
+    assert status is not None
+    assert status.available is True
+    assert status.version == "3.2.1"
 
 
 async def test_path_discovery_and_stable_missing_status(
@@ -185,16 +207,14 @@ async def test_version_probe_timeout_is_sanitized(
     assert status.reason == "MinerU version probe timed out."
 
 
-async def test_inactive_glm_is_cached_without_discovery(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_inactive_glm_is_cached_without_resolving_mineru() -> None:
     class _Resolver:
         calls = 0
 
         async def resolve(self, preference):
+            del preference
             self.calls += 1
-            assert preference.provider == "glmocr"
-            return None
+            pytest.fail("GLM boot must not enter MinerU resolution")
 
     resolver = _Resolver()
     first = await capture_process_mineru_readiness(
@@ -208,376 +228,264 @@ async def test_inactive_glm_is_cached_without_discovery(
 
     assert first is None
     assert second is None
-    assert resolver.calls == 1
+    assert resolver.calls == 0
 
 
-async def test_pipe_drain_keeps_only_tail_but_consumes_through_eof() -> None:
-    stream = asyncio.StreamReader()
-    stream.feed_data(b"discarded-prefix-")
-    stream.feed_data(b"retained-tail")
-    stream.feed_eof()
-
-    assert await _drain_stream(stream, tail_bytes=13) == "retained-tail"
-    assert stream.at_eof()
-
-
-async def test_delayed_cancelled_drains_settle_before_post_exit_return() -> None:
-    settled: set[str] = set()
-
-    async def delayed_after_cancellation(name: str) -> str:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.01)
-            settled.add(name)
-            return f"late {name} tail"
-
-    tasks = (
-        asyncio.create_task(delayed_after_cancellation("stdout")),
-        asyncio.create_task(delayed_after_cancellation("stderr")),
-    )
-
-    tails = await runtime_module._settle_drain_tasks(tasks, timeout_seconds=0.05)
-
-    assert tails == ("late stdout tail", "late stderr tail")
-    assert settled == {"stdout", "stderr"}
-    assert all(task.done() for task in tasks)
-
-
-async def test_drain_settlement_stays_owned_during_caller_cancellation() -> None:
-    settled: set[str] = set()
-
-    async def delayed_after_cancellation(name: str) -> str:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.01)
-            settled.add(name)
-            return name
-
-    drains = (
-        asyncio.create_task(delayed_after_cancellation("stdout")),
-        asyncio.create_task(delayed_after_cancellation("stderr")),
-    )
-    settlement = asyncio.create_task(
-        runtime_module._settle_drain_tasks(drains, timeout_seconds=30)
-    )
-    await asyncio.sleep(0)
-    settlement.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await settlement
-
-    assert settled == {"stdout", "stderr"}
-    assert all(task.done() for task in drains)
-
-
-async def test_drain_cancellation_is_bounded_when_a_reader_ignores_first_cancel() -> (
-    None
-):
-    async def ignore_first_cancel() -> str:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await asyncio.Event().wait()
-        return "unreachable"
-
-    drains = (
-        asyncio.create_task(ignore_first_cancel()),
-        asyncio.create_task(ignore_first_cancel()),
-    )
-
-    started_at = asyncio.get_running_loop().time()
-    tails = await runtime_module._settle_drain_tasks(drains, timeout_seconds=0.001)
-
-    assert asyncio.get_running_loop().time() - started_at < 0.3
-    assert tails == ("", "")
-    assert all(task.cancelled() for task in drains)
-
-
-class _UncooperativeProcess:
+class _ControlledProcess:
     def __init__(self) -> None:
         self.pid = 4321
         self.returncode: int | None = None
-        self.terminated = False
-        self.killed = False
         self.wait_calls = 0
+        self.wait_started = asyncio.Event()
         self._settled = asyncio.Event()
 
     async def wait(self) -> int:
         self.wait_calls += 1
+        self.wait_started.set()
         await self._settled.wait()
         assert self.returncode is not None
         return self.returncode
 
-    def terminate(self) -> None:
-        self.terminated = True
-
-    def kill(self) -> None:
-        self.killed = True
-        self.returncode = -9
+    def settle(self, returncode: int) -> None:
+        self.returncode = returncode
         self._settled.set()
 
 
 class _ImmediateProcess:
-    def __init__(self, on_wait=None, *, returncode: int = 0) -> None:
+    def __init__(self, *, returncode: int = 0) -> None:
+        self.pid = 4321
         self.returncode = returncode
-        self.killed = False
-        self._on_wait = on_wait
+        self.wait_calls = 0
 
     async def wait(self) -> int:
-        if self._on_wait is not None:
-            self._on_wait()
+        self.wait_calls += 1
         return self.returncode
 
-    def kill(self) -> None:
-        self.killed = True
 
-
-async def test_posix_timeout_terminates_process_group_then_kills_and_reaps(
+async def test_direct_process_uses_one_argv_file_redirection_and_exact_wait(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _UncooperativeProcess()
-    signals: list[tuple[int, signal.Signals]] = []
-
-    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
-        signals.append((pid, sent_signal))
-        if sent_signal == signal.SIGKILL:
-            process.returncode = -9
-            process._settled.set()
-
-    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
-
-    await _terminate_and_reap(
-        process,  # type: ignore[arg-type]
-        platform="posix",
-        grace_seconds=0.001,
-    )
-
-    assert signals == [(4321, signal.SIGTERM), (4321, signal.SIGKILL)]
-    assert process.wait_calls >= 2
-
-
-async def test_windows_uses_taskkill_for_the_root_process_tree(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _UncooperativeProcess()
+    process = _ImmediateProcess()
     calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
-
-    def settle_root() -> None:
-        process.returncode = -9
-        process._settled.set()
 
     async def create_process(*argv: str, **kwargs: object):
         calls.append((tuple(argv), kwargs))
-        return _ImmediateProcess(settle_root)
+        stdout = kwargs["stdout"]
+        stderr = kwargs["stderr"]
+        stdout.write(b"stdout tail")  # type: ignore[union-attr]
+        stderr.write(b"stderr tail")  # type: ignore[union-attr]
+        return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    stdout_path = tmp_path / "stdout.log"
+    stderr_path = tmp_path / "stderr.log"
+    argv = ("/opt/MinerU Install/bin/mineru", "--version")
 
+    completed = await _run_process(
+        argv,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        timeout_seconds=1,
+        termination_grace_seconds=0.01,
+    )
+
+    assert len(calls) == 1
+    called_argv, kwargs = calls[0]
+    assert called_argv == argv
+    assert kwargs["start_new_session"] is True
+    assert "shell" not in kwargs
+    assert kwargs["stdout"] is not asyncio.subprocess.PIPE
+    assert kwargs["stderr"] is not asyncio.subprocess.PIPE
+    assert kwargs["stdout"].closed  # type: ignore[union-attr]
+    assert kwargs["stderr"].closed  # type: ignore[union-attr]
+    assert process.wait_calls == 1
+    assert completed == runtime_module._CompletedProcess(
+        returncode=0,
+        stdout_tail="stdout tail",
+        stderr_tail="stderr tail",
+    )
+
+
+async def test_file_redirection_handles_output_larger_than_pipe_capacity(
+    tmp_path: Path,
+) -> None:
+    stdout_path = tmp_path / "stdout.log"
+    stderr_path = tmp_path / "stderr.log"
+    output_bytes = 256 * 1024
+    script = (
+        "import sys; "
+        f"sys.stdout.buffer.write(b'\\xff' * {output_bytes} + b'stdout-end'); "
+        f"sys.stderr.buffer.write(b'\\xfe' * {output_bytes} + b'stderr-end')"
+    )
+
+    completed = await _run_process(
+        (sys.executable, "-c", script),
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        timeout_seconds=5,
+        termination_grace_seconds=0.1,
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout_tail.endswith("stdout-end")
+    assert completed.stderr_tail.endswith("stderr-end")
+    assert (
+        len(completed.stdout_tail.encode())
+        <= runtime_module.MINERU_DIAGNOSTIC_TAIL_BYTES
+    )
+    assert (
+        len(completed.stderr_tail.encode())
+        <= runtime_module.MINERU_DIAGNOSTIC_TAIL_BYTES
+    )
+    assert stdout_path.stat().st_size > output_bytes
+    assert stderr_path.stat().st_size > output_bytes
+
+
+async def test_process_diagnostic_tails_redact_credentials_within_final_byte_bound(
+    tmp_path: Path,
+) -> None:
+    stdout_path = tmp_path / "stdout.log"
+    stderr_path = tmp_path / "stderr.log"
+    script = (
+        "import sys; "
+        "sys.stdout.write('api_key=x ' * 12); "
+        "sys.stderr.write('Authorization: Bearer stderr-secret "
+        "api_key=stderr-api-secret "
+        "https://mineru-user:mineru-password@example.com/path')"
+    )
+
+    completed = await _run_process(
+        (sys.executable, "-c", script),
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        timeout_seconds=5,
+        termination_grace_seconds=0.1,
+        diagnostic_tail_bytes=128,
+    )
+
+    assert completed.returncode == 0
+    assert "api_key=x" not in completed.stdout_tail
+    assert "stderr-secret" not in completed.stderr_tail
+    assert "stderr-api-secret" not in completed.stderr_tail
+    assert "mineru-user" not in completed.stderr_tail
+    assert "mineru-password" not in completed.stderr_tail
+    assert "[redacted]" in completed.stdout_tail
+    assert "Authorization: [redacted]" in completed.stderr_tail
+    assert "api_key=[redacted]" in completed.stderr_tail
+    assert "https://[redacted]@example.com/path" in completed.stderr_tail
+    assert 0 < completed.stdout_tail.count("[redacted]") < 12
+    assert len(completed.stdout_tail.encode("utf-8")) <= 128
+    assert len(completed.stderr_tail.encode("utf-8")) <= 128
+
+
+async def test_posix_cleanup_sends_term_once_and_reaps_cooperative_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
+
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGTERM:
+            process.settle(-15)
+
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
     await _terminate_and_reap(
         process,  # type: ignore[arg-type]
-        platform="nt",
         grace_seconds=0.01,
     )
 
-    assert calls == [
-        (
-            ("taskkill", "/PID", "4321", "/T", "/F"),
-            {
-                "stdout": asyncio.subprocess.DEVNULL,
-                "stderr": asyncio.subprocess.DEVNULL,
-            },
-        )
-    ]
-    assert process.terminated is False
-    assert process.killed is False
+    assert sent_signals == [signal.SIGTERM]
+    assert process.wait_calls == 1
 
 
-async def test_windows_falls_back_to_direct_terminate_then_kill(
+async def test_posix_cleanup_escalates_once_and_awaits_after_sigkill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _UncooperativeProcess()
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
 
-    async def unavailable_taskkill(*args: object, **kwargs: object):
-        del args, kwargs
-        raise FileNotFoundError("taskkill unavailable")
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            process.settle(-9)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", unavailable_taskkill)
-
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
     await _terminate_and_reap(
         process,  # type: ignore[arg-type]
-        platform="nt",
         grace_seconds=0.001,
     )
 
-    assert process.terminated is True
-    assert process.killed is True
-    assert process.wait_calls >= 2
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert process.wait_calls == 2
 
 
-async def test_windows_final_reap_wait_is_bounded(
+async def test_posix_cleanup_reports_unreapable_process_after_sigkill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _UncooperativeProcess()
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
 
-    def kill_without_settling() -> None:
-        process.killed = True
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
 
-    process.kill = kill_without_settling  # type: ignore[method-assign]
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
 
-    async def unavailable_taskkill(*args: object, **kwargs: object):
-        del args, kwargs
-        raise FileNotFoundError("taskkill unavailable")
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", unavailable_taskkill)
-
-    await asyncio.wait_for(
-        _terminate_and_reap(
+    with pytest.raises(MineruRuntimeError, match="reaped after SIGKILL"):
+        await _terminate_and_reap(
             process,  # type: ignore[arg-type]
-            platform="nt",
             grace_seconds=0.001,
-        ),
-        timeout=0.1,
-    )
-
-    assert process.terminated is True
-    assert process.killed is True
-
-
-async def test_windows_timeout_settles_direct_child_and_owned_drains(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    process.stdout.feed_data(b"stdout tail")
-    process.stderr.feed_data(b"stderr tail")
-    commands: list[tuple[str, ...]] = []
-
-    async def create_process(*argv: str, **kwargs: object):
-        del kwargs
-        commands.append(tuple(argv))
-        if argv[0] == "taskkill":
-            return _ImmediateProcess(returncode=1)
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-    started_at = asyncio.get_running_loop().time()
-
-    with pytest.raises(MineruRuntimeTimeoutError, match="exceeded"):
-        await _run_process(
-            (r"C:\Program Files\MinerU\mineru.exe", "--version"),
-            timeout_seconds=0.001,
-            termination_grace_seconds=0.01,
-            platform="nt",
         )
 
-    elapsed_seconds = asyncio.get_running_loop().time() - started_at
-    assert elapsed_seconds < 0.3
-    assert commands == [
-        (r"C:\Program Files\MinerU\mineru.exe", "--version"),
-        ("taskkill", "/PID", "4321", "/T", "/F"),
-    ]
-    assert process.terminated is True
-    assert process.killed is True
-    assert process.wait_calls >= 2
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert process.wait_calls == 2
 
 
-async def test_windows_cancellation_settles_direct_child_and_owned_drains(
+async def test_process_timeout_escalates_term_to_kill_then_raises_timeout(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    commands: list[tuple[str, ...]] = []
+    process = _ControlledProcess()
+    sent_signals: list[signal.Signals] = []
 
     async def create_process(*argv: str, **kwargs: object):
-        del kwargs
-        commands.append(tuple(argv))
-        if argv[0] == "taskkill":
-            return _ImmediateProcess(returncode=1)
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-    task = asyncio.create_task(
-        _run_process(
-            (r"C:\Program Files\MinerU\mineru.exe", "--version"),
-            timeout_seconds=30,
-            termination_grace_seconds=0.01,
-            platform="nt",
-        )
-    )
-    await asyncio.sleep(0)
-    started_at = asyncio.get_running_loop().time()
-    task.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    elapsed_seconds = asyncio.get_running_loop().time() - started_at
-    assert elapsed_seconds < 0.3
-    assert commands == [
-        (r"C:\Program Files\MinerU\mineru.exe", "--version"),
-        ("taskkill", "/PID", "4321", "/T", "/F"),
-    ]
-    assert process.terminated is True
-    assert process.killed is True
-
-
-async def test_cancelled_process_is_settled_before_cancellation_returns(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    process.stdout.feed_eof()
-    process.stderr.feed_eof()
-    created_kwargs: dict[str, object] = {}
-
-    async def create_process(*argv, **kwargs):
-        del argv
-        created_kwargs.update(kwargs)
+        del argv, kwargs
         return process
 
     def kill_group(pid: int, sent_signal: signal.Signals) -> None:
         assert pid == process.pid
-        if sent_signal == signal.SIGTERM:
-            process.returncode = -15
-            process._settled.set()
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            process.settle(-9)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
     monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
-    task = asyncio.create_task(
-        _run_process(
+
+    with pytest.raises(MineruRuntimeTimeoutError, match="exceeded 0.001 seconds"):
+        await _run_process(
             ("/mineru", "--version"),
-            timeout_seconds=30,
-            termination_grace_seconds=0.1,
-            platform="posix",
+            stdout_path=tmp_path / "stdout.log",
+            stderr_path=tmp_path / "stderr.log",
+            timeout_seconds=0.001,
+            termination_grace_seconds=0.001,
         )
-    )
-    await asyncio.sleep(0)
-    task.cancel()
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert process.returncode == -15
-    assert process.wait_calls >= 2
-    assert created_kwargs["start_new_session"] is True
-    assert "shell" not in created_kwargs
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert process.wait_calls == 3
 
 
-async def test_process_timeout_terminates_and_reaps_before_returning(
+async def test_process_cancellation_uses_same_cleanup_then_reraises(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    process.stdout.feed_eof()
-    process.stderr.feed_eof()
+    process = _ControlledProcess()
     sent_signals: list[signal.Signals] = []
 
-    async def create_process(*argv, **kwargs):
+    async def create_process(*argv: str, **kwargs: object):
         del argv, kwargs
         return process
 
@@ -585,96 +493,36 @@ async def test_process_timeout_terminates_and_reaps_before_returning(
         assert pid == process.pid
         sent_signals.append(sent_signal)
         if sent_signal == signal.SIGTERM:
-            process.returncode = -15
-            process._settled.set()
+            process.settle(-15)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
     monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
-
-    with pytest.raises(MineruRuntimeTimeoutError, match="exceeded"):
-        await _run_process(
+    task = asyncio.create_task(
+        _run_process(
             ("/mineru", "--version"),
-            timeout_seconds=0.001,
+            stdout_path=tmp_path / "stdout.log",
+            stderr_path=tmp_path / "stderr.log",
+            timeout_seconds=30,
             termination_grace_seconds=0.1,
-            platform="posix",
         )
+    )
+    await process.wait_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
     assert sent_signals == [signal.SIGTERM]
-    assert process.returncode == -15
-    assert process.wait_calls >= 2
+    assert process.wait_calls == 2
 
 
-async def test_process_drain_is_bounded_when_descendant_retains_pipes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    process.stdout.feed_data(b"stdout tail")
-    process.stderr.feed_data(b"stderr tail")
-    process.returncode = 0
-    process._settled.set()
-
-    async def create_process(*argv, **kwargs):
-        del argv, kwargs
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-    started_at = asyncio.get_running_loop().time()
-
-    completed = await _run_process(
-        ("/mineru", "--version"),
-        timeout_seconds=0.05,
-        termination_grace_seconds=1,
-        platform="posix",
-    )
-
-    elapsed_seconds = asyncio.get_running_loop().time() - started_at
-    assert elapsed_seconds < 0.3
-    assert completed.stdout_tail == "stdout tail"
-    assert completed.stderr_tail == "stderr tail"
-
-
-async def test_windows_process_uses_new_process_group_creation_flag(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _UncooperativeProcess()
-    process.stdout = asyncio.StreamReader()
-    process.stderr = asyncio.StreamReader()
-    process.stdout.feed_eof()
-    process.stderr.feed_eof()
-    process.returncode = 0
-    process._settled.set()
-    created_kwargs: dict[str, object] = {}
-
-    async def create_process(*argv, **kwargs):
-        del argv
-        created_kwargs.update(kwargs)
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-
-    completed = await _run_process(
-        (r"C:\Program Files\MinerU\mineru.exe", "--version"),
-        timeout_seconds=1,
-        termination_grace_seconds=0.1,
-        platform="nt",
-    )
-
-    assert completed.returncode == 0
-    assert created_kwargs["creationflags"] == 0x00000200
-    assert "start_new_session" not in created_kwargs
-    assert "shell" not in created_kwargs
-
-
-def test_windows_command_preserves_paths_with_spaces_as_single_arguments() -> None:
-    executable = r"C:\Program Files\MinerU\mineru.exe"
-    input_path = Path(r"C:\OCR Jobs\source.pdf")
-    output_root = Path(r"C:\OCR Jobs\output")
+def test_command_preserves_posix_paths_with_spaces_as_single_arguments() -> None:
+    executable = "/opt/MinerU Install/bin/mineru"
+    input_path = Path("/tmp/OCR Jobs/source.pdf")
+    output_root = Path("/tmp/OCR Jobs/output")
     runner = MineruRawRunner(
         _ready_runtime(executable),
         settings=Settings(_env_file=None),
-        platform="nt",
     )
 
     command = runner._command(input_path=input_path, output_root=output_root)
@@ -713,6 +561,9 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
 ) -> None:
     job_root = tmp_path / "job with spaces"
     commands: list[tuple[str, ...]] = []
+    process_finished = False
+    discovery_called = False
+    real_discover = runtime_module._discover_raw_output
 
     monkeypatch.setattr(
         runtime_module,
@@ -721,6 +572,7 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
     )
 
     async def fake_run(argv: tuple[str, ...], **kwargs):
+        nonlocal process_finished
         del kwargs
         commands.append(argv)
         input_path = Path(argv[argv.index("-p") + 1])
@@ -736,9 +588,17 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
         (nested / "source_content_list_v2.json").write_text(
             '[[{"type":"text"}]]', encoding="utf-8"
         )
+        process_finished = True
         return runtime_module._CompletedProcess(0, "done", "")
 
+    def checked_discover(*args, **kwargs):
+        nonlocal discovery_called
+        assert process_finished
+        discovery_called = True
+        return real_discover(*args, **kwargs)
+
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
+    monkeypatch.setattr(runtime_module, "_discover_raw_output", checked_discover)
     runner = MineruRawRunner(
         _ready_runtime(),
         settings=Settings(_env_file=None),
@@ -761,6 +621,7 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
 
     assert not job_root.exists()
     assert not markdown_path.exists()
+    assert discovery_called
     with pytest.raises(RuntimeError, match="no longer in its owning scope"):
         _ = output.markdown_path
     assert commands == [
@@ -780,7 +641,10 @@ async def test_raw_runner_uses_exact_flags_and_keeps_outputs_scoped(
     ]
 
 
-def test_raw_output_falls_back_to_v1(tmp_path: Path) -> None:
+def test_raw_output_requires_v2_and_never_reads_colocated_v1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     output_root = tmp_path / "output"
     nested = output_root / "nested"
     nested.mkdir(parents=True)
@@ -789,15 +653,19 @@ def test_raw_output_falls_back_to_v1(tmp_path: Path) -> None:
         '[{"type":"text"}]', encoding="utf-8"
     )
 
-    descriptor = _discover_raw_output(
-        output_root,
-        job_root=tmp_path,
-        version="2.7.1",
-        invocation=MineruInvocationSettings(),
-    )
+    def fail_open(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        pytest.fail("raw-output discovery opened a selected output file")
 
-    assert descriptor.content_list_path.name == "source_content_list.json"
-    assert descriptor.metadata.content_list_version == "v1"
+    monkeypatch.setattr(Path, "open", fail_open)
+
+    with pytest.raises(MineruRuntimeError, match="co-located Markdown and v2"):
+        _discover_raw_output(
+            output_root,
+            job_root=tmp_path,
+            version="2.7.1",
+            invocation=MineruInvocationSettings(),
+        )
 
 
 def test_raw_output_does_not_fall_back_when_v2_path_is_unsafe(
@@ -833,59 +701,22 @@ def test_raw_output_reports_missing_required_files(tmp_path: Path) -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("filename", "content", "message"),
-    [
-        ("source_content_list_v2.json", "not-json", "malformed"),
-        ("source_content_list_v2.json", "[]", "nonempty list"),
-        ("source_content_list.json", "not-json", "malformed"),
-        ("source_content_list.json", "[]", "nonempty list"),
-    ],
-)
-def test_raw_output_rejects_invalid_top_level_content_list(
+@pytest.mark.parametrize("content", ["not-json", "[]", "[[42]]"])
+def test_raw_output_discovery_leaves_v2_semantics_to_adapter_without_reading(
     tmp_path: Path,
-    filename: str,
     content: str,
-    message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output_root = tmp_path / "output"
     output_root.mkdir()
     (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / filename).write_text(content, encoding="utf-8")
+    (output_root / "source_content_list_v2.json").write_text(content, encoding="utf-8")
 
-    with pytest.raises(MineruRuntimeError, match=message):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
+    def fail_open(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        pytest.fail("raw-output discovery opened a selected output file")
 
-
-@pytest.mark.parametrize(
-    ("filename", "content", "expected_version"),
-    [
-        ("source_content_list_v2.json", "[[]]", "v2"),
-        ("source_content_list_v2.json", "[[{}]]", "v2"),
-        (
-            "source_content_list_v2.json",
-            '[[{"opaque":[42,null,"entry"]}]]',
-            "v2",
-        ),
-        ("source_content_list.json", '[{"opaque":[42,null,"entry"]}]', "v1"),
-        ("source_content_list.json", "[42]", "v1"),
-    ],
-)
-def test_raw_output_leaves_entry_and_page_semantics_to_adapter(
-    tmp_path: Path,
-    filename: str,
-    content: str,
-    expected_version: str,
-) -> None:
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / filename).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(Path, "open", fail_open)
 
     descriptor = _discover_raw_output(
         output_root,
@@ -894,65 +725,46 @@ def test_raw_output_leaves_entry_and_page_semantics_to_adapter(
         invocation=MineruInvocationSettings(),
     )
 
-    assert descriptor.metadata.content_list_version == expected_version
+    assert descriptor.metadata.content_list_version == "v2"
 
 
-@pytest.mark.parametrize(
-    ("content", "message"),
-    [
-        ('[{"not":"a page"}]', "must contain page lists"),
-        ("[42]", "must contain page lists"),
-        ('["page"]', "must contain page lists"),
-        ("[null]", "must contain page lists"),
-        ("[[42]]", "page entries must be objects"),
-        ('[["entry"]]', "page entries must be objects"),
-        ("[[null]]", "page entries must be objects"),
-    ],
-)
-def test_raw_output_rejects_malformed_v2_structure(
+def test_raw_output_discovery_does_not_read_valid_selected_files(
     tmp_path: Path,
-    content: str,
-    message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output_root = tmp_path / "output"
     output_root.mkdir()
     (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / "source_content_list_v2.json").write_text(content, encoding="utf-8")
+    (output_root / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
 
-    with pytest.raises(MineruRuntimeError, match=message):
-        _discover_raw_output(
-            output_root,
-            job_root=tmp_path,
-            version="2.7.1",
-            invocation=MineruInvocationSettings(),
-        )
+    def fail_open(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        pytest.fail("raw-output discovery opened a selected output file")
+
+    monkeypatch.setattr(Path, "open", fail_open)
+
+    descriptor = _discover_raw_output(
+        output_root,
+        job_root=tmp_path,
+        version="2.7.1",
+        invocation=MineruInvocationSettings(),
+    )
+
+    assert descriptor.markdown_path.name == "source.md"
+    assert descriptor.content_list_path.name == "source_content_list_v2.json"
 
 
-@pytest.mark.parametrize(
-    ("v2_content", "message"),
-    [
-        ("not-json", "malformed"),
-        ("[]", "nonempty list"),
-        ('[{"not":"a page"}]', "must contain page lists"),
-        ("[[42]]", "page entries must be objects"),
-    ],
-)
-def test_raw_output_does_not_fall_back_to_v1_when_present_v2_is_malformed(
+def test_raw_output_rejects_oversized_selected_files(
     tmp_path: Path,
-    v2_content: str,
-    message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output_root = tmp_path / "output"
     output_root.mkdir()
-    (output_root / "source.md").write_text("# Parsed", encoding="utf-8")
-    (output_root / "source_content_list.json").write_text(
-        '[{"type":"text"}]', encoding="utf-8"
-    )
-    (output_root / "source_content_list_v2.json").write_text(
-        v2_content, encoding="utf-8"
-    )
+    (output_root / "source.md").write_text("four", encoding="utf-8")
+    (output_root / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
+    monkeypatch.setattr(runtime_module, "MINERU_MAX_MARKDOWN_BYTES", 3)
 
-    with pytest.raises(MineruRuntimeError, match=message):
+    with pytest.raises(MineruRuntimeError, match="Markdown.*3-byte limit"):
         _discover_raw_output(
             output_root,
             job_root=tmp_path,
@@ -969,8 +781,8 @@ def test_raw_output_rejects_symlink_replacement_of_owned_output_root(
     external_output = tmp_path / "external"
     external_output.mkdir()
     (external_output / "source.md").write_text("# Parsed", encoding="utf-8")
-    (external_output / "source_content_list.json").write_text(
-        '[{"type":"text"}]', encoding="utf-8"
+    (external_output / "source_content_list_v2.json").write_text(
+        "[[]]", encoding="utf-8"
     )
     output_root = job_root / "output"
     output_root.mkdir()
@@ -992,11 +804,46 @@ def test_raw_output_rejects_ambiguous_documents(tmp_path: Path) -> None:
         nested = output_root / name
         nested.mkdir(parents=True)
         (nested / "source.md").write_text("# Parsed", encoding="utf-8")
-        (nested / "source_content_list.json").write_text(
-            '[{"type":"text"}]', encoding="utf-8"
-        )
+        (nested / "source_content_list_v2.json").write_text("[[]]", encoding="utf-8")
 
     with pytest.raises(MineruRuntimeError, match="multiple matching documents"):
+        _discover_raw_output(
+            output_root,
+            job_root=tmp_path,
+            version="2.7.1",
+            invocation=MineruInvocationSettings(),
+        )
+
+
+def test_raw_output_bounds_recursive_entry_traversal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_root = tmp_path / "output"
+    output_root.mkdir()
+    (output_root / "first").write_text("x", encoding="utf-8")
+    (output_root / "second").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(runtime_module, "MINERU_MAX_OUTPUT_ENTRIES", 1)
+
+    with pytest.raises(MineruRuntimeError, match="too many filesystem entries"):
+        _discover_raw_output(
+            output_root,
+            job_root=tmp_path,
+            version="2.7.1",
+            invocation=MineruInvocationSettings(),
+        )
+
+
+def test_raw_output_bounds_recursive_depth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_root = tmp_path / "output"
+    nested = output_root / "one" / "two"
+    nested.mkdir(parents=True)
+    monkeypatch.setattr(runtime_module, "MINERU_MAX_OUTPUT_DEPTH", 1)
+
+    with pytest.raises(MineruRuntimeError, match="maximum traversal depth"):
         _discover_raw_output(
             output_root,
             job_root=tmp_path,
@@ -1022,6 +869,13 @@ async def test_runner_failure_still_cleans_job_directory(
         lambda **kwargs: _OwnedTemporaryDirectory(job_root),
     )
     monkeypatch.setattr(runtime_module.logger, "warning", capture_warning)
+    monkeypatch.setattr(
+        runtime_module,
+        "_discover_raw_output",
+        lambda *args, **kwargs: pytest.fail(
+            f"output discovery ran after failed process: {args!r} {kwargs!r}"
+        ),
+    )
     monkeypatch.setattr(
         runtime_module,
         "_run_process",
@@ -1057,7 +911,12 @@ async def test_runner_spawn_failure_is_public_safe_and_logs_bounded_detail(
 
     async def fail_start(*args: object, **kwargs: object):
         del args, kwargs
-        raise OSError("x" * 5000 + "\n\t\x00private host detail")
+        raise OSError(
+            "x" * 5000
+            + "\n\t\x00Authorization: Bearer spawn-secret "
+            + "api_key=spawn-api-secret "
+            + "https://mineru-user:mineru-password@example.com/path"
+        )
 
     monkeypatch.setattr(
         runtime_module,
@@ -1084,7 +943,17 @@ async def test_runner_spawn_failure_is_public_safe_and_logs_bounded_detail(
     assert warning.startswith(
         "MinerU executable could not be started. Backend detail: "
     )
-    assert warning.endswith("???private host detail")
+    assert warning.endswith("https://[redacted]@example.com/path")
+    assert "Authorization: [redacted]" in warning
+    assert "api_key=[redacted]" in warning
+    assert "spawn-secret" not in warning
+    assert "spawn-api-secret" not in warning
+    assert "mineru-user" not in warning
+    assert "mineru-password" not in warning
+    assert "spawn-secret" not in str(exc_info.value)
+    assert "spawn-api-secret" not in str(exc_info.value)
+    assert "mineru-user" not in str(exc_info.value)
+    assert "mineru-password" not in str(exc_info.value)
     assert "\x00" not in warning
     assert "\n" not in warning
     assert "\t" not in warning

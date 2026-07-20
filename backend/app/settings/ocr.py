@@ -139,27 +139,20 @@ def serialize_ocr_boot_preference(preference: OcrPreference) -> str:
 
 def resolve_boot_ocr_preference(
     *,
-    repository: OcrConfigRepository | None = None,
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> OcrPreference:
-    """Resolve the immutable preference selected for this process boot.
-
-    The canonical launcher supplies a serialized snapshot so the API and worker
-    cannot disagree if the user preference file changes during startup. Direct
-    process invocations retain the repository fallback used before the shared
-    launcher existed.
-    """
+    """Validate the launcher-supplied preference selected for this process boot."""
 
     resolved_platform = platform or sys.platform
     environment = os.environ if environ is None else environ
     payload = environment.get(OCR_BOOT_PREFERENCE_ENV)
     if payload is None:
-        resolved_repository = repository or OcrConfigRepository(
-            platform=resolved_platform,
-            environ=environment,
+        raise OcrConfigurationError(
+            f"{OCR_BOOT_PREFERENCE_ENV} is required for process startup. "
+            "Start Math Reader through the supported launcher.",
+            details={"environment_variable": OCR_BOOT_PREFERENCE_ENV},
         )
-        return resolved_repository.read()
     if not payload.strip():
         raise OcrConfigurationError(
             f"{OCR_BOOT_PREFERENCE_ENV} must be nonblank when present.",

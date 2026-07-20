@@ -1,0 +1,31 @@
+[
+  [
+    {
+      "type": "paragraph",
+      "content": {
+        "paragraph_content": [
+          {
+            "type": "text",
+            "content": "See "
+          },
+          {
+            "type": "hyperlink",
+            "content": "MinerU",
+            "url": "https://github.com/opendatalab/MinerU",
+            "children": [
+              {
+                "type": "text",
+                "content": "MinerU"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "content": "."
+          }
+        ]
+      },
+      "bbox": [100, 200, 700, 240]
+    }
+  ]
+]

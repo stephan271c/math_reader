@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
-from celery import Celery, signals
+from celery import Celery, bootsteps, signals
 
 # Import mapped models for SQLAlchemy metadata side effects before task modules
 # touch persistence services in worker processes.
@@ -53,12 +53,16 @@ def _configure_celery_logging(**_: object) -> None:
     configure_logging(settings)
 
 
-@signals.worker_init.connect
-def _capture_worker_boot_ocr_preference(**_: object) -> None:
-    """Freeze preference and selected MinerU readiness before accepting tasks."""
+class _CaptureWorkerBootOcrPreference(bootsteps.Step):
+    """Fail worker construction unless its launcher snapshot can be captured."""
 
-    preference = get_process_boot_ocr_preference()
-    asyncio.run(capture_process_mineru_readiness(preference))
+    def __init__(self, parent: object, **_: object) -> None:
+        preference = get_process_boot_ocr_preference()
+        asyncio.run(capture_process_mineru_readiness(preference))
+
+
+assert celery_app.steps is not None
+celery_app.steps["worker"].add(_CaptureWorkerBootOcrPreference)
 
 
 # Task modules register Celery tasks at import time; keep this after app

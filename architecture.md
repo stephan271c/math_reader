@@ -203,7 +203,7 @@ The runtime document lifecycle is split across product-domain app packages and C
   - loads source PDF bytes from the database
   - delegates readiness and parsing through the boot-selected OCR provider
   - accepts canonical results from either the GLM-OCR or MinerU adapter
-  - strips NUL characters from OCR markdown/JSON
+  - receives provider-admitted OCR markdown/JSON with NULs already removed
   - stores OCR markdown/blocks and source hashes
   - clears stale statement rows, retrieval chunks, and alignment pages
   - transitions to `ocr_ready`

@@ -15,9 +15,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     LargeBinary,
+    Text,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -119,12 +122,14 @@ class DocumentArtifact(TimestampMixin, Base):
     annotated_pdf_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
-    ocr_markdown: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    # Provider adapters admit these values before hashing. These two columns must
+    # not apply another bind-time transformation that would invalidate the hashes.
+    ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
     ocr_markdown_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
     ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
-        NulStrippingJSON(),
+        JSON().with_variant(JSONB(), "postgresql"),
         nullable=True,
     )
     ocr_blocks_sha256: Mapped[str | None] = mapped_column(

@@ -1,0 +1,143 @@
+[
+  [],
+  [
+    {
+      "type": "paragraph",
+      "content": {
+        "paragraph_content": [
+          {
+            "type": "text",
+            "content": "The synthetic scan begins with two invented color tokens (Figure 2):"
+          }
+        ]
+      },
+      "bbox": [84, 776, 473, 806]
+    }
+  ],
+  [],
+  [],
+  [],
+  [
+    {
+      "type": "code",
+      "content": {
+        "code_caption": [],
+        "code_content": [
+          {
+            "type": "text",
+            "content": "tokens = [\"amber\", \"violet\"]\nfor token in tokens\n    score += lookup(token\nprint(score))"
+          }
+        ],
+        "code_language": "python"
+      },
+      "bbox": [107, 133, 468, 285]
+    },
+    {
+      "type": "chart",
+      "content": {
+        "image_source": {
+          "path": "images/synthetic-ocr-chart.jpg"
+        },
+        "content": "",
+        "chart_caption": [
+          {
+            "type": "text",
+            "content": "(a) synthetic offset - 1"
+          }
+        ],
+        "chart_footnote": []
+      },
+      "bbox": [88, 299, 209, 361]
+    }
+  ],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [
+    {
+      "type": "algorithm",
+      "content": {
+        "algorithm_caption": [],
+        "algorithm_content": [
+          {
+            "type": "equation_inline",
+            "content": "q_{\\langle amber,0\\rangle}"
+          },
+          {
+            "type": "text",
+            "content": "  Synthetic stage: 0\n  "
+          },
+          {
+            "type": "equation_inline",
+            "content": "q_{\\langle violet,1\\rangle}"
+          },
+          {
+            "type": "text",
+            "content": "  Synthetic stage: 1\n  "
+          },
+          {
+            "type": "equation_inline",
+            "content": "q_{\\langle tray,2\\rangle}"
+          },
+          {
+            "type": "text",
+            "content": "  Synthetic stage: 2"
+          }
+        ]
+      },
+      "bbox": [281, 125, 691, 220]
+    }
+  ],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [],
+  [
+    {
+      "type": "image",
+      "content": {
+        "image_source": {
+          "path": "images/synthetic-ocr-heatmap.jpg"
+        },
+        "content": "",
+        "image_caption": [
+          {
+            "type": "text",
+            "content": "Figure 15. Synthetic heatmap markers remain rounded after OCR normalization."
+          }
+        ],
+        "image_footnote": []
+      },
+      "bbox": [93, 85, 885, 607]
+    }
+  ]
+]

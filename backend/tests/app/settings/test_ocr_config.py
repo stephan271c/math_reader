@@ -452,7 +452,6 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
 
     assert (
         resolve_boot_ocr_preference(
-            repository=repository,
             platform="linux",
             environ={OCR_BOOT_PREFERENCE_ENV: payload},
         )
@@ -463,7 +462,6 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
 
     assert (
         resolve_boot_ocr_preference(
-            repository=repository,
             platform="linux",
             environ={OCR_BOOT_PREFERENCE_ENV: payload},
         )
@@ -471,20 +469,23 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
     )
 
 
-def test_worker_initialization_captures_fallback_before_first_task(
+def test_worker_initialization_captures_required_snapshot_before_first_task(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.celery_app import _capture_worker_boot_ocr_preference
+    from app.celery_app import celery_app
 
     path = tmp_path / "config.json"
     repository = OcrConfigRepository(path)
     repository.write(GlmOcrPreference(provider="glmocr"))
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(path))
-    monkeypatch.delenv(OCR_BOOT_PREFERENCE_ENV, raising=False)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(GlmOcrPreference(provider="glmocr")),
+    )
     get_process_boot_ocr_preference.cache_clear()
     try:
-        _capture_worker_boot_ocr_preference()
+        celery_app.Worker(pool="solo")
         repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
 
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
@@ -521,25 +522,76 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
 
     monkeypatch.setattr(celery_module, "capture_process_mineru_readiness", capture)
     try:
-        celery_module._capture_worker_boot_ocr_preference()
+        celery_module.celery_app.Worker(pool="solo")
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
     assert calls == [preference]
 
 
-def test_boot_preference_rejects_invalid_or_blank_environment_payload() -> None:
-    with pytest.raises(OcrConfigurationError, match="must be nonblank"):
-        resolve_boot_ocr_preference(
-            platform="linux",
-            environ={OCR_BOOT_PREFERENCE_ENV: "  "},
-        )
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        pytest.param(None, "required for process startup", id="missing"),
+        pytest.param(" ", "must be nonblank", id="blank"),
+        pytest.param(
+            '{"provider":"unknown"}',
+            "invalid OCR preference",
+            id="malformed",
+        ),
+    ],
+)
+def test_worker_initialization_rejects_missing_or_invalid_boot_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str | None,
+    message: str,
+) -> None:
+    from app.celery_app import celery_app
 
-    with pytest.raises(OcrConfigurationError, match="invalid OCR preference"):
-        resolve_boot_ocr_preference(
-            platform="linux",
-            environ={OCR_BOOT_PREFERENCE_ENV: '{"provider":"unknown"}'},
-        )
+    if payload is None:
+        monkeypatch.delenv(OCR_BOOT_PREFERENCE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(OCR_BOOT_PREFERENCE_ENV, payload)
+    get_process_boot_ocr_preference.cache_clear()
+
+    with pytest.raises(OcrConfigurationError, match=message):
+        celery_app.Worker(pool="solo")
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        pytest.param({}, "required for process startup", id="missing"),
+        pytest.param(
+            {OCR_BOOT_PREFERENCE_ENV: "  "},
+            "must be nonblank",
+            id="blank",
+        ),
+        pytest.param(
+            {OCR_BOOT_PREFERENCE_ENV: '{"provider":"unknown"}'},
+            "invalid OCR preference",
+            id="malformed",
+        ),
+    ],
+)
+def test_boot_preference_requires_valid_environment_payload(
+    environ: dict[str, str],
+    message: str,
+) -> None:
+    with pytest.raises(OcrConfigurationError, match=message):
+        resolve_boot_ocr_preference(platform="linux", environ=environ)
+
+
+def test_boot_preference_missing_environment_never_reads_configured_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = OcrConfigRepository(tmp_path / "config.json")
+    repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
+
+    with pytest.raises(OcrConfigurationError, match="required for process startup"):
+        resolve_boot_ocr_preference(platform="linux", environ={})
 
 
 def test_cli_provider_and_status_use_shared_repository(

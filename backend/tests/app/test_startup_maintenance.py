@@ -3,13 +3,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 import logging
-import os
-from pathlib import Path
 
 from fastapi import FastAPI
 import pytest
 
-from app.chat.runs.coordinator import ThreadRunCoordinator
 from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
@@ -45,6 +42,11 @@ async def test_lifespan_captures_one_active_ocr_preference(
         mineru_executable="/opt/mineru/bin/mineru",
     )
     repository.write(active)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(active),
+    )
+    get_process_boot_ocr_preference.cache_clear()
 
     async def no_op(*args, **kwargs) -> None:
         return None
@@ -137,11 +139,15 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
 
 async def test_lifespan_keeps_settings_available_when_active_mineru_is_missing(
     monkeypatch,
-    session_factory,
 ) -> None:
     repository = OcrConfigRepository()
     active = MineruOcrPreference(provider="mineru", mineru_executable=None)
     repository.write(active)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(active),
+    )
+    get_process_boot_ocr_preference.cache_clear()
     readiness = MineruRuntimeStatus(
         available=False,
         executable=None,
@@ -167,7 +173,7 @@ async def test_lifespan_keeps_settings_available_when_active_mineru_is_missing(
     )
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=True)
-    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
 
     async with main_module._lifespan(app):
         assert (
@@ -181,6 +187,11 @@ async def test_lifespan_keeps_settings_available_when_version_spawn_is_invalid(
     repository = OcrConfigRepository()
     active = MineruOcrPreference(provider="mineru", mineru_executable=None)
     repository.write(active)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(active),
+    )
+    get_process_boot_ocr_preference.cache_clear()
 
     async def no_op(*args, **kwargs) -> None:
         return None
@@ -212,19 +223,36 @@ async def test_lifespan_keeps_settings_available_when_version_spawn_is_invalid(
         assert readiness.reason == "MinerU executable could not be started."
 
 
-async def test_lifespan_rejects_present_malformed_ocr_config() -> None:
-    path = Path(os.environ["MATH_READER_CONFIG_PATH"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{invalid", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        pytest.param(None, "required for process startup", id="missing"),
+        pytest.param(" ", "must be nonblank", id="blank"),
+        pytest.param(
+            '{"provider":"unknown"}',
+            "invalid OCR preference",
+            id="malformed",
+        ),
+    ],
+)
+async def test_lifespan_rejects_missing_or_invalid_boot_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str | None,
+    message: str,
+) -> None:
+    if payload is None:
+        monkeypatch.delenv(OCR_BOOT_PREFERENCE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(OCR_BOOT_PREFERENCE_ENV, payload)
+    get_process_boot_ocr_preference.cache_clear()
 
-    with pytest.raises(OcrConfigurationError, match="is invalid"):
+    with pytest.raises(OcrConfigurationError, match=message):
         async with main_module._lifespan(FastAPI()):
             raise AssertionError("lifespan must not start")
 
 
 async def test_lifespan_does_not_probe_ocr_provider_readiness(
     monkeypatch,
-    session_factory,
 ) -> None:
     readiness_calls: list[bool] = []
 
@@ -241,7 +269,7 @@ async def test_lifespan_does_not_probe_ocr_provider_readiness(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=True)
-    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
     app.state.ocr_provider = _Provider()
 
     async with main_module._lifespan(app):
@@ -288,7 +316,6 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
 
 async def test_lifespan_does_not_wait_for_startup_maintenance(
     monkeypatch,
-    session_factory,
 ) -> None:
     maintenance_started = asyncio.Event()
     release_maintenance = asyncio.Event()
@@ -318,7 +345,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
-    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
 
     manager = main_module._lifespan(app)
     entered = False
@@ -337,9 +364,9 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
 
 async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
-    session_factory,
     monkeypatch,
 ) -> None:
+    session_factory = object()
     calls: list[tuple[str, object, object | None]] = []
     monkeypatch.setattr(main_module, "get_session_factory", lambda: session_factory)
 

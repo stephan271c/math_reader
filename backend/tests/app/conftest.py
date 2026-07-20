@@ -33,6 +33,10 @@ def isolate_user_configuration(
         "MATH_READER_CONFIG_PATH",
         str(tmp_path / "user-config" / "config.json"),
     )
+    monkeypatch.setenv(
+        "MATH_READER_OCR_BOOT_PREFERENCE",
+        '{"provider":"glmocr"}',
+    )
     get_process_boot_ocr_preference.cache_clear()
     clear_process_mineru_readiness_cache()
     try:
