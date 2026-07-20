@@ -67,7 +67,7 @@ This is the user-facing Next.js application.
 - `src/sections/navigation/document-upload.tsx`: validates local PDFs and submits multipart uploads with optional extraction settings.
 - `src/sections/pdf-viewer/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection, annotation, highlight, and chat-anchor overlay support.
 - `src/sections/chat/chat-panel.tsx`: chat input, ordered pending-selection display, message rendering, edit/rerun/Stop affordances, and current-view error presentation.
-- `src/sections/navigation/settings-dialog.tsx`: local configuration for agent and extraction LLM values.
+- `src/sections/navigation/settings-dialog.tsx`: local agent/extraction settings plus the backend-owned OCR service panel.
 - `src/sections/chat/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, and command bars.
 - `src/hooks/use-server-state.ts`: React Query hooks for project, document, thread, and message state loaded from FastAPI.
 - `src/sections/pdf-viewer/PdfViewerRuntime.tsx`: open-document tabs, active document, selection capture, annotation export/reset, chat-anchor loading, and highlight target coordination.
@@ -127,7 +127,9 @@ This package is the product backend.
   - `documents/`: document models, status enum, schemas, repository, routes, PDF bytes, annotations, chat anchors, OCR retry, selection endpoint wiring, alignment cache, and selection resolution.
   - `statement_index/`: normalized document statement rows, label index rows, sanitization, payload reconstruction, and query helpers.
   - `chat/`: chat models, enum, schemas, repository, run preparation, one process-local active-task map, one global local-chat mutation guard, and `agent/` runtime.
-  - `ingestion/`: upload registration, OCR execution, OCR runtime management, statement extraction orchestration, and OCR/statement Celery tasks.
+  - `ingestion/`: upload registration, provider-neutral OCR orchestration, GLM/MinerU adapters, and statement extraction orchestration.
+  - `document_pipeline/`: provider-neutral Celery task payloads, dispatch, lifecycle state, and phase continuation.
+  - `settings/`: backend-owned OCR preference persistence, active boot status, and settings routes.
   - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, reindex CLI, and RAG task implementation.
   - `shared/` and `core/`: cross-cutting Pydantic/utility primitives.
 
@@ -200,7 +202,7 @@ The runtime document lifecycle is split across product-domain app packages and C
 - `ingestion/ocr.py`:
   - loads source PDF bytes from the database
   - delegates readiness and parsing through the boot-selected OCR provider
-  - currently runs GLM-OCR through its provider adapter
+  - accepts canonical results from either the GLM-OCR or MinerU adapter
   - strips NUL characters from OCR markdown/JSON
   - stores OCR markdown/blocks and source hashes
   - clears stale statement rows, retrieval chunks, and alignment pages
@@ -225,24 +227,23 @@ The runtime document lifecycle is split across product-domain app packages and C
   - stores `DocumentChunk` rows and `rag_manifest_json`
   - transitions to `indexed`
 
-- `ingestion/tasks.py`:
-  - Celery OCR task
-  - optional statement extraction enqueue after OCR when extraction config is supplied
-  - Celery statement extraction task
-
-- `rag/tasks.py`:
-  - Celery RAG/indexing task
-  - transitions failures to `indexing_failed`
+- `document_pipeline/tasks.py`:
+  - composes the process boot-selected OCR provider for each OCR task
+  - keeps OCR task messages free of provider or executable configuration
+  - optionally continues to statement extraction after OCR
+  - runs statement extraction and RAG phases through the same pipeline lifecycle
 
 - `celery_app.py`:
   - Celery configuration and queue routing.
-  - Task routing uses `Settings.worker_queue_name`, which prefers `DOCUMENT_PIPELINE_QUEUE_NAME` and falls back to the legacy `OCR_QUEUE_NAME`.
+  - Task routing uses the hardcoded `math_reader.ocr` document pipeline queue.
 
 The local launcher runs PostgreSQL, Redis, one-shot migrations, and the optional
 profile-selected GLM-OCR service through Docker Compose. FastAPI, the existing
 Celery pipeline worker, Next.js, and host MinerU executables share the host
 namespace. The launcher reads one OCR preference per boot and passes that exact
-snapshot to the API and worker.
+snapshot to the API and worker. Celery messages remain provider-neutral; tasks
+retained across a restart use the provider active in the newly started worker.
+Saving another preference changes configured state only until the next restart.
 
 ### 2.5 Runtime Document Processing (`backend/doc_processing`)
 
@@ -462,13 +463,17 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── routes.py                          # documents, PDFs, annotations, anchors, selection
 │   │   │   ├── schemas.py                         # document/selection/anchor route contracts
 │   │   │   └── selection_resolution.py            # PDF selection to OCR markdown
+│   │   ├── document_pipeline/
+│   │   │   ├── dispatch.py                         # provider-neutral Celery enqueue
+│   │   │   ├── flow.py                             # successful phase continuation
+│   │   │   ├── state.py                            # durable document state transitions
+│   │   │   └── tasks.py                            # OCR, statement, and RAG Celery tasks
 │   │   ├── ingestion/
 │   │   │   ├── ingest.py                          # upload/link/retry/enqueue
-│   │   │   ├── ocr.py                             # GLM-OCR execution/persistence
-│   │   │   ├── runtime.py                         # OCR Docker/runtime management
+│   │   │   ├── ocr.py                             # provider-neutral OCR persistence
+│   │   │   ├── ocr_providers/                     # GLM and host-MinerU adapters/runtimes
 │   │   │   ├── schemas.py                         # extraction pipeline config
-│   │   │   ├── statements.py                      # statement extraction orchestration
-│   │   │   └── tasks.py                           # OCR and statement Celery tasks
+│   │   │   └── statements.py                      # statement extraction orchestration
 │   │   ├── projects/
 │   │   │   ├── models.py                          # Project and ProjectDocument
 │   │   │   ├── repository.py                      # project/member/snapshot persistence
@@ -480,8 +485,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── indexing.py                        # RAG indexing orchestration
 │   │   │   ├── reindex.py                         # RAG reindex CLI
 │   │   │   ├── repository.py                      # chunk/manifest persistence
-│   │   │   ├── retrieval.py                       # vector retrieval
-│   │   │   └── tasks.py                           # RAG Celery task implementation
+│   │   │   └── retrieval.py                       # vector retrieval
 │   │   ├── statement_index/
 │   │   │   ├── models.py                          # DocumentStatement and label rows
 │   │   │   ├── repository.py                      # replace/query/serialize statements
@@ -758,7 +762,8 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - Alembic migrations
 - PostgreSQL with pgvector
 - Redis and Celery for background jobs
-- GLM-OCR `0.1.5` on a vLLM-based OCR runtime
+- GLM-OCR `0.1.5` on a vLLM-based OCR runtime, or an externally installed
+  host MinerU executable
 - LangChain agents plus LangGraph checkpointing for chat orchestration
 - LangChain/LiteLLM-compatible chat model integration through `langchain-litellm`
 - `sentence-transformers` with `microsoft/harrier-oss-v1-0.6b`
@@ -793,10 +798,12 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
   - one-shot backend migrations
   - optional `glmocr`-profile GLM-OCR/vLLM service
 - The shared local launcher runs FastAPI, Next.js, and the existing Celery
-  OCR/pipeline worker as exact host-owned process groups. This keeps a future
-  MinerU adapter in the same namespace as its native executable.
+  OCR/pipeline worker as exact host-owned process groups. The MinerU adapter
+  therefore runs in the same namespace as its native executable.
 - FastAPI allows local frontend CORS origins on `localhost:3000` and `127.0.0.1:3000`.
-- OCR can be managed by the app through Docker or provided as an external endpoint.
+- OCR boot selection uses either the optional launcher-managed GLM Compose
+  service or an externally installed host MinerU executable; both adapters
+  produce the same canonical artifacts.
 - Chat checkpointing uses PostgreSQL in normal operation and memory fallback in SQLite/test mode.
 
 ### 5.4 Architectural Patterns

@@ -85,6 +85,13 @@ Treat new warning categories or count increases as regressions.
 
 The web app expects the FastAPI backend to be running separately from `backend/`. Configure `NEXT_PUBLIC_API_URL` if needed, or use the default of `http://localhost:8000`.
 
+The **Settings → OCR service** panel is a projection of backend-owned state. It
+shows the active boot provider separately from the saved provider. Saving
+GLM-OCR or MinerU can set `restart required`, but neither the browser nor an API
+request switches the running worker. Stop and restart the full application to
+activate the change. MinerU must be installed independently; select `PATH`
+discovery or enter its full native executable path.
+
 Typical local workflow:
 
 ```bash

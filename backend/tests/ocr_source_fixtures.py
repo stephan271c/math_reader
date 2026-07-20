@@ -5,7 +5,7 @@ import math
 import pymupdf
 
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
+    OcrTextBlock,
     OcrTextBlockLabel,
 )
 from doc_processing.layout.geometry_types import PdfRect
@@ -44,7 +44,7 @@ def ocr_text_block(
     bbox_2d: list[int] | None = None,
     label: OcrTextBlockLabel = "text",
     native_label: str = "paragraph",
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     bbox = list(bbox_2d) if bbox_2d is not None else [0, 0, 1000, 1000]
     return {
         "index": index,

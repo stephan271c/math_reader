@@ -168,6 +168,24 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
   ];
 }
 
+function settingsHandlers(): MockApiHandler[] {
+  return [
+    async (context) => {
+      if (!matchApiRoute(context, apiRoutes.getOcrSettings)) {
+        return false;
+      }
+
+      await fulfillJson(context.route, {
+        active: { provider: "glmocr" },
+        configured: { provider: "glmocr" },
+        restart_required: false,
+        active_mineru_runtime: null,
+      });
+      return true;
+    },
+  ];
+}
+
 export async function setupFullscreenModalMocks(page: Page): Promise<void> {
   const state = createFullscreenModalState();
 
@@ -175,5 +193,6 @@ export async function setupFullscreenModalMocks(page: Page): Promise<void> {
     ...projectHandlers(state),
     ...documentHandlers(state),
     ...threadHandlers(state),
+    ...settingsHandlers(),
   ]);
 }

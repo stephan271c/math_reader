@@ -8,14 +8,16 @@ import pytest
 from app.core.config import Settings
 from app.ingestion.ocr_providers.composition import (
     OcrProviderUnavailableError,
-    build_default_ocr_provider,
+    build_boot_ocr_provider,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.settings.ocr import (
     GlmOcrPreference,
     get_process_boot_ocr_preference,
     MineruOcrPreference,
+    OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
+    serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -119,8 +121,8 @@ async def test_glm_provider_rejects_malformed_raw_blocks(
         await GlmOcrProvider(Settings(_env_file=None)).parse_pdf(b"pdf")
 
 
-def test_default_ocr_composition_selects_glm() -> None:
-    provider = build_default_ocr_provider(Settings(_env_file=None))
+def test_boot_ocr_composition_selects_glm() -> None:
+    provider = build_boot_ocr_provider(Settings(_env_file=None))
 
     assert isinstance(provider, GlmOcrProvider)
     assert provider.identity.name == "glmocr"
@@ -136,9 +138,9 @@ def test_manual_worker_fallback_captures_preference_once_across_file_edit(
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        first = build_default_ocr_provider(Settings(_env_file=None))
+        first = build_boot_ocr_provider(Settings(_env_file=None))
         repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
-        second = build_default_ocr_provider(Settings(_env_file=None))
+        second = build_boot_ocr_provider(Settings(_env_file=None))
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -157,9 +159,15 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
+    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(preference),
+    )
+    get_process_boot_ocr_preference.cache_clear()
 
-    with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
-        build_default_ocr_provider(
-            Settings(_env_file=None),
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
-        )
+    try:
+        with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
+            build_boot_ocr_provider(Settings(_env_file=None))
+    finally:
+        get_process_boot_ocr_preference.cache_clear()

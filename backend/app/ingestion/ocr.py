@@ -49,17 +49,11 @@ class DocumentOcrService:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
+        provider: OcrProvider,
         settings: Settings | None = None,
-        provider: OcrProvider | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings or get_settings()
-        if provider is None:
-            from app.ingestion.ocr_providers.composition import (
-                build_default_ocr_provider,
-            )
-
-            provider = build_default_ocr_provider(self.settings)
         self.provider = provider
 
     async def process_document(

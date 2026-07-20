@@ -15,6 +15,7 @@ import { useProjectActions } from "@/hooks/use-project-actions";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
+import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import {
   DeleteProjectDialog,
   RenameProjectInlineForm,
@@ -159,6 +160,7 @@ export function SelectedProjectNavigationPane({
             </h2>
           )}
           <div className="flex shrink-0 items-center gap-1">
+            <SettingsDialog apiUrl={apiUrl} />
             <Button
               type="button"
               variant="ghost"

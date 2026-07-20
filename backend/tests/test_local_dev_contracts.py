@@ -790,3 +790,12 @@ def test_readme_documents_cross_platform_local_startup_contract() -> None:
     assert "--remove-orphans" in readme
     assert "docker compose run --rm migrate" in readme
     assert "host-owned" in normalized
+    assert "Settings → OCR service" in readme
+    assert "entire launcher is stopped and started again" in normalized
+    assert "command -v mineru" in readme
+    assert "Get-Command mineru" in readme
+    assert "${XDG_CONFIG_HOME:-$HOME/.config}/math_reader/config.json" in readme
+    assert "$HOME/Library/Application Support/Math Reader/config.json" in readme
+    assert 'Join-Path $env:APPDATA "Math Reader\\config.json"' in readme
+    assert "same WSL distribution" in normalized
+    assert "Manual OCR smoke checks" in readme

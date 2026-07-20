@@ -23,7 +23,7 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.llm_io.jobs import LLMJobResult
-from doc_processing.layout.bbox_index import GlmOcrTextBlock
+from doc_processing.layout.bbox_index import OcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
@@ -63,7 +63,7 @@ def _ocr_block(
     content: str,
     *,
     bbox_2d: list[float] | None = None,
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     bbox = (
         [int(round(coord)) for coord in bbox_2d]
         if bbox_2d

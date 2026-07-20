@@ -134,7 +134,7 @@ export function ProjectFolderSidebar({
             </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <SettingsDialog />
+            <SettingsDialog apiUrl={apiUrl} />
             <Button
               type="button"
               variant="ghost"

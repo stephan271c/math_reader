@@ -89,7 +89,9 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await page.getByTitle("Settings").click();
   await expectActiveDialogInsideFullscreen(page, "Configuration");
-  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("tab", { name: "OCR service" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Active provider");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 
   await page.getByRole("button", { name: "Beta Project", exact: true }).hover();

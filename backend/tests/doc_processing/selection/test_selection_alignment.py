@@ -16,7 +16,7 @@ import pymupdf
 import pytest
 
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
+    OcrTextBlock,
     OcrBlocksPayload,
     OcrPageBlocks,
     OcrTextBlockLabel,
@@ -102,7 +102,7 @@ def _ocr_block(
     bbox_2d: list[int] | None = None,
     label: OcrTextBlockLabel = "text",
     native_label: str = "paragraph",
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     bbox = list(bbox_2d) if bbox_2d is not None else [0, 0, 1000, 1000]
     return {
         "index": index,
@@ -441,13 +441,13 @@ class TestIterAlignmentPageShards:
         )
         expected_hashes = source.source_hashes
 
-        first_block = cast(GlmOcrTextBlock, blocks[0][0])
+        first_block = cast(OcrTextBlock, blocks[0][0])
         first_block["content"] = "Mutated OCR line."
         blocks.append([_ocr_block(index=1, content="Injected OCR page.")])
 
         returned_blocks = source.ocr_blocks
         assert returned_blocks[0][0]["content"] == md
-        returned_first_block = cast(GlmOcrTextBlock, returned_blocks[0][0])
+        returned_first_block = cast(OcrTextBlock, returned_blocks[0][0])
         returned_first_block["content"] = "Direct mutation."
         returned_first_block.update({"content": "Merged OCR line."})
         returned_blocks.append([_ocr_block(index=1, content="Returned OCR page.")])

@@ -1,4 +1,6 @@
 export const queryKeys = {
+  ocrSettings: (apiUrl: string) =>
+    ["backend", apiUrl, "settings", "ocr"] as const,
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,
   projectDocuments: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "documents"] as const,
@@ -43,6 +45,8 @@ export const queryKeys = {
 };
 
 export const mutationKeys = {
+  ocrSettings: (apiUrl: string) =>
+    ["backend", apiUrl, "settings", "ocr", "update"] as const,
   documentProcessingRetry: (apiUrl: string) =>
     ["backend", apiUrl, "documents", "processing-retry"] as const,
   uploadDocument: (apiUrl: string) =>

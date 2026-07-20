@@ -14,11 +14,20 @@ from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
 from app.settings.ocr import (
+    get_process_boot_ocr_preference,
+    GlmOcrPreference,
     MineruOcrPreference,
     MineruRuntimeStatus,
+    OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
     OcrConfigurationError,
+    serialize_ocr_boot_preference,
 )
+
+
+class _NoOpThreadRunCoordinator:
+    async def shutdown(self) -> None:
+        return None
 
 
 def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
@@ -29,7 +38,6 @@ def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
 
 async def test_lifespan_captures_one_active_ocr_preference(
     monkeypatch,
-    session_factory,
 ) -> None:
     repository = OcrConfigRepository()
     active = MineruOcrPreference(
@@ -65,7 +73,7 @@ async def test_lifespan_captures_one_active_ocr_preference(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
-    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
 
     async with main_module._lifespan(app):
         service = app.state.ocr_settings_service
@@ -83,6 +91,48 @@ async def test_lifespan_captures_one_active_ocr_preference(
         assert status.restart_required is True
 
     assert readiness_calls == [active]
+
+
+async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_active(
+    monkeypatch,
+) -> None:
+    active = GlmOcrPreference(provider="glmocr")
+    configured = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/opt/mineru/bin/mineru",
+    )
+    OcrConfigRepository().write(configured)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(active),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    def unexpected_discovery(*args, **kwargs):
+        del args, kwargs
+        pytest.fail("inactive MinerU must not be discovered or version-probed")
+
+    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
+    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
+    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
+    monkeypatch.setattr(mineru_runtime_module.shutil, "which", unexpected_discovery)
+    monkeypatch.setattr(mineru_runtime_module, "_run_process", unexpected_discovery)
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=True)
+    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
+
+    try:
+        async with main_module._lifespan(app):
+            status = app.state.ocr_settings_service.status()
+            assert status.active == active
+            assert status.configured == configured
+            assert status.restart_required is True
+            assert status.active_mineru_runtime is None
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
 
 
 async def test_lifespan_keeps_settings_available_when_active_mineru_is_missing(

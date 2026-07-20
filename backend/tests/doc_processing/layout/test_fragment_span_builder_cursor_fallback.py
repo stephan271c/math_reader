@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
+    OcrTextBlock,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
 )
@@ -11,7 +11,7 @@ from doc_processing.layout.fragment_span_builder import (
 )
 
 
-def _ocr_block(*, index: int, content: str) -> GlmOcrTextBlock:
+def _ocr_block(*, index: int, content: str) -> OcrTextBlock:
     bbox = [0, 0, 10, 10]
     return {
         "index": index,

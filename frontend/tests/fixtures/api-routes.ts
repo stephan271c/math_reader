@@ -11,6 +11,7 @@ import type {
   GetChatThreadData,
   GetDocumentPdfData,
   GetDocumentStatementDetailData,
+  GetOcrSettingsData,
   ListChatThreadMessagesData,
   ListDocumentChatAnchorsData,
   ListDocumentStatementCatalogData,
@@ -161,6 +162,7 @@ export const apiRoutes = {
     "GET",
     "/api/v1/documents/{document_id}/statements/{statement_index}",
   )({ document_id: "documentId", statement_index: "statementIndex" }),
+  getOcrSettings: route<GetOcrSettingsData>("GET", "/api/v1/settings/ocr")({}),
   listChatThreadMessages: route<ListChatThreadMessagesData>(
     "GET",
     "/api/v1/chat/threads/{thread_id}/messages",

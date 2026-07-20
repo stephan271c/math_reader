@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import logging
 import re
 from pathlib import Path
@@ -19,7 +20,10 @@ from app.documents.alignment.service import (
     AlignmentIndexService,
     AlignmentInvariantError,
 )
-from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
+from app.documents.alignment.sources import (
+    AlignmentPageBuildSource,
+    AlignmentSourceOcrNotReadyError,
+)
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import (
     DocumentOcrService,
@@ -31,6 +35,8 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.ingestion.ocr_providers.mineru import normalize_mineru_output
+from app.ingestion.ocr_providers.mineru_runtime import MineruRawOutputMetadata
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -492,6 +498,160 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
     }
 
 
+async def test_mineru_provider_service_preserves_canonical_persistence_and_hashes(
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_pdf = b"%PDF-1.4 fake"
+    expected_markdown = "# MinerU OCR\n\n![](images/chart.png)\n"
+    expected_blocks = [
+        [
+            {
+                "index": 0,
+                "label": "text",
+                "native_label": "paragraph",
+                "bbox_2d": [10, 20, 300, 60],
+                "polygon": [[10, 20], [300, 20], [300, 60], [10, 60]],
+                "content": "MinerU OCR",
+            },
+            {
+                "index": 1,
+                "label": "image",
+                "native_label": "image",
+                "bbox_2d": [20, 80, 200, 300],
+                "polygon": [[20, 80], [200, 80], [200, 300], [20, 300]],
+                "content": None,
+            },
+        ]
+    ]
+    normalized_result = normalize_mineru_output(
+        markdown=expected_markdown,
+        content_list=[
+            [
+                {
+                    "type": "paragraph",
+                    "content": {
+                        "paragraph_content": [{"type": "text", "content": "MinerU OCR"}]
+                    },
+                    "bbox": [10, 20, 300, 60],
+                },
+                {
+                    "type": "image",
+                    "content": {},
+                    "bbox": [20, 80, 200, 300],
+                },
+            ]
+        ],
+        metadata=MineruRawOutputMetadata(
+            provider="mineru",
+            version="3.4.0",
+            method="auto",
+            backend="hybrid-engine",
+            effort="medium",
+            content_list_version="v2",
+        ),
+    )
+
+    class _MineruFixtureProvider(_FakeProvider):
+        identity = OcrProviderIdentity(name="mineru", version="3.4.0")
+
+        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+            assert source_pdf == b"%PDF-1.4 fake"
+            self.parse_calls += 1
+            return normalized_result
+
+    class _Session:
+        commit_calls = 0
+
+        async def commit(self) -> None:
+            self.commit_calls += 1
+
+    session = _Session()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    stored_inputs: dict[str, Any] = {}
+
+    class _StateService:
+        def __init__(self, received_session: object) -> None:
+            assert received_session is session
+
+        async def store_ocr_success(self, **kwargs) -> None:
+            stored_inputs.update(kwargs)
+
+    class _Recorder:
+        async def record(self, **kwargs) -> None:
+            del kwargs
+
+    recorder = _Recorder()
+    alignment_inputs: dict[str, object] = {}
+
+    async def stub_alignment_build(self, **kwargs):
+        del self
+        alignment_inputs.update(
+            {
+                "source": kwargs["source"],
+                "commit_on_success": kwargs["commit_on_success"],
+            }
+        )
+        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "build_or_replace_all_alignment_pages_from_source",
+        stub_alignment_build,
+    )
+    monkeypatch.setattr(
+        "app.ingestion.ocr.DocumentPipelineStateService",
+        _StateService,
+    )
+    provider = _MineruFixtureProvider()
+    service = DocumentOcrService(
+        session_factory,
+        settings=Settings(_env_file=None),
+        provider=provider,
+    )
+
+    async def load_source_pdf(loaded_document_id: UUID) -> bytes:
+        assert loaded_document_id == document_id
+        return source_pdf
+
+    def stage_recorder(recorded_document_id: UUID, correlation: object) -> _Recorder:
+        assert recorded_document_id == document_id
+        assert correlation is None
+        return recorder
+
+    monkeypatch.setattr(service, "_load_source_pdf", load_source_pdf)
+    monkeypatch.setattr(service, "_stage_recorder", stage_recorder)
+
+    outcome = await service.process_document(document_id)
+
+    expected_source = AlignmentSourceSnapshot(
+        markdown_text=expected_markdown,
+        ocr_blocks=expected_blocks,
+        source_pdf=source_pdf,
+    )
+    expected_hashes = expected_source.source_hashes.as_alignment_json()
+    assert outcome == PipelineTaskOutcome.COMPLETED
+    assert provider.ready_calls == 1
+    assert provider.parse_calls == 1
+    assert stored_inputs == {
+        "document_id": document_id,
+        "source": expected_source,
+    }
+    assert alignment_inputs == {
+        "source": AlignmentPageBuildSource(
+            document_id=document_id,
+            source=expected_source,
+        ),
+        "commit_on_success": False,
+    }
+    assert stored_inputs["source"].source_hashes.as_artifact_update() == expected_hashes
+    assert session.commit_calls == 1
+
+
 async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
     session_factory,
     app_factory,
@@ -795,7 +955,10 @@ async def test_document_ocr_service_skips_missing_document_without_events(
 ) -> None:
     document_id = uuid4()
 
-    outcome = await DocumentOcrService(session_factory).process_document(document_id)
+    outcome = await DocumentOcrService(
+        session_factory,
+        provider=_FakeProvider(),
+    ).process_document(document_id)
 
     assert outcome == PipelineTaskOutcome.SKIPPED
     assert await _events_for_document(session_factory, document_id) == []

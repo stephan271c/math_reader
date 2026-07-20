@@ -4,7 +4,7 @@ export const API_ORIGIN = "http://localhost:8000";
 
 export const corsHeaders = {
   "access-control-allow-headers": "content-type",
-  "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
 };
 

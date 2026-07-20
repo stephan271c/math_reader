@@ -52,12 +52,6 @@ OcrBlock: TypeAlias = OcrTextBlock | OcrImageBlock
 OcrPageBlocks: TypeAlias = list[OcrBlock]
 OcrBlocksPayload: TypeAlias = list[OcrPageBlocks]
 
-# Compatibility aliases for the earlier GLM-branded names. The stored block
-# contract is provider-neutral; callers should use the Ocr* names above.
-GlmOcrTextBlock: TypeAlias = OcrTextBlock
-GlmOcrImageBlock: TypeAlias = OcrImageBlock
-GlmOcrBlock: TypeAlias = OcrBlock
-
 _OCR_BLOCK_KEYS = {
     "index",
     "label",
@@ -240,10 +234,6 @@ def parse_external_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
             ]
         )
     return pages
-
-
-# Compatibility for external callers while the boundary-explicit name rolls out.
-parse_glm_ocr_blocks_payload = parse_external_ocr_blocks_payload
 
 
 def is_textual_ocr_block(block: OcrBlock) -> TypeGuard[OcrTextBlock]:

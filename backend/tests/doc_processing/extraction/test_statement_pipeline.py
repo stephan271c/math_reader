@@ -34,7 +34,7 @@ from doc_processing.extraction.statement_spans import (
     _partial_statement_recovery_window,
 )
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
+    OcrTextBlock,
     OcrBlocksPayload,
     OcrPageBlocks,
 )
@@ -125,7 +125,7 @@ def _ocr_block(
     content: str,
     *,
     bbox_2d: list[int] | None = None,
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     bbox = (
         list(bbox_2d)
         if bbox_2d

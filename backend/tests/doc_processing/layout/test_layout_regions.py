@@ -20,7 +20,7 @@ from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_page_fragment_spans,
 )
 from doc_processing.layout.bbox_index import (
-    GlmOcrTextBlock,
+    OcrTextBlock,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
 )
@@ -85,7 +85,7 @@ def _ocr_block(
     content: str,
     bbox_2d: list[int],
     native_label: str = "paragraph",
-) -> GlmOcrTextBlock:
+) -> OcrTextBlock:
     bbox = list(bbox_2d)
     return {
         "index": index,

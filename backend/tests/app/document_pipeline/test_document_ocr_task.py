@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import app.document_pipeline.tasks as document_pipeline_tasks
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.document_pipeline.tasks import process_document_ocr_task
@@ -13,8 +14,20 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.ingestion.ocr_providers.mineru_runtime import (
+    capture_process_mineru_readiness,
+    clear_process_mineru_readiness_cache,
+)
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
+from app.settings.ocr import (
+    get_process_boot_ocr_preference,
+    GlmOcrPreference,
+    MineruOcrPreference,
+    MineruRuntimeStatus,
+    OCR_BOOT_PREFERENCE_ENV,
+    serialize_ocr_boot_preference,
+)
 
 
 def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
@@ -56,6 +69,13 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     extraction_config_reference: dict[str, str] | None,
 ) -> None:
     """OCR task success catches lost flow continuation or correlation metadata."""
+    monkeypatch.setattr(
+        document_pipeline_tasks,
+        "settings",
+        document_pipeline_tasks.settings.model_copy(
+            update={"db_logging_enabled": False}
+        ),
+    )
     captured: dict[str, object] = {}
     session_factory = object()
     _patch_task_session_factory_context(monkeypatch, session_factory)
@@ -112,6 +132,98 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     assert captured["flow_document_id"] == str(document_id)
     assert captured["flow_extraction_config_reference"] == extraction_config_reference
     assert captured["flow_correlation"] == expected_correlation
+
+
+def test_existing_task_payload_uses_the_provider_selected_after_restart(
+    monkeypatch,
+) -> None:
+    """Queued task arguments stay provider-neutral across a boot change."""
+
+    monkeypatch.setattr(
+        document_pipeline_tasks,
+        "settings",
+        document_pipeline_tasks.settings.model_copy(
+            update={"db_logging_enabled": False}
+        ),
+    )
+    session_factory = object()
+    _patch_task_session_factory_context(monkeypatch, session_factory)
+    selected_providers: list[str] = []
+    continued_references: list[dict[str, str] | None] = []
+
+    class _FakeService:
+        def __init__(self, session_factory_arg, *, settings, provider) -> None:
+            assert session_factory_arg is session_factory
+            selected_providers.append(provider.identity.name)
+
+        async def process_document(self, document_id: UUID, *, correlation) -> None:
+            return None
+
+    class _FakeFlow:
+        def __init__(self, session_factory_arg) -> None:
+            assert session_factory_arg is session_factory
+
+        async def continue_after(
+            self,
+            phase,
+            *,
+            document_id,
+            extraction_config_reference,
+            correlation,
+        ) -> PipelineTaskOutcome:
+            assert phase == PipelinePhase.OCR
+            continued_references.append(extraction_config_reference)
+            return PipelineTaskOutcome.COMPLETED
+
+    class _ReadinessResolver:
+        async def resolve(self, preference):
+            if preference.provider == "glmocr":
+                return None
+            return MineruRuntimeStatus(
+                available=True,
+                executable="/opt/mineru/bin/mineru",
+                version="2.7.1",
+                discovery_source="configured",
+                reason=None,
+            )
+
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
+    queued_reference = ExtractionConfigReference.environment().to_task_arg()
+    preferences = (
+        GlmOcrPreference(provider="glmocr"),
+        MineruOcrPreference(
+            provider="mineru",
+            mineru_executable="/opt/mineru/bin/mineru",
+        ),
+    )
+
+    try:
+        for preference in preferences:
+            monkeypatch.setenv(
+                OCR_BOOT_PREFERENCE_ENV,
+                serialize_ocr_boot_preference(preference),
+            )
+            get_process_boot_ocr_preference.cache_clear()
+            clear_process_mineru_readiness_cache()
+            asyncio.run(
+                capture_process_mineru_readiness(
+                    get_process_boot_ocr_preference(),
+                    resolver=_ReadinessResolver(),
+                )
+            )
+            _run_process_document_ocr_task(
+                str(uuid4()),
+                queued_reference,
+                task_id=f"ocr-{preference.provider}-boot-task-id",
+            )
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+        clear_process_mineru_readiness_cache()
+
+    assert "provider" not in queued_reference
+    assert selected_providers == ["glmocr", "mineru"]
+    assert continued_references == [queued_reference, queued_reference]
 
 
 def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(

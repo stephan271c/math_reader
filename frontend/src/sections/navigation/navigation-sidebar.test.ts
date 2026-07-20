@@ -365,6 +365,7 @@ test("default sidebar shows project folders instead of the old threads/projects 
 
   await view.findByRole("heading", { name: "Projects" });
   assert.ok(view.getByRole("button", { name: "Project 1" }));
+  assert.equal(view.getAllByRole("button", { name: "Settings" }).length, 1);
   assert.equal(view.queryAllByRole("heading", { name: "Threads" }).length, 0);
   assert.equal(view.queryAllByRole("button", { name: "Projects" }).length, 0);
 });
@@ -556,6 +557,7 @@ test("cross-project thread click writes project and thread together and opens Ch
     view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
     "true",
   );
+  assert.equal(view.getAllByRole("button", { name: "Settings" }).length, 1);
 
   await user.click(view.getByLabelText("Back to projects"));
 

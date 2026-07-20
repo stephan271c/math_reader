@@ -1,14 +1,9 @@
 "use client";
 
-import {
-  LITELLM_CHAT_PROVIDERS,
-  type AgentProvider,
-  type AgentReasoningEffort,
-} from "@/lib/chat/scope";
-import {
-  DEFAULT_EXTRACTION_CHUNK_LIMIT,
-  useSettingsStore,
-} from "@/lib/settings-store";
+import { useCallback, useRef, useState } from "react";
+import { Settings } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,327 +13,154 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Settings } from "lucide-react";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  parseSettingsProviderValue,
-  parseSettingsReasoningEffortValue,
-  SETTINGS_REASONING_EFFORT_VALUES,
-} from "@/sections/navigation/settings-values";
+import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model-settings-panel";
+import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
+import { queryKeys } from "@/lib/query-keys";
 
-const SELECT_CLASS_NAME =
-  "h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+type SettingsSection = "language-models" | "ocr-service";
 
-const REASONING_LABELS: Record<AgentReasoningEffort, string> = {
-  "": "Backend default",
-  default: "Provider default",
-  none: "None",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-};
-
-const REASONING_OPTIONS = SETTINGS_REASONING_EFFORT_VALUES.map((value) => ({
-  value,
-  label: REASONING_LABELS[value],
-}));
-
-function ProviderField({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: AgentProvider;
-  onChange: (value: AgentProvider) => void;
-}) {
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>Provider</Label>
-      <select
-        id={id}
-        className={SELECT_CLASS_NAME}
-        value={value}
-        onChange={(event) => {
-          const provider = parseSettingsProviderValue(
-            event.currentTarget.value,
-          );
-          if (provider === null) {
-            return;
-          }
-
-          onChange(provider);
-        }}
-      >
-        <option value="">Select provider</option>
-        {LITELLM_CHAT_PROVIDERS.map((provider) => (
-          <option key={provider} value={provider}>
-            {provider}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
+function isSettingsSection(value: string): value is SettingsSection {
+  return value === "language-models" || value === "ocr-service";
 }
 
-function ReasoningSettingsSection({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: AgentReasoningEffort;
-  onChange: (value: AgentReasoningEffort) => void;
-}) {
-  return (
-    <div className="grid gap-4 border-t pt-4">
-      <div>
-        <h4 className="text-sm font-medium mb-1">Reasoning</h4>
-        <p className="text-sm text-muted-foreground">
-          Optional controls for models and providers that expose reasoning
-          parameters.
-        </p>
-      </div>
+export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
+  const [open, setOpen] = useState(false);
+  const [ocrSavePendingApiUrl, setOcrSavePendingApiUrl] = useState<
+    string | null
+  >(null);
+  const [openToken, setOpenToken] = useState(0);
+  const [section, setSection] = useState<SettingsSection>("language-models");
+  const nextOpenTokenRef = useRef(0);
+  const queryClient = useQueryClient();
+  const ocrSavePending = ocrSavePendingApiUrl === apiUrl;
 
-      <div className="grid gap-2">
-        <Label htmlFor={id}>Reasoning Effort</Label>
-        <select
-          id={id}
-          className={SELECT_CLASS_NAME}
-          value={value}
-          onChange={(event) => {
-            const reasoningEffort = parseSettingsReasoningEffortValue(
-              event.currentTarget.value,
-            );
-            if (reasoningEffort === null) {
-              return;
-            }
-
-            onChange(reasoningEffort);
-          }}
-        >
-          {REASONING_OPTIONS.map((option) => (
-            <option
-              key={option.value || "backend-default"}
-              value={option.value}
-            >
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </div>
-    </div>
+  const handleOcrSavePendingChange = useCallback(
+    (isPending: boolean) => {
+      setOcrSavePendingApiUrl((currentApiUrl) => {
+        if (isPending) {
+          return apiUrl;
+        }
+        return currentApiUrl === apiUrl ? null : currentApiUrl;
+      });
+    },
+    [apiUrl],
   );
-}
 
-export function SettingsDialog() {
-  const {
-    agentApiKey,
-    agentModel,
-    agentProvider,
-    agentBaseUrl,
-    agentReasoningEffort,
-    extractionApiKey,
-    extractionModel,
-    extractionProvider,
-    extractionBaseUrl,
-    extractionChunkLimit,
-    extractionReasoningEffort,
-    setAgentSettings,
-    setExtractionSettings,
-  } = useSettingsStore();
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen && ocrSavePending) {
+        return;
+      }
+      if (nextOpen) {
+        queryClient.removeQueries({
+          exact: true,
+          queryKey: queryKeys.ocrSettings(apiUrl),
+        });
+        nextOpenTokenRef.current += 1;
+        setOpenToken(nextOpenTokenRef.current);
+        setSection("language-models");
+      }
+      setOpen(nextOpen);
+    },
+    [apiUrl, ocrSavePending, queryClient],
+  );
+
+  const handleSectionChange = useCallback((value: string) => {
+    if (isSettingsSection(value)) {
+      setSection(value);
+    }
+  }, []);
 
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="icon" title="Settings">
-          <Settings className="w-5 h-5 text-muted-foreground" />
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Settings"
+          aria-label="Settings"
+        >
+          <Settings className="h-5 w-5 text-muted-foreground" />
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
-        <DialogHeader>
-          <DialogTitle>Configuration</DialogTitle>
-          <DialogDescription>
-            Manage the LLM connections utilized across the application.
-          </DialogDescription>
-        </DialogHeader>
 
-        <Tabs
-          defaultValue="agent"
-          className="flex-1 overflow-hidden flex flex-col"
+      {open ? (
+        <DialogContent
+          className="flex h-[720px] max-h-[85vh] w-[900px] max-w-[900px] flex-col overflow-hidden"
+          onEscapeKeyDown={(event) => {
+            if (ocrSavePending) {
+              event.preventDefault();
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (ocrSavePending) {
+              event.preventDefault();
+            }
+          }}
         >
-          <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="agent">Agent Pipeline</TabsTrigger>
-            <TabsTrigger value="extraction">Extraction Pipeline</TabsTrigger>
-          </TabsList>
+          <DialogHeader>
+            <DialogTitle>Configuration</DialogTitle>
+            <DialogDescription>
+              Manage language-model connections and the application-wide OCR
+              service.
+            </DialogDescription>
+            {ocrSavePending ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Saving OCR settings. You can close Settings after the save
+                finishes.
+              </p>
+            ) : null}
+          </DialogHeader>
 
-          <ScrollArea className="flex-1 mt-4">
-            <TabsContent value="agent" className="space-y-6 mt-0 px-1 pb-4">
-              <div className="space-y-4">
-                <div>
-                  <h4 className="text-sm font-medium mb-1">
-                    Deep Agent Provider
-                  </h4>
-                  <p className="text-sm text-muted-foreground mb-4">
-                    The LLM used for multi-step reasoning and deep answering.
-                  </p>
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="agentApiKey">API Key</Label>
-                  <Input
-                    id="agentApiKey"
-                    type="password"
-                    placeholder="sk-..."
-                    value={agentApiKey}
-                    onChange={(e) =>
-                      setAgentSettings({ agentApiKey: e.target.value })
-                    }
-                  />
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="agentModel">Model Name</Label>
-                  <Input
-                    id="agentModel"
-                    placeholder="e.g. glm-5.1, gpt-4o, claude-3-5-sonnet-20241022"
-                    value={agentModel}
-                    onChange={(e) =>
-                      setAgentSettings({ agentModel: e.target.value })
-                    }
-                  />
-                </div>
-
-                <ProviderField
-                  id="agentProvider"
-                  value={agentProvider}
-                  onChange={(agentProvider) =>
-                    setAgentSettings({ agentProvider })
-                  }
-                />
-
-                <div className="grid gap-2">
-                  <Label htmlFor="agentBaseUrl">Base URL</Label>
-                  <Input
-                    id="agentBaseUrl"
-                    placeholder="e.g. https://api.z.ai/api/paas/v4/, https://openrouter.ai/api/v1"
-                    value={agentBaseUrl}
-                    onChange={(e) =>
-                      setAgentSettings({ agentBaseUrl: e.target.value })
-                    }
-                  />
-                </div>
-
-                <ReasoningSettingsSection
-                  id="agentReasoningEffort"
-                  value={agentReasoningEffort}
-                  onChange={(agentReasoningEffort) =>
-                    setAgentSettings({ agentReasoningEffort })
-                  }
-                />
-              </div>
-            </TabsContent>
-
-            <TabsContent
-              value="extraction"
-              className="space-y-6 mt-0 px-1 pb-4"
+          <Tabs
+            value={section}
+            orientation="vertical"
+            onValueChange={handleSectionChange}
+            className="grid min-h-0 flex-1 grid-cols-[12rem_minmax(0,1fr)] gap-6 overflow-hidden"
+          >
+            <TabsList
+              aria-label="Settings sections"
+              className="h-fit flex-col items-stretch justify-start gap-1 p-1"
             >
-              <div className="space-y-4">
-                <div>
-                  <h4 className="text-sm font-medium mb-1">
-                    Statement Extraction Provider
-                  </h4>
-                  <p className="text-sm text-muted-foreground mb-4">
-                    The LLM used during the initial document processing pipeline
-                    to extract statements.
-                  </p>
-                </div>
+              <TabsTrigger
+                value="language-models"
+                className="justify-start px-3 py-2"
+              >
+                Language models
+              </TabsTrigger>
+              <TabsTrigger
+                value="ocr-service"
+                className="justify-start px-3 py-2"
+              >
+                OCR service
+              </TabsTrigger>
+            </TabsList>
 
-                <div className="grid gap-2">
-                  <Label htmlFor="extractionApiKey">API Key</Label>
-                  <Input
-                    id="extractionApiKey"
-                    type="password"
-                    placeholder="sk-..."
-                    value={extractionApiKey}
-                    onChange={(e) =>
-                      setExtractionSettings({
-                        extractionApiKey: e.target.value,
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="extractionModel">Model Name</Label>
-                  <Input
-                    id="extractionModel"
-                    placeholder="e.g. glm-5.1, gpt-4o, claude-3-5-sonnet-20241022"
-                    value={extractionModel}
-                    onChange={(e) =>
-                      setExtractionSettings({ extractionModel: e.target.value })
-                    }
-                  />
-                </div>
-
-                <ProviderField
-                  id="extractionProvider"
-                  value={extractionProvider}
-                  onChange={(extractionProvider) =>
-                    setExtractionSettings({ extractionProvider })
-                  }
+            <div className="min-h-0 overflow-hidden">
+              <TabsContent
+                forceMount
+                value="language-models"
+                className="mt-0 h-full data-[state=inactive]:hidden"
+              >
+                <LanguageModelSettingsPanel />
+              </TabsContent>
+              <TabsContent
+                forceMount
+                value="ocr-service"
+                className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
+              >
+                <OcrSettingsPanel
+                  key={apiUrl}
+                  apiUrl={apiUrl}
+                  onSavePendingChange={handleOcrSavePendingChange}
+                  openToken={openToken}
                 />
-
-                <div className="grid gap-2">
-                  <Label htmlFor="extractionBaseUrl">Base URL</Label>
-                  <Input
-                    id="extractionBaseUrl"
-                    placeholder="e.g. https://api.z.ai/api/paas/v4/, https://openrouter.ai/api/v1"
-                    value={extractionBaseUrl}
-                    onChange={(e) =>
-                      setExtractionSettings({
-                        extractionBaseUrl: e.target.value,
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="extractionChunkLimit">Chunk Size</Label>
-                  <Input
-                    id="extractionChunkLimit"
-                    type="number"
-                    min={1}
-                    step={1000}
-                    value={extractionChunkLimit}
-                    onChange={(e) => {
-                      const parsed = Number.parseInt(e.target.value, 10);
-                      setExtractionSettings({
-                        extractionChunkLimit: Number.isFinite(parsed)
-                          ? Math.max(1, parsed)
-                          : DEFAULT_EXTRACTION_CHUNK_LIMIT,
-                      });
-                    }}
-                  />
-                </div>
-
-                <ReasoningSettingsSection
-                  id="extractionReasoningEffort"
-                  value={extractionReasoningEffort}
-                  onChange={(extractionReasoningEffort) =>
-                    setExtractionSettings({ extractionReasoningEffort })
-                  }
-                />
-              </div>
-            </TabsContent>
-          </ScrollArea>
-        </Tabs>
-      </DialogContent>
+              </TabsContent>
+            </div>
+          </Tabs>
+        </DialogContent>
+      ) : null}
     </Dialog>
   );
 }

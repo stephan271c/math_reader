@@ -6,7 +6,7 @@ import pymupdf
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
-from doc_processing.layout.bbox_index import GlmOcrTextBlock
+from doc_processing.layout.bbox_index import OcrTextBlock
 from doc_processing.layout.document_layout import (
     build_document_layout_context,
 )
@@ -51,7 +51,7 @@ class RagChunkingTests(unittest.TestCase):
 
     def _ocr_block(
         self, *, index: int, content: str, bbox_2d: list[int]
-    ) -> GlmOcrTextBlock:
+    ) -> OcrTextBlock:
         bbox = list(bbox_2d)
         return {
             "index": index,

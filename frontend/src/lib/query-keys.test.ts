@@ -81,6 +81,12 @@ test("query keys include backend api url and scoped ids", () => {
       3,
     ],
   );
+  assert.deepEqual(queryKeys.ocrSettings("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "settings",
+    "ocr",
+  ]);
 });
 
 test("query keys keep different api origins isolated", () => {
@@ -154,5 +160,12 @@ test("mutation keys include backend api url and operation scope", () => {
     "projects",
     "documents",
     "upload",
+  ]);
+  assert.deepEqual(mutationKeys.ocrSettings("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "settings",
+    "ocr",
+    "update",
   ]);
 });

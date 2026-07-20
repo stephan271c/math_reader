@@ -285,6 +285,77 @@ cd /path/to/math_reader
 ./scripts/dev.sh
 ```
 
+## OCR provider configuration
+
+Use **Settings → OCR service** to save either GLM-OCR or MinerU. A save changes
+only the configured preference. The active provider shown in the modal remains
+unchanged until the entire launcher is stopped and started again; reloading the
+browser is not a restart.
+
+See the [OCR provider how-to](ocr_how_to.md) for the configuration schema,
+platform support, troubleshooting, and GLM-OCR reuse details.
+
+Inspect the native configuration location on Linux:
+
+```bash
+printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/math_reader/config.json"
+```
+
+On macOS:
+
+```bash
+printf '%s\n' "$HOME/Library/Application Support/Math Reader/config.json"
+```
+
+And in Windows PowerShell:
+
+```powershell
+Join-Path $env:APPDATA "Math Reader\config.json"
+```
+
+MinerU must be installed independently. Check `PATH` discovery on Linux or
+macOS with:
+
+```bash
+command -v mineru
+mineru --version
+```
+
+Use the equivalent commands in Windows PowerShell:
+
+```powershell
+Get-Command mineru
+mineru --version
+```
+
+If MinerU is in an unactivated virtual environment, select **Use an executable
+path** and save its full native executable path. Do not require developers to
+activate that environment before every Math Reader launch.
+
+The supported runtime boundaries are:
+
+- Linux supports host MinerU and the NVIDIA GLM-OCR Compose runtime when Docker,
+  the NVIDIA driver, Container Toolkit, and GPU prerequisites are present.
+- macOS supports host MinerU. The current NVIDIA GLM-OCR container is not
+  supported there.
+- WSL2 is the supported Windows development route because Celery does not
+  officially support native Windows. Math Reader and MinerU must be installed
+  in the same WSL distribution for executable discovery.
+- The native PowerShell launcher uses Celery's solo pool and is best-effort.
+
+### Manual OCR smoke checks
+
+On a supported NVIDIA Linux host, select GLM-OCR, fully restart with
+`./scripts/dev.sh`, confirm the settings modal reports GLM-OCR as active, upload
+a small PDF, and confirm OCR reaches `ocr_ready` with rendered/aligned text. The
+launcher should start and probe the `glmocr` Compose profile before the worker.
+
+For externally installed MinerU, first run the appropriate discovery and
+version commands above, select MinerU (or its full executable path), fully
+restart, and confirm the settings modal reports MinerU as active and available
+with its detected version. Upload a small PDF and confirm it reaches `ocr_ready`;
+the GLM-OCR container should not be started or called.
+
 Press `Ctrl+C` to terminate and reap the exact host worker, backend, and frontend
 process groups owned by the launcher, then stop its repository-scoped Compose
 services. To leave the selected Compose services running after host processes
