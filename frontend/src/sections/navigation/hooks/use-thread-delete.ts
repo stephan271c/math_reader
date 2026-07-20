@@ -11,6 +11,7 @@ import {
   type DeleteThreadRequest,
 } from "@/sections/navigation/delete-thread";
 import { logApiError } from "@/lib/frontend-logger";
+import { useSessionChatRuntimeDestructiveActions } from "@/sections/chat/runtime/session-chat-runtime";
 
 type ThreadDeleteRouteScope = {
   apiUrl: string;
@@ -45,6 +46,7 @@ export function useThreadDelete({
   threadId,
 }: UseThreadDeleteOptions) {
   const queryClient = useQueryClient();
+  const { cancelThreadRun } = useSessionChatRuntimeDestructiveActions();
   const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
     apiUrl,
     projectId,
@@ -61,6 +63,7 @@ export function useThreadDelete({
         return;
       }
 
+      cancelThreadRun(request);
       await deleteThreadWithCache({
         clearThreadId: async () => {
           const latestRouteScope = latestRouteScopeRef.current;
@@ -85,10 +88,7 @@ export function useThreadDelete({
       if (!visibleScopeMatchesRequest(latestRouteScopeRef.current, variables)) {
         return;
       }
-      const commandError = toDestructiveChatCommandError(
-        error,
-        "deleting this thread",
-      );
+      const commandError = toDestructiveChatCommandError(error);
       logApiError("Failed to delete thread", commandError);
       toast.error("Could not delete thread", {
         description: commandError.message,

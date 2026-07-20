@@ -164,7 +164,6 @@ export function WorkspaceNavigationProvider({
       commitRoute: routeAdapter.commit,
       logFailure: logApiError,
       readLatestRoute: () => visibleRoute,
-      resetChatSurface: chatSurfaceContext.resetChatSurface,
       resolveThreadProjectId: async (requestApiUrl, requestThreadId) => {
         const cachedThread = findCachedChatThread(
           queryClient,
@@ -185,7 +184,6 @@ export function WorkspaceNavigationProvider({
       transitionPresentation: dispatchPresentation,
     }),
     [
-      chatSurfaceContext.resetChatSurface,
       queryClient,
       routeAdapter.commit,
       visibleRoute,

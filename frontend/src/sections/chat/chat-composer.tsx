@@ -1,72 +1,49 @@
 "use client";
 
-import { useId, type FormEvent, type Ref } from "react";
+import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
 import { LoaderCircle } from "lucide-react";
+import { useId, type FormEvent, type Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
 interface ChatComposerProps {
-  canStop: boolean;
   hideToolCalls: boolean;
-  input: string;
-  isBusy: boolean;
   isSubmissionBlocked?: boolean;
-  isStopPending: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
-  onCancel: () => void;
+  onBeforeSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onHideToolCallsChange: (value: boolean) => void;
-  onInputChange: (value: string) => void;
   onShowReasoningChange: (value: boolean) => void;
-  onSubmit: (event: FormEvent) => void;
 }
 
 export function ChatComposer({
-  canStop,
   hideToolCalls,
-  input,
-  isBusy,
   isSubmissionBlocked = false,
-  isStopPending,
   showReasoning,
   textareaRef,
-  onCancel,
+  onBeforeSubmit,
   onHideToolCallsChange,
-  onInputChange,
   onShowReasoningChange,
-  onSubmit,
 }: ChatComposerProps) {
   const composerId = useId();
-  const formId = `${composerId}-form`;
   const hideToolCallsId = `${composerId}-render-tool-calls`;
   const showReasoningId = `${composerId}-render-reasoning`;
+  const isRunning = useAuiState((state) => state.thread.isRunning);
 
   return (
-    <div className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
+    <ComposerPrimitive.Root
+      onSubmitCapture={onBeforeSubmit}
+      className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm"
+    >
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
-        <form id={formId} onSubmit={onSubmit}>
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(event) => onInputChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.metaKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                const element = event.target as HTMLElement | undefined;
-                element?.closest("form")?.requestSubmit();
-              }
-            }}
-            placeholder="Ask about the open PDFs..."
-            className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
-          />
-        </form>
+        <ComposerPrimitive.Input
+          ref={textareaRef}
+          placeholder="Ask about the open PDFs..."
+          submitMode="enter"
+          className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
+        />
 
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
           <div className="flex min-w-0 items-center space-x-2">
@@ -90,27 +67,23 @@ export function ChatComposer({
             </Label>
           </div>
 
-          {canStop || isStopPending ? (
-            <Button type="button" disabled={isStopPending} onClick={onCancel}>
-              {isStopPending ? (
-                <LoaderCircle className="h-4 w-4 animate-spin" />
-              ) : null}
-              {isStopPending ? "Requesting…" : "Stop"}
-            </Button>
+          {isRunning ? (
+            <ComposerPrimitive.Cancel render={<Button type="button" />}>
+              Stop
+            </ComposerPrimitive.Cancel>
           ) : (
-            <Button
-              form={formId}
-              type="submit"
-              disabled={isBusy || isSubmissionBlocked || !input.trim()}
+            <ComposerPrimitive.Send
+              disabled={isSubmissionBlocked}
+              render={<Button type="submit" />}
             >
-              {isBusy ? (
+              {isSubmissionBlocked ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : null}
-              {isBusy ? "Sending…" : "Send"}
-            </Button>
+              Send
+            </ComposerPrimitive.Send>
           )}
         </div>
       </div>
-    </div>
+    </ComposerPrimitive.Root>
   );
 }

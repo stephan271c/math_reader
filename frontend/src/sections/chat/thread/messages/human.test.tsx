@@ -6,9 +6,58 @@ import test from "node:test";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import {
+  AssistantRuntimeProvider,
+  ThreadPrimitive,
+  useLocalRuntime,
+  type ChatModelAdapter,
+} from "@assistant-ui/react";
 
 import type { HumanChatMessage } from "@/lib/chat/types";
 import { HumanMessage } from "./human";
+
+const inertChatModel = {
+  async run() {
+    return { content: [] };
+  },
+} satisfies ChatModelAdapter;
+
+function HumanMessageHarness({ message }: { message: HumanChatMessage }) {
+  const runtime = useLocalRuntime(inertChatModel, {
+    initialMessages: [
+      {
+        content: "Compare these",
+        id: message.id,
+        role: "user",
+      },
+    ],
+  });
+  const RuntimeHumanMessage = () =>
+    createElement(HumanMessage, {
+      isLoading: false,
+      message,
+      messageId: message.id,
+    });
+
+  return createElement(
+    AssistantRuntimeProvider,
+    { runtime },
+    createElement(
+      ThreadPrimitive.Root,
+      null,
+      createElement(
+        ThreadPrimitive.Viewport,
+        null,
+        createElement(ThreadPrimitive.Messages, {
+          components: {
+            AssistantMessage: () => null,
+            UserMessage: RuntimeHumanMessage,
+          },
+        }),
+      ),
+    ),
+  );
+}
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
@@ -51,16 +100,11 @@ test("persisted human messages render one immutable sent card per plural selecti
       ],
     },
   };
-  const view = render(
-    createElement(HumanMessage, {
-      isLoading: false,
-      message,
-      messageId: message.id,
-      onRegenerate: () => undefined,
-    }),
-  );
+  const view = render(createElement(HumanMessageHarness, { message }));
 
-  const sentCards = view.getAllByRole("button", { name: /Selection sent/ });
+  const sentCards = await view.findAllByRole("button", {
+    name: /Selection sent/,
+  });
   assert.equal(sentCards.length, 2);
   assert.match(view.container.textContent ?? "", /Paper A, page 1/);
   assert.match(view.container.textContent ?? "", /Paper B, page 3/);

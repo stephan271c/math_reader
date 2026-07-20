@@ -3,8 +3,8 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { createElement } from "react";
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import {
@@ -13,8 +13,7 @@ import {
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { AssistantMessage } from "./ai";
-import { AssistantActionRow } from "./shared";
+import { AssistantMessageContent } from "./ai";
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
@@ -42,56 +41,28 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-test("assistant copy feedback follows clipboard success without bubbling", async () => {
-  const user = userEvent.setup();
-  const originalClipboard = Object.getOwnPropertyDescriptor(
-    navigator,
-    "clipboard",
+type AssistantMessageTestProps = ComponentProps<
+  typeof AssistantMessageContent
+>;
+type HighlightContextValue = ComponentProps<
+  typeof PdfViewerHighlightContext.Provider
+>["value"];
+
+function renderAssistantMessages(
+  highlightContext: HighlightContextValue,
+  messages: AssistantMessageTestProps[],
+) {
+  return render(
+    <PdfViewerHighlightContext.Provider value={highlightContext}>
+      {messages.map((message, index) => (
+        <AssistantMessageContent
+          key={`${message.message.id}-${index}`}
+          {...message}
+        />
+      ))}
+    </PdfViewerHighlightContext.Provider>,
   );
-  const writes: string[] = [];
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: {
-      writeText: async (value: string) => {
-        writes.push(value);
-      },
-    },
-  });
-  let parentClicks = 0;
-
-  try {
-    const view = render(
-      <div
-        onClick={() => {
-          parentClicks += 1;
-        }}
-      >
-        <AssistantActionRow content="Copied answer" isLoading={false} />
-      </div>,
-    );
-    const copyButton = view.getByRole("button", { name: "Copy content" });
-
-    await user.click(copyButton);
-    await waitFor(() => {
-      assert.deepEqual(writes, ["Copied answer"]);
-      assert.ok(view.container.querySelector(".text-green-500"));
-    });
-    assert.equal(parentClicks, 0);
-
-    fireEvent.blur(copyButton);
-    fireEvent.focus(copyButton);
-    const tooltip = await view.findByRole("tooltip");
-    assert.equal(tooltip.textContent, "Copy content");
-    assert.equal(copyButton.getAttribute("aria-describedby"), tooltip.id);
-    view.unmount();
-  } finally {
-    if (originalClipboard) {
-      Object.defineProperty(navigator, "clipboard", originalClipboard);
-    } else {
-      delete (navigator as { clipboard?: Clipboard }).clipboard;
-    }
-  }
-});
+}
 
 test("older citation hydration cannot focus after a newer click", async () => {
   const citationA = chunkCitationTarget({
@@ -116,33 +87,27 @@ test("older citation hydration cannot focus after a newer click", async () => {
   const highlightCalls: string[] = [];
   let focusRevision = 0;
   const user = userEvent.setup();
-  const view = render(
-    createElement(
-      PdfViewerHighlightContext.Provider,
-      {
-        value: {
-          clearTransientHighlightOwner: () => true,
-          highlightBackendDocumentRegions: async (documentId) => {
-            highlightCalls.push(documentId);
-            return true;
-          },
-          reserveDocumentHighlightFocus: () => {
-            const reservationRevision = ++focusRevision;
-            return {
-              isCurrent: () => reservationRevision === focusRevision,
-            };
-          },
-        },
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (documentId) => {
+        highlightCalls.push(documentId);
+        return true;
       },
-      createElement(AssistantMessage, {
-        messageId: message.id,
+      reserveDocumentHighlightFocus: () => {
+        const reservationRevision = ++focusRevision;
+        return {
+          isCurrent: () => reservationRevision === focusRevision,
+        };
+      },
+    },
+    [
+      {
         message,
-        isLoading: false,
-        onRegenerate: () => undefined,
         hydrateCitationTarget: async (target) =>
           target.id === citationA.id ? await hydratedA.promise : target,
-      }),
-    ),
+      },
+    ],
   );
   const buttonA = await view.findByTitle("Citation A");
 
@@ -210,26 +175,16 @@ test("citation intent is shared across distinct assistant messages", async () =>
   const messageB = messageWithRagSources("Second [source:chunk-b].", [
     citationB,
   ]);
-  const view = render(
-    createElement(
-      PdfViewerHighlightContext.Provider,
-      { value: contextValue },
-      createElement(AssistantMessage, {
-        messageId: messageA.id,
-        message: messageA,
-        isLoading: false,
-        onRegenerate: () => undefined,
-        hydrateCitationTarget: async () => await hydratedA.promise,
-      }),
-      createElement(AssistantMessage, {
-        messageId: messageB.id,
-        message: messageB,
-        isLoading: false,
-        onRegenerate: () => undefined,
-        hydrateCitationTarget: async (target) => target,
-      }),
-    ),
-  );
+  const view = renderAssistantMessages(contextValue, [
+    {
+      message: messageA,
+      hydrateCitationTarget: async () => await hydratedA.promise,
+    },
+    {
+      message: messageB,
+      hydrateCitationTarget: async (target) => target,
+    },
+  ]);
 
   await user.click(await view.findByTitle("Citation A"));
   await user.click(await view.findByTitle("Citation B"));

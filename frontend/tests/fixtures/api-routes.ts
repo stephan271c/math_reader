@@ -5,7 +5,6 @@ import type {
   DeleteDocumentChatAnchorData,
   DeleteProjectChatThreadData,
   DeleteProjectData,
-  EditChatMessageData,
   EnsureProjectChatThreadData,
   ForkChatThreadAtMessageData,
   GetChatThreadData,
@@ -17,15 +16,12 @@ import type {
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
-  ObserveChatThreadEventsData,
-  RegenerateChatResponseData,
   ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
   SaveAnnotatedDocumentPdfData,
-  StartChatRunData,
-  StopCurrentChatRunData,
+  StreamChatResponseData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -149,10 +145,6 @@ export const apiRoutes = {
     "DELETE",
     "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
   )({ project_id: "projectId", thread_id: "threadId" }),
-  editChatMessage: route<EditChatMessageData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
-  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   getDocumentPdf: route<GetDocumentPdfData>(
     "GET",
     "/api/v1/documents/{document_id}/pdf",
@@ -186,14 +178,6 @@ export const apiRoutes = {
     "/api/v1/projects/{project_id}/documents",
   )({ project_id: "projectId" }),
   listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
-  observeChatThreadEvents: route<ObserveChatThreadEventsData>(
-    "GET",
-    "/api/v1/chat/threads/{thread_id}/events",
-  )({ thread_id: "threadId" }),
-  regenerateChatResponse: route<RegenerateChatResponseData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
-  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
     "DELETE",
     documentPdfAnnotatedUrl,
@@ -214,13 +198,9 @@ export const apiRoutes = {
     "PUT",
     documentPdfAnnotatedUrl,
   )({ document_id: "documentId" }),
-  startChatRun: route<StartChatRunData>(
+  streamChatResponse: route<StreamChatResponseData>(
     "POST",
-    "/api/v1/chat/threads/{thread_id}/runs",
-  )({ thread_id: "threadId" }),
-  stopCurrentChatRun: route<StopCurrentChatRunData>(
-    "DELETE",
-    "/api/v1/chat/threads/{thread_id}/runs/current",
+    "/api/v1/chat/threads/{thread_id}/stream",
   )({ thread_id: "threadId" }),
   forkChatThreadAtMessage: route<ForkChatThreadAtMessageData>(
     "POST",

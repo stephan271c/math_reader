@@ -20,6 +20,8 @@ import type {
   RouteCommitOutcome,
   WorkspaceRouteCommitRequest,
 } from "./workspace-navigation-route-adapter";
+import type { ThreadRuntime } from "@assistant-ui/react";
+import { SessionChatRuntimeRegistry } from "@/sections/chat/runtime/session-chat-runtime";
 
 function createDeferred<T>() {
   let reject!: (reason?: unknown) => void;
@@ -64,7 +66,6 @@ function coordinatorHarness({ holdCommits = false } = {}) {
     threadId: "thread-1",
   };
   let presentation: NavigationPresentation = INITIAL_NAVIGATION_PRESENTATION;
-  let resetCount = 0;
   let resolveThreadProjectId: WorkspaceNavigationCoordinatorPorts["resolveThreadProjectId"] =
     async () => "project-2";
   const commits: ControlledCommit[] = [];
@@ -112,9 +113,6 @@ function coordinatorHarness({ holdCommits = false } = {}) {
       projectId: route.projectId,
       threadId: route.threadId,
     }),
-    resetChatSurface: () => {
-      resetCount += 1;
-    },
     resolveThreadProjectId: (...args) => resolveThreadProjectId(...args),
     transitionPresentation: (action) => {
       presentation = transitionNavigationPresentation(presentation, action);
@@ -133,9 +131,6 @@ function coordinatorHarness({ holdCommits = false } = {}) {
     },
     get presentation() {
       return presentation;
-    },
-    get resetCount() {
-      return resetCount;
     },
     get route() {
       return route;
@@ -167,7 +162,6 @@ const PROJECT_NEW_THREAD_PRESENTATION: NavigationPresentation = {
 
 interface AsyncCommandCase {
   expectedPresentation?: NavigationPresentation;
-  expectedResetCount?: number;
   expectedRoute: Partial<WorkspaceRouteValues>;
   name: string;
   start: (harness: Harness) => Promise<NavigationCommandOutcome>;
@@ -206,14 +200,12 @@ const asyncCommandCases: AsyncCommandCase[] = [
       threadId: null,
     },
     expectedPresentation: PROJECT_NEW_THREAD_PRESENTATION,
-    expectedResetCount: 1,
   },
   {
     name: "startNewChat",
     start: (harness) => harness.coordinator.startNewChat("project-1"),
     expectedRoute: { projectId: "project-1", threadId: null },
     expectedPresentation: INITIAL_NAVIGATION_PRESENTATION,
-    expectedResetCount: 1,
   },
   {
     name: "selectThreadById",
@@ -344,7 +336,6 @@ for (const commandCase of asyncCommandCases) {
       threadId: "thread-1",
       ...commandCase.expectedRoute,
     });
-    assert.equal(harness.resetCount, commandCase.expectedResetCount ?? 0);
     assert.deepEqual(
       harness.presentation,
       commandCase.expectedPresentation ?? INITIAL_NAVIGATION_PRESENTATION,
@@ -363,7 +354,6 @@ for (const commandCase of asyncCommandCases) {
 
     assert.equal(await pending, "stale");
     assert.deepEqual(harness.route, routeBefore);
-    assert.equal(harness.resetCount, 0);
     assert.deepEqual(harness.presentation, INITIAL_NAVIGATION_PRESENTATION);
     assert.deepEqual(harness.presentationStates, []);
   });
@@ -381,7 +371,6 @@ test("a commit applied while current runs no continuation after later supersessi
   assert.equal(await pending, "stale");
   assert.equal(harness.route.projectId, "project-2");
   assert.equal(harness.route.threadId, null);
-  assert.equal(harness.resetCount, 0);
   assert.deepEqual(harness.presentationStates, []);
 });
 
@@ -397,7 +386,34 @@ test("matching final route values cannot upgrade a stale commit", async () => {
   assert.equal(harness.route.projectId, "project-2");
 });
 
-test("same-route New Chat resets and updates presentation synchronously", async () => {
+test("cross-project route coordination leaves a session-owned runtime live", async () => {
+  const target = {
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  };
+  let cancellationCount = 0;
+  const runtime = {
+    cancelRun() {
+      cancellationCount += 1;
+    },
+  } as unknown as ThreadRuntime;
+  const registry = new SessionChatRuntimeRegistry();
+  const unregister = registry.register(target, runtime);
+  const harness = coordinatorHarness();
+
+  assert.equal(
+    await harness.coordinator.selectProjectThread("project-2", "thread-2"),
+    "committed",
+  );
+  assert.equal(cancellationCount, 0);
+
+  registry.cancelThreadRun(target);
+  assert.equal(cancellationCount, 1);
+  unregister();
+});
+
+test("same-route New Chat updates presentation synchronously", async () => {
   const harness = coordinatorHarness();
   harness.setRoute({ threadId: null });
   harness.coordinator.showProjectThreadHistory();
@@ -406,7 +422,6 @@ test("same-route New Chat resets and updates presentation synchronously", async 
 
   const result = harness.coordinator.startNewChat("project-1");
 
-  assert.equal(harness.resetCount, 1);
   assert.deepEqual(harness.presentationStates, [
     PROJECT_NEW_THREAD_PRESENTATION,
   ]);
@@ -416,14 +431,13 @@ test("same-route New Chat resets and updates presentation synchronously", async 
   assert.equal(await result, "committed");
 });
 
-test("project-free same-route New Chat resets synchronously without navigation", async () => {
+test("project-free same-route New Chat settles synchronously without navigation", async () => {
   const harness = coordinatorHarness();
   harness.setRoute({ threadId: null });
   const routeBefore = harness.route;
 
   const result = harness.coordinator.startNewChat("");
 
-  assert.equal(harness.resetCount, 1);
   assert.deepEqual(harness.presentationStates, []);
   assert.equal(harness.commits.length, 0);
   assert.deepEqual(harness.route, routeBefore);
@@ -437,7 +451,6 @@ test("same-route New Chat retires an older route-changing New Chat", async () =>
 
   const currentResult = harness.coordinator.startNewChat("project-1");
 
-  assert.equal(harness.resetCount, 1);
   assert.equal(harness.commits.length, 1);
   assert.equal(await currentResult, "committed");
   assert.equal(harness.commits[0]?.settle(), "stale");
@@ -447,31 +460,28 @@ test("same-route New Chat retires an older route-changing New Chat", async () =>
   assert.deepEqual(harness.route.documentIds, ["doc-1"]);
 });
 
-test("route-changing New Chat waits for the route commit before resetting", async () => {
+test("route-changing New Chat waits for the route commit before settling", async () => {
   const harness = coordinatorHarness({ holdCommits: true });
   const result = harness.coordinator.startNewChat("project-2");
 
   assert.equal(harness.commits.length, 1);
-  assert.equal(harness.resetCount, 0);
   assert.deepEqual(harness.presentationStates, []);
   assert.equal(harness.route.projectId, "project-1");
   assert.equal(harness.route.threadId, "thread-1");
 
   assert.equal(harness.commits[0]?.settle(), "committed");
   assert.equal(await result, "committed");
-  assert.equal(harness.resetCount, 1);
   assert.equal(harness.route.projectId, "project-2");
   assert.equal(harness.route.threadId, null);
   assert.deepEqual(harness.route.documentIds, ["doc-1"]);
 });
 
-test("rejected and failed route-changing New Chat commands do not reset", async () => {
+test("rejected and failed route-changing New Chat commands have no UI effects", async () => {
   const rejected = coordinatorHarness({ holdCommits: true });
   const rejectedResult = rejected.coordinator.startNewChat("project-2");
   rejected.commits[0]?.settle("rejected");
 
   assert.equal(await rejectedResult, "rejected");
-  assert.equal(rejected.resetCount, 0);
   assert.deepEqual(rejected.presentationStates, []);
 
   const failed = coordinatorHarness({ holdCommits: true });
@@ -480,18 +490,16 @@ test("rejected and failed route-changing New Chat commands do not reset", async 
 
   assert.equal(await failedResult, "failed");
   assert.deepEqual(failed.failures, ["Failed to start new chat"]);
-  assert.equal(failed.resetCount, 0);
   assert.deepEqual(failed.presentationStates, []);
 });
 
-test("project-free New Chat clears only the thread and resets chat", async () => {
+test("project-free New Chat clears only the thread", async () => {
   const harness = coordinatorHarness();
 
   assert.equal(await harness.coordinator.startNewChat(""), "committed");
   assert.equal(harness.route.projectId, "project-1");
   assert.equal(harness.route.threadId, null);
   assert.deepEqual(harness.route.documentIds, ["doc-1"]);
-  assert.equal(harness.resetCount, 1);
   assert.deepEqual(harness.presentationStates, []);
 });
 
@@ -503,7 +511,6 @@ test("thread lookup rejection and failure have no route or UI effects", async ()
     "rejected",
   );
   assert.equal(missing.route.threadId, "thread-1");
-  assert.equal(missing.resetCount, 0);
   assert.deepEqual(missing.presentationStates, []);
   assert.deepEqual(missing.failures, []);
 
@@ -516,7 +523,6 @@ test("thread lookup rejection and failure have no route or UI effects", async ()
     "failed",
   );
   assert.equal(failed.route.threadId, "thread-1");
-  assert.equal(failed.resetCount, 0);
   assert.deepEqual(failed.presentationStates, []);
   assert.deepEqual(failed.failures, ["Failed to select thread"]);
 });
@@ -694,12 +700,10 @@ for (const mutationCase of mutationCompletionCases) {
       const routeAfterNewerIntent = harness.route;
       const presentationAfterNewerIntent = harness.presentation;
       const commitCountBeforeCompletion = harness.commits.length;
-      const resetCountBeforeCompletion = harness.resetCount;
 
       assert.equal(await mutationCase.complete(harness, capture), "stale");
       assert.equal(harness.commits.length, commitCountBeforeCompletion);
       assert.deepEqual(harness.route, routeAfterNewerIntent);
-      assert.equal(harness.resetCount, resetCountBeforeCompletion);
       assert.deepEqual(harness.presentation, presentationAfterNewerIntent);
     });
   }
@@ -741,7 +745,6 @@ test("failed and stale route errors do not apply UI effects", async () => {
   failed.commits[0]?.reject(new Error("route failed"));
   assert.equal(await failure, "failed");
   assert.deepEqual(failed.failures, ["Failed to start project thread"]);
-  assert.equal(failed.resetCount, 0);
   assert.deepEqual(failed.presentationStates, []);
 
   const stale = coordinatorHarness({ holdCommits: true });
@@ -751,7 +754,6 @@ test("failed and stale route errors do not apply UI effects", async () => {
   stale.commits[0]?.reject(new Error("late route failure"));
   assert.equal(await staleFailure, "stale");
   assert.deepEqual(stale.failures, []);
-  assert.equal(stale.resetCount, 0);
   assert.deepEqual(stale.presentationStates, []);
 });
 

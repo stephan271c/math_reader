@@ -1,10 +1,15 @@
 import { memo, useCallback, useState } from "react";
+import {
+  ActionBarPrimitive,
+  ErrorPrimitive,
+  MessagePrimitive,
+} from "@assistant-ui/react";
+import { Copy, GitFork, RefreshCcw } from "lucide-react";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 import { isToolUIPart } from "ai";
 import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
-import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
 import type {
   CitationTarget,
@@ -13,7 +18,7 @@ import type {
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
-import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
+import { TooltipIconButton } from "../tooltip-icon-button";
 
 const emptyStatementCitationTargetsByDocument: Record<
   string,
@@ -21,12 +26,11 @@ const emptyStatementCitationTargetsByDocument: Record<
 > = {};
 
 interface AssistantMessageProps {
+  canReload?: boolean;
   messageId: string;
   message: AssistantChatMessage;
   isLoading: boolean;
   onFork?: (assistantMessageId: string) => void;
-  onRegenerate: (target: RegenerateResponseTarget) => void;
-  regenerateTarget?: RegenerateResponseTarget;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
   statementCitationTargetsByDocument?: Record<
@@ -36,26 +40,22 @@ interface AssistantMessageProps {
   hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }
 
-export const AssistantMessage = memo(function AssistantMessage({
-  messageId,
+type AssistantMessageContentProps = Pick<
+  AssistantMessageProps,
+  | "message"
+  | "showReasoning"
+  | "hideToolCalls"
+  | "statementCitationTargetsByDocument"
+  | "hydrateCitationTarget"
+>;
+
+export function AssistantMessageContent({
   message,
-  isLoading,
-  onFork,
-  onRegenerate,
-  regenerateTarget,
   showReasoning = false,
   hideToolCalls = false,
   statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
   hydrateCitationTarget,
-}: AssistantMessageProps) {
-  const handleFork = onFork ? () => onFork(messageId) : undefined;
-  const handleRegenerate = regenerateTarget
-    ? () => onRegenerate(regenerateTarget)
-    : undefined;
-  const contentString = contentToString(message);
-  const showActions =
-    !isLoading &&
-    Boolean(handleFork || (contentString.length > 0 && handleRegenerate));
+}: AssistantMessageContentProps) {
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
     usePdfViewerHighlights();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
@@ -102,77 +102,153 @@ export const AssistantMessage = memo(function AssistantMessage({
     ],
   );
 
+  return (
+    <>
+      {message.parts.map((part, index) => {
+        const annotation = annotations[index];
+        return part.type === "text" && part.text ? (
+          <div
+            key={`${message.id}-text-${index}`}
+            className="min-w-0 max-w-full py-1"
+          >
+            <MarkdownText
+              citationTargets={citationTargets}
+              selectedCitationId={selectedCitationId}
+              onCitationClick={handleCitationClick}
+            >
+              {annotation?.markdown ?? part.text}
+            </MarkdownText>
+          </div>
+        ) : part.type === "reasoning" && showReasoning ? (
+          <div
+            key={`${message.id}-reasoning-${index}`}
+            className="min-w-0 max-w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+          >
+            <MarkdownText>{part.text}</MarkdownText>
+          </div>
+        ) : isToolUIPart(part) && !hideToolCalls ? (
+          <ToolResult
+            key={`${message.id}-${part.toolCallId}`}
+            part={part}
+            statementSearchHighlightTargets={
+              statementSearchHighlightTargetsByToolCallId[part.toolCallId]
+            }
+          />
+        ) : null;
+      })}
+      {sourceRow && (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
+          <span className="min-w-0 break-words font-medium">
+            {sourceRow.label}
+          </span>
+          {sourceRow.buttons.map(({ target, label, title }) => {
+            const selected = selectedCitationId === target.id;
+            return (
+              <CitationButton
+                key={target.id}
+                selected={selected}
+                title={title}
+                onClick={() => handleCitationClick(target)}
+              >
+                [{label}]
+              </CitationButton>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
+export const AssistantMessage = memo(function AssistantMessage({
+  canReload = false,
+  messageId,
+  message,
+  isLoading,
+  onFork,
+  showReasoning = false,
+  hideToolCalls = false,
+  statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
+  hydrateCitationTarget,
+}: AssistantMessageProps) {
+  const handleFork = onFork ? () => onFork(messageId) : undefined;
+  const contentString = contentToString(message);
+  const showActions = !isLoading && Boolean(handleFork || contentString.length);
+
   if (!contentString && isLoading) return null;
 
   return (
-    <div className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
+    <MessagePrimitive.Root className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
       <div className="flex min-w-0 max-w-full flex-col gap-2">
-        {message.parts.map((part, index) => {
-          const annotation = annotations[index];
-          return part.type === "text" && part.text ? (
-            <div
-              key={`${message.id}-text-${index}`}
-              className="min-w-0 max-w-full py-1"
-            >
-              <MarkdownText
-                citationTargets={citationTargets}
-                selectedCitationId={selectedCitationId}
-                onCitationClick={handleCitationClick}
-              >
-                {annotation?.markdown ?? part.text}
-              </MarkdownText>
-            </div>
-          ) : part.type === "reasoning" && showReasoning ? (
-            <div
-              key={`${message.id}-reasoning-${index}`}
-              className="min-w-0 max-w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
-            >
-              <MarkdownText>{part.text}</MarkdownText>
-            </div>
-          ) : isToolUIPart(part) && !hideToolCalls ? (
-            <ToolResult
-              key={`${message.id}-${part.toolCallId}`}
-              part={part}
-              statementSearchHighlightTargets={
-                statementSearchHighlightTargetsByToolCallId[part.toolCallId]
-              }
-            />
-          ) : null;
-        })}
-        {sourceRow && (
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
-            <span className="min-w-0 break-words font-medium">
-              {sourceRow.label}
-            </span>
-            {sourceRow.buttons.map(({ target, label, title }) => {
-              const selected = selectedCitationId === target.id;
-              return (
-                <CitationButton
-                  key={target.id}
-                  selected={selected}
-                  title={title}
-                  onClick={() => handleCitationClick(target)}
-                >
-                  [{label}]
-                </CitationButton>
-              );
-            })}
-          </div>
-        )}
+        <AssistantMessageContent
+          message={message}
+          showReasoning={showReasoning}
+          hideToolCalls={hideToolCalls}
+          statementCitationTargetsByDocument={
+            statementCitationTargetsByDocument
+          }
+          hydrateCitationTarget={hydrateCitationTarget}
+        />
+        <AssistantMessageError />
         {showActions ? (
-          <div className="opacity-0 transition-opacity group-hover:opacity-100">
-            <AssistantActionRow
-              content={contentString}
-              isLoading={isLoading}
-              handleFork={handleFork}
-              handleRegenerate={handleRegenerate}
-            />
-          </div>
+          <ActionBarPrimitive.Root className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+            {contentString ? (
+              <ActionBarPrimitive.Copy
+                render={
+                  <TooltipIconButton variant="ghost" tooltip="Copy content" />
+                }
+              >
+                <Copy />
+              </ActionBarPrimitive.Copy>
+            ) : null}
+            {handleFork ? (
+              <TooltipIconButton
+                variant="ghost"
+                tooltip="Fork conversation"
+                onClick={handleFork}
+              >
+                <GitFork />
+              </TooltipIconButton>
+            ) : null}
+            {canReload ? (
+              <ActionBarPrimitive.Reload
+                render={
+                  <TooltipIconButton
+                    variant="ghost"
+                    tooltip="Regenerate response"
+                  />
+                }
+              >
+                <RefreshCcw />
+              </ActionBarPrimitive.Reload>
+            ) : null}
+          </ActionBarPrimitive.Root>
         ) : null}
       </div>
-    </div>
+    </MessagePrimitive.Root>
   );
 });
+
+export function AssistantMessageErrorFallback() {
+  return (
+    <MessagePrimitive.Root className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2">
+      <AssistantMessageError />
+    </MessagePrimitive.Root>
+  );
+}
+
+function AssistantMessageError() {
+  return (
+    <MessagePrimitive.Error>
+      <ErrorPrimitive.Root className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        <ErrorPrimitive.Message />
+        <ActionBarPrimitive.Reload className="rounded-md border border-red-300 bg-white px-2 py-1 font-medium hover:bg-red-100">
+          Retry
+        </ActionBarPrimitive.Reload>
+      </ErrorPrimitive.Root>
+    </MessagePrimitive.Error>
+  );
+}
 
 export function AssistantMessageLoading() {
   return (

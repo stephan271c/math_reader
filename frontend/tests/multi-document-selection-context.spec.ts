@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type {
   ActiveSelectionRequest,
-  ChatRunRequest,
+  ChatStreamRequest,
   ResolvedSelectionResponse,
   SelectionResolveRequest,
 } from "../src/lib/api-client/types.gen";
@@ -285,10 +285,17 @@ async function chooseThread(page: Page, preview: string): Promise<void> {
   await page.getByText(preview, { exact: true }).click();
 }
 
-function canonicalChatRunRequest(documentId = DOC_INDEXED_ID): ChatRunRequest {
+function canonicalChatRunRequest(
+  documentId = DOC_INDEXED_ID,
+): ChatStreamRequest {
   return {
-    message: "Validate the fixture boundary",
-    message_id: "77777777-7777-4777-8777-777777777777",
+    id: THREAD_FIRST_ID,
+    trigger: "submit-message",
+    message: {
+      id: "77777777-7777-4777-8777-777777777777",
+      role: "user",
+      parts: [{ type: "text", text: "Validate the fixture boundary" }],
+    },
     selections: [
       {
         document_id: documentId,
@@ -406,29 +413,24 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(pendingCard(page, betaText)).toBeHidden();
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 
-  const startBody = log.startBodies[0] as {
-    message: string;
-    message_id: string;
-    selections: ActiveSelectionRequest[];
-    workspaceState: {
-      activeDocumentId: string;
-      openDocumentIds: string[];
-      pageByDocumentId: Record<string, number>;
-    };
-  };
+  const startBody = log.startBodies[0] as ChatStreamRequest;
   expect(Object.keys(startBody).sort()).toEqual([
     "agentApiKey",
     "agentBaseUrl",
     "agentModel",
     "agentProvider",
     "agentReasoningEffort",
+    "id",
     "message",
-    "message_id",
     "selections",
+    "trigger",
     "workspaceState",
   ]);
+  expect(startBody.message?.parts).toEqual([
+    { type: "text", text: "Compare the selected passages" },
+  ]);
   expect(
-    startBody.selections.map(({ document_id, text }) => ({
+    (startBody.selections ?? []).map(({ document_id, text }) => ({
       document_id,
       text,
     })),
@@ -456,7 +458,8 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(sentBeta).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("button", { name: "Clear" })).toHaveCount(0);
 
-  const humanMessageId = startBody.message_id;
+  const humanMessageId = startBody.message?.id;
+  expect(humanMessageId).toEqual(expect.any(String));
   expect(submittedSelections(log)).toEqual([
     {
       documentId: DOC_SECOND_ID,
@@ -582,12 +585,12 @@ test("two locations in one PDF append highlights and clear independently", async
       "Streamed answer for Compare two places in the same document",
     ),
   ).toBeVisible();
-  const body = log.startBodies[0] as {
-    message_id: string;
-    selections: ActiveSelectionRequest[];
-  };
+  const body = log.startBodies[0] as ChatStreamRequest;
   expect(
-    body.selections.map(({ document_id, text }) => ({ document_id, text })),
+    (body.selections ?? []).map(({ document_id, text }) => ({
+      document_id,
+      text,
+    })),
   ).toEqual([
     { document_id: DOC_INDEXED_ID, text: secondText },
     { document_id: DOC_INDEXED_ID, text: firstText },
@@ -595,14 +598,14 @@ test("two locations in one PDF append highlights and clear independently", async
   expect(submittedSelections(log)).toEqual([
     {
       documentId: DOC_INDEXED_ID,
-      messageId: body.message_id,
+      messageId: body.message?.id,
       selectionIndex: 0,
       text: secondText,
       threadId: THREAD_FIRST_ID,
     },
     {
       documentId: DOC_INDEXED_ID,
-      messageId: body.message_id,
+      messageId: body.message?.id,
       selectionIndex: 1,
       text: firstText,
       threadId: THREAD_FIRST_ID,
@@ -621,7 +624,7 @@ test("selection fixtures preserve method and project scope behavior", async ({
     `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}&apiUrl=${encodeURIComponent(MOCK_API_ORIGIN)}`,
   );
 
-  const endpoint = `${MOCK_API_ORIGIN}/api/v1/chat/threads/${THREAD_FIRST_ID}/runs`;
+  const endpoint = `${MOCK_API_ORIGIN}/api/v1/chat/threads/${THREAD_FIRST_ID}/stream`;
   const wrongPdfMethod = await browserFetchJson(page, {
     method: "PUT",
     url: `${MOCK_API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/pdf`,

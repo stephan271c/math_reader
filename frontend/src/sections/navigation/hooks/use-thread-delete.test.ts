@@ -17,6 +17,10 @@ import {
   type RecordedFetchRequest,
 } from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
+import {
+  SessionChatRuntimeDestructiveActionsProvider,
+  type SessionChatRuntimeDestructiveActions,
+} from "@/sections/chat/runtime/session-chat-runtime";
 import { useThreadDelete } from "./use-thread-delete";
 
 type ThreadDeleteControls = ReturnType<typeof useThreadDelete>;
@@ -78,12 +82,17 @@ function renderThreadDeleteHarness(
     clearActiveThreadId?: () => Promise<unknown> | unknown;
     projectId?: string;
     queryClient?: QueryClient;
+    runtimeActions?: SessionChatRuntimeDestructiveActions;
     threadId?: string | null;
   } = {},
 ) {
   const controls: { current?: ThreadDeleteControls } = {};
   const queryClient = options.queryClient ?? createQueryClient();
   const clearActiveThreadId = options.clearActiveThreadId ?? (() => {});
+  const runtimeActions = options.runtimeActions ?? {
+    cancelProjectRuns: () => undefined,
+    cancelThreadRun: () => undefined,
+  };
 
   function Harness(props: {
     apiUrl: string;
@@ -107,7 +116,11 @@ function renderThreadDeleteHarness(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(Harness, props),
+      createElement(
+        SessionChatRuntimeDestructiveActionsProvider,
+        { actions: runtimeActions },
+        createElement(Harness, props),
+      ),
     );
 
   const initialProps = {
@@ -124,6 +137,10 @@ function renderThreadDeleteHarness(
     rerender: (props: Partial<typeof initialProps>) => {
       view.rerender(renderHarness({ ...initialProps, ...props }));
       assert.ok(controls.current);
+    },
+    unmount: () => {
+      view.unmount();
+      queryClient.clear();
     },
   };
 }
@@ -184,6 +201,43 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     assert.equal(harness.controls.current!.deletingThreadId, null);
   });
   assert.equal(lastToast().title, "Thread deleted");
+});
+
+test("useThreadDelete cancels the exact requested runtime before deleting", async () => {
+  const cancelledTargets: unknown[] = [];
+  const events: string[] = [];
+  const calls: RecordedFetchRequest[] = [];
+  const { controls } = renderThreadDeleteHarness({
+    runtimeActions: {
+      cancelProjectRuns: () => undefined,
+      cancelThreadRun: (target) => {
+        cancelledTargets.push(target);
+        events.push("cancel");
+      },
+    },
+  });
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      events.push("delete");
+      return new Response(null, { status: 204 });
+    },
+    async () => {
+      let deletion!: Promise<void>;
+      act(() => {
+        deletion = controls.current!.deleteThread(request);
+      });
+      await act(async () => {
+        await deletion;
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /thread-1$/);
+  assert.deepEqual(cancelledTargets, [request]);
+  assert.deepEqual(events, ["cancel", "delete"]);
 });
 
 test("useThreadDelete no-ops without calling the backend after route scope changes", async () => {
@@ -257,7 +311,7 @@ test("useThreadDelete suppresses stale failure presentation after route scope ch
   let clearActiveThreadCalls = 0;
   let deleteRequest: Promise<void> | undefined;
   queryClient.setQueryData(replacementKey, replacementThreads);
-  const { controls, rerender } = renderThreadDeleteHarness({
+  const { controls, rerender, unmount } = renderThreadDeleteHarness({
     clearActiveThreadId: () => {
       clearActiveThreadCalls += 1;
     },
@@ -316,39 +370,8 @@ test("useThreadDelete suppresses stale failure presentation after route scope ch
     queryClient.getQueryData(replacementKey),
     replacementThreads,
   );
-});
-
-test("active-run thread delete conflict reports stop-first without orchestration", async (t) => {
-  const calls: RecordedFetchRequest[] = [];
-  const { controls } = renderThreadDeleteHarness();
-  t.mock.method(console, "error", () => undefined);
-
-  await withMockFetch(
-    async (input, init) => {
-      calls.push(await captureFetchRequest(input, init));
-      return jsonResponse(
-        {
-          error: {
-            code: "chat_turn_conflict",
-            message: "Thread is busy.",
-            request_id: "req_thread_delete_conflict",
-          },
-        },
-        { status: 409 },
-      );
-    },
-    async () => {
-      await act(async () => {
-        await assert.rejects(() => controls.current!.deleteThread(request));
-      });
-    },
-  );
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "DELETE");
-  assert.equal(lastToast().title, "Could not delete thread");
-  assert.equal(
-    lastToast().description,
-    "Stop generation before deleting this thread.",
-  );
+  await act(async () => {
+    unmount();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
 });
