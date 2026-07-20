@@ -17,7 +17,6 @@ from app.documents.models import DocumentChatAnchor
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _install_test_pdf_chat_agent,
-    _wait_for_run,
 )
 from tests.app.factories import AppTestFactory
 
@@ -335,11 +334,16 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         text="Beta document context",
         page_index=1,
     )
-    admitted = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "message": "Compare these two selections",
-            "message_id": str(message_id),
+            "id": str(thread_id),
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Compare these two selections"}],
+            },
             "selections": [selection_a, selection_b],
             "workspaceState": {
                 "openDocumentIds": [str(document_a_id), str(document_b_id)],
@@ -352,12 +356,7 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         },
     )
 
-    assert admitted.status_code == 202, admitted.text
-    assert admitted.json() == {
-        "threadId": str(thread_id),
-        "humanMessageId": str(message_id),
-    }
-    await _wait_for_run(app, str(thread_id))
+    assert streamed.status_code == 200, streamed.text
 
     messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert messages_response.status_code == 200, messages_response.text
@@ -450,10 +449,15 @@ async def test_public_run_rejects_client_document_title_before_persistence(
 
     message_id = uuid4()
     response = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
+        f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "message": "Explain this selection",
-            "message_id": str(message_id),
+            "id": str(thread_id),
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Explain this selection"}],
+            },
             "selections": [
                 {
                     **_selection_payload(document_id),

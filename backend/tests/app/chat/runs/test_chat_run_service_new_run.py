@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -12,15 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.runs.service as chat_run_service_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
     ChatWorkspaceStateInvalidError,
 )
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.coordinator import SubmitRunCommand, ThreadRunCoordinator
-from app.chat.runs.regeneration import IneligibleRegeneration
 from app.chat.runs.replacement import apply_replacement_plan
 from app.chat.runs.service import (
     CanonicalRunBase,
@@ -495,6 +495,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -508,6 +509,18 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         **selection,
         "document_title": "Scoped document",
     }
+    admission_calls: list[object] = []
+    admit_chat_selections = chat_run_service_module.admit_chat_selections
+
+    async def count_admission(**kwargs: Any) -> tuple[ChatSelectionSnapshot, ...]:
+        admission_calls.append(kwargs["requests"])
+        return await admit_chat_selections(**kwargs)
+
+    monkeypatch.setattr(
+        chat_run_service_module,
+        "admit_chat_selections",
+        count_admission,
+    )
 
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -528,6 +541,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         await session.commit()
 
     assert prepared.thread_id == thread_id
+    assert len(admission_calls) == 1
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context["project_id"] == str(project_id)
@@ -858,123 +872,6 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
         )
     assert messages == []
     assert anchors == []
-
-
-async def test_failed_admission_commit_rolls_back_human_context_and_thread_metadata(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    message_id = uuid4()
-    async with session_factory() as session:
-        thread = await session.get(ChatThread, thread_id)
-        assert thread is not None
-        thread.metadata_json = {"retained": {"unchanged": True}}
-        await session.commit()
-
-    coordinator = ThreadRunCoordinator(session_factory)
-
-    async def fail_before_commit(active, prepared, session) -> None:
-        del active, prepared
-        staged_thread = await ChatRepository(session).get_thread_basic(thread_id)
-        staged_messages = await ChatRepository(session).list_messages(thread_id)
-        staged_anchors = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.message_id == message_id
-                    )
-                )
-            ).all()
-        )
-        assert staged_thread is not None
-        assert staged_thread.metadata_json is not None
-        assert staged_thread.metadata_json["retained"] == {"unchanged": True}
-        assert "current_pdf_state" not in staged_thread.metadata_json
-        assert staged_thread.metadata_json["thread_workspace_state"] == {
-            "schema_version": 1,
-            "open_document_ids": [str(document_id)],
-            "active_document_id": str(document_id),
-            "page_by_document_id": {str(document_id): 2},
-        }
-        assert "context_baseline" in staged_thread.metadata_json
-        assert any(message.role == ChatMessageRole.human for message in staged_messages)
-        assert any(
-            message.role == ChatMessageRole.context for message in staged_messages
-        )
-        assert len(staged_anchors) == 1
-        assert staged_anchors[0].selection_index == 0
-        raise RuntimeError("forced failure immediately before admission commit")
-
-    monkeypatch.setattr(coordinator, "_commit_admission", fail_before_commit)
-
-    async def prepare(session: AsyncSession):
-        return await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=ChatRunRequest(
-                message="Retry me after the failure",
-                message_id=message_id,
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 2},
-                },
-                selections=[
-                    {
-                        "document_id": str(document_id),
-                        "text": "selected text",
-                        "pages": [
-                            {
-                                "page_index": 0,
-                                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                            }
-                        ],
-                    }
-                ],
-            ),
-        )
-
-    async def execute(*args: object) -> None:
-        del args
-        raise AssertionError("A rejected admission must not execute the model.")
-
-    async def ineligible() -> IneligibleRegeneration:
-        return IneligibleRegeneration()
-
-    try:
-        with pytest.raises(
-            RuntimeError,
-            match="forced failure immediately before admission commit",
-        ):
-            await coordinator.admit(
-                thread_id=thread_id,
-                command=SubmitRunCommand(human_message_id=message_id),
-                prepare=prepare,
-                execute=execute,  # type: ignore[arg-type]
-                eligibility_loader=ineligible,
-            )
-
-        await coordinator.ensure_threads_inactive((thread_id,))
-    finally:
-        await coordinator.shutdown()
-
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-        thread = await ChatRepository(session).get_thread(thread_id)
-        anchor = await session.scalar(
-            select(DocumentChatAnchor).where(
-                DocumentChatAnchor.message_id == message_id
-            )
-        )
-
-    assert messages == []
-    assert anchor is None
-    assert thread is not None
-    assert thread.metadata_json == {"retained": {"unchanged": True}}
 
 
 async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(

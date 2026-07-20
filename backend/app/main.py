@@ -23,7 +23,7 @@ from app.chat.agent.runtime import (
     close_pdf_chat_agent,
     start_pdf_chat_agent,
 )
-from app.chat.runs.coordinator import ThreadRunCoordinator
+from app.chat.runs.mutation import ChatMutationAuthority
 from app.core.config import Settings, get_settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
@@ -95,7 +95,7 @@ async def _lifespan(app: FastAPI):
             startup_maintenance_task.cancel()
         with suppress(asyncio.CancelledError):
             await startup_maintenance_task
-        await app.state.thread_run_coordinator.shutdown()
+        await app.state.chat_mutation_authority.shutdown()
         await close_pdf_chat_agent(app)
 
 
@@ -119,7 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # exactly one chat-serving API process. Celery workers do not mutate
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers
     # requires a new approved authorization/fencing design.
-    app.state.thread_run_coordinator = ThreadRunCoordinator(get_session_factory())
+    app.state.chat_mutation_authority = ChatMutationAuthority(get_session_factory())
     app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
     app.state.observability_service = ObservabilityService(
         get_session_factory(),

@@ -283,17 +283,19 @@ cd backend
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-Chat run, membership, and thread-metadata coordination is process-local, so the
-supported topology uses one trusted local user and exactly one chat-serving
-Uvicorn process. Do not add `--workers` or run multiple API replicas against the
-same chat database; there is no cross-process execution or metadata fence.
+Chat generation is request-owned. The frontend's assistant-ui runtime sends AI
+SDK UI Message Stream requests directly to
+`POST /api/v1/chat/threads/{thread_id}/stream`; stopping a run aborts that fetch
+and cancellation propagates through the backend provider iterator. The backend
+does not retain detached generation tasks or a replayable live-event channel.
 
-Backend-owned generation continues when a command request, navigation, or event
-subscriber disconnects. Live events are bounded and best effort: missed output
-is not replayed, and returning mid-run shows background activity until canonical
-messages settle. Delete, Fork, and project deletion require Stop first while a
-relevant run is active. A process restart loses active generation and live
-output, but already committed canonical messages remain in the database.
+Thread, project, Fork, and stream-preparation mutations share one short
+process-local guard. Provider execution is not registered by the backend, so
+unsupported external same-thread/destructive races are accepted. Keep the
+chat-serving topology to one Uvicorn process unless a cross-process mutation
+fence is introduced. Canonical messages, checkpoints, workspace state,
+selections, and anchors remain durable in the database and are reloaded into
+the runtime after each stream settles.
 
 Observability retention:
 

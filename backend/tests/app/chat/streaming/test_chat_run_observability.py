@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from sqlalchemy import select
 
+from app.chat.models import ChatMessage
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _install_test_pdf_chat_agent,
-    _wait_for_run,
 )
 
 
@@ -111,11 +111,17 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    admission = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs",
+    message_id = uuid4()
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "message": "Track detached usage",
-            "message_id": str(uuid4()),
+            "id": thread["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Track detached usage"}],
+            },
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -126,17 +132,19 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         headers={"X-Request-ID": "req_chat_usage"},
     )
 
-    assert admission.status_code == 202
-    await _wait_for_run(app, thread["id"])
+    assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert [message["role"] for message in messages] == ["human", "ai"]
-    assert messages[0]["id"] == admission.json()["humanMessageId"]
+    assert messages[0]["id"] == str(message_id)
     assistant = messages[1]
-    turn_id = assistant["metadata_json"]["canonical_checkpoint"]["turn_id"]
 
     async with session_factory() as session:
+        assistant_row = await session.get(ChatMessage, UUID(assistant["id"]))
+        assert assistant_row is not None
+        assert assistant_row.turn_id is not None
+        turn_id = str(assistant_row.turn_id)
         usage_events = (await session.scalars(select(LlmUsageEvent))).all()
         timing_events = (
             await session.scalars(

@@ -49,10 +49,10 @@ class ChatTurnReplayUnavailableError(ConflictError):
 
 
 class ChatTurnConflictError(ConflictError):
-    """Raised when a retained task already owns the relevant thread."""
+    """Raised when a submitted message ID conflicts with canonical history."""
 
     code = "chat_turn_conflict"
-    message = "Thread is busy. Stop the active response, wait for idle, and retry."
+    message = "The submitted message ID conflicts with an existing canonical message."
 
 
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
@@ -86,3 +86,10 @@ class ChatSelectionContextInvalidError(UnprocessableEntityError):
 
     code = "chat_selection_context_invalid"
     message = "Chat selection context is invalid."
+
+
+class ChatStreamRequestInvalidError(UnprocessableEntityError):
+    """Raised when transport identity conflicts with the scoped stream route."""
+
+    code = "chat_stream_request_invalid"
+    message = "Chat stream request is invalid."

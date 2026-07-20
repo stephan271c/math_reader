@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
@@ -34,6 +34,7 @@ from app.chat.context.selection_types import (
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.schemas import ChatEditRequest
+from app.projects.models import ProjectDocument
 
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -693,6 +694,57 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
         "selections": [expected_selection]
     }
     assert prepared.replacement_plan.human_message_update.content == "new question"
+
+
+async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    historical_selections = [
+        {**_selection(document_id), "text": "first historical excerpt"},
+        {**_selection(document_id), "text": "second historical excerpt"},
+    ]
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: {"selections": historical_selections}},
+    )
+
+    async with session_factory() as session:
+        await session.execute(
+            delete(ProjectDocument).where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id == document_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=chat_edit_request(message="edited after unlink"),
+        )
+
+    assert [selection.text for selection in prepared.context["selections"]] == [
+        "first historical excerpt",
+        "second historical excerpt",
+    ]
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.selection_collection_kind is (
+        EditSelectionCollectionKind.OMITTED
+    )
+    assert prepared.replacement_plan.human_message_update.metadata_json == {
+        "selections": historical_selections
+    }
 
 
 async def test_prepare_edit_clears_selection_in_human_update(

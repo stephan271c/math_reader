@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
@@ -108,14 +109,14 @@ def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> No
     assert citation_context_from_chat_context(
         _pdf_chat_context(
             project_id=str(uuid4()),
-            current_pdf_document_id="  doc-active  ",
+            current_pdf=CurrentPdfContext(document_id="  doc-active  "),
         )
     ) == {"current_pdf_document_id": "doc-active"}
     assert (
         citation_context_from_chat_context(
             _pdf_chat_context(
                 project_id=str(uuid4()),
-                current_pdf_document_id="   ",
+                current_pdf=CurrentPdfContext(document_id="   "),
             )
         )
         is None

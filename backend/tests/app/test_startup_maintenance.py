@@ -6,7 +6,7 @@ import logging
 
 from fastapi import FastAPI
 
-from app.chat.runs.coordinator import ThreadRunCoordinator
+from app.chat.runs.mutation import ChatMutationAuthority
 from app.core.config import Settings
 import app.main as main_module
 
@@ -79,7 +79,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
-    app.state.thread_run_coordinator = ThreadRunCoordinator(session_factory)
+    app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
 
     manager = main_module._lifespan(app)
     entered = False

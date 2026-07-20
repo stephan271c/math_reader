@@ -18,15 +18,20 @@ from pydantic import (
     PrivateAttr,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
+from app.chat.context.message_metadata_types import (
+    CitationContextMetadata,
+    PersistedUiPart,
+)
 from app.chat.context.selection_types import (
+    ChatSelectionSnapshotMetadata,
     MAX_SELECTION_TEXT_CHARS,
     validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.chat.streaming.protocol import StreamChunk
 from app.core.schemas import ORMModel
 from app.documents.schemas import SelectionOffsetRange, SelectionStatementLabelInput
 from app.selection.debug_metrics import (
@@ -83,16 +88,24 @@ class ChatThreadRead(ORMModel):
     updated_at: datetime
 
 
+class PublicChatMessageMetadata(BaseModel):
+    """Allowlisted message metadata that product renderers may consume."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    selections: list[ChatSelectionSnapshotMetadata] | None = None
+    ui_parts: list[PersistedUiPart] | None = None
+    citation_context: CitationContextMetadata | None = None
+
+
 class ChatMessageRead(ORMModel):
-    """Public message shape; generated context rows are filtered by routes."""
+    """Public visible message shape with projected rendering metadata."""
 
     id: UUID
     thread_id: UUID
     role: ChatMessageRole
     content: str
-    # Chat metadata is intentionally extensible persisted JSON. Known keys are
-    # validated at the runtime decoding boundary in app.chat.context before use.
-    metadata_json: dict[str, Any] | None = None
+    metadata_json: PublicChatMessageMetadata | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -335,120 +348,81 @@ class ChatEditRequest(_SelectionChatRuntimeContextRequest):
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
 
+class PdfChatTextPartRequest(BaseModel):
+    """Text input from the configured AI SDK UIMessage transport."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["text"]
+    text: str
+
+
+class PdfChatSubmittedMessageRequest(BaseModel):
+    """The one user UIMessage whose content is being submitted or edited."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    role: Literal["user"]
+    parts: list[PdfChatTextPartRequest] = Field(min_length=1)
+
+    @property
+    def text(self) -> str:
+        return "".join(part.text for part in self.parts)
+
+
+class ChatStreamEditActionRequest(BaseModel):
+    """Small extension needed because assistant-ui Edit has no native target."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    type: Literal["edit"]
+    target_message_id: UUID = Field(alias="targetMessageId")
+
+
+class ChatStreamRequest(_SelectionChatRuntimeContextRequest):
+    """Configured AI SDK 6 request body for one request-owned chat stream."""
+
+    selections: list[ActiveSelectionRequest] = Field(default_factory=list)
+    id: UUID
+    trigger: Literal["submit-message", "regenerate-message"]
+    message_id: UUID | None = Field(default=None, alias="messageId")
+    message: PdfChatSubmittedMessageRequest | None = None
+    action: ChatStreamEditActionRequest | None = None
+    workspace_state: ChatThreadWorkspaceStateUpdate | None = Field(
+        default=None,
+        alias="workspaceState",
+    )
+
+    @model_validator(mode="after")
+    def validate_action_shape(self) -> ChatStreamRequest:
+        if self.trigger == "submit-message":
+            if self.message is None or self.workspace_state is None:
+                raise ValueError(
+                    "Submitted and edited messages require message and workspaceState."
+                )
+            if self.message_id is not None:
+                raise ValueError(
+                    "Math Reader submit and edit requests do not use native messageId."
+                )
+            return self
+
+        if "message" in self.model_fields_set or self.action is not None:
+            raise ValueError(
+                "Regeneration requests cannot carry a submitted message or Edit action."
+            )
+        if self.message_id is None:
+            raise ValueError("Regeneration requests require messageId.")
+        if self.workspace_state is not None or "selections" in self.model_fields_set:
+            raise ValueError(
+                "Regeneration requests cannot replace workspace or selection context."
+            )
+        return self
+
+
 class ChatForkRequest(BaseModel):
     """Current reader snapshot installed on a conversation fork."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
-
-
-class ChatRunAdmissionRead(BaseModel):
-    """Stable canonical identity for a newly admitted or replayed human turn."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    thread_id: UUID = Field(alias="threadId")
-    human_message_id: UUID = Field(alias="humanMessageId")
-
-
-class ChatRegenerateResponseTargetRead(BaseModel):
-    """Latest canonical human turn that may regenerate once quiescent."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    human_message_id: UUID = Field(alias="humanMessageId")
-    expected_assistant_message_id: UUID | None = Field(
-        default=None,
-        alias="expectedAssistantMessageId",
-    )
-
-
-class ChatRegenerationEligibleRead(BaseModel):
-    availability: Literal["eligible"] = "eligible"
-    target: ChatRegenerateResponseTargetRead
-
-
-class ChatRegenerationIneligibleRead(BaseModel):
-    availability: Literal["ineligible"] = "ineligible"
-
-
-class ChatRegenerationUnavailableRead(BaseModel):
-    availability: Literal["unavailable"] = "unavailable"
-
-
-ChatRegenerationAvailabilityRead = Annotated[
-    ChatRegenerationEligibleRead
-    | ChatRegenerationIneligibleRead
-    | ChatRegenerationUnavailableRead,
-    Field(discriminator="availability"),
-]
-
-
-class ChatThreadRunStatusRead(BaseModel):
-    """Current backend-owned lifecycle state without partial assistant data."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    thread_id: UUID = Field(alias="threadId")
-    activity: Literal["idle", "running"]
-    active_run_id: UUID | None = Field(default=None, alias="activeRunId")
-    error: str | None = None
-    regeneration: ChatRegenerationAvailabilityRead
-
-
-class _ChatThreadRunEventBase(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    thread_id: UUID = Field(alias="threadId")
-
-
-class ChatThreadRunStatusEventRead(ChatThreadRunStatusRead):
-    type: Literal["thread.run.status"] = "thread.run.status"
-
-
-class ChatThreadRunStartedEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.started"] = "thread.run.started"
-    run_id: UUID = Field(alias="runId")
-    assistant_id: UUID = Field(alias="assistantId")
-
-
-class ChatThreadRunChunkEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.chunk"] = "thread.run.chunk"
-    run_id: UUID = Field(alias="runId")
-    chunk: StreamChunk
-
-
-class ChatThreadMessagesChangedEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.messages.changed"] = "thread.messages.changed"
-    run_id: UUID | None = Field(default=None, alias="runId")
-
-
-class ChatThreadRunFailedEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.failed"] = "thread.run.failed"
-    run_id: UUID = Field(alias="runId")
-    error: str
-
-
-class ChatThreadRunCancelledEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.cancelled"] = "thread.run.cancelled"
-    run_id: UUID = Field(alias="runId")
-
-
-class ChatThreadRunIdleEventRead(_ChatThreadRunEventBase):
-    type: Literal["thread.run.idle"] = "thread.run.idle"
-    run_id: UUID | None = Field(default=None, alias="runId")
-    error: str | None = None
-    regeneration: ChatRegenerationAvailabilityRead
-
-
-ChatThreadRunEventRead = Annotated[
-    ChatThreadRunStatusEventRead
-    | ChatThreadRunStartedEventRead
-    | ChatThreadRunChunkEventRead
-    | ChatThreadMessagesChangedEventRead
-    | ChatThreadRunFailedEventRead
-    | ChatThreadRunCancelledEventRead
-    | ChatThreadRunIdleEventRead,
-    Field(discriminator="type"),
-]

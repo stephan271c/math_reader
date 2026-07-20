@@ -23,7 +23,6 @@ from app.chat.exceptions import (
     ChatTurnReplayUnavailableError,
     InvalidChatEditError,
     InvalidChatRegenerationError,
-    ChatSelectionContextInvalidError,
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
@@ -49,11 +48,7 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.regeneration import (
-    EligibleRegeneration,
-    IneligibleRegeneration,
-    RegenerationAvailability,
     RegenerationEligibility,
-    RegenerationTarget,
     require_regeneration_eligibility,
     resolve_regeneration_eligibility,
 )
@@ -78,7 +73,6 @@ from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.projects.repository import ProjectsRepository
 
 
 class CanonicalRunBaseKind(StrEnum):
@@ -155,7 +149,7 @@ class CanonicalRunBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class PreparedChatRun:
-    """Detached immutable run state handed to the retained execution task.
+    """Immutable prepared run state handed to request-bound execution.
 
     Mutable LangGraph and JSON context values are serialized at construction and
     freshly materialized for each consumer. Deeply immutable selection snapshots
@@ -424,13 +418,53 @@ class ChatRunService:
             human_message_id=human_message_id,
             expected_assistant_message_id=payload.expected_assistant_message_id,
         )
+        return await self._prepare_resolved_regeneration(
+            loaded=loaded,
+            thread_id=thread_id,
+            payload=payload,
+            eligibility=eligibility,
+        )
+
+    async def prepare_regeneration_for_streaming_target(
+        self,
+        *,
+        thread_id: UUID,
+        target_message_id: UUID,
+        payload: ChatRegenerateRequest,
+    ) -> PreparedChatRun:
+        """Validate an AI SDK regeneration target against canonical SQL state."""
+
+        loaded = await _load_thread(self.repository, thread_id)
+        eligibility = await resolve_regeneration_eligibility(
+            repository=self.repository,
+            thread_id=thread_id,
+        )
+        if (
+            target_message_id != eligibility.target.human_message_id
+            and target_message_id != eligibility.target.expected_assistant_message_id
+        ):
+            raise InvalidChatRegenerationError(
+                "The regeneration message target is stale."
+            )
+        return await self._prepare_resolved_regeneration(
+            loaded=loaded,
+            thread_id=thread_id,
+            payload=payload,
+            eligibility=eligibility,
+        )
+
+    async def _prepare_resolved_regeneration(
+        self,
+        *,
+        loaded: _LoadedThread,
+        thread_id: UUID,
+        payload: ChatRegenerateRequest,
+        eligibility: RegenerationEligibility,
+    ) -> PreparedChatRun:
+        """Prepare one already-resolved canonical regeneration target."""
+
         human_message = eligibility.human_message
         selections = _stored_message_selections(human_message)
-        await _require_selection_project_scope(
-            projects=ProjectsRepository(self.session),
-            project_id=loaded.project_id,
-            selections=selections,
-        )
         canonical_base = await self._regeneration_base(
             thread_id=thread_id,
             eligibility=eligibility,
@@ -462,30 +496,6 @@ class ChatRunService:
                 eligibility=eligibility,
             ),
         )
-
-    async def regeneration_target(self, *, thread_id: UUID) -> RegenerationTarget:
-        """Return a target only when its canonical execution base is available."""
-
-        eligibility = await resolve_regeneration_eligibility(
-            repository=self.repository,
-            thread_id=thread_id,
-        )
-        await self._regeneration_base(
-            thread_id=thread_id,
-            eligibility=eligibility,
-        )
-        return eligibility.target
-
-    async def regeneration_availability(
-        self, *, thread_id: UUID
-    ) -> RegenerationAvailability:
-        """Distinguish proven ineligibility from unavailable canonical state."""
-
-        try:
-            target = await self.regeneration_target(thread_id=thread_id)
-        except InvalidChatRegenerationError:
-            return IneligibleRegeneration()
-        return EligibleRegeneration(target)
 
     async def prepare_edit_for_streaming(
         self,
@@ -527,12 +537,6 @@ class ChatRunService:
             selection_collection_state=selection_collection_state,
             human_message=human_message,
         )
-        if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
-            await _require_selection_project_scope(
-                projects=ProjectsRepository(self.session),
-                project_id=loaded.project_id,
-                selections=selections,
-            )
         if (
             selection_collection_state.kind
             is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
@@ -785,21 +789,3 @@ async def _edit_selection_collection_state(
             document_loader=document_loader,
         )
     )
-
-
-async def _require_selection_project_scope(
-    *,
-    projects: ProjectsRepository,
-    project_id: UUID,
-    selections: Sequence[ChatSelectionSnapshot],
-) -> None:
-    """Reject a complete command when any member is outside the project."""
-
-    checked_document_ids: set[UUID] = set()
-    for selection in selections:
-        document_id = selection.document_id
-        if document_id in checked_document_ids:
-            continue
-        checked_document_ids.add(document_id)
-        if not await projects.has_document(project_id, document_id):
-            raise ChatSelectionContextInvalidError()

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-import logging
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,13 +9,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.runs.service as chat_run_service_module
 import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
-    ChatSelectionContextInvalidError,
     InvalidChatRegenerationError,
 )
 from app.documents.models import Document, DocumentChatAnchor
@@ -27,6 +24,7 @@ from app.chat.runs.replacement import (
 )
 from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatRegenerateRequest, ChatRunRequest
+from app.projects.models import ProjectDocument
 from tests.app.chat_request_helpers import (
     chat_run_request,
     checkpoint_history_dependency,
@@ -166,7 +164,7 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
     ]
 
 
-async def test_regeneration_reuses_frozen_context_after_workspace_changes(
+async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -376,6 +374,14 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         assert second_document is not None
         original_document.title = "renamed-original.pdf"
         second_document.title = "renamed-second.pdf"
+        original_project_link = await session.scalar(
+            select(ProjectDocument).where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id == original_document_id,
+            )
+        )
+        assert original_project_link is not None
+        await session.delete(original_project_link)
         await repository.update_thread_workspace_state(
             thread_id,
             open_document_ids=[later_document_id],
@@ -500,107 +506,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
     assert human_message.content == "Explain this page"
 
 
-@pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])
-async def test_regeneration_rejects_invalid_later_selection_without_side_effects(
-    invalid_later_kind: str,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    if invalid_later_kind == "foreign":
-        _, invalid_document_id = await app_factory.create_project_with_document()
-    else:
-        invalid_document_id = uuid4()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    selections = [
-        {
-            "document_id": str(document_id),
-            "text": "valid first",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ],
-        },
-        {
-            "document_id": str(invalid_document_id),
-            "text": "invalid second",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ],
-        },
-    ]
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "question"),
-            (ChatMessageRole.ai, "answer"),
-        ],
-        metadata_by_index={0: {"selections": selections}},
-    )
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        await repository.update_thread_workspace_state(
-            thread_id,
-            open_document_ids=[document_id],
-            active_document_id=document_id,
-            page_by_document_id={document_id: 3},
-        )
-        await session.commit()
-    checkpoint_history = _FakeCheckpointHistory()
-
-    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
-        async with session_factory() as session:
-            with pytest.raises(ChatSelectionContextInvalidError):
-                await ChatRunService(
-                    session,
-                    checkpoint_history_dependency(
-                        checkpoint_history=checkpoint_history
-                    ),
-                ).prepare_regeneration(
-                    thread_id=thread_id,
-                    human_message_id=human_id,
-                    payload=ChatRegenerateRequest(
-                        expected_assistant_message_id=assistant_id
-                    ),
-                )
-
-    assert checkpoint_history.before_turn_calls == []
-    assert not any(
-        record.message == "selection_debug_metrics" for record in caplog.records
-    )
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
-        workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await repository.list_messages(thread_id)
-        anchors = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.thread_id == thread_id
-                    )
-                )
-            ).all()
-        )
-
-    assert workspace_state.open_document_ids == (document_id,)
-    assert workspace_state.active_document_id == document_id
-    assert workspace_state.page_by_document_id == {document_id: 3}
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (human_id, ChatMessageRole.human, "question"),
-        (assistant_id, ChatMessageRole.ai, "answer"),
-    ]
-    assert messages[0].metadata_json == {"selections": selections}
-    assert anchors == []
-
-
 async def test_regeneration_rejects_stale_nonlatest_and_state_mismatched_targets(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -629,6 +534,55 @@ async def test_regeneration_rejects_stale_nonlatest_and_state_mismatched_targets
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         )
+        canonical_messages = await service.repository.list_messages(thread_id)
+        canonical_snapshot = [
+            (
+                message.id,
+                message.role,
+                message.content,
+                deepcopy(message.metadata_json),
+            )
+            for message in canonical_messages
+        ]
+        checkpoint_calls_before_stale_target = list(
+            checkpoint_history.before_turn_calls
+        )
+        with pytest.raises(
+            InvalidChatRegenerationError,
+            match="message target is stale",
+        ):
+            await service.prepare_regeneration_for_streaming_target(
+                thread_id=thread_id,
+                target_message_id=first.assistant_id,
+                payload=ChatRegenerateRequest(),
+            )
+        assert (
+            checkpoint_history.before_turn_calls == checkpoint_calls_before_stale_target
+        )
+        assert [
+            (
+                message.id,
+                message.role,
+                message.content,
+                deepcopy(message.metadata_json),
+            )
+            for message in await service.repository.list_messages(thread_id)
+        ] == canonical_snapshot
+
+        current = await service.prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=second.assistant_id,
+            payload=ChatRegenerateRequest(),
+        )
+        assert isinstance(
+            current.replacement_plan,
+            AnsweredRegenerationReplacementPlan,
+        )
+        assert (
+            current.replacement_plan.expected_assistant_message_id
+            == second.assistant_id
+        )
+
         with pytest.raises(InvalidChatRegenerationError, match="user target is stale"):
             await service.prepare_regeneration(
                 thread_id=thread_id,
@@ -686,44 +640,3 @@ async def test_noninitial_regeneration_rejects_missing_canonical_predecessor(
                     expected_assistant_message_id=second.assistant_id
                 ),
             )
-
-
-async def test_regeneration_target_projects_answered_and_unanswered_state(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, answered_thread_id = await app_factory.create_thread()
-    history = _FakeCheckpointHistory()
-    answered = await _admit_turn(
-        session_factory=session_factory,
-        thread_id=answered_thread_id,
-        checkpoint_history=history,
-        payload=chat_run_request(message="Answered"),
-        answer=True,
-    )
-    assert answered.assistant_id is not None
-    _, unanswered_thread_id = await app_factory.create_thread()
-    unanswered = await _admit_turn(
-        session_factory=session_factory,
-        thread_id=unanswered_thread_id,
-        checkpoint_history=history,
-        payload=chat_run_request(message="Unanswered"),
-        answer=False,
-    )
-
-    async with session_factory() as session:
-        service = ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=history),
-        )
-        answered_target = await service.regeneration_target(
-            thread_id=answered_thread_id
-        )
-        unanswered_target = await service.regeneration_target(
-            thread_id=unanswered_thread_id
-        )
-
-    assert answered_target.human_message_id == answered.prepared.human_message_id
-    assert answered_target.expected_assistant_message_id == answered.assistant_id
-    assert unanswered_target.human_message_id == unanswered.prepared.human_message_id
-    assert unanswered_target.expected_assistant_message_id is None

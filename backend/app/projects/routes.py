@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_upload_extraction_config
-from app.chat.runs.coordinator import get_thread_run_coordinator
+from app.chat.runs.mutation import get_chat_mutation_authority
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
@@ -130,18 +130,15 @@ async def delete_project(
 ) -> None:
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
-    coordinator = get_thread_run_coordinator(request)
-    async with coordinator.local_chat_mutation():
+    authority = get_chat_mutation_authority(request)
+    async with authority.local_chat_mutation():
         try:
             project = await _require_project(projects, project_id)
-            thread_ids = tuple(await projects.list_project_thread_ids(project_id))
-            await coordinator.ensure_threads_inactive(thread_ids)
             document_ids = await projects.list_project_document_ids(project_id)
             await projects.delete(project)
             # Documents are shared across projects, so only rows orphaned by the
             # project deletion are removed with their derived metadata.
             await DocumentsRepository(session).delete_orphaned_documents(document_ids)
-            await coordinator.remove_threads_runtime(thread_ids)
             await session.commit()
         except BaseException:
             await session.rollback()

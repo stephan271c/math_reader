@@ -1,17 +1,13 @@
-"""Execute, assemble, and canonically commit one retained assistant turn.
+"""Execute, assemble, and canonically commit one assistant turn.
 
-Thread-event HTTP delivery is owned by ``app.chat.routes``. This module runs
-independently of command requests and subscribers. It publishes the start,
-streamed content, and tool-lifecycle chunks before the canonical assistant
-commit, then publishes standalone message metadata and finish chunks after
-successful persistence.
+The async stream is owned and consumed by its direct HTTP response.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
@@ -43,10 +39,15 @@ from app.chat.streaming.protocol import (
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
+from starlette.background import BackgroundTask
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 __all__ = [
-    "execute_chat_run",
+    "OwnedStreamingResponse",
+    "stream_chat_run",
     "stream_headers",
+    "ui_message_stream_headers",
 ]
 
 AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
@@ -64,8 +65,68 @@ def stream_headers() -> dict[str, str]:
     }
 
 
+def ui_message_stream_headers() -> dict[str, str]:
+    """Return the complete AI SDK 6 UI Message Stream header contract."""
+
+    return {
+        **stream_headers(),
+        "X-Vercel-AI-UI-Message-Stream": "v1",
+    }
+
+
 class _AsyncClosable(Protocol):
     def aclose(self) -> Awaitable[object]: ...
+
+
+class _OwnedAsyncBody(AsyncIterator[str | bytes], Protocol):
+    def aclose(self) -> Awaitable[object]: ...
+
+
+class OwnedStreamingResponse(StreamingResponse):
+    """Close the request-owned async response body on every termination path."""
+
+    body_iterator: _OwnedAsyncBody
+
+    def __init__(
+        self,
+        content: _OwnedAsyncBody,
+        status_code: int = 200,
+        headers: Mapping[str, str] | None = None,
+        media_type: str | None = None,
+        background: BackgroundTask | None = None,
+    ) -> None:
+        super().__init__(
+            content,
+            status_code=status_code,
+            headers=headers,
+            media_type=media_type,
+            background=background,
+        )
+        self._body_closed = False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except BaseException:
+            await self._close_body_preserving_primary_exception()
+            raise
+        else:
+            await self._close_body()
+
+    async def _close_body(self) -> None:
+        if self._body_closed:
+            return
+        self._body_closed = True
+        await self.body_iterator.aclose()
+
+    async def _close_body_preserving_primary_exception(self) -> None:
+        try:
+            await self._close_body()
+        except BaseException:
+            logger.warning(
+                "Request-owned response body cleanup failed.",
+                exc_info=True,
+            )
 
 
 def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
@@ -98,17 +159,15 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
         logger.warning("Agent stream close failed.", exc_info=True)
 
 
-async def execute_chat_run(
+async def stream_chat_run(
     *,
     agent: Any,
     observability_service: ObservabilityService,
     request_id: str,
     prepared: PreparedChatRun,
-    publish: Callable[[StreamChunk], Awaitable[None]],
-    committed: Callable[[], Awaitable[None]],
     checkpoint_history: PdfChatCheckpointHistory,
-) -> None:
-    """Execute one detached run independently from its command request."""
+) -> AsyncGenerator[StreamChunk, None]:
+    """Execute and stream one run for the lifetime of its owning consumer."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
@@ -133,11 +192,9 @@ async def execute_chat_run(
             citation_context=citation_context,
         )
 
-        await publish(
-            StartChunk(
-                messageId=str(state.assistant_message_id),
-                messageMetadata=message_metadata,
-            )
+        yield StartChunk(
+            messageId=str(state.assistant_message_id),
+            messageMetadata=message_metadata,
         )
 
         # Updates carry tool lifecycle messages; messages carry token-level
@@ -172,18 +229,18 @@ async def execute_chat_run(
         agent_stream = stream
         async for chunk in stream:
             for event_chunk in mapper.events_from_agent_chunk(chunk):
-                await publish(event_chunk)
+                yield event_chunk
 
         for event_chunk in mapper.finish_uncompleted_tool_steps():
-            await publish(event_chunk)
+            yield event_chunk
 
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
         for event_chunk in state.finish_active_content_parts():
-            await publish(event_chunk)
+            yield event_chunk
 
-        # A provider iterator may catch CancelledError internally.  The retained
-        # task still records the Stop request, so honor it before any canonical
+        # A provider iterator may catch CancelledError internally. The owning
+        # request task remains cancelling, so honor it before any canonical
         # checkpoint lookup or assistant database write begins.
         current_task = asyncio.current_task()
         if current_task is not None and current_task.cancelling():
@@ -216,15 +273,14 @@ async def execute_chat_run(
                 canonical_checkpoint=canonical_checkpoint,
             )
             durable_committed = True
-            await committed()
 
         # Commit and lifecycle notification are one cancellation-shielded
         # linearization boundary.  Cancellation is propagated only after both
         # have settled, so the hub cannot report cancellation for durable data.
         await _finish_before_propagating_cancellation(persist_and_notify())
 
-        await publish(MessageMetadataChunk(messageMetadata=message_metadata))
-        await publish(FinishChunk(finishReason="stop"))
+        yield MessageMetadataChunk(messageMetadata=message_metadata)
+        yield FinishChunk(finishReason="stop")
         status = "completed"
     except (asyncio.CancelledError, GeneratorExit) as exc:
         cancelled = True

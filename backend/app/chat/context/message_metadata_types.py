@@ -15,6 +15,14 @@ class PersistedStepStartPart(TypedDict):
     type: Literal["step-start"]
 
 
+class PersistedContentPart(TypedDict):
+    """Historical durable text/reasoning part accepted by public hydration."""
+
+    type: Literal["text", "reasoning"]
+    text: str
+    state: NotRequired[Literal["streaming", "done"]]
+
+
 class PersistedToolPart(TypedDict):
     type: str
     toolCallId: str
@@ -31,7 +39,12 @@ class PersistedDataPart(TypedDict):
     data: Any
 
 
-type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
+type PersistedUiPart = (
+    PersistedStepStartPart
+    | PersistedContentPart
+    | PersistedToolPart
+    | PersistedDataPart
+)
 
 
 class CitationContextMetadata(TypedDict):

@@ -12,7 +12,6 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _message_stream_part,
-    _wait_for_run,
 )
 
 
@@ -114,11 +113,17 @@ async def test_retained_run_persists_completed_tool_state(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    admission = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs",
+    message_id = uuid4()
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "message": "Use the PDF tool",
-            "message_id": str(uuid4()),
+            "id": thread["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Use the PDF tool"}],
+            },
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -128,8 +133,7 @@ async def test_retained_run_persists_completed_tool_state(
         },
     )
 
-    assert admission.status_code == 202
-    await _wait_for_run(app, thread["id"])
+    assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()

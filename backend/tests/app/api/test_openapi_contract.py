@@ -145,27 +145,11 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
-        ("post", "/api/v1/chat/threads/{thread_id}/runs"): "startChatRun",
-        (
-            "post",
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
-        ): "regenerateChatResponse",
+        ("post", "/api/v1/chat/threads/{thread_id}/stream"): "streamChatResponse",
         (
             "post",
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
         ): "forkChatThreadAtMessage",
-        (
-            "post",
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
-        ): "editChatMessage",
-        (
-            "delete",
-            "/api/v1/chat/threads/{thread_id}/runs/current",
-        ): "stopCurrentChatRun",
-        (
-            "get",
-            "/api/v1/chat/threads/{thread_id}/events",
-        ): "observeChatThreadEvents",
         ("get", "/api/v1/observability/events"): "listObservabilityEvents",
         (
             "get",
@@ -179,7 +163,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 37
+    assert len(actual) == 33
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
@@ -203,30 +187,14 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
     assert original_content == content
 
 
-def test_openapi_chat_event_stream_response(openapi_schema: dict) -> None:
+def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
     content = _operation(
         openapi_schema,
-        "/api/v1/chat/threads/{thread_id}/events",
-        "get",
+        "/api/v1/chat/threads/{thread_id}/stream",
+        "post",
     )["responses"]["200"]["content"]
     assert set(content) == {"text/event-stream"}
-    event_schema = content["text/event-stream"]["schema"]
-    assert event_schema["discriminator"]["propertyName"] == "type"
-    assert {
-        candidate["$ref"].rsplit("/", 1)[-1] for candidate in event_schema["oneOf"]
-    } == {
-        "ChatThreadRunStatusEventRead",
-        "ChatThreadRunStartedEventRead",
-        "ChatThreadRunChunkEventRead",
-        "ChatThreadMessagesChangedEventRead",
-        "ChatThreadRunFailedEventRead",
-        "ChatThreadRunCancelledEventRead",
-        "ChatThreadRunIdleEventRead",
-    }
-
-    schemas = openapi_schema["components"]["schemas"]
-    chunk = schemas["ChatThreadRunChunkEventRead"]["properties"]["chunk"]
-    assert len(chunk["oneOf"]) >= 10
+    assert content["text/event-stream"] == {}
 
 
 def test_openapi_chat_command_requests_are_strict_and_operation_specific(
@@ -239,21 +207,19 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         "agentBaseUrl",
         "agentReasoningEffort",
     }
-    mutable_context_fields = {"selections"}
     expected = {
-        "ChatRunRequest": (
+        "ChatStreamRequest": (
             runtime_fields
-            | mutable_context_fields
-            | {"message", "message_id", "workspaceState"},
-            {"message", "message_id", "selections", "workspaceState"},
-        ),
-        "ChatRegenerateRequest": (
-            runtime_fields | {"expected_assistant_message_id"},
-            set(),
-        ),
-        "ChatEditRequest": (
-            runtime_fields | mutable_context_fields | {"message", "workspaceState"},
-            {"message", "workspaceState"},
+            | {
+                "action",
+                "id",
+                "message",
+                "messageId",
+                "selections",
+                "trigger",
+                "workspaceState",
+            },
+            {"id", "trigger"},
         ),
         "ChatForkRequest": ({"workspaceState"}, {"workspaceState"}),
     }
@@ -265,13 +231,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert set(request_schema.get("required", [])) == required
 
     request_schemas_by_path = {
-        "/api/v1/chat/threads/{thread_id}/runs": "ChatRunRequest",
-        (
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate"
-        ): "ChatRegenerateRequest",
-        (
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit"
-        ): "ChatEditRequest",
+        "/api/v1/chat/threads/{thread_id}/stream": "ChatStreamRequest",
         (
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork"
         ): "ChatForkRequest",
@@ -283,38 +243,26 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert request_schema == {"$ref": f"#/components/schemas/{schema_name}"}
 
 
-def test_openapi_regeneration_target_has_optional_assistant_guard(
-    openapi_schema: dict,
-) -> None:
-    target = openapi_schema["components"]["schemas"]["ChatRegenerateResponseTargetRead"]
-
-    assert set(target["properties"]) == {
-        "humanMessageId",
-        "expectedAssistantMessageId",
+def test_openapi_omits_legacy_chat_lifecycle_contracts(openapi_schema: dict) -> None:
+    legacy_paths = {
+        "/api/v1/chat/threads/{thread_id}/runs",
+        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
+        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
+        "/api/v1/chat/threads/{thread_id}/runs/current",
+        "/api/v1/chat/threads/{thread_id}/events",
     }
-    assert target["required"] == ["humanMessageId"]
+    assert legacy_paths.isdisjoint(openapi_schema["paths"])
 
-    status_schema = openapi_schema["components"]["schemas"][
-        "ChatThreadRunStatusEventRead"
-    ]
-    regeneration = status_schema["properties"]["regeneration"]
-    assert regeneration["discriminator"]["propertyName"] == "availability"
-    assert {
-        candidate["$ref"].rsplit("/", 1)[-1] for candidate in regeneration["oneOf"]
-    } == {
-        "ChatRegenerationEligibleRead",
-        "ChatRegenerationIneligibleRead",
-        "ChatRegenerationUnavailableRead",
+    legacy_schemas = {
+        "ChatRunAdmissionRead",
+        "ChatThreadRunStatusEventRead",
+        "ChatThreadRunStartedEventRead",
+        "ChatThreadRunChunkEventRead",
+        "ChatThreadRunFailedEventRead",
+        "ChatThreadRunCancelledEventRead",
+        "ChatThreadRunIdleEventRead",
     }
-
-
-def test_openapi_chat_admission_contains_only_stable_identity(
-    openapi_schema: dict,
-) -> None:
-    admission = openapi_schema["components"]["schemas"]["ChatRunAdmissionRead"]
-
-    assert set(admission["properties"]) == {"threadId", "humanMessageId"}
-    assert set(admission["required"]) == {"threadId", "humanMessageId"}
+    assert legacy_schemas.isdisjoint(openapi_schema["components"]["schemas"])
 
 
 @pytest.mark.parametrize(
@@ -491,13 +439,25 @@ def test_openapi_chat_anchor_exposes_nullable_selection_index(
     assert "selection_index" in anchor_schema["required"]
 
 
-def test_openapi_chat_message_metadata_remains_extensible(openapi_schema: dict) -> None:
+def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
+    openapi_schema: dict,
+) -> None:
     metadata_json = _schema_properties(openapi_schema, "ChatMessageRead")[
         "metadata_json"
     ]
 
     object_schema = metadata_json["anyOf"][0]
-    assert object_schema == {"additionalProperties": True, "type": "object"}
+    assert object_schema == {"$ref": "#/components/schemas/PublicChatMessageMetadata"}
+    public_metadata = openapi_schema["components"]["schemas"][
+        "PublicChatMessageMetadata"
+    ]
+    assert public_metadata["additionalProperties"] is False
+    assert set(public_metadata["properties"]) == {
+        "citation_context",
+        "selections",
+        "ui_parts",
+    }
+    assert "canonical_checkpoint" not in public_metadata["properties"]
 
 
 def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(

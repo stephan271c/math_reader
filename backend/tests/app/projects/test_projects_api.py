@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -13,7 +13,6 @@ from sqlalchemy.exc import IntegrityError
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.chat.runs.regeneration import IneligibleRegeneration
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -22,27 +21,13 @@ from app.documents.models import (
     DocumentChatAnchor,
     DocumentStatementExtractionPart,
 )
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.projects.routes import delete_project
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from tests.app.chat_streaming_helpers import (
-    _read_initial_thread_status,
-)
-
-
-class _BlockingAgent:
-    def __init__(self) -> None:
-        self.started = asyncio.Event()
-
-    async def astream(self, *args, **kwargs) -> AsyncIterator[object]:
-        del args, kwargs
-        self.started.set()
-        await asyncio.Event().wait()
-        if False:
-            yield None
 
 
 def _route_request(app) -> Request:
@@ -348,90 +333,6 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
 
-async def test_project_delete_rejects_any_active_child_then_stop_allows_retry(
-    client,
-    app,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Busy"})).json()
-    thread = (
-        await client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-            json={"title": "Busy thread"},
-        )
-    ).json()
-    thread_id = UUID(thread["id"])
-    coordinator = app.state.thread_run_coordinator
-
-    async def ineligible():
-        return IneligibleRegeneration()
-
-    subscription = await coordinator.subscribe(thread_id, ineligible)
-    events = subscription.events()
-    initial = await anext(events)
-    assert initial.activity == "idle"
-
-    cleanup_calls: list[tuple[UUID, ...]] = []
-    original_remove_threads_runtime = coordinator.remove_threads_runtime
-
-    async def observed_remove_threads_runtime(thread_ids: tuple[UUID, ...]) -> None:
-        cleanup_calls.append(thread_ids)
-        await original_remove_threads_runtime(thread_ids)
-
-    monkeypatch.setattr(
-        coordinator,
-        "remove_threads_runtime",
-        observed_remove_threads_runtime,
-    )
-
-    try:
-        blocking = _BlockingAgent()
-        app.state.pdf_chat_agent = blocking
-        accepted = await client.post(
-            f"/api/v1/chat/threads/{thread_id}/runs",
-            json={
-                "message": "Remain active",
-                "message_id": str(uuid4()),
-                "selections": [],
-                "workspaceState": {
-                    "openDocumentIds": [],
-                    "activeDocumentId": None,
-                    "pageByDocumentId": {},
-                },
-            },
-        )
-        assert accepted.status_code == 202
-        await blocking.started.wait()
-
-        rejected = await client.delete(f"/api/v1/projects/{project['id']}")
-        assert rejected.status_code == 409
-        assert rejected.json()["error"]["code"] == "chat_turn_conflict"
-        assert cleanup_calls == []
-        assert (
-            await client.get(f"/api/v1/projects/{project['id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/chat/threads/{thread_id}")
-        ).status_code == 200
-
-        stopped = await client.delete(f"/api/v1/chat/threads/{thread_id}/runs/current")
-        assert stopped.status_code == 204
-        while True:
-            event = await asyncio.wait_for(anext(events), timeout=1)
-            if event.type == "thread.run.idle":
-                assert event.thread_id == thread_id
-                assert event.error is None
-                break
-
-        retry = await client.delete(f"/api/v1/projects/{project['id']}")
-        assert retry.status_code == 204
-        assert cleanup_calls == [(thread_id,)]
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(anext(events), timeout=1)
-    finally:
-        await events.aclose()
-
-
 async def test_project_delete_serializes_new_thread_and_fork_once(
     client,
     app,
@@ -463,13 +364,13 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
         )
         await session.commit()
 
-    coordinator = app.state.thread_run_coordinator
+    authority = app.state.chat_mutation_authority
     delete_started = asyncio.Event()
     release_delete = asyncio.Event()
     all_mutations_attempted = asyncio.Event()
     mutation_attempts = 0
     original_delete = ProjectsRepository.delete
-    original_local_chat_mutation = coordinator.local_chat_mutation
+    original_local_chat_mutation = authority.local_chat_mutation
 
     async def delayed_delete(self, persisted_project) -> None:
         delete_started.set()
@@ -487,7 +388,7 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
 
     monkeypatch.setattr(ProjectsRepository, "delete", delayed_delete)
     monkeypatch.setattr(
-        coordinator,
+        authority,
         "local_chat_mutation",
         observed_local_chat_mutation,
     )
@@ -525,45 +426,6 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     assert delete_response.status_code == 204
     assert create_response.status_code == 404
     assert fork_response.status_code == 404
-
-
-async def test_project_delete_removes_all_quiescent_runtime_channels(
-    client,
-    app,
-) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Runtime cleanup"})
-    ).json()
-    event_streams = []
-    try:
-        for title in ("First", "Second"):
-            thread = (
-                await client.put(
-                    f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-                    json={"title": title},
-                )
-            ).json()
-
-            async def ineligible():
-                return IneligibleRegeneration()
-
-            subscription = await app.state.thread_run_coordinator.subscribe(
-                UUID(thread["id"]),
-                ineligible,
-            )
-            events = subscription.events()
-            event_streams.append(events)
-            await anext(events)
-
-        assert len(event_streams) >= 2
-        deleted = await client.delete(f"/api/v1/projects/{project['id']}")
-        assert deleted.status_code == 204
-        for events in event_streams:
-            with pytest.raises(StopAsyncIteration):
-                await asyncio.wait_for(anext(events), timeout=1)
-    finally:
-        for events in event_streams:
-            await events.aclose()
 
 
 async def test_project_delete_commit_failure_restores_complete_durable_graph(
@@ -640,22 +502,24 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
         )
         await session.commit()
 
-    coordinator = app.state.thread_run_coordinator
-    cleanup_calls: list[tuple[UUID, ...]] = []
-    original_remove_threads_runtime = coordinator.remove_threads_runtime
+    original_delete_orphaned_documents = DocumentsRepository.delete_orphaned_documents
     async with session_factory() as deletion_session:
 
-        async def fail_real_commit_after_runtime_cleanup(
-            thread_ids: tuple[UUID, ...],
-        ) -> None:
-            cleanup_calls.append(thread_ids)
-            await original_remove_threads_runtime(thread_ids)
+        async def introduce_commit_conflict(
+            repository: DocumentsRepository,
+            document_ids: Sequence[UUID],
+        ) -> list[UUID]:
+            deleted_ids = await original_delete_orphaned_documents(
+                repository,
+                document_ids,
+            )
             deletion_session.add(Project(name=other_project_name))
+            return deleted_ids
 
         monkeypatch.setattr(
-            coordinator,
-            "remove_threads_runtime",
-            fail_real_commit_after_runtime_cleanup,
+            DocumentsRepository,
+            "delete_orphaned_documents",
+            introduce_commit_conflict,
         )
         with pytest.raises(IntegrityError):
             await delete_project(
@@ -663,8 +527,6 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
                 request=_route_request(app),
                 session=deletion_session,
             )
-
-    assert cleanup_calls == [(target_thread_id,)]
     async with session_factory() as session:
         target_project = await session.get(Project, target_project_id)
         other_project = await session.get(Project, other_project_id)
@@ -695,11 +557,6 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
             )
             == 1
         )
-
-    initial = await _read_initial_thread_status(app, target_thread_id)
-    assert initial["activity"] == "idle"
-    assert initial.get("activeRunId") is None
-    assert initial.get("error") is None
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:
