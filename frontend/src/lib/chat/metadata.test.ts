@@ -285,6 +285,8 @@ test("decodePersistedUiParts drops malformed persisted text, step, and tool part
       ui_parts: [
         { type: "step-start", extra: true },
         { type: "text", text: "has extra", state: "done", extra: true },
+        { type: "text", text: "missing state" },
+        { type: "reasoning", text: "missing state" },
         { type: "text", text: 42 },
         {
           type: "tool-list_project_documents",
@@ -526,6 +528,32 @@ test("metadata decoder accepts canonical plural selections in order", () => {
   );
 });
 
+test("metadata decoder rejects persistence-only selection fields", () => {
+  const selection = {
+    document_id: "doc-a",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selection A",
+  };
+
+  for (const privateField of [
+    { raw_pdf_text: "private" },
+    { source_offsets: { start: 0, end: 1 } },
+    { sentence_indices: [0] },
+    { statements: [] },
+    { selection_expansion: {} },
+  ]) {
+    assert.equal(
+      decodeMessageSelections(
+        chatMessage(
+          { selections: [{ ...selection, ...privateField }] },
+          "human",
+        ),
+      ),
+      undefined,
+    );
+  }
+});
+
 test("metadata decoders drop malformed selections and blank citation context", () => {
   const validSelection = {
     document_id: "doc-1",
@@ -588,6 +616,14 @@ test("metadata decoders drop malformed selections and blank citation context", (
     decodeCitationContext(
       chatMessage({
         citation_context: { current_pdf_document_id: "   " },
+      }),
+    ),
+    undefined,
+  );
+  assert.equal(
+    decodeCitationContext(
+      chatMessage({
+        citation_context: { current_pdf_document_id: null },
       }),
     ),
     undefined,

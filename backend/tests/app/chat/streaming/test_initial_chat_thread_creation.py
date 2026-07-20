@@ -367,8 +367,18 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     ]
     assert messages[0]["metadata_json"] == {
         "selections": [
-            {**selection_a, "document_title": "Document A"},
-            {**selection_b, "document_title": "Document B"},
+            {
+                "document_id": selection_a["document_id"],
+                "document_title": "Document A",
+                "pages": selection_a["pages"],
+                "text": selection_a["text"],
+            },
+            {
+                "document_id": selection_b["document_id"],
+                "document_title": "Document B",
+                "pages": selection_b["pages"],
+                "text": selection_b["text"],
+            },
         ]
     }
 

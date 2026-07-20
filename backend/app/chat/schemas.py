@@ -21,16 +21,12 @@ from pydantic import (
     model_validator,
 )
 
-from app.chat.context.message_metadata_types import (
-    CitationContextMetadata,
-    PersistedUiPart,
-)
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshotMetadata,
     MAX_SELECTION_TEXT_CHARS,
     validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.public_metadata import PublicChatMessageMetadata
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.core.schemas import ORMModel
 from app.documents.schemas import SelectionOffsetRange, SelectionStatementLabelInput
@@ -88,16 +84,6 @@ class ChatThreadRead(ORMModel):
     updated_at: datetime
 
 
-class PublicChatMessageMetadata(BaseModel):
-    """Allowlisted message metadata that product renderers may consume."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    selections: list[ChatSelectionSnapshotMetadata] | None = None
-    ui_parts: list[PersistedUiPart] | None = None
-    citation_context: CitationContextMetadata | None = None
-
-
 class ChatMessageRead(ORMModel):
     """Public visible message shape with projected rendering metadata."""
 
@@ -105,7 +91,7 @@ class ChatMessageRead(ORMModel):
     thread_id: UUID
     role: ChatMessageRole
     content: str
-    metadata_json: PublicChatMessageMetadata | None = None
+    metadata_json: PublicChatMessageMetadata | None
     created_at: datetime
     updated_at: datetime
 

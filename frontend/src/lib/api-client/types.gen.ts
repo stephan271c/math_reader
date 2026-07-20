@@ -100,6 +100,50 @@ export type ActiveSelectionRequest = {
 };
 
 /**
+ * AppLineRegionPayload
+ *
+ * JSON-compatible line region payload resolved by geometry or line identity.
+ */
+export type AppLineRegionPayload = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: Array<number> | null;
+    /**
+     * Block Index
+     */
+    block_index?: number;
+    /**
+     * Global Line Index
+     */
+    global_line_index?: number;
+    /**
+     * Line Index
+     */
+    line_index?: number;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
+ * AppPdfRegionPayload
+ *
+ * JSON-compatible PDF-space region payload for one page.
+ */
+export type AppPdfRegionPayload = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: Array<number>;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
  * Body_saveAnnotatedDocumentPdf
  */
 export type BodySaveAnnotatedDocumentPdf = {
@@ -174,7 +218,7 @@ export type ChatMessageRead = {
      * Id
      */
     id: string;
-    metadata_json?: PublicChatMessageMetadata | null;
+    metadata_json: PublicChatMessageMetadata | null;
     role: ChatMessageRole;
     /**
      * Thread Id
@@ -192,208 +236,6 @@ export type ChatMessageRead = {
  * Message roles that distinguish visible history from context sidecars.
  */
 export type ChatMessageRole = 'context' | 'human' | 'ai';
-
-/**
- * ChatSelectionExpansionSnapshotMetadata
- */
-export type ChatSelectionExpansionSnapshotMetadata = {
-    expanded_offsets: ChatSelectionOffsetSnapshotMetadata;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices: Array<number>;
-    /**
-     * Expanded Statement Names
-     */
-    expanded_statement_names?: Array<string>;
-    original_offsets: ChatSelectionOffsetSnapshotMetadata;
-    /**
-     * Threshold
-     */
-    threshold: number;
-};
-
-/**
- * ChatSelectionMarkdownLocationSnapshotMetadata
- */
-export type ChatSelectionMarkdownLocationSnapshotMetadata = {
-    /**
-     * End Line
-     */
-    end_line: number | null;
-    /**
-     * End Offset
-     */
-    end_offset: number | null;
-    /**
-     * Start Line
-     */
-    start_line: number | null;
-    /**
-     * Start Offset
-     */
-    start_offset: number | null;
-};
-
-/**
- * ChatSelectionOffsetSnapshotMetadata
- */
-export type ChatSelectionOffsetSnapshotMetadata = {
-    /**
-     * End
-     */
-    end: number | null;
-    /**
-     * Start
-     */
-    start: number | null;
-};
-
-/**
- * ChatSelectionPageSnapshotMetadata
- */
-export type ChatSelectionPageSnapshotMetadata = {
-    /**
-     * Page Index
-     */
-    page_index: number;
-    /**
-     * Rects
-     */
-    rects: Array<ChatSelectionRectSnapshotMetadata>;
-};
-
-/**
- * ChatSelectionRectSnapshotMetadata
- */
-export type ChatSelectionRectSnapshotMetadata = {
-    /**
-     * X0
-     */
-    x0: number;
-    /**
-     * X1
-     */
-    x1: number;
-    /**
-     * Y0
-     */
-    y0: number;
-    /**
-     * Y1
-     */
-    y1: number;
-};
-
-/**
- * ChatSelectionSnapshotMetadata
- */
-export type ChatSelectionSnapshotMetadata = {
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title?: string;
-    /**
-     * Pages
-     */
-    pages: Array<ChatSelectionPageSnapshotMetadata>;
-    /**
-     * Raw Pdf Text
-     */
-    raw_pdf_text?: string;
-    selection_expansion?: ChatSelectionExpansionSnapshotMetadata;
-    /**
-     * Sentence Indices
-     */
-    sentence_indices?: Array<number>;
-    source_offsets?: ChatSelectionOffsetSnapshotMetadata;
-    /**
-     * Statements
-     */
-    statements?: Array<ChatSelectionStatementSnapshotMetadata>;
-    /**
-     * Text
-     */
-    text: string;
-};
-
-/**
- * ChatSelectionStatementLabelSnapshotMetadata
- */
-export type ChatSelectionStatementLabelSnapshotMetadata = {
-    /**
-     * Kind
-     */
-    kind: string;
-    /**
-     * Label
-     */
-    label: string;
-    /**
-     * Type
-     */
-    type: string;
-};
-
-/**
- * ChatSelectionStatementSnapshotMetadata
- */
-export type ChatSelectionStatementSnapshotMetadata = {
-    /**
-     * Author Label
-     */
-    author_label?: string;
-    /**
-     * Coverage
-     */
-    coverage?: number;
-    /**
-     * Labels
-     */
-    labels?: Array<ChatSelectionStatementLabelSnapshotMetadata>;
-    markdown_location?: ChatSelectionMarkdownLocationSnapshotMetadata;
-    /**
-     * Matched Parts
-     */
-    matched_parts?: Array<string>;
-    /**
-     * Name
-     */
-    name: string;
-    proof_markdown_location?: ChatSelectionMarkdownLocationSnapshotMetadata;
-    /**
-     * Reference Names
-     */
-    reference_names?: Array<string>;
-    /**
-     * References
-     */
-    references?: Array<number>;
-    /**
-     * Statement Index
-     */
-    statement_index: number;
-    /**
-     * Statement Type
-     */
-    statement_type?: string;
-    /**
-     * System Number
-     */
-    system_number?: string;
-    /**
-     * Used By
-     */
-    used_by?: Array<number>;
-    /**
-     * Used By Names
-     */
-    used_by_names?: Array<string>;
-};
 
 /**
  * ChatStreamEditActionRequest
@@ -554,16 +396,6 @@ export type ChatThreadWorkspaceStateUpdate = {
     pageByDocumentId: {
         [key: string]: number;
     };
-};
-
-/**
- * CitationContextMetadata
- */
-export type CitationContextMetadata = {
-    /**
-     * Current Pdf Document Id
-     */
-    current_pdf_document_id: string | null;
 };
 
 /**
@@ -1318,92 +1150,6 @@ export type PdfRegion = {
 };
 
 /**
- * PersistedContentPart
- *
- * Historical durable text/reasoning part accepted by public hydration.
- */
-export type PersistedContentPart = {
-    /**
-     * State
-     */
-    state?: 'streaming' | 'done';
-    /**
-     * Text
-     */
-    text: string;
-    /**
-     * Type
-     */
-    type: 'text' | 'reasoning';
-};
-
-/**
- * PersistedDataPart
- */
-export type PersistedDataPart = {
-    /**
-     * Data
-     */
-    data: unknown;
-    /**
-     * Id
-     */
-    id?: string;
-    /**
-     * Type
-     */
-    type: string;
-};
-
-/**
- * PersistedStepStartPart
- */
-export type PersistedStepStartPart = {
-    /**
-     * Type
-     */
-    type: 'step-start';
-};
-
-/**
- * PersistedToolPart
- */
-export type PersistedToolPart = {
-    /**
-     * Errortext
-     */
-    errorText?: string;
-    /**
-     * Input
-     */
-    input: {
-        [key: string]: unknown;
-    };
-    /**
-     * Output
-     */
-    output?: unknown;
-    /**
-     * State
-     */
-    state: 'input-available' | 'output-available' | 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: string;
-};
-
-export type PersistedUiPart = PersistedStepStartPart | PersistedContentPart | PersistedToolPart | PersistedDataPart;
-
-/**
  * ProjectCreate
  */
 export type ProjectCreate = {
@@ -1440,18 +1186,929 @@ export type ProjectUpdate = {
 /**
  * PublicChatMessageMetadata
  *
- * Allowlisted message metadata that product renderers may consume.
+ * Consumer-shaped metadata emitted by the public history endpoint.
  */
 export type PublicChatMessageMetadata = {
-    citation_context?: CitationContextMetadata | null;
+    /**
+     * Citation Context
+     */
+    citation_context?: PublicCitationContext;
     /**
      * Selections
      */
-    selections?: Array<ChatSelectionSnapshotMetadata> | null;
+    selections?: Array<PublicChatSelection>;
     /**
      * Ui Parts
      */
-    ui_parts?: Array<PersistedUiPart> | null;
+    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | ({
+        state: 'input-available';
+    } & PublicListProjectDocumentsInputPart) | ({
+        state: 'output-available';
+    } & PublicListProjectDocumentsOutputPart) | ({
+        state: 'output-error';
+    } & PublicListProjectDocumentsErrorPart) | ({
+        state: 'input-available';
+    } & PublicRetrieveProjectContextInputPart) | ({
+        state: 'output-available';
+    } & PublicRetrieveProjectContextOutputPart) | ({
+        state: 'output-error';
+    } & PublicRetrieveProjectContextErrorPart) | ({
+        state: 'input-available';
+    } & PublicReadFileInputPart) | ({
+        state: 'output-available';
+    } & PublicReadFileOutputPart) | ({
+        state: 'output-error';
+    } & PublicReadFileErrorPart) | ({
+        state: 'input-available';
+    } & PublicStatementSearchInputPart) | ({
+        state: 'output-available';
+    } & PublicStatementSearchOutputPart) | ({
+        state: 'output-error';
+    } & PublicStatementSearchErrorPart) | PublicStatementSearchSourcePart | PublicRagSourcesPart>;
+};
+
+/**
+ * PublicChatSelection
+ *
+ * Selection fields used by sent cards and PDF navigation.
+ */
+export type PublicChatSelection = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title?: string | null;
+    /**
+     * Pages
+     */
+    pages: Array<PublicChatSelectionPage>;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * PublicChatSelectionPage
+ */
+export type PublicChatSelectionPage = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<PublicChatSelectionRect>;
+};
+
+/**
+ * PublicChatSelectionRect
+ */
+export type PublicChatSelectionRect = {
+    /**
+     * X0
+     */
+    x0: number;
+    /**
+     * X1
+     */
+    x1: number;
+    /**
+     * Y0
+     */
+    y0: number;
+    /**
+     * Y1
+     */
+    y1: number;
+};
+
+/**
+ * PublicCitationContext
+ */
+export type PublicCitationContext = {
+    /**
+     * Current Pdf Document Id
+     */
+    current_pdf_document_id: string | null;
+};
+
+/**
+ * PublicDocumentMarkdownRead
+ */
+export type PublicDocumentMarkdownRead = {
+    /**
+     * Content Type
+     */
+    content_type: 'ocr_markdown';
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * End Line
+     */
+    end_line: number;
+    /**
+     * Has More
+     */
+    has_more: boolean;
+    /**
+     * Limit
+     */
+    limit: number;
+    /**
+     * Line Numbering
+     */
+    line_numbering: '1-indexed';
+    /**
+     * Next Offset
+     */
+    next_offset: number | null;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Start Line
+     */
+    start_line: number;
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Total Lines
+     */
+    total_lines: number;
+    /**
+     * Truncated By
+     */
+    truncated_by: 'total_chars' | 'line_limit' | null;
+};
+
+/**
+ * PublicListProjectDocumentsErrorPart
+ */
+export type PublicListProjectDocumentsErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicNoToolInput;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-list_project_documents';
+};
+
+/**
+ * PublicListProjectDocumentsInputPart
+ */
+export type PublicListProjectDocumentsInputPart = {
+    input: PublicNoToolInput;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-list_project_documents';
+};
+
+/**
+ * PublicListProjectDocumentsOutputPart
+ */
+export type PublicListProjectDocumentsOutputPart = {
+    input: PublicNoToolInput;
+    /**
+     * Output
+     */
+    output: Array<PublicProjectDocumentSummary>;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-list_project_documents';
+};
+
+/**
+ * PublicNoToolInput
+ */
+export type PublicNoToolInput = {
+    [key: string]: never;
+};
+
+/**
+ * PublicProjectDocumentSummary
+ */
+export type PublicProjectDocumentSummary = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Status
+     */
+    status: 'no_ocr_markdown' | 'ocr_markdown_no_rag_chunks' | 'fully_indexed';
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * PublicRagCitationSource
+ */
+export type PublicRagCitationSource = {
+    /**
+     * Chunkid
+     */
+    chunkId: string;
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Documentref
+     */
+    documentRef: string;
+    /**
+     * Documenttitle
+     */
+    documentTitle: string;
+    /**
+     * Line Regions
+     */
+    line_regions: Array<AppLineRegionPayload>;
+    /**
+     * Markdownendline
+     */
+    markdownEndLine: number | null;
+    /**
+     * Markdownstartline
+     */
+    markdownStartLine: number | null;
+    /**
+     * Pageindices
+     */
+    pageIndices: Array<number>;
+    /**
+     * Pdf Regions
+     */
+    pdf_regions: Array<AppPdfRegionPayload>;
+    /**
+     * Snippet
+     */
+    snippet: string | null;
+    /**
+     * Sourceid
+     */
+    sourceId: string;
+    /**
+     * Sourceref
+     */
+    sourceRef: string;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * PublicRagSourcesData
+ */
+export type PublicRagSourcesData = {
+    /**
+     * Sources
+     */
+    sources: Array<PublicRagCitationSource>;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+};
+
+/**
+ * PublicRagSourcesPart
+ */
+export type PublicRagSourcesPart = {
+    data: PublicRagSourcesData;
+    /**
+     * Id
+     */
+    id?: string;
+    /**
+     * Type
+     */
+    type: 'data-rag-sources';
+};
+
+/**
+ * PublicReadFileErrorPart
+ */
+export type PublicReadFileErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicReadFileInput;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-read_file';
+};
+
+/**
+ * PublicReadFileInput
+ */
+export type PublicReadFileInput = {
+    /**
+     * Document Id
+     */
+    document_id?: string | null;
+    /**
+     * Limit
+     */
+    limit?: number;
+    /**
+     * Offset
+     */
+    offset?: number;
+};
+
+/**
+ * PublicReadFileInputPart
+ */
+export type PublicReadFileInputPart = {
+    input: PublicReadFileInput;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-read_file';
+};
+
+/**
+ * PublicReadFileOutputPart
+ */
+export type PublicReadFileOutputPart = {
+    input: PublicReadFileInput;
+    output: PublicDocumentMarkdownRead;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-read_file';
+};
+
+/**
+ * PublicReasoningPart
+ */
+export type PublicReasoningPart = {
+    /**
+     * State
+     */
+    state: 'done';
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'reasoning';
+};
+
+/**
+ * PublicRetrievalResult
+ */
+export type PublicRetrievalResult = {
+    /**
+     * Chunk Id
+     */
+    chunk_id: string;
+    /**
+     * Citation Id
+     */
+    citation_id: string;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Ref
+     */
+    document_ref: string;
+    /**
+     * Document Title
+     */
+    document_title: string;
+    markdown_location: PublicStatementMarkdownLocation;
+    /**
+     * Score
+     */
+    score: number;
+    /**
+     * Source Ref
+     */
+    source_ref: string;
+    /**
+     * Statements
+     */
+    statements: Array<PublicRetrievalStatementResult>;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * PublicRetrievalStatementMarkdownLocation
+ */
+export type PublicRetrievalStatementMarkdownLocation = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset?: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset?: number | null;
+};
+
+/**
+ * PublicRetrievalStatementResult
+ */
+export type PublicRetrievalStatementResult = {
+    /**
+     * Author Label
+     */
+    author_label: string | null;
+    markdown_location: PublicRetrievalStatementMarkdownLocation;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Proof
+     */
+    proof: string | null;
+    proof_markdown_location: PublicRetrievalStatementMarkdownLocation;
+    /**
+     * Reference Names
+     */
+    reference_names: Array<string>;
+    /**
+     * Statement
+     */
+    statement: string;
+    /**
+     * Statement Type
+     */
+    statement_type: string | null;
+    /**
+     * System Number
+     */
+    system_number: string | null;
+    /**
+     * Used By Names
+     */
+    used_by_names: Array<string>;
+};
+
+/**
+ * PublicRetrieveProjectContextErrorPart
+ */
+export type PublicRetrieveProjectContextErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicRetrieveProjectContextInput;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-retrieve_project_context';
+};
+
+/**
+ * PublicRetrieveProjectContextInput
+ */
+export type PublicRetrieveProjectContextInput = {
+    /**
+     * Document Id
+     */
+    document_id?: string | null;
+    /**
+     * Limit
+     */
+    limit?: number;
+    /**
+     * Query
+     */
+    query: string;
+    /**
+     * Scope
+     */
+    scope?: 'project' | 'current_pdf' | 'document' | null;
+};
+
+/**
+ * PublicRetrieveProjectContextInputPart
+ */
+export type PublicRetrieveProjectContextInputPart = {
+    input: PublicRetrieveProjectContextInput;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-retrieve_project_context';
+};
+
+/**
+ * PublicRetrieveProjectContextOutputPart
+ */
+export type PublicRetrieveProjectContextOutputPart = {
+    input: PublicRetrieveProjectContextInput;
+    /**
+     * Output
+     */
+    output: Array<PublicRetrievalResult>;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-retrieve_project_context';
+};
+
+/**
+ * PublicStatementMarkdownLocation
+ */
+export type PublicStatementMarkdownLocation = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset: number | null;
+};
+
+/**
+ * PublicStatementSearchErrorPart
+ */
+export type PublicStatementSearchErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicStatementSearchInput;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-statement_search';
+};
+
+/**
+ * PublicStatementSearchInput
+ */
+export type PublicStatementSearchInput = {
+    /**
+     * Document Id
+     */
+    document_id?: string | null;
+    /**
+     * Query
+     */
+    query: string;
+};
+
+/**
+ * PublicStatementSearchInputPart
+ */
+export type PublicStatementSearchInputPart = {
+    input: PublicStatementSearchInput;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-statement_search';
+};
+
+/**
+ * PublicStatementSearchOutputPart
+ */
+export type PublicStatementSearchOutputPart = {
+    input: PublicStatementSearchInput;
+    output: PublicStatementSearchResult | null;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-statement_search';
+};
+
+/**
+ * PublicStatementSearchResult
+ */
+export type PublicStatementSearchResult = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title: string;
+    /**
+     * Equations
+     */
+    equations: Array<string>;
+    markdown_location: PublicStatementMarkdownLocation;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Proof
+     */
+    proof: string | null;
+    proof_markdown_location: PublicStatementMarkdownLocation;
+    /**
+     * References
+     */
+    references: Array<string>;
+    /**
+     * Statement
+     */
+    statement: string;
+    /**
+     * Used By
+     */
+    used_by: Array<string>;
+};
+
+/**
+ * PublicStatementSearchSourceData
+ */
+export type PublicStatementSearchSourceData = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Targets
+     */
+    targets: Array<PublicStatementSearchSourceTarget>;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+};
+
+/**
+ * PublicStatementSearchSourcePart
+ */
+export type PublicStatementSearchSourcePart = {
+    data: PublicStatementSearchSourceData;
+    /**
+     * Id
+     */
+    id?: string;
+    /**
+     * Type
+     */
+    type: 'data-statement-search-source';
+};
+
+/**
+ * PublicStatementSearchSourceTarget
+ */
+export type PublicStatementSearchSourceTarget = {
+    /**
+     * Kind
+     */
+    kind: 'statement' | 'proof';
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Line Regions
+     */
+    line_regions: Array<AppLineRegionPayload>;
+    /**
+     * Page Indices
+     */
+    page_indices: Array<number>;
+    /**
+     * Pdf Regions
+     */
+    pdf_regions: Array<AppPdfRegionPayload>;
+};
+
+/**
+ * PublicStepStartPart
+ */
+export type PublicStepStartPart = {
+    /**
+     * Type
+     */
+    type: 'step-start';
+};
+
+/**
+ * PublicTextPart
+ */
+export type PublicTextPart = {
+    /**
+     * State
+     */
+    state: 'done';
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'text';
 };
 
 /**

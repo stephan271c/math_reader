@@ -7,11 +7,7 @@ import {
   listChatThreadMessagesForApi,
 } from "@/lib/api/chat";
 import { ApiError } from "@/lib/api/errors";
-import {
-  captureFetchRequest,
-  jsonResponse,
-  withMockFetch,
-} from "@/test/fetch";
+import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 
 const apiUrl = "http://api.test";
 const now = "2026-07-13T12:00:00.000Z";
@@ -61,12 +57,10 @@ test("thread initialization validates returned identity and workspace", async ()
   const initialized = await withMockFetch(
     async () => jsonResponse(threadResponse()),
     () =>
-      ensureProjectChatThreadForApi(
-        apiUrl,
-        "project-1",
-        "thread-1",
-        { title: "Question", workspaceState },
-      ),
+      ensureProjectChatThreadForApi(apiUrl, "project-1", "thread-1", {
+        title: "Question",
+        workspaceState,
+      }),
   );
   assert.deepEqual(initialized.workspaceState, {
     ...workspaceState,
@@ -113,7 +107,21 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
           content: "Question",
           created_at: now,
           id: "human-1",
-          metadata_json: { selections: [] },
+          metadata_json: {
+            selections: [
+              {
+                document_id: "document-1",
+                document_title: "Notes",
+                pages: [
+                  {
+                    page_index: 2,
+                    rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+                  },
+                ],
+                text: "Selected theorem",
+              },
+            ],
+          },
           role: "human",
           thread_id: "thread-1",
           updated_at: now,
@@ -124,8 +132,24 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
           id: "assistant-1",
           metadata_json: {
             ui_parts: [
+              { type: "step-start" },
               { type: "reasoning", text: "Checked.", state: "done" },
+              {
+                type: "tool-list_project_documents",
+                toolCallId: "list-1",
+                state: "output-available",
+                input: {},
+                output: [
+                  {
+                    id: "document-1",
+                    title: "Notes",
+                    status: "fully_indexed",
+                  },
+                ],
+                title: "Listing documents",
+              },
             ],
+            citation_context: { current_pdf_document_id: null },
           },
           role: "ai",
           thread_id: "thread-1",
@@ -143,7 +167,30 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
     ],
   );
   assert.deepEqual(messages[1].parts, [
+    { type: "step-start" },
     { type: "reasoning", text: "Checked.", state: "done" },
+    {
+      type: "tool-list_project_documents",
+      toolCallId: "list-1",
+      state: "output-available",
+      input: {},
+      output: [{ id: "document-1", title: "Notes", status: "fully_indexed" }],
+      title: "Listing documents",
+    },
     { type: "text", text: "Answer", state: "done" },
   ]);
+  assert.deepEqual(messages[0].metadata?.selections, [
+    {
+      document_id: "document-1",
+      document_title: "Notes",
+      pages: [
+        {
+          page_index: 2,
+          rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+        },
+      ],
+      text: "Selected theorem",
+    },
+  ]);
+  assert.equal(messages[1].metadata?.citation_context, undefined);
 });

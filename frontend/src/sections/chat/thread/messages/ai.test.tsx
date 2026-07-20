@@ -12,6 +12,7 @@ import {
   messageWithRagSources,
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type { AssistantChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { AssistantMessageContent } from "./ai";
 
@@ -41,9 +42,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-type AssistantMessageTestProps = ComponentProps<
-  typeof AssistantMessageContent
->;
+type AssistantMessageTestProps = ComponentProps<typeof AssistantMessageContent>;
 type HighlightContextValue = ComponentProps<
   typeof PdfViewerHighlightContext.Provider
 >["value"];
@@ -63,6 +62,42 @@ function renderAssistantMessages(
     </PdfViewerHighlightContext.Provider>,
   );
 }
+
+test("narrowed persisted tool parts remain renderable", async () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-tool",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-1",
+        state: "output-available",
+        input: {},
+        output: [
+          {
+            id: "document-1",
+            title: "Topology Notes",
+            status: "fully_indexed",
+          },
+        ],
+        title: "Listing documents",
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  await userEvent.setup().click(await view.findByText("Listing documents"));
+
+  assert.match(view.container.textContent ?? "", /Topology Notes/);
+  assert.match(view.container.textContent ?? "", /fully_indexed/);
+});
 
 test("older citation hydration cannot focus after a newer click", async () => {
   const citationA = chunkCitationTarget({

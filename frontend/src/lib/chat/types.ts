@@ -1,8 +1,8 @@
 import type { UIMessage, UITools } from "ai";
 import type {
-  ActiveSelectionRequest,
   ChatMessageRead,
   ChatThreadRead,
+  PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import type {
   DrawableHighlightRegion,
@@ -10,9 +10,7 @@ import type {
 } from "@/lib/pdf/highlights";
 
 export type { ChatMessageRead };
-export type ChatMessageSelection = ActiveSelectionRequest & {
-  document_title?: string | null;
-};
+export type ChatMessageSelection = PublicChatSelection;
 export type ChatThread = ChatThreadRead;
 export type ModelDocumentStatus =
   | "no_ocr_markdown"
@@ -97,7 +95,7 @@ export interface StatementSearchResult {
   proof: string | null;
   markdown_location: StatementMarkdownLocation;
   proof_markdown_location: StatementMarkdownLocation;
-  equations: unknown[];
+  equations: string[];
   references: string[];
   used_by: string[];
 }

@@ -18,6 +18,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
+from app.chat.public_metadata import project_public_chat_message_metadata
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
     ChatCheckpointHistory,
@@ -34,7 +35,6 @@ from app.chat.schemas import (
     ChatEditRequest,
     ChatForkRequest,
     ChatMessageRead,
-    PublicChatMessageMetadata,
     ChatRegenerateRequest,
     ChatRunRequest,
     ChatStreamRequest,
@@ -205,7 +205,6 @@ async def get_chat_thread(
 @router.get(
     "/chat/threads/{thread_id}/messages",
     response_model=list[ChatMessageRead],
-    response_model_exclude_none=True,
     operation_id="listChatThreadMessages",
 )
 async def list_chat_thread_messages(
@@ -442,26 +441,15 @@ def _serialize_workspace_state(
 
 
 def _serialize_public_message(message: Any) -> ChatMessageRead:
-    raw_metadata = message.metadata_json
-    public_metadata: PublicChatMessageMetadata | None = None
-    if isinstance(raw_metadata, dict):
-        allowed_keys = (
-            ("selections",)
-            if message.role == ChatMessageRole.human
-            else ("ui_parts", "citation_context")
-        )
-        projected = {
-            key: raw_metadata[key] for key in allowed_keys if key in raw_metadata
-        }
-        if projected:
-            public_metadata = PublicChatMessageMetadata.model_validate(projected)
-
     return ChatMessageRead(
         id=message.id,
         thread_id=message.thread_id,
         role=message.role,
         content=message.content,
-        metadata_json=public_metadata,
+        metadata_json=project_public_chat_message_metadata(
+            role=message.role,
+            metadata=message.metadata_json,
+        ),
         created_at=message.created_at,
         updated_at=message.updated_at,
     )

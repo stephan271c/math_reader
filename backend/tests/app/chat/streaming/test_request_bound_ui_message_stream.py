@@ -121,6 +121,7 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
         (ChatMessageRole.human, "Direct"),
         (ChatMessageRole.ai, "Answer 1: Direct"),
     ]
+    assert [message["metadata_json"] for message in messages] == [None, None]
     assert messages[0]["id"] == str(human_id)
 
     thread_id = UUID(thread["id"])
@@ -146,6 +147,16 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
                 }
             ],
             "text": "Persisted selection",
+            "raw_pdf_text": "internal raw PDF text",
+            "source_offsets": {"start": 1, "end": 20},
+            "sentence_indices": [0],
+            "statements": [{"statement_index": 0, "name": "Internal theorem"}],
+            "selection_expansion": {
+                "original_offsets": {"start": 1, "end": 20},
+                "expanded_offsets": {"start": 0, "end": 30},
+                "threshold": 0.8,
+                "expanded_statement_indices": [0],
+            },
         }
         human.metadata_json = {
             "selections": [selection],
@@ -153,8 +164,34 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
         }
         assistant.metadata_json = {
             **assistant.metadata_json,
-            "ui_parts": [{"type": "step-start"}],
-            "citation_context": {"current_pdf_document_id": selection["document_id"]},
+            "ui_parts": [
+                {"type": "step-start"},
+                {
+                    "type": "data-private-run",
+                    "data": {
+                        "checkpoint_id": "nested-checkpoint",
+                        "turn_id": "nested-turn",
+                        "producer_assistant_run_id": "nested-producer",
+                    },
+                },
+                {
+                    "type": "tool-private-provider",
+                    "toolCallId": "private-tool",
+                    "state": "output-available",
+                    "input": {"prompt": "private prompt", "provider": "secret"},
+                    "output": {"stack": "private stack"},
+                    "title": "Private tool",
+                },
+                {
+                    "type": "tool-list_project_documents",
+                    "toolCallId": "malformed-known-tool",
+                    "state": "output-available",
+                    "input": {"prompt": "nested private prompt"},
+                    "output": [],
+                    "title": "Listing documents",
+                },
+            ],
+            "citation_context": {"current_pdf_document_id": None},
             "prepared_run": {"internal": True},
         }
         await session.commit()
@@ -164,10 +201,19 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
         str(human_id),
         messages[1]["id"],
     ]
-    assert public_messages[0]["metadata_json"] == {"selections": [selection]}
+    assert public_messages[0]["metadata_json"] == {
+        "selections": [
+            {
+                "document_id": selection["document_id"],
+                "document_title": "Historical notes",
+                "pages": selection["pages"],
+                "text": "Persisted selection",
+            }
+        ]
+    }
     assert public_messages[1]["metadata_json"] == {
         "ui_parts": [{"type": "step-start"}],
-        "citation_context": {"current_pdf_document_id": selection["document_id"]},
+        "citation_context": {"current_pdf_document_id": None},
     }
     public_payload = repr(public_messages)
     for internal_field in (
@@ -177,6 +223,16 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
         "producer_assistant_run_id",
         "prepared_run",
         "project_document_events",
+        "raw_pdf_text",
+        "source_offsets",
+        "sentence_indices",
+        "statements",
+        "selection_expansion",
+        "nested-checkpoint",
+        "nested-turn",
+        "nested-producer",
+        "private prompt",
+        "private stack",
     ):
         assert internal_field not in public_payload
 

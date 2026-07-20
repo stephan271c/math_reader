@@ -19,7 +19,7 @@ const selectionRectSchema = z
     x1: finiteNumberSchema,
     y1: finiteNumberSchema,
   })
-  .passthrough()
+  .strict()
   .refine((rect) => {
     const width = rect.x1 - rect.x0;
     const height = rect.y1 - rect.y0;
@@ -35,7 +35,7 @@ const selectionPageSchema = z
     page_index: z.number().int().min(0),
     rects: z.array(selectionRectSchema).min(1),
   })
-  .passthrough();
+  .strict();
 const selectionMetadataSchema = z
   .object({
     document_id: z.string().min(1),
@@ -43,9 +43,9 @@ const selectionMetadataSchema = z
     pages: z.array(selectionPageSchema).min(1),
     text: z.string().refine((text) => text.trim().length > 0),
   })
-  .passthrough();
+  .strict();
 
-const textStateSchema = z.enum(["streaming", "done"]).optional();
+const textStateSchema = z.literal("done");
 const persistedStepStartPartSchema = z
   .object({ type: z.literal("step-start") })
   .strict();
@@ -143,7 +143,7 @@ const statementSearchResultSchema = z
     proof: z.string().nullable(),
     markdown_location: statementMarkdownLocationSchema,
     proof_markdown_location: statementMarkdownLocationSchema,
-    equations: z.array(z.unknown()),
+    equations: z.array(z.string()),
     references: z.array(z.string()),
     used_by: z.array(z.string()),
   })
@@ -259,9 +259,8 @@ function decodePersistedUiPart(
   const parsed = persistedUiPartSchema.safeParse(part);
   if (!parsed.success) return null;
 
-  // The public backend DTO allowlists metadata families, while the frontend
-  // still owns the exact renderer-level ui_parts variants. Historical parts
-  // must pass this strict decoder before product components consume them.
+  // Keep a defensive runtime check even though the generated client now owns
+  // the same closed renderer-level union.
   return parsed.data as PdfChatMessage["parts"][number];
 }
 

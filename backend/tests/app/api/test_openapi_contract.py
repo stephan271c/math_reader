@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.core.config import Settings
 from app.main import create_app
@@ -442,10 +443,12 @@ def test_openapi_chat_anchor_exposes_nullable_selection_index(
 def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
     openapi_schema: dict,
 ) -> None:
+    message_schema = openapi_schema["components"]["schemas"]["ChatMessageRead"]
     metadata_json = _schema_properties(openapi_schema, "ChatMessageRead")[
         "metadata_json"
     ]
 
+    assert "metadata_json" in message_schema["required"]
     object_schema = metadata_json["anyOf"][0]
     assert object_schema == {"$ref": "#/components/schemas/PublicChatMessageMetadata"}
     public_metadata = openapi_schema["components"]["schemas"][
@@ -457,7 +460,138 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "selections",
         "ui_parts",
     }
+    assert not public_metadata.get("required")
+    for property_name in ("citation_context", "selections", "ui_parts"):
+        property_schema = public_metadata["properties"][property_name]
+        assert property_schema.get("type") != "null"
+        assert all(
+            candidate.get("type") != "null"
+            for candidate in property_schema.get("anyOf", [])
+        )
     assert "canonical_checkpoint" not in public_metadata["properties"]
+
+    selection = openapi_schema["components"]["schemas"]["PublicChatSelection"]
+    assert selection["additionalProperties"] is False
+    assert set(selection["properties"]) == {
+        "document_id",
+        "document_title",
+        "pages",
+        "text",
+    }
+    assert {
+        "raw_pdf_text",
+        "source_offsets",
+        "sentence_indices",
+        "statements",
+        "selection_expansion",
+    }.isdisjoint(selection["properties"])
+
+    ui_parts = public_metadata["properties"]["ui_parts"]["items"]
+    public_part_schema_names: set[str] = set()
+    for variant in ui_parts["anyOf"]:
+        if "$ref" in variant:
+            public_part_schema_names.add(variant["$ref"].rsplit("/", 1)[-1])
+            continue
+        assert variant["discriminator"]["propertyName"] == "state"
+        assert set(variant["discriminator"]["mapping"]) == {
+            "input-available",
+            "output-available",
+            "output-error",
+        }
+        public_part_schema_names.update(
+            member["$ref"].rsplit("/", 1)[-1] for member in variant["oneOf"]
+        )
+
+    components = openapi_schema["components"]["schemas"]
+    public_part_types = {
+        components[schema_name]["properties"]["type"].get("const")
+        for schema_name in public_part_schema_names
+    }
+    assert public_part_types == {
+        "step-start",
+        "text",
+        "reasoning",
+        "tool-list_project_documents",
+        "tool-retrieve_project_context",
+        "tool-read_file",
+        "tool-statement_search",
+        "data-statement-search-source",
+        "data-rag-sources",
+    }
+
+    assert {
+        "PersistedUiPart",
+        "PersistedToolPart",
+        "PersistedDataPart",
+        "ChatSelectionSnapshotMetadata",
+    }.isdisjoint(components)
+    for schema_name in public_part_schema_names:
+        assert components[schema_name]["additionalProperties"] is False
+
+    citation_context = components["PublicCitationContext"]
+    assert citation_context["required"] == ["current_pdf_document_id"]
+    assert {
+        candidate.get("type")
+        for candidate in citation_context["properties"]["current_pdf_document_id"][
+            "anyOf"
+        ]
+    } == {"string", "null"}
+
+    statement_result = components["PublicStatementSearchResult"]
+    assert statement_result["properties"]["equations"]["items"] == {"type": "string"}
+
+    for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
+        assert "state" in components[content_part_name]["required"]
+    assert "snippet" in components["PublicRagCitationSource"]["required"]
+
+
+def test_representative_chat_history_validates_against_openapi_response_schema(
+    openapi_schema: dict,
+) -> None:
+    response_schema = _operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/messages",
+        "get",
+    )["responses"]["200"]["content"]["application/json"]["schema"]
+    validation_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "components": openapi_schema["components"],
+        **response_schema,
+    }
+    messages = [
+        {
+            "id": "00000000-0000-0000-0000-000000000001",
+            "thread_id": "00000000-0000-0000-0000-000000000010",
+            "role": "human",
+            "content": "Question",
+            "metadata_json": None,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+        {
+            "id": "00000000-0000-0000-0000-000000000002",
+            "thread_id": "00000000-0000-0000-0000-000000000010",
+            "role": "ai",
+            "content": "Answer",
+            "metadata_json": {
+                "ui_parts": [
+                    {
+                        "type": "tool-statement_search",
+                        "toolCallId": "statement-null",
+                        "state": "output-available",
+                        "title": "Using statement search",
+                        "input": {"query": "Missing theorem"},
+                        "output": None,
+                    }
+                ],
+                "citation_context": {"current_pdf_document_id": None},
+            },
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+    ]
+
+    Draft202012Validator(validation_schema).validate(messages)
 
 
 def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
