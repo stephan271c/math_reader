@@ -198,29 +198,43 @@ async def delete_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     authority = get_chat_mutation_authority(request)
+    manager = get_retained_chat_run_manager(request)
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
-    async with authority.local_chat_mutation():
-        try:
-            await _require_project(session, project_id)
-            repository = ChatRepository(session)
-            thread = await repository.get_thread_basic(thread_id)
-            if thread is None or thread.project_id != project_id:
-                raise ThreadNotFoundError()
-            await repository.delete_thread(thread)
-            await session.commit()
-        except BaseException:
-            await session.rollback()
-            raise
+    await _require_project(session, project_id)
+    repository = ChatRepository(session)
+    thread = await repository.get_thread_basic(thread_id)
+    if thread is None or thread.project_id != project_id:
+        raise ThreadNotFoundError()
+    await session.rollback()
 
-    try:
-        await checkpoint_history.delete_thread(thread_id)
-    except Exception:
-        logger.warning(
-            "Failed to delete LangGraph checkpoint history for chat thread %s "
-            "after its SQL deletion.",
-            thread_id,
-            exc_info=True,
-        )
+    async with manager.quiesce_thread(
+        thread_id=thread_id,
+        project_id=project_id,
+    ):
+        async with authority.local_chat_mutation():
+            try:
+                session.expire_all()
+                await _require_project(session, project_id)
+                repository = ChatRepository(session)
+                thread = await repository.get_thread_basic(thread_id)
+                if thread is None or thread.project_id != project_id:
+                    raise ThreadNotFoundError()
+                await repository.delete_thread(thread)
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                raise
+
+        try:
+            await checkpoint_history.delete_thread(thread_id)
+        except Exception:
+            logger.warning(
+                "Failed to delete LangGraph checkpoint history for chat thread %s "
+                "after its SQL deletion.",
+                thread_id,
+                exc_info=True,
+            )
+        await manager.remove_thread_lifecycle((thread_id,))
 
 
 @router.get(
@@ -307,6 +321,7 @@ async def stream_chat_response(
     thread_id: UUID,
     payload: ChatStreamRequest,
     request: Request,
+    session: AsyncSession = Depends(get_session),
 ) -> ReaderStreamingResponse:
     """Admit one canonical generation and attach its initial reader."""
 
@@ -321,6 +336,11 @@ async def stream_chat_response(
     observability_service = require_observability_service(request)
     request_id = require_request_id(request)
     manager = get_retained_chat_run_manager(request)
+    thread = await ChatRepository(session).get_thread_basic(thread_id)
+    if thread is None:
+        raise ThreadNotFoundError()
+    project_id = thread.project_id
+    await session.rollback()
 
     async def prepare(preparation_session: AsyncSession) -> PreparedChatRun:
         return await _prepare_stream_run(
@@ -341,6 +361,7 @@ async def stream_chat_response(
 
     admitted = await manager.start(
         thread_id=thread_id,
+        project_id=project_id,
         request_id=request_id,
         prepare=prepare,
         stream_factory=produce,
@@ -416,19 +437,31 @@ async def fork_chat_thread_at_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
+    repository = ChatRepository(session)
+    source_thread = await repository.get_thread_basic(thread_id)
+    if source_thread is None:
+        raise ThreadNotFoundError()
+    source_project_id = source_thread.project_id
+    await session.rollback()
+
     fork_service = ChatForkService(session, request)
     authority = get_chat_mutation_authority(request)
-    async with authority.local_chat_mutation():
-        forked = await fork_service.fork_at_assistant_message(
-            source_thread_id=thread_id,
-            assistant_message_id=assistant_message_id,
-            workspace_state=payload.workspace_state,
-        )
-        return _serialize_thread(
-            forked.thread,
-            preview=forked.thread.title,
-            workspace_state=forked.workspace_state,
-        )
+    manager = get_retained_chat_run_manager(request)
+    async with manager.fence_fork_source(
+        thread_id=thread_id,
+        project_id=source_project_id,
+    ):
+        async with authority.local_chat_mutation():
+            forked = await fork_service.fork_at_assistant_message(
+                source_thread_id=thread_id,
+                assistant_message_id=assistant_message_id,
+                workspace_state=payload.workspace_state,
+            )
+            return _serialize_thread(
+                forked.thread,
+                preview=forked.thread.title,
+                workspace_state=forked.workspace_state,
+            )
 
 
 async def _prepare_stream_run(

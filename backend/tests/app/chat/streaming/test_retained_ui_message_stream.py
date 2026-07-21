@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -25,6 +26,7 @@ from app.chat.routes import (
     stream_chat_response,
 )
 from app.chat.runs.commands import EditSelectionRequestKind
+from app.db.session import get_session_factory
 from app.chat.runs.retained import (
     RetainedChatRunLimits,
     RetainedChatRunManager,
@@ -52,6 +54,7 @@ from app.chat.streaming.protocol import (
     encode_ui_sse_chunk,
 )
 from app.chat.streaming.response import ReaderStreamingResponse
+from app.chat.streaming.response import ui_message_stream_headers
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _FailingAgent,
@@ -104,7 +107,7 @@ async def _messages(client, thread_id: str) -> list[dict]:
     return response.json()
 
 
-async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
+async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
@@ -699,8 +702,25 @@ def _contract_stream_bytes(chunks: list[StreamChunk]) -> bytes:
     ).encode()
 
 
+def _replayed_contract_chunks() -> list[StreamChunk]:
+    return [
+        StartChunk(
+            messageId="assistant-replayed",
+            messageMetadata={"backend_message_id": "assistant-replayed"},
+        ),
+        TextStartChunk(id="text-assistant-replayed"),
+        TextDeltaChunk(id="text-assistant-replayed", delta="Replay π"),
+        TextEndChunk(id="text-assistant-replayed"),
+        MessageMetadataChunk(
+            messageMetadata={"backend_message_id": "assistant-replayed"}
+        ),
+        FinishChunk(finishReason="stop"),
+    ]
+
+
 def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> None:
     success = _contract_stream_bytes(_success_contract_chunks())
+    replayed = _contract_stream_bytes(_replayed_contract_chunks())
     error = _contract_stream_bytes(
         [
             StartChunk(messageId="assistant-failed"),
@@ -709,10 +729,29 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
     )
 
     assert (_CONTRACT_FIXTURES / "success.sse").read_bytes() == success
+    assert (_CONTRACT_FIXTURES / "replayed-success.sse").read_bytes() == replayed
     assert (_CONTRACT_FIXTURES / "error.sse").read_bytes() == error
 
+    contract = json.loads((_CONTRACT_FIXTURES / "contract.json").read_text())
+    utf8_split = replayed.index("π".encode()) + 1
+    finish_split = replayed.index(b"[DONE]") + len(b"[DO")
+    assert contract == {
+        "resume": {
+            "method": "GET",
+            "path": "/api/v1/chat/threads/thread-contract/streams/stream-contract",
+        },
+        "headers": {
+            "stream_id": RESUMABLE_STREAM_ID_HEADER,
+            "ui_message_stream": "x-vercel-ai-ui-message-stream",
+            "ui_message_stream_version": ui_message_stream_headers()[
+                "X-Vercel-AI-UI-Message-Stream"
+            ],
+        },
+        "replayed_success_split_offsets": [utf8_split, finish_split],
+    }
 
-class _RequestBoundGateAgent:
+
+class _ControlledGateAgent:
     def __init__(self) -> None:
         self.started: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.closed: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
@@ -749,7 +788,7 @@ class _RequestBoundGateAgent:
             yield {}
 
 
-class _YieldThenGateAgent(_RequestBoundGateAgent):
+class _YieldThenGateAgent(_ControlledGateAgent):
     async def astream(
         self,
         agent_input: PdfTurnAgentInput,
@@ -806,11 +845,13 @@ class _CountingResponseBody:
 async def _direct_stream_response(app, body: dict[str, object]):
     request = Request({"type": "http", "app": app, "headers": []})
     request.state.request_id = f"req-{body['id']}"
-    return await stream_chat_response(
-        thread_id=UUID(str(body["id"])),
-        payload=ChatStreamRequest.model_validate(body),
-        request=request,
-    )
+    async with get_session_factory()() as session:
+        return await stream_chat_response(
+            thread_id=UUID(str(body["id"])),
+            payload=ChatStreamRequest.model_validate(body),
+            request=request,
+            session=session,
+        )
 
 
 def _direct_request(app, *, request_id: str = "req-lifecycle") -> Request:
@@ -1055,7 +1096,7 @@ async def test_stop_route_is_idempotent_and_stale_id_cannot_cancel_retry(
     app,
 ) -> None:
     thread = await _new_thread(client, "Exact Stop")
-    agent = _RequestBoundGateAgent()
+    agent = _ControlledGateAgent()
     app.state.pdf_chat_agent = agent
     original = await _direct_stream_response(
         app,
@@ -1249,7 +1290,7 @@ async def test_response_abort_does_not_stop_either_concurrent_thread(
 ) -> None:
     first = await _new_thread(client, "Concurrent A")
     second = await _new_thread(client, "Concurrent B")
-    agent = _RequestBoundGateAgent()
+    agent = _ControlledGateAgent()
     app.state.pdf_chat_agent = agent
     first_response = await _direct_stream_response(
         app,
@@ -1307,7 +1348,7 @@ async def test_response_cancellation_keeps_same_thread_reserved_until_stop(
     app,
 ) -> None:
     thread = await _new_thread(client, "Cancellation releases ownership")
-    agent = _RequestBoundGateAgent()
+    agent = _ControlledGateAgent()
     app.state.pdf_chat_agent = agent
     first_response = await _direct_stream_response(
         app,

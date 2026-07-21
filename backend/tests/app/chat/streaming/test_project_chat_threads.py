@@ -15,9 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.routes as chat_routes
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatRunQuiescenceError
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
+from app.chat.runs.service import PreparedChatRun
 from app.chat.routes import delete_project_chat_thread
+from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project
 from app.projects.repository import ProjectsRepository
@@ -26,6 +29,7 @@ from tests.app.factories import AppTestFactory
 from tests.app.chat_streaming_helpers import (
     _cancel_unsettled_task,
     _create_chat_thread,
+    _start_test_retained_run,
 )
 
 
@@ -465,6 +469,93 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     assert not await _checkpoint_exists(app, thread_id)
 
 
+async def test_thread_delete_settles_retained_producer_before_sql_mutation(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fenced thread"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Active")
+    cancellation_seen = asyncio.Event()
+    allow_settlement = asyncio.Event()
+    producer_settled = asyncio.Event()
+
+    async def blocked(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            assert task is not None
+            task.uncancel()
+            cancellation_seen.set()
+            await allow_settlement.wait()
+            producer_settled.set()
+            raise
+
+    admission = await _start_test_retained_run(
+        app,
+        project_id=UUID(project["id"]),
+        thread_id=UUID(thread["id"]),
+        stream_factory=blocked,
+    )
+    assert await anext(admission.reader)
+    original_delete_thread = ChatRepository.delete_thread
+
+    async def assert_settled_before_delete(self, persisted_thread) -> None:
+        assert producer_settled.is_set()
+        assert not await app.state.retained_chat_run_manager.is_thread_active(
+            persisted_thread.id
+        )
+        await original_delete_thread(self, persisted_thread)
+
+    monkeypatch.setattr(ChatRepository, "delete_thread", assert_settled_before_delete)
+    deletion = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(cancellation_seen.wait(), timeout=2)
+    assert not deletion.done()
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
+
+    allow_settlement.set()
+    response = await deletion
+    assert response.status_code == 204, response.text
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 404
+    await admission.reader.aclose()
+
+
+async def test_thread_delete_quiescence_failure_preserves_sql_and_is_sanitized(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Unsafe stop"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Remain")
+
+    async def reject_quiescence(_runs, **_scope) -> None:
+        raise ChatRunQuiescenceError()
+
+    monkeypatch.setattr(
+        app.state.retained_chat_run_manager,
+        "_await_quiescence",
+        reject_quiescence,
+    )
+    response = await client.delete(
+        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "chat_run_quiescence_unavailable"
+    assert response.json()["error"]["message"] == (
+        "Chat execution could not be stopped safely. Please try again."
+    )
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
+
+
 async def test_project_chat_thread_delete_scope_failures_preserve_checkpoints(
     client,
     app,
@@ -514,7 +605,7 @@ async def test_project_chat_thread_delete_scope_failures_preserve_checkpoints(
     assert await _checkpoint_exists(app, missing_thread_id)
 
 
-async def test_individual_and_project_delete_share_local_mutation_authority(
+async def test_individual_thread_fence_settles_before_project_mutation_authority(
     client,
     app,
     monkeypatch: pytest.MonkeyPatch,
@@ -524,11 +615,13 @@ async def test_individual_and_project_delete_share_local_mutation_authority(
     ).json()
     thread = await _create_chat_thread(client, project["id"], title="Delete once")
     authority = app.state.chat_mutation_authority
+    retained_manager = app.state.retained_chat_run_manager
     individual_at_delete = asyncio.Event()
     allow_individual_delete = asyncio.Event()
-    project_attempted_guard = asyncio.Event()
+    project_attempted_fence = asyncio.Event()
     original_delete_thread = ChatRepository.delete_thread
     original_local_chat_mutation = authority.local_chat_mutation
+    original_quiesce_project = retained_manager.quiesce_project
     mutation_attempts = 0
 
     async def delayed_delete_thread(self, persisted_thread) -> None:
@@ -540,9 +633,13 @@ async def test_individual_and_project_delete_share_local_mutation_authority(
     async def observed_local_chat_mutation():
         nonlocal mutation_attempts
         mutation_attempts += 1
-        if mutation_attempts == 2:
-            project_attempted_guard.set()
         async with original_local_chat_mutation():
+            yield
+
+    @asynccontextmanager
+    async def observed_quiesce_project(project_id):
+        project_attempted_fence.set()
+        async with original_quiesce_project(project_id):
             yield
 
     monkeypatch.setattr(ChatRepository, "delete_thread", delayed_delete_thread)
@@ -550,6 +647,11 @@ async def test_individual_and_project_delete_share_local_mutation_authority(
         authority,
         "local_chat_mutation",
         observed_local_chat_mutation,
+    )
+    monkeypatch.setattr(
+        retained_manager,
+        "quiesce_project",
+        observed_quiesce_project,
     )
 
     individual = asyncio.create_task(
@@ -559,8 +661,9 @@ async def test_individual_and_project_delete_share_local_mutation_authority(
     project_delete = asyncio.create_task(
         client.delete(f"/api/v1/projects/{project['id']}")
     )
-    await asyncio.wait_for(project_attempted_guard.wait(), timeout=2)
+    await asyncio.wait_for(project_attempted_fence.wait(), timeout=2)
     assert not project_delete.done()
+    assert mutation_attempts == 1
 
     allow_individual_delete.set()
     individual_response, project_response = await asyncio.gather(

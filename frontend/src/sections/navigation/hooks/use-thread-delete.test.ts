@@ -91,8 +91,8 @@ function renderThreadDeleteHarness(
   const queryClient = options.queryClient ?? createQueryClient();
   const clearActiveThreadId = options.clearActiveThreadId ?? (() => {});
   const runtimeActions = options.runtimeActions ?? {
-    cancelProjectRuns: () => undefined,
-    cancelThreadRun: () => undefined,
+    detachProjectReaders: () => undefined,
+    detachThreadReader: () => undefined,
   };
 
   function Harness(props: {
@@ -204,16 +204,16 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
   assert.equal(lastToast().title, "Thread deleted");
 });
 
-test("useThreadDelete cancels the exact requested runtime before deleting", async () => {
+test("useThreadDelete detaches the exact reader after backend deletion", async () => {
   const cancelledTargets: unknown[] = [];
   const events: string[] = [];
   const calls: RecordedFetchRequest[] = [];
   const { controls } = renderThreadDeleteHarness({
     runtimeActions: {
-      cancelProjectRuns: () => undefined,
-      cancelThreadRun: (target) => {
+      detachProjectReaders: () => undefined,
+      detachThreadReader: (target) => {
         cancelledTargets.push(target);
-        events.push("cancel");
+        events.push("detach");
       },
     },
   });
@@ -238,7 +238,7 @@ test("useThreadDelete cancels the exact requested runtime before deleting", asyn
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /thread-1$/);
   assert.deepEqual(cancelledTargets, [request]);
-  assert.deepEqual(events, ["cancel", "delete"]);
+  assert.deepEqual(events, ["delete", "detach"]);
 });
 
 test("useThreadDelete no-ops without calling the backend after route scope changes", async () => {
@@ -269,7 +269,13 @@ test("useThreadDelete no-ops without calling the backend after route scope chang
 
 test("useThreadDelete reports and throws backend failures", async (t) => {
   const calls: RecordedFetchRequest[] = [];
-  const { controls } = renderThreadDeleteHarness();
+  const detachedTargets: unknown[] = [];
+  const { controls } = renderThreadDeleteHarness({
+    runtimeActions: {
+      detachProjectReaders: () => undefined,
+      detachThreadReader: (target) => detachedTargets.push(target),
+    },
+  });
   t.mock.method(console, "error", () => undefined);
 
   await withMockFetch(
@@ -294,6 +300,7 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
   );
 
   assert.equal(calls.length, 1);
+  assert.deepEqual(detachedTargets, []);
   assert.equal(lastToast().title, "Could not delete thread");
   assert.equal(lastToast().description, "The thread could not be deleted.");
 });

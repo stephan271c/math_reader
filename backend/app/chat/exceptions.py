@@ -74,6 +74,13 @@ class ChatRunCapacityError(ServiceUnavailableError):
     message = "Chat response capacity is temporarily unavailable."
 
 
+class ChatRunQuiescenceError(ServiceUnavailableError):
+    """Raised when retained producers do not settle before destructive mutation."""
+
+    code = "chat_run_quiescence_unavailable"
+    message = "Chat execution could not be stopped safely. Please try again."
+
+
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
     code = "chat_thread_not_found_for_anchor"
     message = "Chat thread not found."

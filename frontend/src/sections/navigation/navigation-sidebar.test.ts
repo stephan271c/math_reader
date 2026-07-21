@@ -50,8 +50,8 @@ type NuqsAdapterProps = Omit<
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 const inertRuntimeActions: SessionChatRuntimeDestructiveActions = {
-  cancelProjectRuns: () => undefined,
-  cancelThreadRun: () => undefined,
+  detachProjectReaders: () => undefined,
+  detachThreadReader: () => undefined,
 };
 
 function threadFixture(projectId: string, index: number): ChatThread {
@@ -1010,11 +1010,11 @@ test("selected project header delete opens the fallback project", async (t) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
       },
       runtimeActions: {
-        cancelProjectRuns: (target) => {
+        detachProjectReaders: (target) => {
           cancelledProjects.push(target);
-          destructiveEvents.push("cancel");
+          destructiveEvents.push("detach");
         },
-        cancelThreadRun: (target) => {
+        detachThreadReader: (target) => {
           cancelledThreads.push(target);
         },
       },
@@ -1035,7 +1035,7 @@ test("selected project header delete opens the fallback project", async (t) => {
     { apiUrl: data.apiUrl, projectId: "project-1" },
   ]);
   assert.deepEqual(cancelledThreads, []);
-  assert.deepEqual(destructiveEvents, ["cancel", "delete"]);
+  assert.deepEqual(destructiveEvents, ["delete", "detach"]);
   assert.ok(view.getByLabelText("Back to projects"));
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);

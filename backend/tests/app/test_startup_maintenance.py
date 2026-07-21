@@ -131,6 +131,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
         admission = await retained_manager.start(
             thread_id=prepared.thread_id,
+            project_id=prepared.context.project_id,
             request_id="req-lifespan-shutdown",
             prepare=prepare,
             stream_factory=blocked_stream,

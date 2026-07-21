@@ -17,6 +17,7 @@ export type ProjectRenameMutationVariables = {
 };
 
 export type ProjectDeleteMutationVariables = {
+  afterDeleteConfirmed?: () => void;
   apiUrl: string;
   deleteCapture: ProjectDeleteCapture | null;
   projectId: string;

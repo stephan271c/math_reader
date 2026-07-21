@@ -52,7 +52,7 @@ const ProjectActionsContext = createContext<ProjectActions | undefined>(
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const { apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { cancelProjectRuns } = useSessionChatRuntimeDestructiveActions();
+  const { detachProjectReaders } = useSessionChatRuntimeDestructiveActions();
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );
@@ -109,15 +109,15 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
 
   const deleteProject = useCallback(
     async (projectId: string): Promise<void> => {
-      cancelProjectRuns({ apiUrl, projectId });
       await mutateDeleteProject(projectId, {
+        afterDeleteConfirmed: () => detachProjectReaders({ apiUrl, projectId }),
         captureDelete: () =>
           navigation.captureProjectDelete({
             deletedProjectId: projectId,
           }),
       });
     },
-    [apiUrl, cancelProjectRuns, mutateDeleteProject, navigation],
+    [apiUrl, detachProjectReaders, mutateDeleteProject, navigation],
   );
 
   const actions = useMemo<ProjectActions>(

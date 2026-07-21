@@ -2,7 +2,6 @@
 
 /* eslint-disable react-refresh/only-export-components -- the destructive-action port and its provider form one boundary. */
 
-import type { ThreadRuntime } from "@assistant-ui/react";
 import { createContext, use, type ReactNode } from "react";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
@@ -18,12 +17,12 @@ export type SessionChatProjectTarget = Readonly<{
 }>;
 
 export interface SessionChatRuntimeDestructiveActions {
-  cancelProjectRuns(target: SessionChatProjectTarget): void;
-  cancelThreadRun(target: SessionChatRuntimeTarget): void;
+  detachProjectReaders(target: SessionChatProjectTarget): void;
+  detachThreadReader(target: SessionChatRuntimeTarget): void;
 }
 
 type RegisteredRuntime = Readonly<{
-  runtime: ThreadRuntime;
+  detach: () => void;
   target: SessionChatRuntimeTarget;
 }>;
 
@@ -31,15 +30,12 @@ function runtimeKey(target: SessionChatRuntimeTarget): string {
   return JSON.stringify([target.apiUrl, target.projectId, target.threadId]);
 }
 
-export class SessionChatCancellationIndex implements SessionChatRuntimeDestructiveActions {
+export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestructiveActions {
   readonly #runtimes = new Map<string, RegisteredRuntime>();
 
-  register(
-    target: SessionChatRuntimeTarget,
-    runtime: ThreadRuntime,
-  ): () => void {
+  register(target: SessionChatRuntimeTarget, detach: () => void): () => void {
     const key = runtimeKey(target);
-    const registered = { runtime, target };
+    const registered = { detach, target };
     this.#runtimes.set(key, registered);
 
     return () => {
@@ -49,20 +45,38 @@ export class SessionChatCancellationIndex implements SessionChatRuntimeDestructi
     };
   }
 
-  cancelThreadRun = (target: SessionChatRuntimeTarget): void => {
+  detachThreadReader = (target: SessionChatRuntimeTarget): void => {
     const matches = [...this.#runtimes.values()].filter(
       (entry) => runtimeKey(entry.target) === runtimeKey(target),
     );
-    for (const { runtime } of matches) runtime.cancelRun();
+    for (const registered of matches) {
+      try {
+        registered.detach();
+      } catch {
+        // Confirmed backend deletion must not be reported as a failed command.
+      } finally {
+        const key = runtimeKey(registered.target);
+        if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);
+      }
+    }
   };
 
-  cancelProjectRuns = (target: SessionChatProjectTarget): void => {
+  detachProjectReaders = (target: SessionChatProjectTarget): void => {
     const matches = [...this.#runtimes.values()].filter(
       (entry) =>
         entry.target.apiUrl === target.apiUrl &&
         entry.target.projectId === target.projectId,
     );
-    for (const { runtime } of matches) runtime.cancelRun();
+    for (const registered of matches) {
+      try {
+        registered.detach();
+      } catch {
+        // Continue detaching the project's remaining readers.
+      } finally {
+        const key = runtimeKey(registered.target);
+        if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);
+      }
+    }
   };
 }
 

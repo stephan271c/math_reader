@@ -174,8 +174,8 @@ function searchParamsForProps({
 }
 
 const defaultRuntimeActions: SessionChatRuntimeDestructiveActions = {
-  cancelProjectRuns: () => undefined,
-  cancelThreadRun: () => undefined,
+  detachProjectReaders: () => undefined,
+  detachThreadReader: () => undefined,
 };
 
 export function renderProjectActionsHarness(

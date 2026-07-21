@@ -574,6 +574,7 @@ export function renderRuntimeHarness(
     resumeResponse?: Readonly<{
       body?: BodyInit | null;
       headers?: HeadersInit;
+      simulateNetworkEmptyBody?: boolean;
       status: number;
     }>;
     stopResponse?: Readonly<{
@@ -843,7 +844,7 @@ export function renderRuntimeHarness(
       events.push(`resume:${threadId}:${streamId}`);
       options.onResumeRequest?.(threadId, streamId);
       const configured = options.resumeResponse ?? { status: 204 };
-      return new Response(configured.body ?? null, {
+      const response = new Response(configured.body ?? null, {
         headers:
           configured.headers ??
           (configured.status === 200
@@ -854,6 +855,17 @@ export function renderRuntimeHarness(
             : undefined),
         status: configured.status,
       });
+      if (configured.simulateNetworkEmptyBody) {
+        Object.defineProperty(response, "body", {
+          configurable: true,
+          value: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+        });
+      }
+      return response;
     }
     if (request.method === "DELETE" && retainedStreamMatch) {
       const [, threadId, streamId] = retainedStreamMatch;

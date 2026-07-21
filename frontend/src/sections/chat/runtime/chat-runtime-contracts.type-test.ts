@@ -17,7 +17,7 @@ import {
   claimThreadOwnership,
   type ThreadOwnershipLifecycle,
 } from "./thread-ownership";
-import { SessionChatCancellationIndex } from "./session-chat-runtime";
+import { SessionChatRuntimeCleanupIndex } from "./session-chat-runtime";
 
 declare const queryClient: QueryClient;
 
@@ -56,7 +56,7 @@ if (false) {
     { generation: 1, visibleThreadId: null },
     "Title",
   );
-  const cancellation = new SessionChatCancellationIndex();
+  const cancellation = new SessionChatRuntimeCleanupIndex();
 
   void getChatThreadForApi(owner.apiUrl, admittedThreadId);
   void queryKeys.chatThread(owner.apiUrl, admittedThreadId);
@@ -64,7 +64,7 @@ if (false) {
     ...owner,
     threadId: admittedThreadId,
   });
-  cancellation.cancelThreadRun({ ...owner, threadId: admittedThreadId });
+  cancellation.detachThreadReader({ ...owner, threadId: admittedThreadId });
   prepareMathReaderStreamRequest({
     action: {
       kind: "submit",
@@ -100,7 +100,7 @@ if (false) {
     threadId: "__LOCALID_0",
   });
   // @ts-expect-error Canonical cancellation rejects an ordinary/local string.
-  cancellation.cancelThreadRun({ ...owner, threadId: "__LOCALID_0" });
+  cancellation.detachThreadReader({ ...owner, threadId: "__LOCALID_0" });
 
   // @ts-expect-error Submit requires a captured workspace context.
   const submitWithoutWorkspace: MathReaderStreamAction = {

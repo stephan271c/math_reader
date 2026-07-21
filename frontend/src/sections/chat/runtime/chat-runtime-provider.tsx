@@ -73,7 +73,7 @@ import {
 } from "./thread-ownership";
 import {
   SessionChatRuntimeDestructiveActionsProvider,
-  SessionChatCancellationIndex,
+  SessionChatRuntimeCleanupIndex,
 } from "./session-chat-runtime";
 import {
   deleteCanonicalThread,
@@ -181,8 +181,8 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const pendingThreadNavigationRef = useRef<PendingThreadNavigation | null>(
     null,
   );
-  const [sessionCancellationIndex] = useState(
-    () => new SessionChatCancellationIndex(),
+  const [sessionRuntimeCleanupIndex] = useState(
+    () => new SessionChatRuntimeCleanupIndex(),
   );
   const stopHandlersRef = useRef(
     new Map<string, () => Promise<ChatStopOutcome>>(),
@@ -549,7 +549,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         apiUrl,
         projectId,
         agentSettingsRef,
-        sessionCancellationIndex,
+        sessionRuntimeCleanupIndex,
         registerStopHandler,
         consumePendingCreatedThreadNavigation,
         ownershipForCanonical,
@@ -704,7 +704,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       value={{ prepareRun, startNewDraft, stopRun, workspaceStateForThread }}
     >
       <SessionChatRuntimeDestructiveActionsProvider
-        actions={sessionCancellationIndex}
+        actions={sessionRuntimeCleanupIndex}
       >
         <AssistantRuntimeProvider runtime={runtime}>
           {children}
@@ -718,7 +718,7 @@ function useMathReaderThreadRuntime(
   apiUrl: string,
   projectId: string,
   settingsRef: RefObject<AgentSettingsInput>,
-  sessionCancellationIndex: SessionChatCancellationIndex,
+  sessionRuntimeCleanupIndex: SessionChatRuntimeCleanupIndex,
   registerStopHandler: RegisterStopHandler,
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
@@ -841,7 +841,14 @@ function useMathReaderThreadRuntime(
               if (response.status === 204) {
                 resumableStorage.clear();
                 settleCanonicalHistory(scope.threadId);
-                return response;
+                // Chromium can expose a non-null empty body for an HTTP 204.
+                // AssistantChatTransport pipes every non-null body into a new
+                // Response, which is invalid for a null-body status.
+                return new Response(null, {
+                  headers: response.headers,
+                  status: response.status,
+                  statusText: response.statusText,
+                });
               }
               if (!response.ok) {
                 resumableStorage.clear();
@@ -1014,20 +1021,27 @@ function useMathReaderThreadRuntime(
 
   useEffect(() => {
     if (!remoteCanonicalId || !ownedProjectId) return;
-    return sessionCancellationIndex.register(
+    return sessionRuntimeCleanupIndex.register(
       {
         apiUrl: ownedApiUrl,
         projectId: ownedProjectId,
         threadId: remoteCanonicalId,
       },
-      runtime.thread,
+      () => {
+        try {
+          runtime.thread.cancelRun();
+        } finally {
+          resumableStorage.clear();
+        }
+      },
     );
   }, [
     ownedApiUrl,
     ownedProjectId,
     remoteCanonicalId,
+    resumableStorage,
     runtime,
-    sessionCancellationIndex,
+    sessionRuntimeCleanupIndex,
   ]);
 
   useEffect(() => {

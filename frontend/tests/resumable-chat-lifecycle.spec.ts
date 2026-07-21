@@ -1,0 +1,297 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import {
+  setupResumableChatLifecycleMocks,
+  type ResumableChatLifecycleFixture,
+} from "./fixtures/resumable-chat-lifecycle";
+import {
+  PROJECT_ALPHA_ID,
+  THREAD_FIRST_ID,
+  THREAD_SECOND_ID,
+} from "./fixtures/sidebar-workflow";
+
+function workspaceUrl(
+  fixture: ResumableChatLifecycleFixture,
+  threadId: string,
+) {
+  return `/?projectId=${PROJECT_ALPHA_ID}&threadId=${threadId}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`;
+}
+
+function projectUrl(fixture: ResumableChatLifecycleFixture) {
+  return `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`;
+}
+
+async function selectAlphaThread(page: Page, preview: string) {
+  const navigation = page.locator("aside").first();
+  const target = navigation.getByText(preview, { exact: true });
+  if (!(await target.isVisible())) {
+    await navigation
+      .getByRole("button", { name: "Alpha Project", exact: true })
+      .click();
+  }
+  await expect(target).toBeVisible();
+  await target.click();
+}
+
+async function expectProjectFolderPreview(page: Page, preview: string) {
+  const navigation = page.locator("aside").first();
+  const back = navigation.getByLabel("Back to projects");
+  if (await back.isVisible()) await back.click();
+  const alpha = navigation.getByRole("button", {
+    name: "Alpha Project",
+    exact: true,
+  });
+  await expect(alpha).toBeVisible();
+  if ((await alpha.getAttribute("aria-expanded")) !== "true") {
+    await alpha.click();
+  }
+  await expect(navigation.getByText(preview, { exact: true })).toBeVisible();
+}
+
+async function submitControlledQuestion(
+  page: Page,
+  fixture: ResumableChatLifecycleFixture,
+  threadId: string,
+  question: string,
+) {
+  await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await composer.fill(question);
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect
+    .poll(() =>
+      fixture.log.startRequests.find((item) => item.threadId === threadId),
+    )
+    .toEqual({
+      streamId: expect.any(String),
+      threadId,
+    });
+  await expect(
+    page.getByText("Retained answer for", { exact: true }),
+  ).toBeVisible();
+  const run = fixture.run(threadId);
+  expect(run).toBeDefined();
+  return run!;
+}
+
+test("hard refresh resumes the exact active stream and publishes one canonical completion", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  const question = "Refresh lifecycle";
+  const answer = `Retained answer for ${question}`;
+  try {
+    await page.goto(projectUrl(fixture));
+    await selectAlphaThread(page, "First thread preview");
+    await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+    await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+    const run = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      question,
+    );
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect
+      .poll(() => fixture.log.consumerDetached)
+      .toContainEqual({ streamId: run.streamId, threadId: THREAD_FIRST_ID });
+    await expect
+      .poll(() => fixture.log.resumeRequests)
+      .toEqual([{ streamId: run.streamId, threadId: THREAD_FIRST_ID }]);
+    await expect(
+      page.getByText("Retained answer for", { exact: true }),
+    ).toBeVisible();
+
+    fixture.complete(THREAD_FIRST_ID);
+
+    await expect(page.getByText(answer, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(question, { exact: true })).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: /Lifecycle documents/ }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: "[lifecycle-source]" }),
+    ).toHaveCount(1);
+    const assistant = page.getByText(answer, { exact: true });
+    await assistant.hover();
+    await expect(
+      page.getByRole("button", { name: "Fork conversation" }),
+    ).toHaveCount(2);
+    await expect(
+      page.getByRole("button", { name: "Regenerate response" }),
+    ).toHaveCount(1);
+
+    await expect
+      .poll(() => fixture.state.messagesByThread[THREAD_FIRST_ID])
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: run.assistantId, role: "ai" }),
+        ]),
+      );
+    await expectProjectFolderPreview(page, answer);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("completion in the refresh gap returns 204 and canonical history wins once", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  const question = "Complete in the gap";
+  const answer = `Retained answer for ${question}`;
+  try {
+    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    const run = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      question,
+    );
+    fixture.completeDuringNextDetach(THREAD_FIRST_ID);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+
+    await expect
+      .poll(() => fixture.log.resumeRequests)
+      .toEqual([{ streamId: run.streamId, threadId: THREAD_FIRST_ID }]);
+    await expect(page.getByText(answer, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(question, { exact: true })).toHaveCount(1);
+    expect(fixture.runState(THREAD_FIRST_ID)).toBe("completed");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a lost process stream clears resume state and leaves the admitted human retryable", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  const question = "Lost retained stream";
+  try {
+    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    const run = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      question,
+    );
+    fixture.loseDuringNextDetach(THREAD_FIRST_ID);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+
+    await expect
+      .poll(() => fixture.log.resumeRequests)
+      .toEqual([{ streamId: run.streamId, threadId: THREAD_FIRST_ID }]);
+    await expect(page.getByText(question, { exact: true })).toHaveCount(1);
+    await expect(
+      page.getByText(`Retained answer for ${question}`, { exact: true }),
+    ).toHaveCount(0);
+    await page.getByText(question, { exact: true }).hover();
+    await expect(
+      page.getByRole("button", { name: "Retry response" }),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Object.keys(sessionStorage).filter((key) =>
+            key.startsWith("math-reader:chat-stream:"),
+          ),
+        ),
+      )
+      .toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("concurrent threads retain distinct stream IDs across refresh and navigation", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  try {
+    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    const first = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      "Concurrent first",
+    );
+    await selectAlphaThread(page, "Second thread preview");
+    await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_SECOND_ID}`));
+    const second = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_SECOND_ID,
+      "Concurrent second",
+    );
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect
+      .poll(() => fixture.log.resumeRequests)
+      .toContainEqual({
+        streamId: second.streamId,
+        threadId: THREAD_SECOND_ID,
+      });
+    await selectAlphaThread(page, "Concurrent first");
+    await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+    await expect
+      .poll(() => fixture.log.resumeRequests)
+      .toContainEqual({ streamId: first.streamId, threadId: THREAD_FIRST_ID });
+
+    expect(fixture.log.resumeRequests).toEqual([
+      { streamId: second.streamId, threadId: THREAD_SECOND_ID },
+      { streamId: first.streamId, threadId: THREAD_FIRST_ID },
+    ]);
+    fixture.complete(THREAD_FIRST_ID);
+    fixture.complete(THREAD_SECOND_ID);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("navigation keeps producer work alive, explicit Stop cancels it, and deletion settles first", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  try {
+    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    const first = await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      "Stop ownership",
+    );
+    await selectAlphaThread(page, "Second thread preview");
+    expect(fixture.runState(THREAD_FIRST_ID)).toBe("active");
+    expect(fixture.log.stopRequests).toEqual([]);
+    await selectAlphaThread(page, "Stop ownership");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect
+      .poll(() => fixture.log.stopRequests)
+      .toEqual([{ streamId: first.streamId, threadId: THREAD_FIRST_ID }]);
+    expect(fixture.runState(THREAD_FIRST_ID)).toBe("stopped");
+
+    await selectAlphaThread(page, "Second thread preview");
+    await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_SECOND_ID,
+      "Delete ownership",
+    );
+    await page
+      .getByRole("button", { name: "Delete thread Second thread preview" })
+      .click();
+    await page.getByRole("button", { name: "Delete" }).click();
+    await expect
+      .poll(() => fixture.log.deleteOrder)
+      .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
+    expect(fixture.runState(THREAD_SECOND_ID)).toBe("stopped");
+    await expect(page).not.toHaveURL(
+      new RegExp(`threadId=${THREAD_SECOND_ID}`),
+    );
+  } finally {
+    await fixture.close();
+  }
+});

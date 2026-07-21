@@ -446,7 +446,7 @@ test("deleteProject removes visible project state and persists fallback workspac
   }
 });
 
-test("deleteProject cancels only the requested project's runtimes before deleting", async () => {
+test("deleteProject detaches only the requested project after backend deletion", async () => {
   const apiUrl = "http://api.test";
   const projectA = projectFixture("project-a");
   const cancelledProjects: unknown[] = [];
@@ -455,11 +455,11 @@ test("deleteProject cancels only the requested project's runtimes before deletin
     activeProjectId: projectA.id,
     apiUrl,
     runtimeActions: {
-      cancelProjectRuns: (target) => {
+      detachProjectReaders: (target) => {
         cancelledProjects.push(target);
-        events.push("cancel");
+        events.push("detach");
       },
-      cancelThreadRun: () => undefined,
+      detachThreadReader: () => undefined,
     },
   });
   harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectA]);
@@ -487,7 +487,43 @@ test("deleteProject cancels only the requested project's runtimes before deletin
       await deletion;
     });
     assert.deepEqual(cancelledProjects, [{ apiUrl, projectId: projectA.id }]);
-    assert.deepEqual(events, ["cancel", "delete"]);
+    assert.deepEqual(events, ["delete", "detach"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("deleteProject preserves readers when backend deletion fails", async () => {
+  const apiUrl = "http://api.test";
+  const project = projectFixture("project-a");
+  const detachedProjects: unknown[] = [];
+  const harness = renderProjectActionsHarness({
+    activeProjectId: project.id,
+    apiUrl,
+    runtimeActions: {
+      detachProjectReaders: (target) => detachedProjects.push(target),
+      detachThreadReader: () => undefined,
+    },
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [project]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json(
+      { error: { code: "delete_failed", message: "Deletion failed." } },
+      { status: 503 },
+    );
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    await act(async () => {
+      await assert.rejects(() => harness.controls.deleteProject(project.id));
+    });
+    assert.deepEqual(detachedProjects, []);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [project],
+    );
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

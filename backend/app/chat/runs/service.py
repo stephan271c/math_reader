@@ -258,9 +258,9 @@ class ChatRunService:
     """Prepare chat runs before streaming starts.
 
     The ``*_for_streaming`` methods are explicit pre-stream transaction
-    participants: the run hub commits their prepared human/context state as the
-    durable admission boundary. Streaming persists assistant output through a
-    fresh session.
+    participants: the preparation authority commits their human/context state
+    as the durable admission boundary. The retained producer persists assistant
+    output through a fresh session.
     """
 
     def __init__(

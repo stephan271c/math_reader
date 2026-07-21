@@ -16,6 +16,8 @@ import app.projects.routes as project_routes
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.protocol import StartChunk
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -31,6 +33,7 @@ from app.projects.repository import ProjectsRepository
 from app.projects.routes import delete_project
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from tests.app.chat_streaming_helpers import _start_test_retained_run
 
 
 def _route_request(app) -> Request:
@@ -336,6 +339,84 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
 
+async def test_project_delete_settles_all_owned_runs_before_sql_and_spares_other(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_project = (
+        await client.post("/api/v1/projects", json={"name": "Active target"})
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Active survivor"})
+    ).json()
+    target_thread_ids = (uuid4(), uuid4())
+    other_thread_id = uuid4()
+    for thread_id in target_thread_ids:
+        response = await client.put(
+            f"/api/v1/projects/{target_project['id']}/chat/threads/{thread_id}",
+            json={"title": "Delete active"},
+        )
+        assert response.status_code == 200
+    response = await client.put(
+        f"/api/v1/projects/{other_project['id']}/chat/threads/{other_thread_id}",
+        json={"title": "Keep active"},
+    )
+    assert response.status_code == 200
+
+    settled: set[UUID] = set()
+    release_other = asyncio.Event()
+
+    async def blocked(prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+        try:
+            if prepared.thread_id == other_thread_id:
+                await release_other.wait()
+            else:
+                await asyncio.Event().wait()
+        finally:
+            if prepared.thread_id in target_thread_ids:
+                settled.add(prepared.thread_id)
+
+    admissions = [
+        await _start_test_retained_run(
+            app,
+            project_id=UUID(target_project["id"]),
+            thread_id=thread_id,
+            stream_factory=blocked,
+        )
+        for thread_id in target_thread_ids
+    ]
+    other_admission = await _start_test_retained_run(
+        app,
+        project_id=UUID(other_project["id"]),
+        thread_id=other_thread_id,
+        stream_factory=blocked,
+    )
+    for admission in (*admissions, other_admission):
+        assert await anext(admission.reader)
+
+    original_delete = ProjectsRepository.delete
+
+    async def assert_quiescent_before_delete(self, project) -> None:
+        assert settled == set(target_thread_ids)
+        assert await app.state.retained_chat_run_manager.is_thread_active(
+            other_thread_id
+        )
+        await original_delete(self, project)
+
+    monkeypatch.setattr(ProjectsRepository, "delete", assert_quiescent_before_delete)
+    response = await client.delete(f"/api/v1/projects/{target_project['id']}")
+    assert response.status_code == 204, response.text
+    assert await app.state.retained_chat_run_manager.is_thread_active(other_thread_id)
+
+    for admission in admissions:
+        await admission.reader.aclose()
+    release_other.set()
+    async for _chunk in other_admission.reader:
+        pass
+
+
 async def test_delete_project_cleans_all_owned_checkpoint_histories_after_commit(
     client,
     app,
@@ -529,7 +610,7 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     authority = app.state.chat_mutation_authority
     delete_started = asyncio.Event()
     release_delete = asyncio.Event()
-    all_mutations_attempted = asyncio.Event()
+    creation_attempted_mutation = asyncio.Event()
     mutation_attempts = 0
     original_delete = ProjectsRepository.delete
     original_local_chat_mutation = authority.local_chat_mutation
@@ -543,8 +624,8 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     async def observed_local_chat_mutation():
         nonlocal mutation_attempts
         mutation_attempts += 1
-        if mutation_attempts == 3:
-            all_mutations_attempted.set()
+        if mutation_attempts == 2:
+            creation_attempted_mutation.set()
         async with original_local_chat_mutation():
             yield
 
@@ -575,19 +656,18 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
             },
         )
     )
-    await all_mutations_attempted.wait()
+    await creation_attempted_mutation.wait()
     assert not creation.done()
-    assert not fork.done()
+    fork_response = await fork
+    assert fork_response.status_code == 409
 
     release_delete.set()
-    delete_response, create_response, fork_response = await asyncio.gather(
+    delete_response, create_response = await asyncio.gather(
         deletion,
         creation,
-        fork,
     )
     assert delete_response.status_code == 204
     assert create_response.status_code == 404
-    assert fork_response.status_code == 404
 
 
 async def test_project_delete_commit_failure_restores_complete_durable_graph(

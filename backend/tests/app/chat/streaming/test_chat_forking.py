@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
@@ -15,9 +16,12 @@ from app.chat.agent.runtime_config import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
+from tests.app.chat_streaming_helpers import _start_test_retained_run
 from tests.app.factories import AppTestFactory
 
 
@@ -244,6 +248,44 @@ async def test_fork_creates_named_thread_with_history_through_target(
         "Second question",
         "Echo: Second question",
     ]
+
+
+async def test_fork_rejects_active_source_then_succeeds_after_settlement(
+    client,
+    app,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fork fence"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    await _run(client, app, source["id"], "Canonical question")
+    assistant = (await _messages(client, source["id"]))[-1]
+    release = asyncio.Event()
+
+    async def blocked(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+        await release.wait()
+
+    admission = await _start_test_retained_run(
+        app,
+        project_id=UUID(project["id"]),
+        thread_id=UUID(source["id"]),
+        stream_factory=blocked,
+    )
+    assert await anext(admission.reader)
+
+    active_response = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+        json={"workspaceState": _workspace_state()},
+    )
+    assert active_response.status_code == 409
+    assert active_response.json()["error"]["code"] == "chat_run_active"
+
+    release.set()
+    async for _chunk in admission.reader:
+        pass
+    fork = await _fork(client, source["id"], assistant["id"])
+    assert fork["project_id"] == project["id"]
 
 
 async def test_fork_copies_only_relational_anchor_prefix(

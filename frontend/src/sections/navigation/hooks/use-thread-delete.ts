@@ -46,7 +46,7 @@ export function useThreadDelete({
   threadId,
 }: UseThreadDeleteOptions) {
   const queryClient = useQueryClient();
-  const { cancelThreadRun } = useSessionChatRuntimeDestructiveActions();
+  const { detachThreadReader } = useSessionChatRuntimeDestructiveActions();
   const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
     apiUrl,
     projectId,
@@ -63,8 +63,8 @@ export function useThreadDelete({
         return;
       }
 
-      cancelThreadRun(request);
       await deleteThreadWithCache({
+        afterDeleteConfirmed: () => detachThreadReader(request),
         clearThreadId: async () => {
           const latestRouteScope = latestRouteScopeRef.current;
           if (

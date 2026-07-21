@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 
 def stream_headers() -> dict[str, str]:
-    """Return headers required by browsers and proxies for thread events."""
+    """Return headers required by browsers and proxies for streaming responses."""
 
     return {
         "Cache-Control": "no-cache",
@@ -65,7 +65,7 @@ def stream_headers() -> dict[str, str]:
 
 
 def ui_message_stream_headers() -> dict[str, str]:
-    """Return the complete AI SDK 6 UI Message Stream header contract."""
+    """Return the complete AI SDK 7 UI Message Stream header contract."""
 
     return {
         **stream_headers(),
@@ -238,8 +238,8 @@ async def stream_chat_run(
         for event_chunk in state.finish_active_content_parts():
             yield event_chunk
 
-        # A provider iterator may catch CancelledError internally. The owning
-        # request task remains cancelling, so honor it before any canonical
+        # A provider iterator may catch CancelledError internally. The retained
+        # producer task remains cancelling, so honor it before any canonical
         # checkpoint lookup or assistant database write begins.
         current_task = asyncio.current_task()
         if current_task is not None and current_task.cancelling():
@@ -259,7 +259,7 @@ async def stream_chat_run(
             )
         )
 
-        async def persist_and_notify() -> None:
+        async def persist_canonical_assistant() -> None:
             nonlocal durable_committed
             await persist_assistant_message(
                 thread_id=thread_id,
@@ -273,10 +273,10 @@ async def stream_chat_run(
             )
             durable_committed = True
 
-        # Commit and lifecycle notification are one cancellation-shielded
-        # linearization boundary.  Cancellation is propagated only after both
-        # have settled, so the hub cannot report cancellation for durable data.
-        await _finish_before_propagating_cancellation(persist_and_notify())
+        # The assistant commit is one cancellation-shielded linearization
+        # boundary. Cancellation propagates only after it settles, so producer
+        # outcome cannot contradict already durable assistant data.
+        await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
         yield MessageMetadataChunk(messageMetadata=message_metadata)
         yield FinishChunk(finishReason="stop")

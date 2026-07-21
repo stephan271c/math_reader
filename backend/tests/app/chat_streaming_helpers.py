@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import defaultdict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
@@ -16,7 +16,11 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.runs.retained import RetainedChatRunAdmission
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
@@ -124,6 +128,36 @@ async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
         await task
     if settlement_timed_out:
         raise AssertionError("cancelled task did not settle within 1 second")
+
+
+async def _start_test_retained_run(
+    app,
+    *,
+    project_id: UUID,
+    thread_id: UUID,
+    stream_factory: Callable[[PreparedChatRun], AsyncGenerator[StreamChunk, None]],
+) -> RetainedChatRunAdmission:
+    """Install a controlled producer in the real app lifecycle manager."""
+
+    prepared = PreparedChatRun(
+        thread_id=thread_id,
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        context=_prepared_pdf_chat_context(project_id=project_id),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+
+    async def prepare(_session) -> PreparedChatRun:
+        return prepared
+
+    return await app.state.retained_chat_run_manager.start(
+        thread_id=thread_id,
+        project_id=project_id,
+        request_id=f"controlled-{thread_id}",
+        prepare=prepare,
+        stream_factory=stream_factory,
+    )
 
 
 class _FailingAgent:

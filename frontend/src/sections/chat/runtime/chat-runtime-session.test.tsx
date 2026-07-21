@@ -313,7 +313,10 @@ test(
           historyMessage(threadA, "assistant-stable", "ai", "Canonical answer"),
         );
       },
-      resumeResponse: { status: 204 },
+      resumeResponse: {
+        simulateNetworkEmptyBody: true,
+        status: 204,
+      },
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
 
@@ -758,7 +761,7 @@ test(
 );
 
 test(
-  "thread deletion cancels its exact running target before delete and leaves the survivor live",
+  "thread deletion detaches its exact reader after delete and leaves the survivor live",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -789,10 +792,15 @@ test(
       true,
     );
     assert.deepEqual(harness.aborted, new Set([threadA]));
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadB)),
+      `stream-${threadB}`,
+    );
     assert.ok(harness.events.indexOf(`abort:${threadA}`) >= 0);
     assert.ok(
-      harness.events.indexOf(`abort:${threadA}`) <
-        harness.events.indexOf(`delete:${threadA}`),
+      harness.events.indexOf(`delete:${threadA}`) <
+        harness.events.indexOf(`abort:${threadA}`),
     );
 
     await act(async () => {
@@ -803,7 +811,7 @@ test(
 );
 
 test(
-  "project cancellation aborts only that project's runs and leaves another project live",
+  "project cleanup detaches only that project's readers",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -822,7 +830,7 @@ test(
     await waitForRunning(sessionRuntime, [threadA, threadC]);
 
     await act(async () => {
-      current.actions.cancelProjectRuns({ apiUrl, projectId: projectA });
+      current.actions.detachProjectReaders({ apiUrl, projectId: projectA });
     });
     await waitForStopped(sessionRuntime, [threadA]);
     assert.equal(
@@ -830,6 +838,11 @@ test(
       true,
     );
     assert.deepEqual(harness.aborted, new Set([threadA]));
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadC)),
+      `stream-${threadC}`,
+    );
 
     await act(async () => {
       harness.stream(threadC).finish();

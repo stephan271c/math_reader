@@ -13,6 +13,7 @@ export type DeleteThreadRequest = ProjectThreadScope & {
 };
 
 export interface DeleteThreadOptions {
+  afterDeleteConfirmed?: () => void;
   clearThreadId: () => Promise<void> | void;
   deleteThread?: typeof deleteProjectChatThreadForApi;
   getCurrentThreadId: () => string | null;
@@ -21,6 +22,7 @@ export interface DeleteThreadOptions {
 }
 
 export async function deleteThreadWithCache({
+  afterDeleteConfirmed,
   clearThreadId,
   deleteThread = deleteProjectChatThreadForApi,
   getCurrentThreadId,
@@ -37,6 +39,7 @@ export async function deleteThreadWithCache({
 
   try {
     await deleteThread(request.apiUrl, request.projectId, request.threadId);
+    afterDeleteConfirmed?.();
   } catch (error) {
     try {
       await invalidateProjectThreads(queryClient, scope);

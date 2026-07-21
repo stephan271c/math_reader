@@ -1,0 +1,512 @@
+import { once } from "node:events";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+
+import type { Page } from "@playwright/test";
+
+import type {
+  ChatMessageRead,
+  ChatStreamRequest,
+  DocumentChatAnchorRead,
+} from "../../src/lib/api-client/types.gen";
+import { installMockApi, fulfillNoContent } from "./api-core";
+import { apiRoutes, matchApiRoute } from "./api-routes";
+import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
+import { chatHandlers } from "./sidebar-workflow/chat";
+import { documentHandlers } from "./sidebar-workflow/documents";
+import { projectHandlers } from "./sidebar-workflow/projects";
+import { statementHandlers } from "./sidebar-workflow/statements";
+import {
+  createSidebarWorkflowState,
+  DOC_INDEXED_ID,
+  findThread,
+  now,
+  type SidebarWorkflowState,
+} from "./sidebar-workflow/state";
+import { threadHandlers } from "./sidebar-workflow/threads";
+
+const STREAM_ID_HEADER = "x-resumable-stream-id";
+const UI_STREAM_HEADER = "x-vercel-ai-ui-message-stream";
+
+type RunState = "active" | "completed" | "lost" | "stopped";
+
+type ControlledRun = {
+  answer: string;
+  assistantId: string;
+  buffer: Buffer[];
+  consumers: Set<ServerResponse>;
+  humanId: string;
+  question: string;
+  state: RunState;
+  streamId: string;
+  threadId: string;
+};
+
+export type ResumableChatLifecycleLog = {
+  consumerDetached: Array<{ streamId: string; threadId: string }>;
+  deleteOrder: string[];
+  resumeRequests: Array<{ streamId: string; threadId: string }>;
+  startRequests: Array<{ streamId: string; threadId: string }>;
+  stopRequests: Array<{ streamId: string; threadId: string }>;
+};
+
+export type ResumableChatLifecycleFixture = {
+  apiOrigin: string;
+  close: () => Promise<void>;
+  complete: (threadId: string) => void;
+  completeDuringNextDetach: (threadId: string) => void;
+  deleteThread: (threadId: string) => void;
+  lose: (threadId: string) => void;
+  loseDuringNextDetach: (threadId: string) => void;
+  log: ResumableChatLifecycleLog;
+  run: (threadId: string) =>
+    | Readonly<{
+        assistantId: string;
+        streamId: string;
+      }>
+    | undefined;
+  runState: (threadId: string) => RunState | undefined;
+  state: SidebarWorkflowState;
+};
+
+function event(payload: unknown): Buffer {
+  return Buffer.from(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function doneEvent(): Buffer {
+  return Buffer.from("data: [DONE]\n\n");
+}
+
+function submittedText(body: ChatStreamRequest): string {
+  if (body.trigger !== "submit-message") return "Regenerated question";
+  return body.message.parts.map((part) => part.text).join("");
+}
+
+function append(run: ControlledRun, chunks: Buffer[]): void {
+  run.buffer.push(...chunks);
+  for (const consumer of run.consumers) {
+    if (!consumer.destroyed && !consumer.writableEnded) {
+      for (const chunk of chunks) consumer.write(chunk);
+    }
+  }
+}
+
+function endConsumers(run: ControlledRun): void {
+  for (const consumer of run.consumers) {
+    if (!consumer.destroyed && !consumer.writableEnded) consumer.end();
+  }
+  run.consumers.clear();
+}
+
+function streamHeaders(streamId?: string): Record<string, string> {
+  return {
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": STREAM_ID_HEADER,
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+    "content-type": "text/event-stream",
+    ...(streamId ? { [STREAM_ID_HEADER]: streamId } : {}),
+    [UI_STREAM_HEADER]: "v1",
+  };
+}
+
+function readBody(request: IncomingMessage): Promise<ChatStreamRequest> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    request.on("error", reject);
+  });
+}
+
+function canonicalHuman(
+  threadId: string,
+  body: ChatStreamRequest,
+  question: string,
+): ChatMessageRead {
+  const id =
+    body.trigger === "submit-message" ? body.message.id : body.messageId;
+  return {
+    content: question,
+    created_at: now,
+    id,
+    metadata_json: null,
+    role: "human",
+    thread_id: threadId,
+    updated_at: now,
+  };
+}
+
+function canonicalAssistant(run: ControlledRun): ChatMessageRead {
+  const sourceId = `${DOC_INDEXED_ID}:chunk:lifecycle-source`;
+  return {
+    content: run.answer,
+    created_at: now,
+    id: run.assistantId,
+    metadata_json: {
+      citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
+      ui_parts: [
+        { type: "step-start" },
+        {
+          type: "tool-list_project_documents",
+          toolCallId: `tool-${run.streamId}`,
+          state: "output-available",
+          input: {},
+          output: [],
+          title: "Lifecycle documents",
+        },
+        {
+          type: "data-rag-sources",
+          id: `sources-${run.streamId}`,
+          data: {
+            toolCallId: `tool-${run.streamId}`,
+            sources: [
+              {
+                sourceId,
+                sourceRef: "lifecycle-source",
+                documentId: DOC_INDEXED_ID,
+                documentRef: "D1",
+                documentTitle: "Indexed Paper",
+                chunkId: "lifecycle-source",
+                citationId: sourceId,
+                title: "Indexed Paper",
+                pageIndices: [0],
+                markdownStartLine: 1,
+                markdownEndLine: 2,
+                line_regions: [],
+                pdf_regions: [],
+                snippet: "Retained lifecycle source",
+              },
+            ],
+          },
+        },
+      ],
+    },
+    role: "ai",
+    thread_id: run.threadId,
+    updated_at: now,
+  };
+}
+
+function persistedAnchor(run: ControlledRun): DocumentChatAnchorRead {
+  return {
+    created_at: now,
+    document_id: DOC_INDEXED_ID,
+    id: `77777777-7777-4777-8777-${run.streamId.slice(-12)}`,
+    message_id: run.assistantId,
+    pages: [{ page_index: 0, rects: [] }],
+    selected_text: "Retained lifecycle source",
+    selection_index: 0,
+    sentence_indices: null,
+    source_offsets: null,
+    thread_id: run.threadId,
+    updated_at: now,
+  };
+}
+
+export async function setupResumableChatLifecycleMocks(
+  page: Page,
+): Promise<ResumableChatLifecycleFixture> {
+  const state = createSidebarWorkflowState();
+  const runsByThread = new Map<string, ControlledRun>();
+  const runsByStream = new Map<string, ControlledRun>();
+  const detachActions = new Map<string, "complete" | "lose">();
+  let nextRun = 1;
+  const log: ResumableChatLifecycleLog = {
+    consumerDetached: [],
+    deleteOrder: [],
+    resumeRequests: [],
+    startRequests: [],
+    stopRequests: [],
+  };
+
+  const attach = (run: ControlledRun, response: ServerResponse): void => {
+    run.consumers.add(response);
+    for (const chunk of run.buffer) response.write(chunk);
+    response.on("close", () => {
+      run.consumers.delete(response);
+      if (!response.writableEnded && run.state === "active") {
+        log.consumerDetached.push({
+          streamId: run.streamId,
+          threadId: run.threadId,
+        });
+        const action = detachActions.get(run.threadId);
+        detachActions.delete(run.threadId);
+        if (action === "complete") complete(run.threadId);
+        if (action === "lose") lose(run.threadId);
+      }
+    });
+  };
+
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const streamMatch = /^\/api\/v1\/chat\/threads\/([^/]+)\/stream$/.exec(
+      url.pathname,
+    );
+    const retainedMatch =
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/.exec(
+        url.pathname,
+      );
+
+    try {
+      if (request.method === "POST" && streamMatch) {
+        const threadId = decodeURIComponent(streamMatch[1]!);
+        const body = await readBody(request);
+        const question = submittedText(body);
+        const suffix = String(nextRun++).padStart(12, "0");
+        const streamId = `88888888-8888-4888-8888-${suffix}`;
+        const assistantId = `99999999-9999-4999-8999-${suffix}`;
+        const answer = `Retained answer for ${question}`;
+        const run: ControlledRun = {
+          answer,
+          assistantId,
+          buffer: [],
+          consumers: new Set(),
+          humanId:
+            body.trigger === "submit-message"
+              ? body.message.id
+              : body.messageId,
+          question,
+          state: "active",
+          streamId,
+          threadId,
+        };
+        runsByThread.set(threadId, run);
+        runsByStream.set(streamId, run);
+        const existing = state.messagesByThread[threadId] ?? [];
+        state.messagesByThread[threadId] = [
+          ...existing,
+          canonicalHuman(threadId, body, question),
+        ];
+        const thread = findThread(state, threadId);
+        if (thread) thread.preview = question;
+        log.startRequests.push({ streamId, threadId });
+
+        response.writeHead(200, streamHeaders(streamId));
+        attach(run, response);
+        append(run, [
+          event({
+            type: "start",
+            messageId: assistantId,
+            messageMetadata: { backend_message_id: assistantId },
+          }),
+          event({ type: "text-start", id: `text-${assistantId}` }),
+          event({
+            type: "text-delta",
+            id: `text-${assistantId}`,
+            delta: `Retained answer for `,
+          }),
+        ]);
+        return;
+      }
+
+      if (retainedMatch) {
+        const threadId = decodeURIComponent(retainedMatch[1]!);
+        const streamId = decodeURIComponent(retainedMatch[2]!);
+        const run = runsByStream.get(streamId);
+        if (request.method === "GET") {
+          log.resumeRequests.push({ streamId, threadId });
+          if (!run || run.threadId !== threadId || run.state !== "active") {
+            response.writeHead(204, { "access-control-allow-origin": "*" });
+            response.end();
+            return;
+          }
+          response.writeHead(200, streamHeaders());
+          attach(run, response);
+          return;
+        }
+        if (request.method === "DELETE") {
+          log.stopRequests.push({ streamId, threadId });
+          if (run && run.threadId === threadId && run.state === "active") {
+            run.state = "stopped";
+            endConsumers(run);
+          }
+          response.writeHead(204, { "access-control-allow-origin": "*" });
+          response.end();
+          return;
+        }
+      }
+
+      response.writeHead(404, { "content-type": "text/plain" });
+      response.end("Unknown controlled lifecycle route");
+    } catch (error) {
+      response.writeHead(500, { "content-type": "text/plain" });
+      response.end(error instanceof Error ? error.message : "Fixture failure");
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address() as AddressInfo;
+  const apiOrigin = `http://127.0.0.1:${address.port}`;
+
+  function complete(threadId: string): void {
+    const run = runsByThread.get(threadId);
+    if (!run || run.state !== "active") return;
+    append(run, [
+      event({
+        type: "text-delta",
+        id: `text-${run.assistantId}`,
+        delta: run.question,
+      }),
+      event({ type: "text-end", id: `text-${run.assistantId}` }),
+      event({
+        type: "tool-input-available",
+        toolCallId: `tool-${run.streamId}`,
+        toolName: "list_project_documents",
+        input: {},
+        title: "Lifecycle documents",
+      }),
+      event({
+        type: "tool-output-available",
+        toolCallId: `tool-${run.streamId}`,
+        output: [],
+      }),
+      event({
+        type: "data-rag-sources",
+        id: `sources-${run.streamId}`,
+        data: {
+          toolCallId: `tool-${run.streamId}`,
+          sources: [
+            {
+              sourceId: `${DOC_INDEXED_ID}:chunk:lifecycle-source`,
+              sourceRef: "lifecycle-source",
+              documentId: DOC_INDEXED_ID,
+              documentRef: "D1",
+              documentTitle: "Indexed Paper",
+              chunkId: "lifecycle-source",
+              citationId: `${DOC_INDEXED_ID}:chunk:lifecycle-source`,
+              title: "Indexed Paper",
+              pageIndices: [0],
+              markdownStartLine: 1,
+              markdownEndLine: 2,
+              line_regions: [],
+              pdf_regions: [],
+              snippet: "Retained lifecycle source",
+            },
+          ],
+        },
+      }),
+      event({
+        type: "message-metadata",
+        messageMetadata: { backend_message_id: run.assistantId },
+      }),
+      event({ type: "finish", finishReason: "stop" }),
+      doneEvent(),
+    ]);
+    run.state = "completed";
+    state.messagesByThread[threadId] = [
+      ...(state.messagesByThread[threadId] ?? []),
+      canonicalAssistant(run),
+    ];
+    const thread = findThread(state, threadId);
+    if (thread) thread.preview = run.answer;
+    state.anchorsByDocument[DOC_INDEXED_ID] = [
+      ...(state.anchorsByDocument[DOC_INDEXED_ID] ?? []),
+      persistedAnchor(run),
+    ];
+    endConsumers(run);
+  }
+
+  function lose(threadId: string): void {
+    const run = runsByThread.get(threadId);
+    if (!run || run.state !== "active") return;
+    run.state = "lost";
+    endConsumers(run);
+  }
+
+  const deleteThread = (threadId: string): void => {
+    const run = runsByThread.get(threadId);
+    if (run?.state === "active") {
+      log.deleteOrder.push(`settle:${threadId}`);
+      run.state = "stopped";
+      endConsumers(run);
+    }
+    const thread = findThread(state, threadId);
+    if (!thread) return;
+    const threads = state.threadsByProject[thread.project_id] ?? [];
+    const index = threads.findIndex((candidate) => candidate.id === threadId);
+    if (index >= 0) threads.splice(index, 1);
+    delete state.messagesByThread[threadId];
+    log.deleteOrder.push(`delete:${threadId}`);
+  };
+
+  await installMockApi(
+    page,
+    [
+      async (context) => {
+        if (
+          matchApiRoute(context, apiRoutes.streamChatResponse) ||
+          matchApiRoute(context, apiRoutes.resumeChatResponseStream) ||
+          matchApiRoute(context, apiRoutes.stopChatResponseStream)
+        ) {
+          await context.route.continue();
+          return true;
+        }
+        const deleteMatch = matchApiRoute(
+          context,
+          apiRoutes.deleteProjectChatThread,
+        );
+        if (!deleteMatch) return false;
+        deleteThread(deleteMatch.threadId);
+        await fulfillNoContent(context.route);
+        return true;
+      },
+      ...projectHandlers(state),
+      ...documentHandlers(state),
+      ...threadHandlers(state),
+      ...chatHandlers(state),
+      ...chatAnchorHandlers(state),
+      ...statementHandlers(state),
+    ],
+    undefined,
+    apiOrigin,
+  );
+
+  return {
+    apiOrigin,
+    async close() {
+      for (const run of runsByThread.values()) {
+        if (run.state === "active") run.state = "stopped";
+        endConsumers(run);
+      }
+      await closeServer(server);
+    },
+    complete,
+    completeDuringNextDetach(threadId) {
+      detachActions.set(threadId, "complete");
+    },
+    deleteThread,
+    lose,
+    loseDuringNextDetach(threadId) {
+      detachActions.set(threadId, "lose");
+    },
+    log,
+    run(threadId) {
+      const run = runsByThread.get(threadId);
+      return run
+        ? { assistantId: run.assistantId, streamId: run.streamId }
+        : undefined;
+    },
+    runState(threadId) {
+      return runsByThread.get(threadId)?.state;
+    },
+    state,
+  };
+}
+
+async function closeServer(server: Server): Promise<void> {
+  if (!server.listening) return;
+  server.close();
+  await once(server, "close");
+}

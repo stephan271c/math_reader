@@ -3,32 +3,65 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { DefaultChatTransport, type UIMessageChunk } from "ai";
 import type { PdfChatMessage } from "./types";
+import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
 const fixtureRoot = new URL(
   "../../../../backend/tests/fixtures/chat_ui_stream/",
   import.meta.url,
 );
 
-async function fixtureBytes(name: "success" | "error") {
+type FixtureName = "success" | "error" | "replayed-success";
+
+type StreamContract = Readonly<{
+  headers: Readonly<{
+    stream_id: string;
+    ui_message_stream: string;
+    ui_message_stream_version: string;
+  }>;
+  replayed_success_split_offsets: number[];
+  resume: Readonly<{ method: string; path: string }>;
+}>;
+
+async function fixtureBytes(name: FixtureName) {
   return new Uint8Array(await readFile(new URL(`${name}.sse`, fixtureRoot)));
 }
 
-function transportFor(body: Uint8Array) {
+async function streamContract(): Promise<StreamContract> {
+  return JSON.parse(
+    await readFile(new URL("contract.json", fixtureRoot), "utf8"),
+  ) as StreamContract;
+}
+
+function transportFor(bodyChunks: Uint8Array[]) {
   return new DefaultChatTransport<PdfChatMessage>({
     api: "/unused",
     fetch: async () =>
-      new Response(new Uint8Array(body).buffer, {
-        headers: {
-          "content-type": "text/event-stream",
-          "x-vercel-ai-ui-message-stream": "v1",
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of bodyChunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
         },
-      }),
+      ),
   });
 }
 
-async function parsedChunks(fixture: "success" | "error") {
+async function parsedChunks(fixture: FixtureName) {
   const bytes = await fixtureBytes(fixture);
-  const stream = await transportFor(bytes).sendMessages({
+  const contract = await streamContract();
+  const splitOffsets =
+    fixture === "replayed-success"
+      ? contract.replayed_success_split_offsets
+      : [];
+  const bodyChunks = splitBytes(bytes, splitOffsets);
+  const stream = await transportFor(bodyChunks).sendMessages({
     chatId: "thread-1",
     trigger: "submit-message",
     messageId: undefined,
@@ -48,7 +81,15 @@ async function parsedChunks(fixture: "success" | "error") {
     if (done) break;
     chunks.push(value);
   }
-  return { bytes, chunks };
+  return { bodyChunks, bytes, chunks };
+}
+
+function splitBytes(bytes: Uint8Array, splitOffsets: number[]): Uint8Array[] {
+  const offsets = [0, ...splitOffsets, bytes.byteLength];
+  return offsets.slice(0, -1).map((start, index) => {
+    const end = offsets[index + 1]!;
+    return bytes.slice(start, end);
+  });
 }
 
 test("pinned AI SDK parser accepts the Python success stream bytes", async () => {
@@ -155,4 +196,54 @@ test("pinned AI SDK parser accepts the Python sanitized error stream bytes", asy
     chunks.some((part) => part.type === "finish"),
     false,
   );
+});
+
+test("pinned AI SDK parser accepts replay split inside UTF-8 and finish", async () => {
+  const { bodyChunks, chunks } = await parsedChunks("replayed-success");
+
+  assert.equal(bodyChunks.length, 3);
+  assert.equal(bodyChunks[0]?.at(-1), 0xcf);
+  assert.equal(bodyChunks[1]?.at(0), 0x80);
+  assert.equal(bodyChunks[1]?.at(-1), "O".charCodeAt(0));
+  assert.equal(bodyChunks[2]?.at(0), "N".charCodeAt(0));
+  assert.deepEqual(chunks, [
+    {
+      type: "start",
+      messageId: "assistant-replayed",
+      messageMetadata: { backend_message_id: "assistant-replayed" },
+    },
+    { type: "text-start", id: "text-assistant-replayed" },
+    {
+      type: "text-delta",
+      id: "text-assistant-replayed",
+      delta: "Replay π",
+    },
+    { type: "text-end", id: "text-assistant-replayed" },
+    {
+      type: "message-metadata",
+      messageMetadata: { backend_message_id: "assistant-replayed" },
+    },
+    { type: "finish", finishReason: "stop" },
+  ]);
+});
+
+test("shared resume contract matches generated frontend routes and headers", async () => {
+  const contract = await streamContract();
+
+  assert.equal(
+    apiRoutes.resumeChatResponseStream.method,
+    contract.resume.method,
+  );
+  assert.equal(
+    buildApiPath(apiRoutes.resumeChatResponseStream, {
+      thread_id: "thread-contract",
+      stream_id: "stream-contract",
+    }),
+    contract.resume.path,
+  );
+  assert.deepEqual(contract.headers, {
+    stream_id: "x-resumable-stream-id",
+    ui_message_stream: "x-vercel-ai-ui-message-stream",
+    ui_message_stream_version: "v1",
+  });
 });

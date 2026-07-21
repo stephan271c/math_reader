@@ -1,0 +1,14 @@
+data: {"type":"start","messageId":"assistant-replayed","messageMetadata":{"backend_message_id":"assistant-replayed"}}
+
+data: {"type":"text-start","id":"text-assistant-replayed"}
+
+data: {"type":"text-delta","id":"text-assistant-replayed","delta":"Replay π"}
+
+data: {"type":"text-end","id":"text-assistant-replayed"}
+
+data: {"type":"message-metadata","messageMetadata":{"backend_message_id":"assistant-replayed"}}
+
+data: {"type":"finish","finishReason":"stop"}
+
+data: [DONE]
+
