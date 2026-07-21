@@ -24,6 +24,7 @@ from app.chat.agent.runtime import (
     start_pdf_chat_agent,
 )
 from app.chat.runs.mutation import ChatMutationAuthority
+from app.chat.runs.retained import RetainedChatRunManager
 from app.core.config import Settings, get_settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
@@ -95,6 +96,7 @@ async def _lifespan(app: FastAPI):
             startup_maintenance_task.cancel()
         with suppress(asyncio.CancelledError):
             await startup_maintenance_task
+        await app.state.retained_chat_run_manager.shutdown()
         await app.state.chat_mutation_authority.shutdown()
         await close_pdf_chat_agent(app)
 
@@ -120,6 +122,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers
     # requires a new approved authorization/fencing design.
     app.state.chat_mutation_authority = ChatMutationAuthority(get_session_factory())
+    app.state.retained_chat_run_manager = RetainedChatRunManager(
+        app.state.chat_mutation_authority
+    )
     app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
     app.state.observability_service = ObservabilityService(
         get_session_factory(),

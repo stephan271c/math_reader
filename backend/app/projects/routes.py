@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_upload_extraction_config
+from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
@@ -30,6 +32,7 @@ from app.projects.schemas import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 async def _require_project(repository: ProjectsRepository, project_id: UUID):
@@ -131,10 +134,12 @@ async def delete_project(
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
     authority = get_chat_mutation_authority(request)
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     async with authority.local_chat_mutation():
         try:
             project = await _require_project(projects, project_id)
             document_ids = await projects.list_project_document_ids(project_id)
+            thread_ids = await projects.list_project_thread_ids(project_id)
             await projects.delete(project)
             # Documents are shared across projects, so only rows orphaned by the
             # project deletion are removed with their derived metadata.
@@ -143,6 +148,18 @@ async def delete_project(
         except BaseException:
             await session.rollback()
             raise
+
+    for thread_id in thread_ids:
+        try:
+            await checkpoint_history.delete_thread(thread_id)
+        except Exception:
+            logger.warning(
+                "Failed to delete LangGraph checkpoint history for chat thread %s "
+                "after project %s was deleted from SQL.",
+                thread_id,
+                project_id,
+                exc_info=True,
+            )
 
 
 @router.get(

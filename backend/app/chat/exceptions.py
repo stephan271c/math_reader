@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from app.core.exceptions import ConflictError, NotFoundError, UnprocessableEntityError
+from app.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+    UnprocessableEntityError,
+)
 
 
 class ThreadNotFoundError(NotFoundError):
@@ -53,6 +58,20 @@ class ChatTurnConflictError(ConflictError):
 
     code = "chat_turn_conflict"
     message = "The submitted message ID conflicts with an existing canonical message."
+
+
+class ChatRunActiveError(ConflictError):
+    """Raised when a canonical thread already owns a retained producer."""
+
+    code = "chat_run_active"
+    message = "A chat response is already running for this thread."
+
+
+class ChatRunCapacityError(ServiceUnavailableError):
+    """Raised before preparation when bounded process capacity is unavailable."""
+
+    code = "chat_run_capacity_unavailable"
+    message = "Chat response capacity is temporarily unavailable."
 
 
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):

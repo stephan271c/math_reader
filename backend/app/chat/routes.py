@@ -173,6 +173,7 @@ async def delete_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     authority = get_chat_mutation_authority(request)
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     async with authority.local_chat_mutation():
         try:
             await _require_project(session, project_id)
@@ -185,6 +186,16 @@ async def delete_project_chat_thread(
         except BaseException:
             await session.rollback()
             raise
+
+    try:
+        await checkpoint_history.delete_thread(thread_id)
+    except Exception:
+        logger.warning(
+            "Failed to delete LangGraph checkpoint history for chat thread %s "
+            "after its SQL deletion.",
+            thread_id,
+            exc_info=True,
+        )
 
 
 @router.get(

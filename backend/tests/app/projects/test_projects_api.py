@@ -8,9 +8,12 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import Request
+from langgraph.checkpoint.base import empty_checkpoint
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+import app.projects.routes as project_routes
+from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.documents.enums import DocumentStatus
@@ -333,6 +336,165 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
 
+async def test_delete_project_cleans_all_owned_checkpoint_histories_after_commit(
+    client,
+    app,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_project = (
+        await client.post("/api/v1/projects", json={"name": "Checkpoint target"})
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Checkpoint survivor"})
+    ).json()
+    target_thread_ids = [uuid4(), uuid4()]
+    other_thread_id = uuid4()
+    for index, thread_id in enumerate(target_thread_ids):
+        response = await client.put(
+            f"/api/v1/projects/{target_project['id']}/chat/threads/{thread_id}",
+            json={"title": f"Delete checkpoint {index}"},
+        )
+        assert response.status_code == 200
+    other_response = await client.put(
+        f"/api/v1/projects/{other_project['id']}/chat/threads/{other_thread_id}",
+        json={"title": "Keep checkpoint"},
+    )
+    assert other_response.status_code == 200
+    for thread_id in [*target_thread_ids, other_thread_id]:
+        await _seed_checkpoint(app, thread_id)
+
+    history = app.state.pdf_chat_checkpoint_history
+    original_delete_thread = history.delete_thread
+    cleanup_calls: list[UUID] = []
+
+    async def delete_checkpoint_after_sql_commit(thread_id: UUID) -> None:
+        async with session_factory() as verification_session:
+            assert await verification_session.get(ChatThread, thread_id) is None
+        cleanup_calls.append(thread_id)
+        await original_delete_thread(thread_id)
+
+    monkeypatch.setattr(history, "delete_thread", delete_checkpoint_after_sql_commit)
+
+    response = await client.delete(f"/api/v1/projects/{target_project['id']}")
+
+    assert response.status_code == 204
+    assert len(cleanup_calls) == len(target_thread_ids)
+    assert set(cleanup_calls) == set(target_thread_ids)
+    for thread_id in target_thread_ids:
+        assert not await _checkpoint_exists(app, thread_id)
+    assert await _checkpoint_exists(app, other_thread_id)
+
+
+async def test_project_checkpoint_cleanup_failure_isolated_per_thread(
+    client,
+    app,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Partial cleanup"})
+    ).json()
+    thread_ids = [uuid4(), uuid4(), uuid4()]
+    for index, thread_id in enumerate(thread_ids):
+        response = await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
+            json={"title": f"Thread {index}"},
+        )
+        assert response.status_code == 200
+        await _seed_checkpoint(app, thread_id)
+
+    failed_thread_id = thread_ids[1]
+    history = app.state.pdf_chat_checkpoint_history
+    original_delete_thread = history.delete_thread
+    cleanup_calls: list[UUID] = []
+    warning_calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+
+    async def fail_one_checkpoint_cleanup(thread_id: UUID) -> None:
+        cleanup_calls.append(thread_id)
+        if thread_id == failed_thread_id:
+            raise RuntimeError("forced project checkpoint cleanup failure")
+        await original_delete_thread(thread_id)
+
+    def record_warning(
+        message: str,
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        warning_calls.append((message, args, kwargs))
+
+    monkeypatch.setattr(history, "delete_thread", fail_one_checkpoint_cleanup)
+    monkeypatch.setattr(project_routes.logger, "warning", record_warning)
+
+    response = await client.delete(f"/api/v1/projects/{project['id']}")
+
+    assert response.status_code == 204
+    assert len(cleanup_calls) == len(thread_ids)
+    assert set(cleanup_calls) == set(thread_ids)
+    async with session_factory() as session:
+        assert await session.get(Project, UUID(project["id"])) is None
+        for thread_id in thread_ids:
+            assert await session.get(ChatThread, thread_id) is None
+    assert await _checkpoint_exists(app, failed_thread_id)
+    for thread_id in set(thread_ids) - {failed_thread_id}:
+        assert not await _checkpoint_exists(app, thread_id)
+    assert len(warning_calls) == 1
+    message, args, kwargs = warning_calls[0]
+    assert "Failed to delete LangGraph checkpoint history" in message
+    assert str(failed_thread_id) in message % args
+    assert kwargs == {"exc_info": True}
+
+
+async def test_delete_project_without_threads_skips_checkpoint_cleanup(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "No chat threads"})
+    ).json()
+    cleanup_calls: list[UUID] = []
+
+    async def record_checkpoint_cleanup(thread_id: UUID) -> None:
+        cleanup_calls.append(thread_id)
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_checkpoint_cleanup,
+    )
+
+    response = await client.delete(f"/api/v1/projects/{project['id']}")
+
+    assert response.status_code == 204
+    assert cleanup_calls == []
+
+
+async def test_delete_missing_project_does_not_cleanup_checkpoint_namespaces(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unrelated_thread_id = uuid4()
+    await _seed_checkpoint(app, unrelated_thread_id)
+    cleanup_calls: list[UUID] = []
+
+    async def record_checkpoint_cleanup(thread_id: UUID) -> None:
+        cleanup_calls.append(thread_id)
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_checkpoint_cleanup,
+    )
+
+    response = await client.delete(f"/api/v1/projects/{uuid4()}")
+
+    assert response.status_code == 404
+    assert cleanup_calls == []
+    assert await _checkpoint_exists(app, unrelated_thread_id)
+
+
 async def test_project_delete_serializes_new_thread_and_fork_once(
     client,
     app,
@@ -502,6 +664,18 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
         )
         await session.commit()
 
+    await _seed_checkpoint(app, target_thread_id)
+    checkpoint_cleanup_calls: list[UUID] = []
+
+    async def record_checkpoint_cleanup(thread_id: UUID) -> None:
+        checkpoint_cleanup_calls.append(thread_id)
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_checkpoint_cleanup,
+    )
+
     original_delete_orphaned_documents = DocumentsRepository.delete_orphaned_documents
     async with session_factory() as deletion_session:
 
@@ -527,6 +701,8 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
                 request=_route_request(app),
                 session=deletion_session,
             )
+    assert checkpoint_cleanup_calls == []
+    assert await _checkpoint_exists(app, target_thread_id)
     async with session_factory() as session:
         target_project = await session.get(Project, target_project_id)
         other_project = await session.get(Project, other_project_id)
@@ -683,6 +859,23 @@ async def _assert_document_metadata_count(
         )
         == expected_count
     )
+
+
+async def _seed_checkpoint(app, thread_id: UUID) -> None:
+    checkpointer = app.state.pdf_chat_checkpoint_history.checkpointer
+    await checkpointer.aput(
+        pdf_chat_agent_config(str(thread_id)),
+        empty_checkpoint(),
+        {},
+        {},
+    )
+    assert await _checkpoint_exists(app, thread_id)
+
+
+async def _checkpoint_exists(app, thread_id: UUID) -> bool:
+    checkpointer = app.state.pdf_chat_checkpoint_history.checkpointer
+    checkpoint = await checkpointer.aget_tuple(pdf_chat_agent_config(str(thread_id)))
+    return checkpoint is not None
 
 
 async def _count(session, model, *criteria) -> int:

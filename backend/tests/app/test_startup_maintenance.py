@@ -7,6 +7,7 @@ import logging
 from fastapi import FastAPI
 
 from app.chat.runs.mutation import ChatMutationAuthority
+from app.chat.runs.retained import RetainedChatRunManager
 from app.core.config import Settings
 import app.main as main_module
 
@@ -55,6 +56,12 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     release_maintenance = asyncio.Event()
     agent_started = False
     agent_closed = False
+    shutdown_order: list[str] = []
+
+    class RecordingRetainedChatRunManager(RetainedChatRunManager):
+        async def shutdown(self) -> None:
+            await super().shutdown()
+            shutdown_order.append("retained-runs")
 
     async def slow_startup_maintenance(app):
         maintenance_started.set()
@@ -68,6 +75,8 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     async def close_agent(app):
         nonlocal agent_closed
+        assert shutdown_order == ["retained-runs"]
+        shutdown_order.append("agent")
         agent_closed = True
         app.state.pdf_chat_agent = None
 
@@ -80,6 +89,9 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
     app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
+    app.state.retained_chat_run_manager = RecordingRetainedChatRunManager(
+        app.state.chat_mutation_authority
+    )
 
     manager = main_module._lifespan(app)
     entered = False
@@ -95,6 +107,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
             await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=0.5)
 
     assert agent_closed is True
+    assert shutdown_order == ["retained-runs", "agent"]
 
 
 async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(

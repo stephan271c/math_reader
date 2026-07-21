@@ -146,7 +146,7 @@ class CanonicalRunBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class PreparedChatRun:
-    """Immutable prepared run state handed to request-bound execution.
+    """Immutable prepared run state handed to process-owned execution.
 
     LangGraph messages are detached from their mutable integration values at
     construction. The already immutable admitted PDF context is retained as one
