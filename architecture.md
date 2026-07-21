@@ -202,14 +202,15 @@ The runtime document lifecycle is split across product-domain app packages and C
 - `ingestion/ocr.py`:
   - loads source PDF bytes from the database
   - delegates readiness and parsing through the boot-selected OCR provider
-  - accepts canonical results from either the GLM-OCR or MinerU adapter
-  - receives provider-admitted OCR markdown/JSON with NULs already removed
-  - stores OCR markdown/blocks and source hashes
+  - accepts `OcrParseResult` carrying owned `CanonicalOcrContent` from either the GLM-OCR or MinerU adapter
+  - keeps that provider-admitted value intact through orchestration and alignment snapshot construction
+  - serializes an explicit JSON-safe block copy plus Markdown and source hashes at persistence
   - clears stale statement rows, retrieval chunks, and alignment pages
   - transitions to `ocr_ready`
 
 - `documents/alignment.py`:
-  - builds page-level selection alignment shards from OCR markdown, OCR blocks, and source PDF bytes
+  - hydrates stored Markdown/JSON once into `CanonicalOcrContent`
+  - builds page-level selection alignment shards from the owned canonical content and source PDF bytes
   - writes `DocumentAlignmentPage` rows incrementally
   - validates cached pages by alignment version and artifact source hashes
 
@@ -253,7 +254,8 @@ the source PDF in a per-call temporary directory, awaits one fixed shell-free
 argv, eagerly reads the deterministic Markdown and v2 content-list artifacts,
 and deletes the directory. Its adapter strips NULs and temporary image-only
 links, omits non-emitting members, orders compound text by Markdown position,
-and validates monotonic alignment before producing the provider-neutral result.
+validates monotonic alignment, constructs admitted typed blocks without external
+reparsing, and returns the provider-neutral owned `CanonicalOcrContent` result.
 Generated MinerU images are not persisted.
 
 ### 2.5 Runtime Document Processing (`backend/doc_processing`)
@@ -268,7 +270,10 @@ Reusable, in-memory document transformations live in capability packages.
 - `selection/`: cached PDF-line-to-markdown alignment shard generation and selection-resolution core logic.
 - `matching/`: shared tokenization helpers for matching and scoring workflows.
 
-This library does not know about SQLAlchemy or Celery. App-domain services pass OCR inputs in and persist returned dictionaries/chunks.
+This library does not know about SQLAlchemy or Celery. Full OCR-source flows pass
+owned `CanonicalOcrContent` through trusted internal layers and create mutable
+payload copies only at persistence or consumer boundaries; Markdown-only readers
+may consume the serialized Markdown directly.
 
 ### 2.6 Chat Agent Runtime (`backend/app/chat/agent`)
 
@@ -593,12 +598,16 @@ Generated data directories, caches, dependency folders, and large experiment out
 - The Celery worker loads PDF bytes from `DocumentArtifact.source_pdf`.
 - The boot-selected provider owns task-time runtime readiness; local GLM boots
   are also shallow-probed by the launcher before the worker starts.
-- `DocumentOcrService` runs OCR and stores markdown, OCR blocks, and source hashes.
+- `DocumentOcrService` carries the provider's owned `CanonicalOcrContent` into one
+  alignment snapshot, then stores its Markdown, an explicit JSON-safe block copy,
+  and matching source hashes.
 - Stale statement rows, retrieval chunks, RAG manifest, and alignment pages are cleared.
 - Status moves to `ocr_ready`; if extraction config was supplied, the OCR task enqueues statement extraction.
 
 4. Selection alignment:
 - Alignment pages are built on demand from selection resolution, current-page context, or explicit service calls.
+- Stored Markdown/JSON is validated once into `CanonicalOcrContent`; downstream
+  alignment consumers reuse that trusted value without external reparsing.
 - `AlignmentIndexService` validates cache freshness using source hashes and alignment version.
 - Missing/stale pages trigger a rebuild into `document_alignment_pages`.
 

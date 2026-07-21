@@ -13,7 +13,10 @@ import pytest
 from sqlalchemy import event, select
 
 from app.core.config import Settings
-from app.document_pipeline.state import DocumentPipelineDocumentMissing
+from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
+    DocumentPipelineStateService,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
@@ -26,6 +29,7 @@ from app.documents.alignment.sources import (
 )
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentArtifactRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr import (
     DocumentOcrService,
     OcrSourcePdfMissingError,
@@ -37,7 +41,9 @@ from app.ingestion.ocr_providers.contracts import (
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
-from app.ingestion.ocr_providers.mineru_runtime import MineruRawOutputMetadata
+from app.ingestion.ocr_providers.mineru_runtime import (
+    MineruInvocationSettings,
+)
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -45,6 +51,7 @@ from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.observability.logging_helpers import capture_app_logger
@@ -89,9 +96,11 @@ class _SuccessfulAlignmentIndexService:
         self, **kwargs
     ) -> AlignmentBuildOrReplaceResult:
         source = kwargs["source"]
-        assert source.markdown_text == "# Parsed OCR"
-        assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
-        assert source.source_pdf == b"%PDF-1.4 fake"
+        assert source.source.content.markdown == "# Parsed OCR"
+        assert source.source.content.copy_blocks() == canonical_ocr_payload(
+            "Parsed OCR", index=1
+        )
+        assert source.source.source_pdf == b"%PDF-1.4 fake"
         assert kwargs["commit_on_success"] is False
         return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
@@ -133,10 +142,10 @@ class _FakeProvider:
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
         return OcrParseResult(
-            markdown="# Parsed OCR",
-            blocks=canonical_ocr_payload("Parsed OCR", index=1),
-            provider_name=self.identity.name,
-            provider_version=self.identity.version,
+            content=CanonicalOcrContent.from_admitted(
+                markdown="# Parsed OCR",
+                blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            ),
             provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
 
@@ -170,10 +179,10 @@ class _BlocklessProvider(_FakeProvider):
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
         return OcrParseResult(
-            markdown="Caption remains in Markdown",
-            blocks=[[]],
-            provider_name=self.identity.name,
-            provider_version=self.identity.version,
+            content=CanonicalOcrContent.from_admitted(
+                markdown="Caption remains in Markdown",
+                blocks=[[]],
+            ),
         )
 
 
@@ -186,54 +195,12 @@ class _FakeGlmRuntimeManager:
         self.calls += 1
 
 
-def test_ocr_parse_result_rejects_empty_markdown() -> None:
-    with pytest.raises(ValueError, match="OCR markdown output was empty."):
-        OcrParseResult(
-            markdown=" \n\t",
-            blocks=canonical_ocr_payload("Parsed OCR", index=1),
-            provider_name="fake-ocr",
-        )
-
-
-def test_ocr_parse_result_rejects_empty_outer_page_payload() -> None:
-    with pytest.raises(ValueError, match="must contain at least one page"):
-        OcrParseResult(
-            markdown="# Parsed OCR",
-            blocks=[],
-            provider_name="fake-ocr",
-        )
-
-
-@pytest.mark.parametrize("blocks", [[[]], [[], []]])
-def test_ocr_parse_result_rejects_pages_without_retained_text_blocks(
-    blocks: OcrBlocksPayload,
-) -> None:
-    with pytest.raises(ValueError, match="at least one retained text block"):
-        OcrParseResult(
-            markdown="Caption remains in Markdown",
-            blocks=blocks,
-            provider_name="fake-ocr",
-        )
-
-
-def test_ocr_parse_result_accepts_empty_pages_when_one_page_has_retained_text() -> None:
-    parse_result = OcrParseResult(
-        markdown="# Parsed OCR",
-        blocks=[[], *canonical_ocr_payload("Parsed OCR", index=1), []],
-        provider_name="fake-ocr",
-    )
-
-    assert len(parse_result.blocks) == 3
-    assert parse_result.blocks[0] == []
-    assert parse_result.blocks[1][0]["content"] == "Parsed OCR"
-    assert parse_result.blocks[2] == []
-
-
 def test_ocr_parse_result_exposes_summary_payload() -> None:
     parse_result = OcrParseResult(
-        markdown="# Parsed OCR",
-        blocks=canonical_ocr_payload("Parsed OCR", index=1),
-        provider_name="fake-ocr",
+        content=CanonicalOcrContent.from_admitted(
+            markdown="# Parsed OCR",
+            blocks=canonical_ocr_payload("Parsed OCR", index=1),
+        ),
         provider_metadata=OcrProviderMetadata(model="fake-model"),
     )
 
@@ -276,6 +243,7 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderIdentity,
     OcrProviderMetadata,
 )
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
 
@@ -294,19 +262,21 @@ class FakeProvider:
         assert source_pdf == b"%PDF-1.4 isolated"
         self.parse_calls += 1
         return OcrParseResult(
-            markdown="# Isolated OCR",
-            blocks=[[
-                {
-                    "index": 4,
-                    "label": "text",
-                    "native_label": "text",
-                    "bbox_2d": [1, 2, 3, 4],
-                    "polygon": [[1, 2], [3, 2], [3, 4], [1, 4]],
-                    "content": "Isolated OCR",
-                }
-            ]],
-            provider_name=self.identity.name,
-            provider_version=self.identity.version,
+            content=CanonicalOcrContent.from_admitted(
+                markdown="# Isolated OCR",
+                blocks=[
+                    [
+                        {
+                            "index": 4,
+                            "label": "text",
+                            "native_label": "text",
+                            "bbox_2d": [1, 2, 3, 4],
+                            "polygon": [[1, 2], [3, 2], [3, 4], [1, 4]],
+                            "content": "Isolated OCR",
+                        }
+                    ]
+                ],
+            ),
             provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
 
@@ -335,8 +305,8 @@ async def exercise_service_paths():
         b"%PDF-1.4 isolated",
         recorder,
     )
-    assert result.markdown == "# Isolated OCR"
-    assert result.blocks[0][0]["content"] == "Isolated OCR"
+    assert result.content.markdown == "# Isolated OCR"
+    assert result.content.copy_blocks()[0][0]["content"] == "Isolated OCR"
     assert recorder.events == [
         ("runtime_ensure", "started"),
         ("runtime_ensure", "ready"),
@@ -437,8 +407,10 @@ async def test_document_ocr_service_persists_results(
         assert artifact.ocr_markdown == "# Parsed OCR"
         assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
         expected_source = AlignmentSourceSnapshot(
-            markdown_text="# Parsed OCR",
-            ocr_blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            content=CanonicalOcrContent.from_admitted(
+                markdown="# Parsed OCR",
+                blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            ),
             source_pdf=b"%PDF-1.4 fake",
         )
         assert (
@@ -487,10 +459,10 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
         alignment_inputs.update(
             {
                 "document_id": source.document_id,
-                "markdown_text": source.markdown_text,
-                "ocr_blocks": source.ocr_blocks,
-                "source_pdf": source.source_pdf,
-                "source_hashes": source.source_hashes.as_alignment_json(),
+                "markdown_text": source.source.content.markdown,
+                "ocr_blocks": source.source.content.copy_blocks(),
+                "source_pdf": source.source.source_pdf,
+                "source_hashes": source.source.source_hashes.as_alignment_json(),
                 "commit_on_success": kwargs["commit_on_success"],
             }
         )
@@ -518,7 +490,11 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
+        rebuild_source = await DocumentsRepository(
+            session
+        ).get_alignment_page_build_source(document_id)
         assert artifact is not None
+        assert rebuild_source is not None
         assert {
             "source_pdf": artifact.source_pdf,
             "ocr_markdown": artifact.ocr_markdown,
@@ -535,6 +511,32 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
             "rag_manifest_json": None,
         }
 
+    runtime_events = {
+        event.event_type: event
+        for event in await _events_for_document(session_factory, document_id)
+    }
+    runtime_payload = {
+        "ocr_provider": "glmocr",
+        "ocr_provider_version": "0.1.5",
+        "ocr_api_host": "127.0.0.1",
+        "ocr_api_port": 8080,
+        "ocr_manage_container": True,
+        "verify_generation": True,
+    }
+    assert runtime_events[
+        "document_pipeline.ocr.runtime_ensure.started"
+    ].payload_json == {
+        "stage": "runtime_ensure",
+        "status": "started",
+        **runtime_payload,
+    }
+    assert runtime_events[
+        "document_pipeline.ocr.runtime_ensure.ready"
+    ].payload_json == {
+        "stage": "runtime_ensure",
+        "status": "ready",
+        **runtime_payload,
+    }
     assert runtime_manager.calls == 1
     assert alignment_inputs == {
         "document_id": document_id,
@@ -604,14 +606,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
                 },
             ]
         ],
-        metadata=MineruRawOutputMetadata(
-            provider="mineru",
-            version="3.4.0",
-            method="auto",
-            backend="hybrid-engine",
-            effort="medium",
-            content_list_version="v2",
-        ),
+        invocation=MineruInvocationSettings(),
     )
 
     class _MineruFixtureProvider(_FakeProvider):
@@ -691,8 +686,10 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     outcome = await service.process_document(document_id)
 
     expected_source = AlignmentSourceSnapshot(
-        markdown_text=expected_markdown,
-        ocr_blocks=expected_blocks,
+        content=CanonicalOcrContent.from_admitted(
+            markdown=expected_markdown,
+            blocks=expected_blocks,
+        ),
         source_pdf=source_pdf,
     )
     expected_hashes = expected_source.source_hashes.as_alignment_json()
@@ -710,6 +707,8 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
         ),
         "commit_on_success": False,
     }
+    assert stored_inputs["source"].content is normalized_result.content
+    assert alignment_inputs["source"].source.content is normalized_result.content
     assert stored_inputs["source"].source_hashes.as_artifact_update() == expected_hashes
     assert session.commit_calls == 1
 
@@ -747,18 +746,10 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
                 },
             ]
         ],
-        metadata=MineruRawOutputMetadata(
-            provider="mineru",
-            version="3.4.0",
-            method="auto",
-            backend="hybrid-engine",
-            effort="medium",
-            content_list_version="v2",
-        ),
+        invocation=MineruInvocationSettings(),
     )
     source = AlignmentSourceSnapshot(
-        markdown_text=result.markdown,
-        ocr_blocks=result.blocks,
+        content=result.content,
         source_pdf=source_pdf,
     )
 
@@ -771,9 +762,13 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
+        rebuild_source = await DocumentsRepository(
+            session
+        ).get_alignment_page_build_source(document_id)
         assert artifact is not None
-        assert artifact.ocr_markdown == result.markdown
-        assert artifact.ocr_blocks_json == result.blocks
+        assert rebuild_source is not None
+        assert artifact.ocr_markdown == result.content.markdown
+        assert artifact.ocr_blocks_json == result.content.copy_blocks()
         assert {
             "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
             "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
@@ -781,6 +776,64 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
         } == source.source_hashes.as_artifact_update()
         assert "\x00" not in artifact.ocr_markdown
         assert "images/temporary.png" not in artifact.ocr_markdown
+        assert rebuild_source.source.content.markdown == result.content.markdown
+        assert (
+            rebuild_source.source.content.copy_blocks() == result.content.copy_blocks()
+        )
+        assert rebuild_source.source.source_hashes == source.source_hashes
+
+
+async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    source_pdf = b"%PDF mutation-isolated source"
+    original_blocks: OcrBlocksPayload = [
+        canonical_ocr_payload("Stable persisted OCR", index=4)[0],
+        [],
+    ]
+    content = CanonicalOcrContent.from_admitted(
+        markdown="Stable persisted OCR",
+        blocks=original_blocks,
+    )
+    source = AlignmentSourceSnapshot(content=content, source_pdf=source_pdf)
+    expected_blocks = content.copy_blocks()
+    expected_hashes = source.source_hashes
+
+    original_blocks[0][0]["content"] = "mutated constructor input"
+    original_blocks.append(canonical_ocr_payload("injected page")[0])
+    caller_blocks = content.copy_blocks()
+    caller_blocks[0][0]["content"] = "mutated caller copy"
+    caller_blocks.clear()
+
+    async with session_factory() as session:
+        await DocumentPipelineStateService(session).store_ocr_success(
+            document_id=document_id,
+            source=source,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        rebuild_source = await DocumentsRepository(
+            session
+        ).get_alignment_page_build_source(document_id)
+
+    assert artifact is not None
+    assert rebuild_source is not None
+    assert artifact.ocr_markdown == "Stable persisted OCR"
+    assert artifact.ocr_blocks_json == expected_blocks
+    assert {
+        "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+        "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+        "source_pdf_sha256": artifact.source_pdf_sha256,
+    } == expected_hashes.as_artifact_update()
+    assert rebuild_source.source.content.markdown == "Stable persisted OCR"
+    assert rebuild_source.source.content.copy_blocks() == expected_blocks
+    assert rebuild_source.source.content.page_count == 2
+    assert rebuild_source.source.content.block_count == 1
+    assert rebuild_source.source.source_hashes == expected_hashes
 
 
 async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(

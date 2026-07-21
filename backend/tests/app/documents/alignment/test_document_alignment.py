@@ -30,6 +30,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.selection.alignment import AlignmentPageShard
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import (
     ArtifactSourceDigests,
     AlignmentSourceHashes,
@@ -120,41 +121,22 @@ def test_alignment_source_hashes_reject_invalid_ocr_markdown_digest(
         )
 
 
-def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
+def test_build_alignment_source_hashes_requires_canonical_content_and_pdf() -> None:
     valid_source = alignment_source_fixture()
+    content = CanonicalOcrContent.from_admitted(
+        markdown=valid_source.markdown_text,
+        blocks=valid_source.ocr_blocks,
+    )
 
-    with pytest.raises(ValueError, match="non-empty OCR markdown"):
+    with pytest.raises(TypeError, match="CanonicalOcrContent"):
         build_alignment_source_hashes(
-            markdown_text="",
-            ocr_blocks=valid_source.ocr_blocks,
-            source_pdf=valid_source.source_pdf,
-        )
-
-    with pytest.raises(ValueError, match="OCR blocks"):
-        build_alignment_source_hashes(
-            markdown_text="Mapped markdown.",
-            ocr_blocks=None,
-            source_pdf=b"%PDF-1.4 fake",
-        )
-
-    with pytest.raises(ValueError, match="OCR blocks"):
-        build_alignment_source_hashes(
-            markdown_text="Mapped markdown.",
-            ocr_blocks=[],
-            source_pdf=b"%PDF-1.4 fake",
-        )
-
-    with pytest.raises(ValueError, match="retained OCR text block"):
-        build_alignment_source_hashes(
-            markdown_text=valid_source.markdown_text,
-            ocr_blocks=[[]],
+            content={"markdown": valid_source.markdown_text},  # type: ignore[arg-type]
             source_pdf=valid_source.source_pdf,
         )
 
     with pytest.raises(ValueError, match="source_pdf"):
         build_alignment_source_hashes(
-            markdown_text=valid_source.markdown_text,
-            ocr_blocks=valid_source.ocr_blocks,
+            content=content,
             source_pdf=b"",
         )
 
@@ -575,8 +557,10 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
     assert source == AlignmentPageBuildSource(
         document_id=document_id,
         source=AlignmentSourceSnapshot(
-            markdown_text=source_fixture.markdown_text,
-            ocr_blocks=source_fixture.ocr_blocks,
+            content=CanonicalOcrContent.from_admitted(
+                markdown=source_fixture.markdown_text,
+                blocks=source_fixture.ocr_blocks,
+            ),
             source_pdf=source_fixture.source_pdf,
         ),
     )

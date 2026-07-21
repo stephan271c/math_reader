@@ -279,7 +279,7 @@ class AlignmentIndexService:
                     session
                 ).update_artifact_source_hashes(
                     document_id=source.document_id,
-                    source_hashes=source.source_hashes,
+                    source_hashes=source.source.source_hashes,
                 )
                 if artifact is None:
                     raise AlignmentSourceOcrNotReadyError(

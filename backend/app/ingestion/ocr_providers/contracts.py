@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypeAlias
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload, iter_ocr_page_blocks
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 
 OcrObservabilityValue: TypeAlias = str | int | bool | None
@@ -77,28 +77,18 @@ class OcrProviderMetadata:
 class OcrParseResult:
     """Canonical OCR artifact data admitted by one provider adapter."""
 
-    markdown: str
-    blocks: OcrBlocksPayload
-    provider_name: str
-    provider_version: str | None = None
+    content: CanonicalOcrContent
     provider_metadata: OcrProviderMetadata = OcrProviderMetadata()
 
     def __post_init__(self) -> None:
-        if not self.markdown.strip():
-            raise ValueError("OCR markdown output was empty.")
-        if not self.blocks:
-            raise ValueError("OCR blocks output must contain at least one page.")
-        if not any(iter_ocr_page_blocks(self.blocks)):
-            raise ValueError(
-                "OCR blocks output must contain at least one retained text block."
-            )
-        OcrProviderIdentity(self.provider_name, self.provider_version)
+        if not isinstance(self.content, CanonicalOcrContent):
+            raise TypeError("OcrParseResult.content must be CanonicalOcrContent.")
 
     def summary_payload(self) -> dict[str, int | str]:
         return {
-            "markdown_char_count": len(self.markdown),
-            "page_count": len(self.blocks),
-            "block_count": sum(len(page) for page in self.blocks),
+            "markdown_char_count": len(self.content.markdown),
+            "page_count": self.content.page_count,
+            "block_count": self.content.block_count,
             **self.provider_metadata.observability_fields(),
         }
 

@@ -34,7 +34,7 @@ from app.observability.stage_recorder import (
     PipelineStageRecorder,
     run_observed_stage,
 )
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> None:
         stage = "runtime_ensure"
-        payload = self._runtime_payload(verify_generation=True)
+        payload = self.provider.runtime_observability_payload(verify_generation=True)
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -182,8 +182,7 @@ class DocumentOcrService:
             operation=lambda: (
                 self._store_ocr_success_and_build_or_replace_alignment_pages(
                     document_id,
-                    parse_result.markdown,
-                    parse_result.blocks,
+                    parse_result.content,
                     source_pdf,
                     recorder,
                 )
@@ -221,8 +220,7 @@ class DocumentOcrService:
     async def _store_ocr_success_and_build_or_replace_alignment_pages(
         self,
         document_id: UUID,
-        markdown: str,
-        blocks: OcrBlocksPayload,
+        content: CanonicalOcrContent,
         source_pdf: bytes,
         recorder: PipelineStageRecorder,
     ) -> bool:
@@ -230,8 +228,7 @@ class DocumentOcrService:
             # This snapshot is the provenance boundary for OCR storage and
             # alignment; downstream hashes refer to these exact inputs.
             source = AlignmentSourceSnapshot(
-                markdown_text=markdown,
-                ocr_blocks=blocks,
+                content=content,
                 source_pdf=source_pdf,
             )
             await DocumentPipelineStateService(session).store_ocr_success(
@@ -306,13 +303,6 @@ class DocumentOcrService:
             except DocumentPipelineDocumentMissing:
                 return
             await session.commit()
-
-    def _runtime_payload(self, *, verify_generation: bool) -> dict[str, object]:
-        return dict(
-            self.provider.runtime_observability_payload(
-                verify_generation=verify_generation
-            )
-        )
 
 
 def _duration_ms(start: float) -> int:

@@ -10,11 +10,11 @@ import pytest
 from pydantic import ValidationError
 
 import app.settings.ocr as ocr_module
+from app.ingestion.ocr_providers.mineru_runtime import UnavailableMineruRuntime
 from app.settings.ocr import (
     DEFAULT_OCR_PREFERENCE,
     GlmOcrPreference,
     MineruOcrPreference,
-    MineruRuntimeStatus,
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigFile,
     OcrConfigRepository,
@@ -494,12 +494,10 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
 
     async def capture(active_preference):
         calls.append(active_preference)
-        return MineruRuntimeStatus(
-            available=False,
-            executable=active_preference.mineru_executable,
-            version=None,
-            discovery_source="configured",
+        return UnavailableMineruRuntime(
             reason="MinerU executable could not be started.",
+            discovery_source="configured",
+            attempted_executable=active_preference.mineru_executable,
         )
 
     monkeypatch.setattr(celery_module, "capture_process_mineru_readiness", capture)

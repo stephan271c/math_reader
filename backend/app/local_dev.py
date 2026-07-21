@@ -177,9 +177,6 @@ class ManagedChild:
         except ProcessLookupError:
             pass
 
-    def reap(self, *, timeout: float) -> None:
-        self.process.wait(timeout=timeout)
-
     def verify_settled(self) -> None:
         if self.process.poll() is None:
             raise LocalDevError(
@@ -221,10 +218,6 @@ def _environment_float(
     if value <= 0:
         raise LocalDevError(f"{name} must be a positive number.")
     return value
-
-
-def _environment_flag(environment: Mapping[str, str], name: str) -> bool:
-    return environment.get(name, "0").strip().lower() in {"1", "true", "yes"}
 
 
 def build_launch_plan(
@@ -332,10 +325,15 @@ def build_launch_plan(
         "NEXT_PUBLIC_API_URL",
         f"http://localhost:{backend_port}",
     )
+    keep_compose = environment.get("DEV_KEEP_COMPOSE", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
     return LaunchPlan(
         provider=preference.provider,
-        keep_compose=_environment_flag(environment, "DEV_KEEP_COMPOSE"),
+        keep_compose=keep_compose,
         infrastructure_timeout_seconds=_environment_float(
             environment,
             "DEV_INFRASTRUCTURE_STARTUP_TIMEOUT_SECONDS",
@@ -566,7 +564,7 @@ class LocalDevLauncher:
             settlement_deadline = self._monotonic() + self.plan.shutdown_timeout_seconds
             for child in reversed(self._children):
                 try:
-                    child.reap(
+                    child.process.wait(
                         timeout=max(0.0, settlement_deadline - self._monotonic())
                     )
                 except subprocess.TimeoutExpired:

@@ -18,7 +18,7 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
-from doc_processing.layout.bbox_index import parse_external_ocr_blocks_payload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 
 GLM_OCR_PROVIDER_NAME = "glmocr"
@@ -135,11 +135,10 @@ class GlmOcrProvider:
 
         markdown = strip_nul_chars_from_string(response.markdown_result or "")
         raw_blocks = strip_nul_chars(response.json_result)
-        blocks = parse_external_ocr_blocks_payload(raw_blocks)
         return OcrParseResult(
-            markdown=markdown,
-            blocks=blocks,
-            provider_name=self.identity.name,
-            provider_version=self.identity.version,
+            content=CanonicalOcrContent.from_external(
+                markdown=markdown,
+                blocks=raw_blocks,
+            ),
             provider_metadata=OcrProviderMetadata(model=GLM_OCR_MODEL),
         )

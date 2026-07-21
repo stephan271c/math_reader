@@ -18,6 +18,7 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.models import DocumentStatement
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
@@ -179,7 +180,7 @@ async def test_rag_chunking_allows_empty_statement_rows(
     statement = "Text with no extracted statements."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=statement,
-        ocr_blocks_json=[],
+        ocr_blocks_json=canonical_ocr_payload(statement),
     )
 
     def fake_run_rag_chunking(**kwargs):
@@ -403,8 +404,10 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
         expected_dimensions=1024,
     )
     replacement_source = AlignmentSourceSnapshot(
-        markdown_text="New OCR source.",
-        ocr_blocks=canonical_ocr_payload("New OCR source."),
+        content=CanonicalOcrContent.from_admitted(
+            markdown="New OCR source.",
+            blocks=canonical_ocr_payload("New OCR source."),
+        ),
         source_pdf=default_ocr_source_pdf(),
     )
     service = RAGIndexingService(session_factory)

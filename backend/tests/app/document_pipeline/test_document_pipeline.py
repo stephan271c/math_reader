@@ -34,6 +34,7 @@ from doc_processing.extraction.contracts import (
     NormalizedExtractionPayload,
     StatementPipelineConfig,
 )
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
@@ -580,8 +581,10 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
 
     async with session_factory() as session:
         source = AlignmentSourceSnapshot(
-            markdown_text="new markdown",
-            ocr_blocks=canonical_ocr_payload("new", index=1),
+            content=CanonicalOcrContent.from_admitted(
+                markdown="new markdown",
+                blocks=canonical_ocr_payload("new", index=1),
+            ),
             source_pdf=default_ocr_source_pdf(),
         )
         document = await DocumentPipelineStateService(session).store_ocr_success(
@@ -642,8 +645,10 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
     document_id = uuid4()
     source_pdf = default_ocr_source_pdf()
     source = AlignmentSourceSnapshot(
-        markdown_text="inserted markdown",
-        ocr_blocks=canonical_ocr_payload("inserted", index=1),
+        content=CanonicalOcrContent.from_admitted(
+            markdown="inserted markdown",
+            blocks=canonical_ocr_payload("inserted", index=1),
+        ),
         source_pdf=source_pdf,
     )
     async with session_factory() as session:
@@ -670,8 +675,8 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.source_pdf == source_pdf
-        assert artifact.ocr_markdown == source.markdown_text
-        assert artifact.ocr_blocks_json == source.ocr_blocks
+        assert artifact.ocr_markdown == source.content.markdown
+        assert artifact.ocr_blocks_json == source.content.copy_blocks()
         assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
         assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
         assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256

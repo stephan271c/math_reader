@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import logging
@@ -14,27 +13,17 @@ import shutil
 import signal
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import perf_counter
-from types import MappingProxyType
 from typing import BinaryIO, Literal
 
 from app.core.config import Settings, get_settings
 from app.observability.redaction import sanitize_observability_text
-from app.settings.ocr import MineruRuntimeStatus, OcrPreference
+from app.settings.ocr import MineruOcrPreference, OcrPreference
 
 
 logger = logging.getLogger(__name__)
 
-type MineruJsonValue = (
-    None
-    | bool
-    | int
-    | float
-    | str
-    | tuple[MineruJsonValue, ...]
-    | Mapping[str, MineruJsonValue]
-)
-
 MINERU_PROVIDER_NAME = "mineru"
+MINERU_CONTENT_LIST_VERSION: Literal["v2"] = "v2"
 MINERU_VERSION_PROBE_TIMEOUT_SECONDS = 5.0
 MINERU_TERMINATION_GRACE_SECONDS = 5.0
 MINERU_DIAGNOSTIC_TAIL_BYTES = 4096
@@ -52,6 +41,47 @@ class MineruRuntimeTimeoutError(MineruRuntimeError):
     """A MinerU child exceeded its application-owned execution timeout."""
 
 
+type MineruDiscoverySource = Literal["configured", "path"]
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableMineruRuntime:
+    """A resolved MinerU executable that is ready for worker-owned execution."""
+
+    executable: str
+    version: str
+    discovery_source: MineruDiscoverySource
+
+    def __post_init__(self) -> None:
+        if not self.executable.strip():
+            raise ValueError("Available MinerU runtime requires an executable.")
+        if not self.version.strip():
+            raise ValueError("Available MinerU runtime requires a version.")
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableMineruRuntime:
+    """A safely described operational failure to resolve MinerU at worker boot."""
+
+    reason: str
+    discovery_source: MineruDiscoverySource
+    attempted_executable: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.reason.strip():
+            raise ValueError("Unavailable MinerU runtime requires an error reason.")
+        if (
+            self.attempted_executable is not None
+            and not self.attempted_executable.strip()
+        ):
+            raise ValueError(
+                "Attempted MinerU executable must be nonblank when present."
+            )
+
+
+type MineruRuntime = AvailableMineruRuntime | UnavailableMineruRuntime
+
+
 @dataclass(frozen=True, slots=True)
 class MineruInvocationSettings:
     """Application-owned MinerU defaults; these are not user preferences."""
@@ -62,7 +92,6 @@ class MineruInvocationSettings:
 
     def observability_fields(self) -> dict[str, str]:
         return {
-            "ocr_provider": MINERU_PROVIDER_NAME,
             "ocr_method": self.method,
             "ocr_backend": self.backend,
             "ocr_effort": self.effort,
@@ -70,30 +99,17 @@ class MineruInvocationSettings:
 
 
 @dataclass(frozen=True, slots=True)
-class MineruRawOutputMetadata:
-    provider: Literal["mineru"]
-    version: str
-    method: Literal["auto"]
-    backend: Literal["hybrid-engine"]
-    effort: Literal["medium"]
-    content_list_version: Literal["v2"]
+class MineruExecutionContext:
+    """Immutable ready runtime and invocation settings for one runner/provider."""
 
-    def observability_fields(self) -> dict[str, str]:
-        return {
-            "ocr_provider": self.provider,
-            "ocr_provider_version": self.version,
-            "ocr_method": self.method,
-            "ocr_backend": self.backend,
-            "ocr_effort": self.effort,
-            "ocr_content_list_version": self.content_list_version,
-        }
+    runtime: AvailableMineruRuntime
+    invocation: MineruInvocationSettings = MineruInvocationSettings()
 
 
 @dataclass(frozen=True, slots=True)
 class MineruRawOutput:
     markdown: str
-    content_list: MineruJsonValue
-    metadata: MineruRawOutputMetadata
+    content_list: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,11 +257,8 @@ class MineruExecutableResolver:
     ) -> None:
         self.version_timeout_seconds = version_timeout_seconds
 
-    async def resolve(self, preference: OcrPreference) -> MineruRuntimeStatus | None:
-        if preference.provider != MINERU_PROVIDER_NAME:
-            return None
-
-        source: Literal["configured", "path"]
+    async def resolve(self, preference: MineruOcrPreference) -> MineruRuntime:
+        source: MineruDiscoverySource
         if preference.mineru_executable is not None:
             executable = preference.mineru_executable
             source = "configured"
@@ -253,12 +266,9 @@ class MineruExecutableResolver:
             source = "path"
             executable = shutil.which(MINERU_PROVIDER_NAME)
             if executable is None:
-                return MineruRuntimeStatus(
-                    available=False,
-                    executable=None,
-                    version=None,
-                    discovery_source=source,
+                return UnavailableMineruRuntime(
                     reason="MinerU executable was not found on PATH.",
+                    discovery_source=source,
                 )
 
         try:
@@ -268,57 +278,47 @@ class MineruExecutableResolver:
                 termination_grace_seconds=MINERU_TERMINATION_GRACE_SECONDS,
             )
         except MineruRuntimeTimeoutError:
-            return MineruRuntimeStatus(
-                available=False,
-                executable=executable,
-                version=None,
-                discovery_source=source,
+            return UnavailableMineruRuntime(
                 reason="MinerU version probe timed out.",
-            )
-        except (OSError, ValueError):
-            return MineruRuntimeStatus(
-                available=False,
-                executable=executable,
-                version=None,
                 discovery_source=source,
+                attempted_executable=executable,
+            )
+        except OSError:
+            return UnavailableMineruRuntime(
                 reason="MinerU executable could not be started.",
+                discovery_source=source,
+                attempted_executable=executable,
             )
 
         if result.returncode != 0:
-            return MineruRuntimeStatus(
-                available=False,
-                executable=executable,
-                version=None,
-                discovery_source=source,
+            return UnavailableMineruRuntime(
                 reason="MinerU version probe exited unsuccessfully.",
+                discovery_source=source,
+                attempted_executable=executable,
             )
         version_match = _VERSION_PATTERN.search(result.diagnostic_tail)
         if version_match is None:
-            return MineruRuntimeStatus(
-                available=False,
-                executable=executable,
-                version=None,
-                discovery_source=source,
+            return UnavailableMineruRuntime(
                 reason="MinerU version output was not recognized.",
+                discovery_source=source,
+                attempted_executable=executable,
             )
-        return MineruRuntimeStatus(
-            available=True,
+        return AvailableMineruRuntime(
             executable=executable,
             version=version_match.group(1),
             discovery_source=source,
-            reason=None,
         )
 
 
 _process_readiness_captured = False
-_process_mineru_readiness: MineruRuntimeStatus | None = None
+_process_mineru_readiness: MineruRuntime | None = None
 
 
 async def capture_process_mineru_readiness(
     preference: OcrPreference,
     *,
     resolver: MineruExecutableResolver | None = None,
-) -> MineruRuntimeStatus | None:
+) -> MineruRuntime | None:
     """Resolve active MinerU at most once for this process lifetime."""
 
     global _process_mineru_readiness, _process_readiness_captured
@@ -334,7 +334,7 @@ async def capture_process_mineru_readiness(
     return readiness
 
 
-def get_process_mineru_readiness() -> MineruRuntimeStatus | None:
+def get_process_mineru_readiness() -> MineruRuntime | None:
     if not _process_readiness_captured:
         raise RuntimeError("MinerU readiness has not been captured for this process.")
     return _process_mineru_readiness
@@ -348,45 +348,69 @@ def clear_process_mineru_readiness_cache() -> None:
     _process_readiness_captured = False
 
 
+@dataclass(frozen=True, slots=True, init=False)
 class MineruRawRunner:
     """Run one MinerU child while owning its process and temporary outputs."""
 
+    _execution_context: MineruExecutionContext
+    timeout_seconds: float
+    termination_grace_seconds: float
+
     def __init__(
         self,
-        readiness: MineruRuntimeStatus,
+        context: MineruExecutionContext,
         *,
         settings: Settings | None = None,
-        invocation: MineruInvocationSettings = MineruInvocationSettings(),
     ) -> None:
-        if not readiness.available or readiness.executable is None:
-            raise ValueError("MinerU raw execution requires an available runtime.")
-        if readiness.version is None:
-            raise ValueError("Available MinerU runtime must include a version.")
         app_settings = settings or get_settings()
-        self.readiness = readiness
-        self._version = readiness.version
-        self.invocation = invocation
-        self.timeout_seconds = float(app_settings.ocr_task_soft_time_limit_seconds)
+        object.__setattr__(self, "_execution_context", context)
+        object.__setattr__(
+            self,
+            "timeout_seconds",
+            float(app_settings.ocr_task_soft_time_limit_seconds),
+        )
         hard_limit_margin = (
             app_settings.ocr_task_time_limit_seconds
             - app_settings.ocr_task_soft_time_limit_seconds
         )
-        self.termination_grace_seconds = min(
-            MINERU_TERMINATION_GRACE_SECONDS,
-            max(0.1, hard_limit_margin / 2),
+        object.__setattr__(
+            self,
+            "termination_grace_seconds",
+            min(
+                MINERU_TERMINATION_GRACE_SECONDS,
+                max(0.1, hard_limit_margin / 2),
+            ),
         )
 
+    @property
+    def execution_context(self) -> MineruExecutionContext:
+        return self._execution_context
+
     async def run_pdf(self, source_pdf: bytes) -> MineruRawOutput:
+        context = self.execution_context
         with TemporaryDirectory(prefix="math-reader-mineru-") as temporary_dir:
             job_root = Path(temporary_dir)
             input_path = job_root / "source.pdf"
             output_root = job_root / "output"
             input_path.write_bytes(source_pdf)
             output_root.mkdir()
-            argv = self._command(input_path=input_path, output_root=output_root)
+            argv = (
+                context.runtime.executable,
+                "-p",
+                str(input_path),
+                "-o",
+                str(output_root),
+                "-m",
+                context.invocation.method,
+                "-b",
+                context.invocation.backend,
+                "--effort",
+                context.invocation.effort,
+            )
             fields = {
-                **self.invocation.observability_fields(),
-                "ocr_provider_version": self._version,
+                "ocr_provider": MINERU_PROVIDER_NAME,
+                **context.invocation.observability_fields(),
+                "ocr_provider_version": context.runtime.version,
             }
             started_at = perf_counter()
             logger.info("MinerU execution started.", extra=fields)
@@ -399,7 +423,7 @@ class MineruRawRunner:
             except asyncio.CancelledError:
                 logger.info("MinerU execution cancelled.", extra=fields)
                 raise
-            except (OSError, ValueError) as exc:
+            except OSError as exc:
                 raise MineruRuntimeError(
                     "MinerU executable could not be started."
                 ) from exc
@@ -422,14 +446,12 @@ class MineruRawRunner:
                     f"MinerU exited with status {result.returncode}."
                 )
 
-            artifact_root = output_root / input_path.stem / self.invocation.method
+            artifact_root = output_root / input_path.stem / context.invocation.method
             try:
                 markdown = (artifact_root / "source.md").read_text(encoding="utf-8")
-                content_list = _freeze_json(
-                    json.loads(
-                        (artifact_root / "source_content_list_v2.json").read_text(
-                            encoding="utf-8"
-                        )
+                content_list = json.loads(
+                    (artifact_root / "source_content_list_v2.json").read_text(
+                        encoding="utf-8"
                     )
                 )
             except OSError as exc:
@@ -442,19 +464,12 @@ class MineruRawRunner:
             output = MineruRawOutput(
                 markdown=markdown,
                 content_list=content_list,
-                metadata=MineruRawOutputMetadata(
-                    provider=MINERU_PROVIDER_NAME,
-                    version=self._version,
-                    method=self.invocation.method,
-                    backend=self.invocation.backend,
-                    effort=self.invocation.effort,
-                    content_list_version="v2",
-                ),
             )
             logger.info(
                 "MinerU execution completed.",
                 extra={
-                    **output.metadata.observability_fields(),
+                    **fields,
+                    "ocr_content_list_version": MINERU_CONTENT_LIST_VERSION,
                     "duration_ms": max(
                         0,
                         round((perf_counter() - started_at) * 1000),
@@ -462,35 +477,3 @@ class MineruRawRunner:
                 },
             )
             return output
-
-    def _command(self, *, input_path: Path, output_root: Path) -> tuple[str, ...]:
-        executable = self.readiness.executable
-        assert executable is not None
-        return (
-            executable,
-            "-p",
-            str(input_path),
-            "-o",
-            str(output_root),
-            "-m",
-            self.invocation.method,
-            "-b",
-            self.invocation.backend,
-            "--effort",
-            self.invocation.effort,
-        )
-
-
-def _freeze_json(value: object) -> MineruJsonValue:
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, list):
-        return tuple(_freeze_json(item) for item in value)
-    if isinstance(value, dict):
-        frozen: dict[str, MineruJsonValue] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError("JSON object keys must be strings.")
-            frozen[key] = _freeze_json(item)
-        return MappingProxyType(frozen)
-    raise TypeError(f"Unsupported decoded JSON value: {type(value).__name__}.")

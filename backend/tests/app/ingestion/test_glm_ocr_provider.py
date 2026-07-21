@@ -6,11 +6,13 @@ from pathlib import Path
 
 import pytest
 
+import doc_processing.layout.ocr_content as ocr_content_module
 from app.core.config import Settings
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
-from app.ingestion.ocr_providers.mineru import MineruProvider
+from app.ingestion.ocr_providers.mineru import UnavailableMineruProvider
 from app.ingestion.ocr_providers.mineru_runtime import (
+    UnavailableMineruRuntime,
     capture_process_mineru_readiness,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
@@ -18,7 +20,6 @@ from app.settings.ocr import (
     GlmOcrPreference,
     get_process_boot_ocr_preference,
     MineruOcrPreference,
-    MineruRuntimeStatus,
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
     serialize_ocr_boot_preference,
@@ -37,6 +38,18 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
 ) -> None:
     constructor_kwargs: dict[str, object] = {}
     parsed_path: Path | None = None
+    external_parse_calls: list[object] = []
+    real_external_parse = ocr_content_module.parse_external_ocr_blocks_payload
+
+    def counting_external_parse(payload: object):
+        external_parse_calls.append(payload)
+        return real_external_parse(payload)
+
+    monkeypatch.setattr(
+        ocr_content_module,
+        "parse_external_ocr_blocks_payload",
+        counting_external_parse,
+    )
 
     class _Parser:
         def __enter__(self):
@@ -71,7 +84,8 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
         ocr_enable_layout=False,
     )
 
-    result = await GlmOcrProvider(settings).parse_pdf(b"%PDF-1.4 fake")
+    provider = GlmOcrProvider(settings)
+    result = await provider.parse_pdf(b"%PDF-1.4 fake")
 
     assert constructor_kwargs == {
         "mode": "selfhosted",
@@ -83,11 +97,14 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     }
     assert parsed_path is not None
     assert not parsed_path.exists()
-    assert result.markdown == "# Parsed OCR"
-    assert result.blocks == canonical_ocr_payload("Parsed OCR", index=7)
-    assert result.provider_name == "glmocr"
-    assert result.provider_version == "0.1.5"
+    assert result.content.markdown == "# Parsed OCR"
+    assert result.content.copy_blocks() == canonical_ocr_payload("Parsed OCR", index=7)
+    assert provider.identity.observability_fields() == {
+        "ocr_provider": "glmocr",
+        "ocr_provider_version": "0.1.5",
+    }
     assert result.provider_metadata.model == "glm-ocr"
+    assert len(external_parse_calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -168,12 +185,9 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    readiness = MineruRuntimeStatus(
-        available=False,
-        executable=None,
-        version=None,
-        discovery_source="path",
+    readiness = UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
+        discovery_source="path",
     )
 
     class _Resolver:
@@ -190,7 +204,7 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
 
     try:
         provider = build_boot_ocr_provider(Settings(_env_file=None))
-        assert isinstance(provider, MineruProvider)
+        assert isinstance(provider, UnavailableMineruProvider)
         assert provider.identity.version is None
         with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
             asyncio.run(provider.ensure_ready())

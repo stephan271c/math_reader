@@ -182,8 +182,8 @@ class DocumentArtifactRepository:
         source_hashes = source.source_hashes
         values = {
             "source_pdf": source.source_pdf,
-            "ocr_markdown": source.markdown_text,
-            "ocr_blocks_json": source.ocr_blocks,
+            "ocr_markdown": source.content.markdown,
+            "ocr_blocks_json": source.content.copy_blocks(),
             # OCR replacement invalidates manifests derived from previous text.
             "rag_manifest_json": None,
             **source_hashes.as_artifact_update(),

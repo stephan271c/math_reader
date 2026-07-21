@@ -154,7 +154,7 @@ class RAGIndexingService:
                 source_pdf_sha256=ocr_source.source_pdf_sha256,
             )
             chunking_result = run_rag_chunking(
-                markdown_text=ocr_source.ocr_markdown,
+                markdown_text=ocr_source.content.markdown,
                 statement_records=statement_records,
                 layout_context=ocr_layout_source.layout_context,
                 config=config,

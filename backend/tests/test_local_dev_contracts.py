@@ -44,12 +44,14 @@ class _FakeProcess:
         self.pid = pid
         self.returncode = returncode
         self.wait_calls = 0
+        self.wait_timeouts: list[float | None] = []
 
     def poll(self) -> int | None:
         return self.returncode
 
     def wait(self, timeout: float | None = None) -> int:
         self.wait_calls += 1
+        self.wait_timeouts.append(timeout)
         if self.returncode is None:
             raise subprocess.TimeoutExpired(("fake-process",), timeout)
         return self.returncode
@@ -267,6 +269,34 @@ def test_mineru_plan_stops_stale_glm_and_starts_only_shared_infrastructure() -> 
         == plan.backend.env[OCR_BOOT_PREFERENCE_ENV]
         == '{"provider":"mineru","mineru_executable":null}'
     )
+
+
+@pytest.mark.parametrize(
+    ("configured_value", "expected"),
+    [
+        (None, False),
+        ("0", False),
+        ("false", False),
+        ("", False),
+        ("unexpected", False),
+        ("1", True),
+        (" true ", True),
+        ("YES", True),
+    ],
+)
+def test_launch_plan_parses_dev_keep_compose(
+    configured_value: str | None,
+    expected: bool,
+) -> None:
+    environ = {} if configured_value is None else {"DEV_KEEP_COMPOSE": configured_value}
+
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        platform_name="linux",
+        environ=environ,
+    )
+
+    assert plan.keep_compose is expected
 
 
 @pytest.mark.parametrize("platform_name", ["linux", "darwin"])
@@ -669,6 +699,40 @@ def test_cleanup_sends_term_to_every_group_before_waiting_and_reaps_all(
     assert all(process.wait_calls == 1 for process in processes)
 
 
+def test_cleanup_reaping_shares_one_deadline_and_verifies_every_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launcher = LocalDevLauncher(
+        _launcher_plan(timeout=2.0),
+        monotonic=_advancing_clock(step=0.25),
+        sleep=lambda _: None,
+    )
+    first = _FakeProcess(pid=4150, returncode=0)
+    second = _FakeProcess(pid=4160, returncode=0)
+    launcher._children.extend(
+        [_managed_child("first", first), _managed_child("second", second)]
+    )
+    active_groups = {first.pid, second.pid}
+    probe_counts = {first.pid: 0, second.pid: 0}
+
+    def killpg(pgid: int, requested_signal: int) -> None:
+        if requested_signal == 0:
+            probe_counts[pgid] += 1
+            if pgid not in active_groups:
+                raise ProcessLookupError
+            return
+        assert requested_signal == local_dev_module.signal.SIGTERM
+        active_groups.discard(pgid)
+
+    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
+
+    launcher.cleanup()
+
+    assert first.wait_timeouts == [1.5]
+    assert second.wait_timeouts == [1.75]
+    assert probe_counts == {first.pid: 3, second.pid: 3}
+
+
 def test_wrapper_exit_still_terminates_and_kills_live_descendant_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -805,6 +869,32 @@ def test_cleanup_continues_to_sibling_and_compose_after_group_error(
     assert failing_process.wait_calls == 1
     assert sibling_process.wait_calls == 1
     assert compose_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("keep_compose", "expected_cleanup_calls"),
+    [(False, 1), (True, 0)],
+)
+def test_cleanup_skips_owned_compose_only_when_configured(
+    keep_compose: bool,
+    expected_cleanup_calls: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launcher = LocalDevLauncher(replace(_launcher_plan(), keep_compose=keep_compose))
+    launcher._compose_owned = True
+    cleanup_calls: list[Command] = []
+
+    def execute(command: Command, **kwargs):
+        assert kwargs == {"check": False, "isolate_process_group": True}
+        cleanup_calls.append(command)
+        return _completed(command)
+
+    monkeypatch.setattr(launcher, "_execute", execute)
+
+    launcher.cleanup()
+
+    assert cleanup_calls == [launcher.plan.cleanup_compose] * expected_cleanup_calls
+    assert launcher._compose_owned is False
 
 
 def test_failed_compose_cleanup_is_reported_after_child_cleanup(

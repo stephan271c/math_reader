@@ -16,6 +16,7 @@ from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     build_artifact_source_digest_update,
@@ -296,7 +297,7 @@ async def test_app_factory_partial_ocr_defaults_are_not_alignment_ready(
         assert artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
         assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
 
-        with pytest.raises(AlignmentSourceOcrNotReadyError, match="retained OCR"):
+        with pytest.raises(AlignmentSourceOcrNotReadyError, match="retained text"):
             await DocumentsRepository(session).get_alignment_page_build_source(
                 document_id
             )
@@ -328,13 +329,17 @@ async def test_app_factory_create_alignment_ready_document_creates_coherent_sour
     assert source is not None
     assert source.document_id == document_id
     assert source.source == AlignmentSourceSnapshot(
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
+        content=CanonicalOcrContent.from_external(
+            markdown=artifact.ocr_markdown,
+            blocks=artifact.ocr_blocks_json,
+        ),
         source_pdf=artifact.source_pdf,
     )
-    assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
-    assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256
-    assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
+    assert (
+        artifact.ocr_markdown_sha256 == source.source.source_hashes.ocr_markdown_sha256
+    )
+    assert artifact.ocr_blocks_sha256 == source.source.source_hashes.ocr_blocks_sha256
+    assert artifact.source_pdf_sha256 == source.source.source_hashes.source_pdf_sha256
 
 
 async def test_app_factory_create_project_with_alignment_ready_document_links_source(
@@ -361,7 +366,7 @@ async def test_app_factory_create_project_with_alignment_ready_document_links_so
 
     assert link is not None
     assert source is not None
-    assert source.markdown_text == "Project mapped markdown."
+    assert source.source.content.markdown == "Project mapped markdown."
 
 
 async def test_app_factory_create_statement_ready_document_can_seed_index(

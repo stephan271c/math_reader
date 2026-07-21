@@ -16,7 +16,7 @@ from app.documents.repositories.artifacts import (
     require_ocr_markdown_artifact,
 )
 from app.documents.models import Document, DocumentArtifact
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
@@ -97,22 +97,6 @@ class AlignmentPageBuildSource:
                 "AlignmentPageBuildSource.source must be AlignmentSourceSnapshot."
             )
 
-    @property
-    def markdown_text(self) -> str:
-        return self.source.markdown_text
-
-    @property
-    def ocr_blocks(self) -> OcrBlocksPayload:
-        return self.source.ocr_blocks
-
-    @property
-    def source_pdf(self) -> bytes:
-        return self.source.source_pdf
-
-    @property
-    def source_hashes(self) -> AlignmentSourceHashes:
-        return self.source.source_hashes
-
 
 def alignment_read_source_from_document(
     document: Document,
@@ -167,28 +151,21 @@ def alignment_page_build_source_from_document(
         context=context,
     )
     document_id = _document_id(document, context=context)
-    if not isinstance(artifact.ocr_markdown, str) or not artifact.ocr_markdown.strip():
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires non-empty OCR markdown for document {document_id}"
-        )
-    if not isinstance(artifact.ocr_blocks_json, list) or not artifact.ocr_blocks_json:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires OCR page blocks for document {document_id}"
-        )
     if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
         raise AlignmentSourceOcrNotReadyError(
             f"{context} requires source PDF bytes for document {document_id}"
         )
 
-    assert isinstance(artifact.ocr_markdown, str)
-    assert isinstance(artifact.ocr_blocks_json, list)
     assert isinstance(artifact.source_pdf, bytes)
     try:
+        content = CanonicalOcrContent.from_external(
+            markdown=artifact.ocr_markdown,
+            blocks=artifact.ocr_blocks_json,
+        )
         return AlignmentPageBuildSource(
             document_id=document_id,
             source=AlignmentSourceSnapshot(
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
+                content=content,
                 source_pdf=artifact.source_pdf,
             ),
         )

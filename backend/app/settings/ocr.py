@@ -21,7 +21,6 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     field_validator,
-    model_validator,
 )
 
 from app.core.exceptions import AppError
@@ -92,34 +91,6 @@ class OcrConfigFile(_StrictFrozenModel):
         if value != OCR_CONFIG_SCHEMA_VERSION:
             raise ValueError(f"Unsupported OCR configuration schema version {value}.")
         return value
-
-
-class MineruRuntimeStatus(_StrictFrozenModel):
-    """Safe readiness details for the MinerU selected at process boot."""
-
-    available: bool
-    executable: str | None
-    version: str | None
-    discovery_source: Literal["configured", "path"]
-    reason: str | None
-
-    @model_validator(mode="after")
-    def validate_availability_details(self) -> MineruRuntimeStatus:
-        if self.available:
-            if self.executable is None or not self.executable.strip():
-                raise ValueError("Available MinerU runtime requires an executable.")
-            if self.version is None or not self.version.strip():
-                raise ValueError("Available MinerU runtime requires a version.")
-            if self.reason is not None:
-                raise ValueError(
-                    "Available MinerU runtime cannot have an error reason."
-                )
-        else:
-            if self.version is not None:
-                raise ValueError("Unavailable MinerU runtime cannot have a version.")
-            if self.reason is None or not self.reason.strip():
-                raise ValueError("Unavailable MinerU runtime requires an error reason.")
-        return self
 
 
 class OcrSettingsStatus(_StrictFrozenModel):

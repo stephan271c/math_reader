@@ -154,7 +154,7 @@ class StatementExtractionService:
         # observability adapters are the only app side effects during the run.
         result = await run_statement_pipeline_async(
             document_id=str(document_id),
-            markdown_text=source_ocr.ocr_markdown,
+            markdown_text=source_ocr.ocr_source.content.markdown,
             layout_context=source_ocr.layout_context,
             config=config,
             extraction_payloads=extraction_payloads,
@@ -176,7 +176,7 @@ class StatementExtractionService:
             operation=lambda: self._store_resolved_statements(
                 document_id=document_id,
                 result=result,
-                ocr_markdown=source_ocr.ocr_markdown,
+                ocr_markdown=source_ocr.ocr_source.content.markdown,
             ),
             completed_payload=lambda value: {"statement_count": value.statement_count},
             failed_message="Statement extraction resolved statement storage failed.",
@@ -206,9 +206,10 @@ class StatementExtractionService:
 def _source_ocr_loaded_payload(
     source_ocr: PdfBackedOcrLayoutSource,
 ) -> dict[str, int | None]:
+    ocr_source = source_ocr.ocr_source
     return {
-        "markdown_char_count": len(source_ocr.ocr_markdown),
-        "page_count": source_ocr.page_count,
-        "block_count": source_ocr.block_count,
-        "source_pdf_byte_count": source_ocr.source_pdf_byte_count,
+        "markdown_char_count": len(ocr_source.content.markdown),
+        "page_count": ocr_source.content.page_count,
+        "block_count": ocr_source.content.block_count,
+        "source_pdf_byte_count": ocr_source.source_pdf_byte_count,
     }

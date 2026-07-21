@@ -6,6 +6,7 @@ import pymupdf
 import pytest
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment import (
     AlignmentBuildInvariantError,
@@ -63,8 +64,10 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=md,
+                        blocks=blocks,
+                    ),
                     source_pdf=pdf_bytes,
                 ),
             )
@@ -83,8 +86,10 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=md,
+                        blocks=blocks,
+                    ),
                     source_pdf=b"not a readable PDF",
                 ),
             )
@@ -106,8 +111,10 @@ def test_zero_page_source_pdf_fails_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=md,
+                        blocks=blocks,
+                    ),
                     source_pdf=_build_zero_page_pdf_bytes(),
                 ),
             )
@@ -130,8 +137,10 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=md,
+                        blocks=blocks,
+                    ),
                     source_pdf=pdf_bytes,
                 ),
             )
@@ -174,8 +183,10 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
         iter_alignment_page_shards(
             document_id="test-doc",
             source=AlignmentSourceSnapshot(
-                markdown_text=md,
-                ocr_blocks=blocks,
+                content=CanonicalOcrContent.from_admitted(
+                    markdown=md,
+                    blocks=blocks,
+                ),
                 source_pdf=pdf_bytes,
             ),
         )

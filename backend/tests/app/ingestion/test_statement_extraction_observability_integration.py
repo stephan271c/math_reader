@@ -125,9 +125,8 @@ def _persisted_payload_text(
     return " ".join(str(value) for value in values)
 
 
-async def test_statement_extraction_source_load_trusts_persisted_ocr_blocks_without_provider_reparse(
+async def test_statement_extraction_rejects_malformed_persisted_ocr_blocks_at_load(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. Every test document has a statement."
@@ -138,25 +137,22 @@ async def test_statement_extraction_source_load_trusts_persisted_ocr_blocks_with
         blocks=_provider_rejected_persisted_blocks(source_text),
     )
 
-    def fail_provider_parse(payload):
-        raise AssertionError("persisted OCR blocks should not be provider-parsed")
+    with pytest.raises(ValueError, match="extra keys"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+            extraction_payloads=[_empty_normalized_extraction_payload()],
+        )
 
-    monkeypatch.setattr(
-        "doc_processing.layout.bbox_index.parse_external_ocr_blocks_payload",
-        fail_provider_parse,
-    )
-
-    result = await StatementExtractionService(session_factory).run_statement_extraction(
-        document_id=document_id,
-        config=StatementPipelineConfig(),
-        extraction_payloads=[_empty_normalized_extraction_payload()],
-    )
-
-    assert result["resolved_statements"]["statements"] == []
     events = await _statement_observability_events(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.statement_extraction.source_ocr.loaded" in event_by_type
-    assert not [event for event in events if event.status == "failed"]
+    failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
+    assert failed.error_type == "ValueError"
+    assert failed.error_message is not None
+    assert "extra keys" in failed.error_message
+    assert (
+        "document_pipeline.statement_extraction.source_ocr.loaded" not in event_by_type
+    )
 
 
 async def test_statement_extraction_service_persists_joinable_observability(

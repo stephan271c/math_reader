@@ -749,8 +749,8 @@ def iter_alignment_page_shards(
     4. align OCR markdown fragments to candidate PDF lines;
     5. attach fragment offsets to line records and emit shard JSON.
     """
-    markdown_text = source.markdown_text
-    ocr_blocks = source.ocr_blocks
+    markdown_text = source.content.markdown
+    ocr_blocks = source.content.copy_blocks()
     source_pdf = source.source_pdf
     source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)

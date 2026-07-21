@@ -20,8 +20,13 @@ from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
     OcrProviderUnavailableError,
 )
-from app.ingestion.ocr_providers.mineru import MineruProvider
+from app.ingestion.ocr_providers.mineru import (
+    MineruProvider,
+    UnavailableMineruProvider,
+)
 from app.ingestion.ocr_providers.mineru_runtime import (
+    AvailableMineruRuntime,
+    UnavailableMineruRuntime,
     capture_process_mineru_readiness,
     clear_process_mineru_readiness_cache,
 )
@@ -32,12 +37,12 @@ from app.settings.ocr import (
     get_process_boot_ocr_preference,
     GlmOcrPreference,
     MineruOcrPreference,
-    MineruRuntimeStatus,
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
     serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 
 def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
@@ -193,12 +198,10 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
         async def resolve(self, preference):
             if preference.provider == "glmocr":
                 return None
-            return MineruRuntimeStatus(
-                available=True,
+            return AvailableMineruRuntime(
                 executable="/opt/mineru/bin/mineru",
                 version="2.7.1",
                 discovery_source="configured",
-                reason=None,
             )
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
@@ -286,12 +289,9 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
 ) -> None:
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    readiness = MineruRuntimeStatus(
-        available=False,
-        executable=None,
-        version=None,
-        discovery_source="path",
+    readiness = UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
+        discovery_source="path",
     )
 
     class _Resolver:
@@ -316,10 +316,9 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
     clear_process_mineru_readiness_cache()
     asyncio.run(capture_process_mineru_readiness(preference, resolver=_Resolver()))
     provider = build_boot_ocr_provider(document_pipeline_tasks.settings)
-    assert isinstance(provider, MineruProvider)
-    assert provider.runner is None
+    assert isinstance(provider, UnavailableMineruProvider)
     _patch_task_session_factory_context(monkeypatch, session_factory)
-    monkeypatch.setattr(MineruProvider, "parse_pdf", unexpected_parse)
+    monkeypatch.setattr(UnavailableMineruProvider, "parse_pdf", unexpected_parse)
     monkeypatch.setattr(
         document_pipeline_tasks,
         "DocumentPipelineFlow",
@@ -370,12 +369,10 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    readiness = MineruRuntimeStatus(
-        available=True,
+    readiness = AvailableMineruRuntime(
         executable=preference.mineru_executable,
         version="3.4.0",
         discovery_source="configured",
-        reason=None,
     )
     parse_calls: list[bytes] = []
     continued: list[tuple[object, str, object]] = []
@@ -386,13 +383,13 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
             return readiness
 
     async def parse(self, source_pdf: bytes) -> OcrParseResult:
-        assert self.readiness == readiness
+        assert self.execution_context.runtime == readiness
         parse_calls.append(source_pdf)
         return OcrParseResult(
-            markdown="# Parsed MinerU OCR",
-            blocks=canonical_ocr_payload("Parsed MinerU OCR", index=1),
-            provider_name=self.identity.name,
-            provider_version=self.identity.version,
+            content=CanonicalOcrContent.from_admitted(
+                markdown="# Parsed MinerU OCR",
+                blocks=canonical_ocr_payload("Parsed MinerU OCR", index=1),
+            ),
         )
 
     async def no_op_alignment(*args, **kwargs) -> None:

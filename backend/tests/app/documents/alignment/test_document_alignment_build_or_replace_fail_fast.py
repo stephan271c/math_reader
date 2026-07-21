@@ -23,6 +23,7 @@ from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
@@ -354,8 +355,10 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
     source_pdf = source_fixture.source_pdf
     stale_artifact_hashes = ("a" * 64, "b" * 64, "c" * 64)
     source_hashes = build_alignment_source_hashes(
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
+        content=CanonicalOcrContent.from_admitted(
+            markdown=markdown_text,
+            blocks=ocr_blocks,
+        ),
         source_pdf=source_pdf,
     )
     async with session_factory() as session:
@@ -400,8 +403,10 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 source=AlignmentSourceSnapshot(
-                    markdown_text=markdown_text,
-                    ocr_blocks=ocr_blocks,
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=markdown_text,
+                        blocks=ocr_blocks,
+                    ),
                     source_pdf=source_pdf,
                 ),
             ),
@@ -443,8 +448,10 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
     ocr_blocks = source_fixture.ocr_blocks
     source_pdf = source_fixture.source_pdf
     source_hashes = build_alignment_source_hashes(
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
+        content=CanonicalOcrContent.from_admitted(
+            markdown=markdown_text,
+            blocks=ocr_blocks,
+        ),
         source_pdf=source_pdf,
     )
     async with session_factory() as session:
@@ -725,39 +732,6 @@ async def test_build_or_replace_all_alignment_pages_for_document_rolls_back_arti
     assert events == ["update", "rollback"]
 
 
-def test_alignment_source_snapshot_rejects_blank_markdown() -> None:
-    source_fixture = alignment_source_fixture()
-
-    with pytest.raises(ValueError, match="non-empty OCR markdown"):
-        AlignmentSourceSnapshot(
-            markdown_text="",
-            ocr_blocks=source_fixture.ocr_blocks,
-            source_pdf=source_fixture.source_pdf,
-        )
-
-
-def test_alignment_source_snapshot_rejects_empty_ocr_page_payload() -> None:
-    source_fixture = alignment_source_fixture()
-
-    with pytest.raises(ValueError, match="OCR blocks"):
-        AlignmentSourceSnapshot(
-            markdown_text=source_fixture.markdown_text,
-            ocr_blocks=[],
-            source_pdf=source_fixture.source_pdf,
-        )
-
-
-def test_alignment_source_snapshot_rejects_no_retained_ocr_blocks() -> None:
-    source_fixture = alignment_source_fixture()
-
-    with pytest.raises(ValueError, match="retained OCR text block"):
-        AlignmentSourceSnapshot(
-            markdown_text=source_fixture.markdown_text,
-            ocr_blocks=[[]],
-            source_pdf=source_fixture.source_pdf,
-        )
-
-
 async def test_build_or_replace_all_alignment_pages_from_source_propagates_builder_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -774,8 +748,10 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        markdown_text=source_fixture.markdown_text,
-                        ocr_blocks=source_fixture.ocr_blocks,
+                        content=CanonicalOcrContent.from_admitted(
+                            markdown=source_fixture.markdown_text,
+                            blocks=source_fixture.ocr_blocks,
+                        ),
                         source_pdf=source_fixture.source_pdf,
                     ),
                 ),
@@ -812,8 +788,10 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        markdown_text=source_fixture.markdown_text,
-                        ocr_blocks=source_fixture.ocr_blocks,
+                        content=CanonicalOcrContent.from_admitted(
+                            markdown=source_fixture.markdown_text,
+                            blocks=source_fixture.ocr_blocks,
+                        ),
                         source_pdf=source_fixture.source_pdf,
                     ),
                 ),
@@ -852,8 +830,10 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
                 source=AlignmentPageBuildSource(
                     document_id=document_id,
                     source=AlignmentSourceSnapshot(
-                        markdown_text=source_fixture.markdown_text,
-                        ocr_blocks=source_fixture.ocr_blocks,
+                        content=CanonicalOcrContent.from_admitted(
+                            markdown=source_fixture.markdown_text,
+                            blocks=source_fixture.ocr_blocks,
+                        ),
                         source_pdf=source_fixture.source_pdf,
                     ),
                 ),
@@ -882,8 +862,10 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        markdown_text=source_fixture.markdown_text,
-                        ocr_blocks=source_fixture.ocr_blocks,
+                        content=CanonicalOcrContent.from_admitted(
+                            markdown=source_fixture.markdown_text,
+                            blocks=source_fixture.ocr_blocks,
+                        ),
                         source_pdf=source_fixture.source_pdf,
                     ),
                 ),
@@ -929,8 +911,10 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     source=AlignmentSourceSnapshot(
-                        markdown_text=source_fixture.markdown_text,
-                        ocr_blocks=source_fixture.ocr_blocks,
+                        content=CanonicalOcrContent.from_admitted(
+                            markdown=source_fixture.markdown_text,
+                            blocks=source_fixture.ocr_blocks,
+                        ),
                         source_pdf=source_fixture.source_pdf,
                     ),
                 ),
