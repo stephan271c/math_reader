@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 MINERU_PROVIDER_NAME = "mineru"
 MINERU_CONTENT_LIST_VERSION: Literal["v2"] = "v2"
 MINERU_VERSION_PROBE_TIMEOUT_SECONDS = 5.0
-MINERU_TERMINATION_GRACE_SECONDS = 5.0
+MINERU_TERMINATION_GRACE_SECONDS = 30.0
+MINERU_KILL_GRACE_SECONDS = 5.0
 MINERU_DIAGNOSTIC_TAIL_BYTES = 4096
 _VERSION_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
@@ -162,7 +163,8 @@ async def _wait_bounded(process: asyncio.subprocess.Process, timeout: float) -> 
 async def _terminate_and_reap(
     process: asyncio.subprocess.Process,
     *,
-    grace_seconds: float,
+    termination_grace_seconds: float,
+    kill_grace_seconds: float,
 ) -> None:
     if process.returncode is not None:
         await process.wait()
@@ -171,13 +173,15 @@ async def _terminate_and_reap(
     # Math Reader deliberately owns only the launched CLI. MinerU 3.4 starts and
     # owns a separate-session local API: terminating the CLI propagates EOF to it,
     # but cold model initialization can delay MinerU-owned GPU teardown after the
-    # CLI has been reaped.
+    # CLI has been reaped. SIGTERM therefore gets a generous window so downstream
+    # children can close cleanly; SIGKILL is uncatchable, so its reap window only
+    # needs to cover kernel teardown, not graceful shutdown.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
 
-    if await _wait_bounded(process, grace_seconds):
+    if await _wait_bounded(process, termination_grace_seconds):
         return
 
     if process.returncode is None:
@@ -185,17 +189,22 @@ async def _terminate_and_reap(
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    if not await _wait_bounded(process, grace_seconds):
+    if not await _wait_bounded(process, kill_grace_seconds):
         raise MineruRuntimeError("MinerU process could not be reaped after SIGKILL.")
 
 
 async def _settle_process(
     process: asyncio.subprocess.Process,
     *,
-    grace_seconds: float,
+    termination_grace_seconds: float,
+    kill_grace_seconds: float,
 ) -> None:
     cleanup = asyncio.create_task(
-        _terminate_and_reap(process, grace_seconds=grace_seconds)
+        _terminate_and_reap(
+            process,
+            termination_grace_seconds=termination_grace_seconds,
+            kill_grace_seconds=kill_grace_seconds,
+        )
     )
     while not cleanup.done():
         try:
@@ -210,6 +219,7 @@ async def _run_process(
     *,
     timeout_seconds: float,
     termination_grace_seconds: float,
+    kill_grace_seconds: float,
 ) -> _CommandResult:
     with TemporaryFile() as output_stream:
         process = await asyncio.create_subprocess_exec(
@@ -221,25 +231,16 @@ async def _run_process(
         try:
             async with asyncio.timeout(timeout_seconds):
                 returncode = await process.wait()
-        except TimeoutError as exc:
+        except BaseException as exc:
             await _settle_process(
                 process,
-                grace_seconds=termination_grace_seconds,
+                termination_grace_seconds=termination_grace_seconds,
+                kill_grace_seconds=kill_grace_seconds,
             )
-            raise MineruRuntimeTimeoutError(
-                f"MinerU execution exceeded {timeout_seconds:g} seconds."
-            ) from exc
-        except asyncio.CancelledError:
-            await _settle_process(
-                process,
-                grace_seconds=termination_grace_seconds,
-            )
-            raise
-        except BaseException:
-            await _settle_process(
-                process,
-                grace_seconds=termination_grace_seconds,
-            )
+            if isinstance(exc, TimeoutError):
+                raise MineruRuntimeTimeoutError(
+                    f"MinerU execution exceeded {timeout_seconds:g} seconds."
+                ) from exc
             raise
         return _CommandResult(
             returncode=returncode,
@@ -276,6 +277,7 @@ class MineruExecutableResolver:
                 (executable, "--version"),
                 timeout_seconds=self.version_timeout_seconds,
                 termination_grace_seconds=MINERU_TERMINATION_GRACE_SECONDS,
+                kill_grace_seconds=MINERU_KILL_GRACE_SECONDS,
             )
         except MineruRuntimeTimeoutError:
             return UnavailableMineruRuntime(
@@ -348,13 +350,20 @@ def clear_process_mineru_readiness_cache() -> None:
     _process_readiness_captured = False
 
 
-@dataclass(frozen=True, slots=True, init=False)
 class MineruRawRunner:
     """Run one MinerU child while owning its process and temporary outputs."""
 
+    __slots__ = (
+        "_execution_context",
+        "_kill_grace_seconds",
+        "_termination_grace_seconds",
+        "_timeout_seconds",
+    )
+
     _execution_context: MineruExecutionContext
-    timeout_seconds: float
-    termination_grace_seconds: float
+    _timeout_seconds: float
+    _termination_grace_seconds: float
+    _kill_grace_seconds: float
 
     def __init__(
         self,
@@ -363,28 +372,38 @@ class MineruRawRunner:
         settings: Settings | None = None,
     ) -> None:
         app_settings = settings or get_settings()
-        object.__setattr__(self, "_execution_context", context)
-        object.__setattr__(
-            self,
-            "timeout_seconds",
-            float(app_settings.ocr_task_soft_time_limit_seconds),
-        )
+        self._execution_context = context
+        self._timeout_seconds = float(app_settings.ocr_task_soft_time_limit_seconds)
         hard_limit_margin = (
             app_settings.ocr_task_time_limit_seconds
             - app_settings.ocr_task_soft_time_limit_seconds
         )
-        object.__setattr__(
-            self,
-            "termination_grace_seconds",
-            min(
-                MINERU_TERMINATION_GRACE_SECONDS,
-                max(0.1, hard_limit_margin / 2),
-            ),
+        # The hard-limit margin is one shared cleanup budget. Reserve a bounded
+        # reap window after SIGKILL, then give SIGTERM the remaining time.
+        self._kill_grace_seconds = min(
+            MINERU_KILL_GRACE_SECONDS,
+            hard_limit_margin / 2,
+        )
+        self._termination_grace_seconds = min(
+            MINERU_TERMINATION_GRACE_SECONDS,
+            hard_limit_margin - self._kill_grace_seconds,
         )
 
     @property
     def execution_context(self) -> MineruExecutionContext:
         return self._execution_context
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
+
+    @property
+    def termination_grace_seconds(self) -> float:
+        return self._termination_grace_seconds
+
+    @property
+    def kill_grace_seconds(self) -> float:
+        return self._kill_grace_seconds
 
     async def run_pdf(self, source_pdf: bytes) -> MineruRawOutput:
         context = self.execution_context
@@ -419,6 +438,7 @@ class MineruRawRunner:
                     argv,
                     timeout_seconds=self.timeout_seconds,
                     termination_grace_seconds=self.termination_grace_seconds,
+                    kill_grace_seconds=self.kill_grace_seconds,
                 )
             except asyncio.CancelledError:
                 logger.info("MinerU execution cancelled.", extra=fields)

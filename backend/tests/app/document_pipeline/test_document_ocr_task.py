@@ -383,7 +383,6 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
             return readiness
 
     async def parse(self, source_pdf: bytes) -> OcrParseResult:
-        assert self.execution_context.runtime == readiness
         parse_calls.append(source_pdf)
         return OcrParseResult(
             content=CanonicalOcrContent.from_admitted(

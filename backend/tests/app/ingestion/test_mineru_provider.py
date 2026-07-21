@@ -863,6 +863,32 @@ class _RawOutputRunner:
         )
 
 
+def test_provider_retains_identity_semantics_and_hides_runner_context() -> None:
+    runner = _RawOutputRunner(content_list=[])
+    provider = MineruProvider(runner)
+    equivalent_provider = MineruProvider(runner)
+
+    assert provider is not equivalent_provider
+    assert provider != equivalent_provider
+    assert len({provider, equivalent_provider}) == 2
+    assert hash(provider) == object.__hash__(provider)
+    representation = repr(provider)
+    context = runner.execution_context
+    for hidden_value in (
+        context.runtime.executable,
+        context.runtime.version,
+        context.invocation.method,
+        context.invocation.backend,
+        context.invocation.effort,
+    ):
+        assert hidden_value not in representation
+    assert repr(runner) not in representation
+    assert not hasattr(provider, "execution_context")
+    assert not hasattr(provider, "runner")
+    assert not hasattr(provider, "readiness")
+    assert not hasattr(provider, "invocation")
+
+
 async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary() -> (
     None
 ):
@@ -1076,18 +1102,11 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
         result = await provider.parse_pdf(b"pdf")
 
     assert result.content.markdown == "line one"
-    assert provider.execution_context is runner.execution_context is context
+    assert runner.execution_context is context
+    assert not hasattr(provider, "execution_context")
     assert not hasattr(provider, "runner")
     assert not hasattr(provider, "readiness")
     assert not hasattr(provider, "invocation")
-    with pytest.raises((AttributeError, TypeError)):
-        provider.execution_context = MineruExecutionContext(  # type: ignore[misc]
-            runtime=AvailableMineruRuntime(
-                executable="/other/mineru",
-                version="9.9.9",
-                discovery_source="configured",
-            )
-        )
     assert provider.identity.version == context.runtime.version
     assert provider.runtime_observability_payload(verify_generation=True) == {
         **context.invocation.observability_fields(),
@@ -1580,6 +1599,18 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
 
     resolver = _Resolver()
     await capture_process_mineru_readiness(preference, resolver=resolver)
+    captured_contexts: list[MineruExecutionContext] = []
+    real_runner = MineruRawRunner
+
+    def capturing_runner(
+        context: MineruExecutionContext,
+        *,
+        settings: Settings,
+    ) -> MineruRawRunner:
+        captured_contexts.append(context)
+        return real_runner(context, settings=settings)
+
+    monkeypatch.setattr(runtime_module, "MineruRawRunner", capturing_runner)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -1594,8 +1625,12 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
 
     assert isinstance(first, MineruProvider)
     assert isinstance(second, MineruProvider)
-    assert first.execution_context.runtime is readiness
-    assert second.execution_context.runtime is readiness
+    assert len(captured_contexts) == 2
+    assert all(context.runtime is readiness for context in captured_contexts)
+    assert all(
+        context.invocation == MineruInvocationSettings()
+        for context in captured_contexts
+    )
     assert resolver.calls == 1
 
 

@@ -40,42 +40,107 @@ def _execution_context() -> MineruExecutionContext:
     return MineruExecutionContext(runtime=_ready_runtime())
 
 
-def test_valid_custom_task_limits_construct_mineru_runner() -> None:
+def test_execution_context_retains_immutable_value_semantics() -> None:
+    first = _execution_context()
+    second = _execution_context()
+
+    assert first == second
+    assert hash(first) == hash(second)
+    with pytest.raises((AttributeError, TypeError)):
+        first.runtime = _ready_runtime("/other/mineru")  # type: ignore[misc]
+    with pytest.raises((AttributeError, TypeError)):
+        first.invocation = second.invocation  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    (
+        "soft_limit_seconds",
+        "hard_limit_seconds",
+        "expected_termination_grace_seconds",
+        "expected_kill_grace_seconds",
+    ),
+    [
+        pytest.param(10, 11, 0.5, 0.5, id="one-second-cleanup-budget"),
+        pytest.param(10, 40, 25.0, 5.0, id="thirty-second-cleanup-budget"),
+        pytest.param(1800, 2100, 30.0, 5.0, id="default-cleanup-budget"),
+    ],
+)
+def test_task_limits_bound_distinct_cleanup_phase_grace_windows(
+    soft_limit_seconds: int,
+    hard_limit_seconds: int,
+    expected_termination_grace_seconds: float,
+    expected_kill_grace_seconds: float,
+) -> None:
     settings = Settings(
         _env_file=None,
-        ocr_task_soft_time_limit_seconds=10,
-        ocr_task_time_limit_seconds=11,
+        ocr_task_soft_time_limit_seconds=soft_limit_seconds,
+        ocr_task_time_limit_seconds=hard_limit_seconds,
     )
 
     runner = MineruRawRunner(_execution_context(), settings=settings)
 
-    assert runner.timeout_seconds == 10.0
-    assert runner.termination_grace_seconds == 0.5
+    assert runner.timeout_seconds == float(soft_limit_seconds)
+    assert runner.termination_grace_seconds == expected_termination_grace_seconds
+    assert runner.kill_grace_seconds == expected_kill_grace_seconds
+    assert (
+        runner.termination_grace_seconds + runner.kill_grace_seconds
+        <= hard_limit_seconds - soft_limit_seconds
+    )
 
 
-def test_ready_execution_context_cannot_be_replaced_after_runner_construction() -> None:
+def test_runner_retains_identity_semantics_and_hides_owned_state() -> None:
     context = _execution_context()
-    runner = MineruRawRunner(context, settings=Settings(_env_file=None))
+    settings = Settings(_env_file=None)
+    runner = MineruRawRunner(context, settings=settings)
+    equivalent_runner = MineruRawRunner(context, settings=settings)
     replacement = MineruExecutionContext(runtime=_ready_runtime("/other/mineru"))
 
+    assert runner is not equivalent_runner
+    assert runner != equivalent_runner
+    assert len({runner, equivalent_runner}) == 2
+    assert hash(runner) == object.__hash__(runner)
     assert runner.execution_context is context
+    representation = repr(runner)
+    for hidden_value in (
+        context.runtime.executable,
+        context.runtime.version,
+        context.invocation.method,
+        context.invocation.backend,
+        context.invocation.effort,
+        str(runner.timeout_seconds),
+        str(runner.termination_grace_seconds),
+        str(runner.kill_grace_seconds),
+    ):
+        assert hidden_value not in representation
+    assert "timeout_seconds" not in representation
+    assert "termination_grace_seconds" not in representation
+    assert "kill_grace_seconds" not in representation
     assert not hasattr(runner, "readiness")
     assert not hasattr(runner, "invocation")
     with pytest.raises((AttributeError, TypeError)):
         runner.execution_context = replacement  # type: ignore[misc]
+    with pytest.raises((AttributeError, TypeError)):
+        runner.runtime = replacement.runtime  # type: ignore[attr-defined]
+    with pytest.raises((AttributeError, TypeError)):
+        runner.invocation = replacement.invocation  # type: ignore[attr-defined]
+    with pytest.raises((AttributeError, TypeError)):
+        runner.timeout_seconds = 1.0  # type: ignore[misc]
+    with pytest.raises((AttributeError, TypeError)):
+        runner.termination_grace_seconds = 1.0  # type: ignore[misc]
+    with pytest.raises((AttributeError, TypeError)):
+        runner.kill_grace_seconds = 1.0  # type: ignore[misc]
 
 
 async def test_configured_executable_wins_over_path_and_parses_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[tuple[str, ...]] = []
+    calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
 
     def fail_which(name: str) -> str | None:
         pytest.fail(f"PATH discovery called for configured executable: {name}")
 
-    async def fake_run(argv: tuple[str, ...], **kwargs):
-        del kwargs
-        calls.append(argv)
+    async def fake_run(argv: tuple[str, ...], **kwargs: object):
+        calls.append((argv, kwargs))
         return runtime_module._CommandResult(0, "mineru, version 2.7.1")
 
     monkeypatch.setattr(runtime_module.shutil, "which", fail_which)
@@ -89,7 +154,16 @@ async def test_configured_executable_wins_over_path_and_parses_version(
     )
 
     assert status == _ready_runtime()
-    assert calls == [("/opt/MinerU Install/bin/mineru", "--version")]
+    assert calls == [
+        (
+            ("/opt/MinerU Install/bin/mineru", "--version"),
+            {
+                "timeout_seconds": 5.0,
+                "termination_grace_seconds": 30.0,
+                "kill_grace_seconds": 5.0,
+            },
+        )
+    ]
 
 
 async def test_version_probe_recognizes_version_output(
@@ -352,6 +426,7 @@ async def test_direct_process_combines_output_and_returns_bounded_tail(
         argv,
         timeout_seconds=1,
         termination_grace_seconds=0.01,
+        kill_grace_seconds=0.01,
     )
 
     assert len(calls) == 1
@@ -386,6 +461,7 @@ async def test_direct_process_reads_only_a_bounded_command_output_tail(
         ("/mineru", "--version"),
         timeout_seconds=1,
         termination_grace_seconds=0.01,
+        kill_grace_seconds=0.01,
     )
 
     assert len(result.diagnostic_tail.encode()) <= MINERU_DIAGNOSTIC_TAIL_BYTES
@@ -419,7 +495,8 @@ async def test_posix_cleanup_sends_term_once_and_reaps_cooperative_process(
     monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
     await _terminate_and_reap(
         process,  # type: ignore[arg-type]
-        grace_seconds=0.01,
+        termination_grace_seconds=0.01,
+        kill_grace_seconds=0.01,
     )
 
     assert sent_signals == [signal.SIGTERM]
@@ -441,7 +518,8 @@ async def test_posix_cleanup_escalates_once_and_awaits_after_sigkill(
     monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
     await _terminate_and_reap(
         process,  # type: ignore[arg-type]
-        grace_seconds=0.001,
+        termination_grace_seconds=0.001,
+        kill_grace_seconds=0.001,
     )
 
     assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
@@ -472,7 +550,8 @@ async def test_posix_cleanup_does_not_kill_process_settled_at_grace_boundary(
 
     await _terminate_and_reap(
         process,  # type: ignore[arg-type]
-        grace_seconds=0.01,
+        termination_grace_seconds=0.01,
+        kill_grace_seconds=0.01,
     )
 
     assert sent_signals == [signal.SIGTERM]
@@ -493,7 +572,8 @@ async def test_posix_cleanup_reports_unreapable_process_after_sigkill(
     with pytest.raises(MineruRuntimeError, match="reaped after SIGKILL"):
         await _terminate_and_reap(
             process,  # type: ignore[arg-type]
-            grace_seconds=0.001,
+            termination_grace_seconds=0.001,
+            kill_grace_seconds=0.001,
         )
 
     assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
@@ -524,10 +604,51 @@ async def test_process_timeout_escalates_term_to_kill_then_raises_timeout(
             ("/mineru", "--version"),
             timeout_seconds=0.001,
             termination_grace_seconds=0.001,
+            kill_grace_seconds=0.001,
         )
 
     assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
     assert process.wait_calls == 3
+
+
+async def test_term_phase_and_kill_phase_use_their_distinct_grace_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _ControlledProcess()
+    observed_timeouts: list[float] = []
+    sent_signals: list[signal.Signals] = []
+
+    async def create_process(*argv: str, **kwargs: object):
+        del argv, kwargs
+        return process
+
+    async def recording_wait(process: _ControlledProcess, timeout: float) -> bool:
+        observed_timeouts.append(timeout)
+        if len(observed_timeouts) == 1:
+            return False
+        await process.wait()
+        return True
+
+    def kill_group(pid: int, sent_signal: signal.Signals) -> None:
+        assert pid == process.pid
+        sent_signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            process.settle(-9)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(runtime_module, "_wait_bounded", recording_wait)
+    monkeypatch.setattr(runtime_module.os, "killpg", kill_group)
+
+    with pytest.raises(MineruRuntimeTimeoutError, match="exceeded 0.001 seconds"):
+        await _run_process(
+            ("/mineru", "--version"),
+            timeout_seconds=0.001,
+            termination_grace_seconds=30.0,
+            kill_grace_seconds=5.0,
+        )
+
+    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert observed_timeouts == [30.0, 5.0]
 
 
 async def test_process_cancellation_uses_same_cleanup_then_reraises(
@@ -553,6 +674,7 @@ async def test_process_cancellation_uses_same_cleanup_then_reraises(
             ("/mineru", "--version"),
             timeout_seconds=30,
             termination_grace_seconds=0.1,
+            kill_grace_seconds=0.1,
         )
     )
     await process.wait_started.wait()
@@ -611,6 +733,7 @@ async def test_repeated_cancellation_cannot_interrupt_one_cleanup_attempt(
             ("/mineru", "--version"),
             timeout_seconds=30,
             termination_grace_seconds=1,
+            kill_grace_seconds=1,
         )
     )
     await process.wait_started.wait()
@@ -682,6 +805,7 @@ async def test_cancellation_during_timeout_cleanup_waits_for_settlement(
             ("/mineru", "--version"),
             timeout_seconds=30,
             termination_grace_seconds=1,
+            kill_grace_seconds=1,
         )
     )
     await grace_started.wait()
@@ -731,6 +855,7 @@ async def test_cleanup_failure_takes_precedence_over_original_failure(
             ("/mineru", "--version"),
             timeout_seconds=30,
             termination_grace_seconds=1,
+            kill_grace_seconds=1,
         )
     )
     if failure_mode == "cancellation":

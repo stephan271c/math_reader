@@ -556,9 +556,10 @@ def normalize_mineru_output(
         ) from exc
 
 
-@dataclass(frozen=True, slots=True, init=False)
 class MineruProvider:
     """Run MinerU and admit its selected v2 output as canonical OCR data."""
+
+    __slots__ = ("_runner",)
 
     _runner: _MineruRunner
 
@@ -566,28 +567,26 @@ class MineruProvider:
         self,
         runner: _MineruRunner,
     ) -> None:
-        object.__setattr__(self, "_runner", runner)
-
-    @property
-    def execution_context(self) -> MineruExecutionContext:
-        return self._runner.execution_context
+        self._runner = runner
 
     @property
     def identity(self) -> OcrProviderIdentity:
+        context = self._runner.execution_context
         return OcrProviderIdentity(
             name=MINERU_PROVIDER_NAME,
-            version=self.execution_context.runtime.version,
+            version=context.runtime.version,
         )
 
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         del verify_generation
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        context = self._runner.execution_context
         output = await self._runner.run_pdf(source_pdf)
         return normalize_mineru_output(
             markdown=output.markdown,
             content_list=output.content_list,
-            invocation=self.execution_context.invocation,
+            invocation=context.invocation,
         )
 
     def runtime_observability_payload(
@@ -595,8 +594,9 @@ class MineruProvider:
         *,
         verify_generation: bool,
     ) -> dict[str, OcrObservabilityValue]:
+        context = self._runner.execution_context
         return {
-            **self.execution_context.invocation.observability_fields(),
+            **context.invocation.observability_fields(),
             "verify_generation": verify_generation,
         }
 
