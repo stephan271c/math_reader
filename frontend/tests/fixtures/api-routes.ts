@@ -18,10 +18,12 @@ import type {
   ListProjectsData,
   ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
+  ResumeChatResponseStreamData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
   SaveAnnotatedDocumentPdfData,
   StreamChatResponseData,
+  StopChatResponseStreamData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -204,6 +206,14 @@ export const apiRoutes = {
     "POST",
     "/api/v1/chat/threads/{thread_id}/stream",
   )({ thread_id: "threadId" }),
+  resumeChatResponseStream: route<ResumeChatResponseStreamData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+  )({ thread_id: "threadId", stream_id: "streamId" }),
+  stopChatResponseStream: route<StopChatResponseStreamData>(
+    "DELETE",
+    "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+  )({ thread_id: "threadId", stream_id: "streamId" }),
   forkChatThreadAtMessage: route<ForkChatThreadAtMessageData>(
     "POST",
     "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",

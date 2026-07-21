@@ -114,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["x-resumable-stream-id"],
     )
 
     app.state.settings = settings

@@ -148,6 +148,14 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
         ("post", "/api/v1/chat/threads/{thread_id}/stream"): "streamChatResponse",
         (
+            "get",
+            "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+        ): "resumeChatResponseStream",
+        (
+            "delete",
+            "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+        ): "stopChatResponseStream",
+        (
             "post",
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
         ): "forkChatThreadAtMessage",
@@ -164,7 +172,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 33
+    assert len(actual) == 35
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
@@ -189,13 +197,35 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
 
 
 def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
-    content = _operation(
+    operation = _operation(
         openapi_schema,
         "/api/v1/chat/threads/{thread_id}/stream",
         "post",
-    )["responses"]["200"]["content"]
+    )
+    content = operation["responses"]["200"]["content"]
     assert set(content) == {"text/event-stream"}
     assert content["text/event-stream"] == {}
+    assert operation["responses"]["200"]["headers"] == {
+        "x-resumable-stream-id": {
+            "description": "Opaque identifier for resuming this active stream.",
+            "schema": {"type": "string", "format": "uuid"},
+        }
+    }
+
+    resume_responses = _operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+        "get",
+    )["responses"]
+    assert set(resume_responses["200"]["content"]) == {"text/event-stream"}
+    assert "content" not in resume_responses["204"]
+
+    stop_responses = _operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+        "delete",
+    )["responses"]
+    assert "content" not in stop_responses["204"]
 
 
 def test_openapi_chat_command_requests_are_strict_and_operation_specific(

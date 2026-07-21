@@ -356,7 +356,7 @@ class ChatStreamEditActionRequest(BaseModel):
 
 
 class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
-    """Submit or Edit request for one request-owned chat stream."""
+    """Submit or Edit request for one process-owned chat stream."""
 
     selections: list[ActiveSelectionRequest] = Field(default_factory=list)
     id: UUID
@@ -382,7 +382,7 @@ class ChatStreamRequest(
         ]
     ]
 ):
-    """Trigger-discriminated request body for one request-owned chat stream."""
+    """Trigger-discriminated request body for one process-owned chat stream."""
 
 
 class ChatForkRequest(BaseModel):

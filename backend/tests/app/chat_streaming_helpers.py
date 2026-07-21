@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from typing import Any
@@ -241,3 +242,62 @@ class _CountingStreamingChatModel(_StreamingChatModel):
         if run_manager is not None:
             await run_manager.on_llm_new_token(answer, chunk=generation_chunk)
         yield generation_chunk
+
+
+class _GatedStreamingChatModel(_StreamingChatModel):
+    def __init__(self) -> None:
+        super().__init__(["partial"])
+        self._started: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
+        self._closed: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
+        self._release: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self._calls: defaultdict[str, int] = defaultdict(int)
+
+    @staticmethod
+    def _latest_human_text(messages: list[BaseMessage]) -> str:
+        for message in reversed(messages):
+            if getattr(message, "type", None) == "human":
+                return str(message.content)
+        raise AssertionError("test model expected a human message")
+
+    @property
+    def started(self) -> defaultdict[tuple[str, int], asyncio.Event]:
+        return self._started
+
+    @property
+    def closed(self) -> defaultdict[tuple[str, int], asyncio.Event]:
+        return self._closed
+
+    @property
+    def release(self) -> defaultdict[str, asyncio.Event]:
+        return self._release
+
+    @property
+    def calls(self) -> defaultdict[str, int]:
+        return self._calls
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del stop, kwargs
+        prompt = self._latest_human_text(messages)
+        self._calls[prompt] += 1
+        call_number = self._calls[prompt]
+        self._started[(prompt, call_number)].set()
+        try:
+            text = self._chunks[0]
+            chunk = AIMessageChunk(content=text)
+            generation_chunk = ChatGenerationChunk(message=chunk)
+            if run_manager is not None:
+                await run_manager.on_llm_new_token(text, chunk=generation_chunk)
+            yield generation_chunk
+            await self._release[prompt].wait()
+        finally:
+            self._closed[(prompt, call_number)].set()

@@ -1,7 +1,4 @@
-"""Execute, assemble, and canonically commit one assistant turn.
-
-The async stream is owned and consumed by its direct HTTP response.
-"""
+"""Execute and canonically commit one assistant turn for a retained producer."""
 
 from __future__ import annotations
 
@@ -46,7 +43,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 __all__ = [
-    "OwnedStreamingResponse",
+    "ReaderStreamingResponse",
     "stream_chat_run",
     "stream_headers",
     "ui_message_stream_headers",
@@ -80,18 +77,18 @@ class _AsyncClosable(Protocol):
     def aclose(self) -> Awaitable[object]: ...
 
 
-class _OwnedAsyncBody(AsyncIterator[str | bytes], Protocol):
+class _ReaderAsyncBody(AsyncIterator[str | bytes], Protocol):
     def aclose(self) -> Awaitable[object]: ...
 
 
-class OwnedStreamingResponse(StreamingResponse):
-    """Close the request-owned async response body on every termination path."""
+class ReaderStreamingResponse(StreamingResponse):
+    """Detach one disposable stream reader on every response termination path."""
 
-    body_iterator: _OwnedAsyncBody
+    body_iterator: _ReaderAsyncBody
 
     def __init__(
         self,
-        content: _OwnedAsyncBody,
+        content: _ReaderAsyncBody,
         status_code: int = 200,
         headers: Mapping[str, str] | None = None,
         media_type: str | None = None,
@@ -126,7 +123,7 @@ class OwnedStreamingResponse(StreamingResponse):
             await self._close_body()
         except BaseException:
             logger.warning(
-                "Request-owned response body cleanup failed.",
+                "Retained chat response reader cleanup failed.",
                 exc_info=True,
             )
 
@@ -169,7 +166,7 @@ async def stream_chat_run(
     prepared: PreparedChatRun,
     checkpoint_history: PdfChatCheckpointHistory,
 ) -> AsyncGenerator[StreamChunk, None]:
-    """Execute and stream one run for the lifetime of its owning consumer."""
+    """Execute one run for its process-owned retained producer."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None

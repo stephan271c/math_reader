@@ -543,7 +543,7 @@
         "type": "object"
       },
       "ChatStreamRequest": {
-        "description": "Trigger-discriminated request body for one request-owned chat stream.",
+        "description": "Trigger-discriminated request body for one process-owned chat stream.",
         "discriminator": {
           "mapping": {
             "regenerate-message": "#/components/schemas/ChatStreamRegenerateRequest",
@@ -563,7 +563,7 @@
       },
       "ChatStreamSubmitRequest": {
         "additionalProperties": false,
-        "description": "Submit or Edit request for one request-owned chat stream.",
+        "description": "Submit or Edit request for one process-owned chat stream.",
         "properties": {
           "action": {
             "anyOf": [
@@ -6219,7 +6219,7 @@
     },
     "/api/v1/chat/threads/{thread_id}/stream": {
       "post": {
-        "description": "Execute one canonical chat generation for this response's lifetime.",
+        "description": "Admit one canonical generation and attach its initial reader.",
         "operationId": "streamChatResponse",
         "parameters": [
           {
@@ -6248,7 +6248,16 @@
             "content": {
               "text/event-stream": {}
             },
-            "description": "AI SDK UI Message Stream."
+            "description": "AI SDK UI Message Stream.",
+            "headers": {
+              "x-resumable-stream-id": {
+                "description": "Opaque identifier for resuming this active stream.",
+                "schema": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -6322,6 +6331,224 @@
           }
         },
         "summary": "Stream Chat Response",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/streams/{stream_id}": {
+      "delete": {
+        "description": "Cancel and await only the exact active producer addressed by the user.",
+        "operationId": "stopChatResponseStream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Stream Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Stop Chat Response Stream",
+        "tags": [
+          "chat"
+        ]
+      },
+      "get": {
+        "description": "Replay and follow the exact active stream, or fall back to history.",
+        "operationId": "resumeChatResponseStream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Stream Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "Replayed active AI SDK UI Message Stream."
+          },
+          "204": {
+            "description": "The addressed stream is not active."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Resume Chat Response Stream",
         "tags": [
           "chat"
         ]

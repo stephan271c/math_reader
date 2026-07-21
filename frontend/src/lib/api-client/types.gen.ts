@@ -296,7 +296,7 @@ export type ChatStreamRegenerateRequest = {
 /**
  * ChatStreamRequest
  *
- * Trigger-discriminated request body for one request-owned chat stream.
+ * Trigger-discriminated request body for one process-owned chat stream.
  */
 export type ChatStreamRequest = ({
     trigger: 'submit-message';
@@ -307,7 +307,7 @@ export type ChatStreamRequest = ({
 /**
  * ChatStreamSubmitRequest
  *
- * Submit or Edit request for one request-owned chat stream.
+ * Submit or Edit request for one process-owned chat stream.
  */
 export type ChatStreamSubmitRequest = {
     action?: ChatStreamEditActionRequest | null;
@@ -3507,6 +3507,126 @@ export type StreamChatResponseResponses = {
      */
     200: unknown;
 };
+
+export type StopChatResponseStreamData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+        /**
+         * Stream Id
+         */
+        stream_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}';
+};
+
+export type StopChatResponseStreamErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type StopChatResponseStreamError = StopChatResponseStreamErrors[keyof StopChatResponseStreamErrors];
+
+export type StopChatResponseStreamResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type StopChatResponseStreamResponse = StopChatResponseStreamResponses[keyof StopChatResponseStreamResponses];
+
+export type ResumeChatResponseStreamData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+        /**
+         * Stream Id
+         */
+        stream_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}';
+};
+
+export type ResumeChatResponseStreamErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ResumeChatResponseStreamError = ResumeChatResponseStreamErrors[keyof ResumeChatResponseStreamErrors];
+
+export type ResumeChatResponseStreamResponses = {
+    /**
+     * Replayed active AI SDK UI Message Stream.
+     */
+    200: unknown;
+    /**
+     * The addressed stream is not active.
+     */
+    204: void;
+};
+
+export type ResumeChatResponseStreamResponse = ResumeChatResponseStreamResponses[keyof ResumeChatResponseStreamResponses];
 
 export type ListDocumentsData = {
     body?: never;

@@ -60,6 +60,7 @@ async def _start(
 
     return await manager.start(
         thread_id=prepared.thread_id,
+        request_id=f"req-{prepared.thread_id}",
         prepare=prepare,
         stream_factory=stream_factory,
     )
@@ -326,6 +327,7 @@ async def test_preparation_failure_releases_reservation_without_starting_task() 
     with pytest.raises(RuntimeError, match="preparation failed"):
         await manager.start(
             thread_id=thread_id,
+            request_id=f"req-{thread_id}",
             prepare=reject,
             stream_factory=stream,
         )
@@ -446,6 +448,7 @@ async def test_shutdown_invalidates_preparation_before_task_promotion() -> None:
     admission = asyncio.create_task(
         manager.start(
             thread_id=prepared.thread_id,
+            request_id=f"req-{prepared.thread_id}",
             prepare=prepare,
             stream_factory=stream,
         )

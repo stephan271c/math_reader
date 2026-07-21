@@ -4,6 +4,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,15 +12,24 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
+import app.chat.streaming.response as response_module
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatRunActiveError
 from app.chat.repository import ChatRepository
 from app.chat.routes import (
+    RESUMABLE_STREAM_ID_HEADER,
     _project_edit_stream_command,
     _project_submit_stream_command,
+    resume_chat_response_stream,
     stream_chat_response,
 )
 from app.chat.runs.commands import EditSelectionRequestKind
+from app.chat.runs.retained import (
+    RetainedChatRunLimits,
+    RetainedChatRunManager,
+    RetainedChatRunOutcome,
+)
 from app.chat.schemas import ChatStreamRequest, ChatStreamSubmitRequest
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
@@ -41,10 +51,11 @@ from app.chat.streaming.protocol import (
     encode_ui_done,
     encode_ui_sse_chunk,
 )
-from app.chat.streaming.response import OwnedStreamingResponse
+from app.chat.streaming.response import ReaderStreamingResponse
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _FailingAgent,
+    _GatedStreamingChatModel,
     _cancel_unsettled_task,
     _chunk_types,
     _create_chat_thread,
@@ -105,11 +116,16 @@ async def test_request_bound_submit_returns_raw_ai_sdk_stream_and_persists(
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json=_submit_body(thread["id"], "Direct", message_id=human_id),
+        headers={"Origin": "http://localhost:3000"},
     )
 
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    assert (
+        response.headers["access-control-expose-headers"] == RESUMABLE_STREAM_ID_HEADER
+    )
+    UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     assert _chunk_types(response.text) == [
         "start",
         "text-start",
@@ -310,6 +326,12 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
         "[DONE]",
     ]
     assert "finish" not in _chunk_types(failed.text)
+    failed_resume = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/streams/"
+        f"{failed.headers[RESUMABLE_STREAM_ID_HEADER]}"
+    )
+    assert failed_resume.status_code == 204
+    assert failed_resume.content == b""
     unanswered = await _messages(client, thread["id"])
     assert [message["role"] for message in unanswered] == [ChatMessageRole.human]
 
@@ -694,7 +716,14 @@ class _RequestBoundGateAgent:
     def __init__(self) -> None:
         self.started: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.closed: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self.release: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.calls: defaultdict[str, int] = defaultdict(int)
+        self.call_started: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
+        self.call_closed: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
 
     async def astream(
         self,
@@ -708,10 +737,13 @@ class _RequestBoundGateAgent:
         del agent_input, context, stream_mode, version
         thread_id = config["metadata"]["chat_thread_id"]
         self.calls[thread_id] += 1
+        call_number = self.calls[thread_id]
+        self.call_started[(thread_id, call_number)].set()
         self.started[thread_id].set()
         try:
-            await asyncio.Event().wait()
+            await self.release[thread_id].wait()
         finally:
+            self.call_closed[(thread_id, call_number)].set()
             self.closed[thread_id].set()
         if False:
             yield {}
@@ -730,11 +762,14 @@ class _YieldThenGateAgent(_RequestBoundGateAgent):
         del agent_input, context, stream_mode, version
         thread_id = config["metadata"]["chat_thread_id"]
         self.calls[thread_id] += 1
+        call_number = self.calls[thread_id]
+        self.call_started[(thread_id, call_number)].set()
         self.started[thread_id].set()
         try:
             yield _message_stream_part("partial")
-            await asyncio.Event().wait()
+            await self.release[thread_id].wait()
         finally:
+            self.call_closed[(thread_id, call_number)].set()
             self.closed[thread_id].set()
 
 
@@ -778,6 +813,12 @@ async def _direct_stream_response(app, body: dict[str, object]):
     )
 
 
+def _direct_request(app, *, request_id: str = "req-lifecycle") -> Request:
+    request = Request({"type": "http", "app": app, "headers": []})
+    request.state.request_id = request_id
+    return request
+
+
 async def _never_receive():
     await asyncio.Event().wait()
 
@@ -791,9 +832,9 @@ def _serve_direct_response(response) -> asyncio.Task[None]:
     return asyncio.create_task(response(scope, _never_receive, _discard_send))
 
 
-async def test_owned_response_closes_completed_body_exactly_once() -> None:
+async def test_reader_response_closes_completed_body_exactly_once() -> None:
     body = _CountingResponseBody(chunks=(b"complete",))
-    response = OwnedStreamingResponse(body)
+    response = ReaderStreamingResponse(body)
 
     await response(
         {"type": "http", "asgi": {"spec_version": "2.4"}},
@@ -804,12 +845,12 @@ async def test_owned_response_closes_completed_body_exactly_once() -> None:
     assert body.close_calls == 1
 
 
-async def test_owned_response_preserves_send_disconnect_when_cleanup_fails() -> None:
+async def test_reader_response_preserves_send_disconnect_when_cleanup_fails() -> None:
     body = _CountingResponseBody(
         chunks=(b"started",),
         close_error=RuntimeError("cleanup failed"),
     )
-    response = OwnedStreamingResponse(body)
+    response = ReaderStreamingResponse(body)
 
     async def disconnected_send(message) -> None:
         if message["type"] == "http.response.body":
@@ -825,13 +866,13 @@ async def test_owned_response_preserves_send_disconnect_when_cleanup_fails() -> 
     assert body.close_calls == 1
 
 
-async def test_owned_response_preserves_producer_failure_when_cleanup_fails() -> None:
+async def test_reader_response_preserves_body_failure_when_cleanup_fails() -> None:
     producer_error = RuntimeError("producer failed")
     body = _CountingResponseBody(
         iteration_error=producer_error,
         close_error=RuntimeError("cleanup failed"),
     )
-    response = OwnedStreamingResponse(body)
+    response = ReaderStreamingResponse(body)
 
     with pytest.raises(RuntimeError, match="producer failed") as raised:
         await response(
@@ -844,13 +885,286 @@ async def test_owned_response_preserves_producer_failure_when_cleanup_fails() ->
     assert body.close_calls == 1
 
 
-async def test_asgi_24_send_disconnect_closes_provider_without_partial_promotion(
+async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
+    client,
+    app,
+) -> None:
+    thread = await _new_thread(client, "Resume route")
+    model = _GatedStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    original = await _direct_stream_response(
+        app,
+        _submit_body(thread["id"], "Resume me"),
+    )
+    stream_id = UUID(original.headers[RESUMABLE_STREAM_ID_HEADER])
+    original_sent: list[bytes] = []
+    original_started = asyncio.Event()
+
+    async def capture_original(message) -> None:
+        if message["type"] != "http.response.body":
+            return
+        body = message.get("body", b"")
+        if body:
+            original_sent.append(body)
+            original_started.set()
+
+    original_task = asyncio.create_task(
+        original(
+            {"type": "http", "asgi": {"spec_version": "2.4"}},
+            _never_receive,
+            capture_original,
+        )
+    )
+    await asyncio.wait_for(original_started.wait(), timeout=1)
+
+    wrong_thread = await resume_chat_response_stream(
+        thread_id=uuid4(),
+        stream_id=stream_id,
+        request=_direct_request(app),
+    )
+    unknown = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=uuid4(),
+        request=_direct_request(app),
+    )
+    assert wrong_thread.status_code == 204
+    assert unknown.status_code == 204
+    assert wrong_thread.body == b""
+    assert unknown.body == b""
+
+    resumed = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+        request=_direct_request(app, request_id="req-resume"),
+    )
+    assert isinstance(resumed, ReaderStreamingResponse)
+    assert resumed.status_code == 200
+    assert resumed.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    resumed_sent: list[bytes] = []
+
+    async def capture_send(message) -> None:
+        if message["type"] == "http.response.body":
+            body = message.get("body", b"")
+            if body:
+                resumed_sent.append(body)
+
+    resumed_task = asyncio.create_task(
+        resumed(
+            {"type": "http", "asgi": {"spec_version": "2.4"}},
+            _never_receive,
+            capture_send,
+        )
+    )
+    model.release["Resume me"].set()
+    await asyncio.wait_for(
+        asyncio.gather(original_task, resumed_task),
+        timeout=1,
+    )
+    original_body = b"".join(original_sent)
+    replay_body = b"".join(resumed_sent)
+    assert replay_body == original_body
+    replay = replay_body.decode()
+    assert _chunk_types(replay) == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    assert model.calls["Resume me"] == 1
+    assert [message["role"] for message in await _messages(client, thread["id"])] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
+    ]
+
+    settled = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+        request=_direct_request(app),
+    )
+    assert settled.status_code == 204
+    assert settled.body == b""
+
+
+async def test_producer_completes_and_persists_without_an_attached_consumer(
+    client,
+    app,
+) -> None:
+    thread = await _new_thread(client, "Detached completion")
+    model = _GatedStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    response = await _direct_stream_response(
+        app,
+        _submit_body(thread["id"], "Finish detached"),
+    )
+    stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+    await asyncio.wait_for(model.started[("Finish detached", 1)].wait(), timeout=1)
+    await response.body_iterator.aclose()
+
+    model.release["Finish detached"].set()
+
+    async def wait_for_settlement() -> None:
+        while await app.state.retained_chat_run_manager.is_thread_active(
+            UUID(thread["id"])
+        ):
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(wait_for_settlement(), timeout=1)
+    messages = await _messages(client, thread["id"])
+    assert [(message["role"], message["content"]) for message in messages] == [
+        (ChatMessageRole.human, "Finish detached"),
+        (ChatMessageRole.ai, "partial"),
+    ]
+    missed = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+    )
+    assert missed.status_code == 204
+    assert missed.content == b""
+
+
+async def test_expired_stream_id_resumes_with_no_content(client, app) -> None:
+    await app.state.retained_chat_run_manager.shutdown()
+    manager = RetainedChatRunManager(
+        app.state.chat_mutation_authority,
+        limits=RetainedChatRunLimits(terminal_ttl_seconds=0),
+    )
+    app.state.retained_chat_run_manager = manager
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    thread = await _new_thread(client, "Expired stream")
+
+    completed = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=_submit_body(thread["id"], "Expire me"),
+    )
+    assert completed.status_code == 200
+    stream_id = UUID(completed.headers[RESUMABLE_STREAM_ID_HEADER])
+    await manager.prune()
+    assert stream_id not in manager._runs_by_stream
+
+    expired = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+    )
+    assert expired.status_code == 204
+    assert expired.content == b""
+
+
+async def test_stop_route_is_idempotent_and_stale_id_cannot_cancel_retry(
+    client,
+    app,
+) -> None:
+    thread = await _new_thread(client, "Exact Stop")
+    agent = _RequestBoundGateAgent()
+    app.state.pdf_chat_agent = agent
+    original = await _direct_stream_response(
+        app,
+        _submit_body(thread["id"], "Stop me"),
+    )
+    old_stream_id = UUID(original.headers[RESUMABLE_STREAM_ID_HEADER])
+    await asyncio.wait_for(agent.call_started[(thread["id"], 1)].wait(), timeout=1)
+    await original.body_iterator.aclose()
+
+    stop_url = f"/api/v1/chat/threads/{thread['id']}/streams/{old_stream_id}"
+    stopped = await client.delete(stop_url, headers={"X-Request-ID": "req-stop"})
+    repeated = await client.delete(
+        stop_url,
+        headers={"X-Request-ID": "req-stop-repeat"},
+    )
+    assert stopped.status_code == repeated.status_code == 204
+    assert [message["role"] for message in await _messages(client, thread["id"])] == [
+        ChatMessageRole.human
+    ]
+    missed = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=old_stream_id,
+        request=_direct_request(app),
+    )
+    assert missed.status_code == 204
+
+    unanswered = await _messages(client, thread["id"])
+    retry = await _direct_stream_response(
+        app,
+        {
+            "id": thread["id"],
+            "trigger": "regenerate-message",
+            "messageId": unanswered[-1]["id"],
+        },
+    )
+    new_stream_id = UUID(retry.headers[RESUMABLE_STREAM_ID_HEADER])
+    await asyncio.wait_for(agent.call_started[(thread["id"], 2)].wait(), timeout=1)
+    await retry.body_iterator.aclose()
+
+    await client.delete(
+        stop_url,
+        headers={"X-Request-ID": "req-stale-stop"},
+    )
+    assert await app.state.retained_chat_run_manager.is_thread_active(
+        UUID(thread["id"])
+    )
+    assert not agent.call_closed[(thread["id"], 2)].is_set()
+    await client.delete(
+        f"/api/v1/chat/threads/{thread['id']}/streams/{new_stream_id}",
+        headers={"X-Request-ID": "req-new-stop"},
+    )
+
+
+async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
+    client,
+    app,
+    monkeypatch,
+) -> None:
+    thread = await _new_thread(client, "Stop persistence race")
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    persistence_started = asyncio.Event()
+    release_persistence = asyncio.Event()
+    original_persist = response_module.persist_assistant_message
+
+    async def gated_persist(**kwargs: Any) -> None:
+        persistence_started.set()
+        await release_persistence.wait()
+        await original_persist(**kwargs)
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", gated_persist)
+    response = await _direct_stream_response(
+        app,
+        _submit_body(thread["id"], "Commit despite Stop"),
+    )
+    stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+    response_task = _serve_direct_response(response)
+    await asyncio.wait_for(persistence_started.wait(), timeout=1)
+
+    stop_task = asyncio.create_task(
+        client.delete(
+            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+            headers={"X-Request-ID": "req-stop-during-persist"},
+        )
+    )
+    await asyncio.sleep(0)
+    assert not stop_task.done()
+    release_persistence.set()
+    stopped = await asyncio.wait_for(stop_task, timeout=1)
+    await asyncio.wait_for(response_task, timeout=1)
+
+    assert stopped.status_code == 204
+    messages = await _messages(client, thread["id"])
+    assert [(message["role"], message["content"]) for message in messages] == [
+        (ChatMessageRole.human, "Commit despite Stop"),
+        (ChatMessageRole.ai, "Answer 1: Commit despite Stop"),
+    ]
+    terminal = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+    )
+    assert terminal.status_code == 204
+
+
+async def test_asgi_24_send_disconnect_detaches_reader_and_producer_completes(
     client,
     app,
 ) -> None:
     thread = await _new_thread(client, "Send disconnect")
-    agent = _YieldThenGateAgent()
-    app.state.pdf_chat_agent = agent
+    model = _GatedStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
     response = await _direct_stream_response(
         app,
         _submit_body(thread["id"], "Disconnect me"),
@@ -872,27 +1186,38 @@ async def test_asgi_24_send_disconnect_closes_provider_without_partial_promotion
             disconnect_after_first_body,
         )
 
-    await asyncio.wait_for(agent.closed[thread["id"]].wait(), timeout=1)
     assert body_chunks == 2
+    assert not model.closed[("Disconnect me", 1)].is_set()
+
+    stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+    replay = await app.state.retained_chat_run_manager.resume(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+    )
+    assert replay is not None
+    model.release["Disconnect me"].set()
+    replay_bytes = b"".join([chunk async for chunk in replay])
+    assert replay_bytes.endswith(encode_ui_done().encode())
     assert [message["role"] for message in await _messages(client, thread["id"])] == [
-        ChatMessageRole.human
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
     ]
 
 
-async def test_asgi_23_receive_disconnect_closes_provider_without_partial_promotion(
+async def test_asgi_23_receive_disconnect_detaches_reader_and_resume_completes(
     client,
     app,
 ) -> None:
     thread = await _new_thread(client, "Receive disconnect")
-    agent = _RequestBoundGateAgent()
-    app.state.pdf_chat_agent = agent
+    model = _GatedStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
     response = await _direct_stream_response(
         app,
         _submit_body(thread["id"], "Disconnect me"),
     )
 
     async def disconnect_after_provider_starts():
-        await agent.started[thread["id"]].wait()
+        await model.started[("Disconnect me", 1)].wait()
         return {"type": "http.disconnect"}
 
     await response(
@@ -901,13 +1226,24 @@ async def test_asgi_23_receive_disconnect_closes_provider_without_partial_promot
         _discard_send,
     )
 
-    await asyncio.wait_for(agent.closed[thread["id"]].wait(), timeout=1)
+    assert not model.closed[("Disconnect me", 1)].is_set()
+    stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+    replay = await app.state.retained_chat_run_manager.resume(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+    )
+    assert replay is not None
+    model.release["Disconnect me"].set()
+    assert b"".join([chunk async for chunk in replay]).endswith(
+        encode_ui_done().encode()
+    )
     assert [message["role"] for message in await _messages(client, thread["id"])] == [
-        ChatMessageRole.human
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
     ]
 
 
-async def test_request_abort_is_scoped_to_its_own_concurrent_thread(
+async def test_response_abort_does_not_stop_either_concurrent_thread(
     client,
     app,
 ) -> None:
@@ -933,12 +1269,30 @@ async def test_request_abort_is_scoped_to_its_own_concurrent_thread(
         first_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first_task
-        await asyncio.wait_for(agent.closed[first["id"]].wait(), timeout=1)
+        assert not agent.closed[first["id"]].is_set()
         assert not agent.closed[second["id"]].is_set()
         assert not second_task.done()
     finally:
         await _cancel_unsettled_task(first_task)
         await _cancel_unsettled_task(second_task)
+
+    first_stream_id = UUID(first_response.headers[RESUMABLE_STREAM_ID_HEADER])
+    second_stream_id = UUID(second_response.headers[RESUMABLE_STREAM_ID_HEADER])
+    assert (
+        await app.state.retained_chat_run_manager.cancel(
+            thread_id=UUID(first["id"]),
+            stream_id=first_stream_id,
+        )
+        is RetainedChatRunOutcome.CANCELLED
+    )
+    assert not agent.closed[second["id"]].is_set()
+    assert (
+        await app.state.retained_chat_run_manager.cancel(
+            thread_id=UUID(second["id"]),
+            stream_id=second_stream_id,
+        )
+        is RetainedChatRunOutcome.CANCELLED
+    )
 
     assert [message["role"] for message in await _messages(client, first["id"])] == [
         ChatMessageRole.human
@@ -948,7 +1302,7 @@ async def test_request_abort_is_scoped_to_its_own_concurrent_thread(
     ]
 
 
-async def test_request_cancellation_allows_later_same_thread_retry(
+async def test_response_cancellation_keeps_same_thread_reserved_until_stop(
     client,
     app,
 ) -> None:
@@ -964,22 +1318,32 @@ async def test_request_cancellation_allows_later_same_thread_retry(
     first_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first_task
-    await asyncio.wait_for(agent.closed[thread["id"]].wait(), timeout=1)
+    assert not agent.closed[thread["id"]].is_set()
 
     unanswered = await _messages(client, thread["id"])
 
-    retry_response = await _direct_stream_response(
-        app,
-        {
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": unanswered[-1]["id"],
-        },
+    retry_payload = {
+        "id": thread["id"],
+        "trigger": "regenerate-message",
+        "messageId": unanswered[-1]["id"],
+    }
+    with pytest.raises(ChatRunActiveError):
+        await _direct_stream_response(app, retry_payload)
+
+    await app.state.retained_chat_run_manager.cancel(
+        thread_id=UUID(thread["id"]),
+        stream_id=UUID(first_response.headers[RESUMABLE_STREAM_ID_HEADER]),
     )
+    retry_response = await _direct_stream_response(app, retry_payload)
     retry_task = _serve_direct_response(retry_response)
     try:
-        async with asyncio.timeout(1):
-            while agent.calls[thread["id"]] < 2:
-                await asyncio.sleep(0)
+        await asyncio.wait_for(
+            agent.call_started[(thread["id"], 2)].wait(),
+            timeout=1,
+        )
     finally:
         await _cancel_unsettled_task(retry_task)
+        await app.state.retained_chat_run_manager.cancel(
+            thread_id=UUID(thread["id"]),
+            stream_id=UUID(retry_response.headers[RESUMABLE_STREAM_ID_HEADER]),
+        )

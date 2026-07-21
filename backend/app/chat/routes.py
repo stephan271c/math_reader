@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
 from http import HTTPStatus
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -34,6 +31,7 @@ from app.chat.runs.commands import (
     EditSelectionRequest,
 )
 from app.chat.runs.mutation import get_chat_mutation_authority
+from app.chat.runs.retained import get_retained_chat_run_manager
 from app.chat.agent.runtime import (
     get_pdf_chat_agent,
     get_pdf_chat_checkpoint_history,
@@ -49,9 +47,8 @@ from app.chat.schemas import (
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
 )
-from app.chat.streaming.protocol import ErrorChunk, encode_ui_done, encode_ui_sse_chunk
 from app.chat.streaming.response import (
-    OwnedStreamingResponse,
+    ReaderStreamingResponse,
     stream_chat_run,
     ui_message_stream_headers,
 )
@@ -66,11 +63,18 @@ from app.projects.repository import ProjectsRepository
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+RESUMABLE_STREAM_ID_HEADER = "x-resumable-stream-id"
 
 UI_MESSAGE_STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "AI SDK UI Message Stream.",
         "content": {"text/event-stream": {}},
+        "headers": {
+            RESUMABLE_STREAM_ID_HEADER: {
+                "description": "Opaque identifier for resuming this active stream.",
+                "schema": {"type": "string", "format": "uuid"},
+            }
+        },
     },
     **{
         code: {
@@ -82,6 +86,27 @@ UI_MESSAGE_STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
             },
         }
         for code in (400, 404, 409, 415, 422, 500, 503)
+    },
+}
+
+UI_MESSAGE_STREAM_RESUME_RESPONSE: dict[int | str, dict[str, Any]] = {
+    status.HTTP_200_OK: {
+        "description": "Replayed active AI SDK UI Message Stream.",
+        "content": {"text/event-stream": {}},
+    },
+    status.HTTP_204_NO_CONTENT: {
+        "description": "The addressed stream is not active.",
+    },
+    **{
+        code: {
+            "description": HTTPStatus(code).phrase,
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                }
+            },
+        }
+        for code in (422, 500, 503)
     },
 }
 
@@ -275,15 +300,15 @@ async def update_chat_thread(
     "/chat/threads/{thread_id}/stream",
     operation_id="streamChatResponse",
     status_code=status.HTTP_200_OK,
-    response_class=OwnedStreamingResponse,
+    response_class=ReaderStreamingResponse,
     responses=UI_MESSAGE_STREAM_RESPONSE,
 )
 async def stream_chat_response(
     thread_id: UUID,
     payload: ChatStreamRequest,
     request: Request,
-) -> OwnedStreamingResponse:
-    """Execute one canonical chat generation for this response's lifetime."""
+) -> ReaderStreamingResponse:
+    """Admit one canonical generation and attach its initial reader."""
 
     stream_request = payload.root
     if stream_request.id != thread_id:
@@ -295,7 +320,7 @@ async def stream_chat_response(
     agent = await get_pdf_chat_agent(request)
     observability_service = require_observability_service(request)
     request_id = require_request_id(request)
-    authority = get_chat_mutation_authority(request)
+    manager = get_retained_chat_run_manager(request)
 
     async def prepare(preparation_session: AsyncSession) -> PreparedChatRun:
         return await _prepare_stream_run(
@@ -305,37 +330,77 @@ async def stream_chat_response(
             payload=stream_request,
         )
 
-    prepared = await authority.prepare_stream(
-        thread_id=thread_id,
-        prepare=prepare,
-    )
-
-    async def response_body() -> AsyncGenerator[str, None]:
-        stream = stream_chat_run(
+    def produce(prepared: PreparedChatRun):
+        return stream_chat_run(
             agent=agent,
             observability_service=observability_service,
             request_id=request_id,
             prepared=prepared,
             checkpoint_history=checkpoint_history,
         )
-        try:
-            async with aclosing(stream):
-                async for chunk in stream:
-                    yield encode_ui_sse_chunk(chunk)
-        except (asyncio.CancelledError, GeneratorExit):
-            raise
-        except Exception:
-            logger.exception("Request-bound chat stream failed.")
-            yield encode_ui_sse_chunk(
-                ErrorChunk(errorText="The assistant response failed.")
-            )
-        yield encode_ui_done()
 
-    return OwnedStreamingResponse(
-        response_body(),
+    admitted = await manager.start(
+        thread_id=thread_id,
+        request_id=request_id,
+        prepare=prepare,
+        stream_factory=produce,
+    )
+
+    return ReaderStreamingResponse(
+        admitted.reader,
+        media_type="text/event-stream",
+        headers={
+            **ui_message_stream_headers(),
+            RESUMABLE_STREAM_ID_HEADER: str(admitted.stream_id),
+        },
+    )
+
+
+@router.get(
+    "/chat/threads/{thread_id}/streams/{stream_id}",
+    operation_id="resumeChatResponseStream",
+    response_class=ReaderStreamingResponse,
+    responses=UI_MESSAGE_STREAM_RESUME_RESPONSE,
+)
+async def resume_chat_response_stream(
+    thread_id: UUID,
+    stream_id: UUID,
+    request: Request,
+) -> Response:
+    """Replay and follow the exact active stream, or fall back to history."""
+
+    reader = await get_retained_chat_run_manager(request).resume(
+        thread_id=thread_id,
+        stream_id=stream_id,
+        request_id=require_request_id(request),
+    )
+    if reader is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return ReaderStreamingResponse(
+        reader,
         media_type="text/event-stream",
         headers=ui_message_stream_headers(),
     )
+
+
+@router.delete(
+    "/chat/threads/{thread_id}/streams/{stream_id}",
+    operation_id="stopChatResponseStream",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def stop_chat_response_stream(
+    thread_id: UUID,
+    stream_id: UUID,
+    request: Request,
+) -> Response:
+    """Cancel and await only the exact active producer addressed by the user."""
+
+    await get_retained_chat_run_manager(request).cancel(
+        thread_id=thread_id,
+        stream_id=stream_id,
+        request_id=require_request_id(request),
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
