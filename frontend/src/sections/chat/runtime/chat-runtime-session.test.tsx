@@ -1,6 +1,7 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,10 +9,12 @@ import userEvent from "@testing-library/user-event";
 import { queryKeys } from "@/lib/query-keys";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { resumableChatStorageKey } from "./resumable-chat";
 import {
   apiUrl,
   appendRun,
   boundedWait,
+  historyMessage,
   projectA,
   projectB,
   renderRuntimeHarness,
@@ -26,6 +29,21 @@ import {
   waitForStopped,
   waitForStream,
 } from "./chat-runtime-test-support";
+
+const streamFixtureRoot = new URL(
+  "../../../../../backend/tests/fixtures/chat_ui_stream/",
+  import.meta.url,
+);
+
+async function streamFixture(name: "success" | "error") {
+  return new Uint8Array(
+    await readFile(new URL(`${name}.sse`, streamFixtureRoot)),
+  );
+}
+
+function resumableKey(threadId: CanonicalThreadId): string {
+  return resumableChatStorageKey({ apiUrl, threadId });
+}
 
 function expectedSettlementInvalidations(
   targetApiUrl: string,
@@ -135,6 +153,461 @@ test(
 );
 
 test(
+  "hard refresh hydrates canonical history before replaying the retained stream",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalMessages = [
+      historyMessage(threadA, "human-stable", "human", "Question"),
+    ];
+    const fixtureText = new TextDecoder().decode(
+      await streamFixture("success"),
+    );
+    const finishOffset = fixtureText.indexOf(
+      'data: {"type":"finish","finishReason":"stop"}',
+    );
+    assert.ok(finishOffset > 0);
+    let finishReplay!: () => void;
+    const replayBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(fixtureText.slice(0, finishOffset)));
+        finishReplay = () => {
+          controller.enqueue(encoder.encode(fixtureText.slice(finishOffset)));
+          controller.close();
+        };
+      },
+    });
+    window.sessionStorage.setItem(resumableKey(threadA), "resume-stream-a");
+    const harness = renderRuntimeHarness(t, {
+      delayMessages: true,
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      onResumeRequest: () => {
+        canonicalMessages.push(
+          historyMessage(threadA, "assistant-stable", "ai", "Answer"),
+        );
+      },
+      resumeResponse: { body: replayBody, status: 200 },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+
+    await waitFor(() => {
+      assert.ok(harness.events.includes(`messages:${threadA}`));
+      assert.deepEqual(harness.resumeRequests, []);
+    }, boundedWait);
+    await act(async () => harness.releaseMessages());
+
+    await waitFor(
+      () => assert.equal(harness.resumeRequests.length, 1),
+      boundedWait,
+    );
+    await waitFor(() => {
+      const state = runtime.threads.getById(threadA).getState();
+      assert.equal(state.isRunning, true);
+      assert.deepEqual(
+        state.messages.map((message) => ({
+          id: message.id,
+          role: message.role,
+        })),
+        [
+          { id: "human-stable", role: "user" },
+          { id: "assistant-stable", role: "assistant" },
+        ],
+      );
+    }, boundedWait);
+
+    assert.deepEqual(harness.resumeRequests, [
+      { streamId: "resume-stream-a", threadId: threadA },
+    ]);
+    assert.deepEqual(harness.resumeSnapshots[0]?.messages, [
+      { id: "human-stable", role: "user" },
+    ]);
+    assert.ok(
+      harness.events.indexOf(`messages:${threadA}`) <
+        harness.events.indexOf(`resume:${threadA}:resume-stream-a`),
+    );
+    const assistant = runtime.threads
+      .getById(threadA)
+      .getState()
+      .messages.at(-1)!;
+    assert.equal(assistant.id, "assistant-stable");
+    assert.deepEqual(
+      assistant.content.map((part) => part.type),
+      ["text", "reasoning", "tool-call", "data"],
+    );
+    const tool = assistant.content.find((part) => part.type === "tool-call");
+    assert.equal(tool?.toolCallId, "tool-1");
+    assert.deepEqual(tool?.result, { name: "Lemma 1" });
+    const citation = assistant.content.find((part) => part.type === "data");
+    assert.equal(citation?.name, "rag-sources");
+    assert.equal(
+      (citation?.data as { sources?: Array<{ sourceId?: string }> })
+        .sources?.[0]?.sourceId,
+      "doc-1:chunk:chunk-1",
+    );
+    await act(async () => finishReplay());
+    await waitFor(() => {
+      const state = runtime.threads.getById(threadA).getState();
+      assert.equal(state.isRunning, false);
+      assert.deepEqual(
+        state.messages.map((message) => ({
+          id: message.id,
+          role: message.role,
+        })),
+        [
+          { id: "human-stable", role: "user" },
+          { id: "assistant-stable", role: "assistant" },
+        ],
+      );
+    }, boundedWait);
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+  },
+);
+
+test(
+  "delayed canonical history never overwrites an ordinary active send",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayMessages: true,
+      initialMessages: [
+        historyMessage(threadA, "stale-human", "human", "Stale history"),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    await appendRun(runtime, "Current question");
+    await waitForStream(harness, threadA);
+    await waitForRunning(runtime, [threadA]);
+    await act(async () => harness.stream(threadA).pushText("Current answer"));
+
+    await act(async () => harness.releaseMessages());
+    await waitFor(() => {
+      const text = selectedMessageText(runtime);
+      assert.match(text, /Current question/);
+      assert.match(text, /Current answer/);
+      assert.doesNotMatch(text, /Stale history/);
+    }, boundedWait);
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "204 after hydration clears the stale ID and reloads one canonical assistant",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalMessages = [
+      historyMessage(threadA, "human-stable", "human", "Question"),
+    ];
+    window.sessionStorage.setItem(resumableKey(threadA), "settled-stream");
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      onResumeRequest: () => {
+        canonicalMessages.push(
+          historyMessage(threadA, "assistant-stable", "ai", "Canonical answer"),
+        );
+      },
+      resumeResponse: { status: 204 },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+
+    await waitFor(() => {
+      assert.equal(harness.resumeRequests.length, 1);
+      assert.deepEqual(
+        runtime.threads
+          .getById(threadA)
+          .getState()
+          .messages.map((message) => ({ id: message.id, role: message.role })),
+        [
+          { id: "human-stable", role: "user" },
+          { id: "assistant-stable", role: "assistant" },
+        ],
+      );
+    }, boundedWait);
+    assert.deepEqual(harness.resumeSnapshots[0]?.messages, [
+      { id: "human-stable", role: "user" },
+    ]);
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+  },
+);
+
+test(
+  "expired resume clears only its thread and leaves the admitted human retryable",
+  { timeout: 5_000 },
+  async (t) => {
+    window.sessionStorage.setItem(resumableKey(threadA), "expired-stream");
+    window.sessionStorage.setItem(resumableKey(threadB), "unrelated-stream");
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(threadA, "human-unanswered", "human", "Retry me"),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      resumeResponse: { status: 204 },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+
+    await waitFor(
+      () => assert.equal(harness.resumeRequests.length, 1),
+      boundedWait,
+    );
+    assert.deepEqual(
+      runtime.threads
+        .getById(threadA)
+        .getState()
+        .messages.map((message) => ({ id: message.id, role: message.role })),
+      [{ id: "human-unanswered", role: "user" }],
+    );
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadB)),
+      "unrelated-stream",
+    );
+  },
+);
+
+test(
+  "resume failure is sanitized, clears its ID, and does not reconnect-loop",
+  { timeout: 5_000 },
+  async (t) => {
+    window.sessionStorage.setItem(resumableKey(threadA), "failed-stream");
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(threadA, "human-unanswered", "human", "Retry me"),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderToaster: true,
+      resumeResponse: {
+        body: JSON.stringify({
+          error: {
+            details: { provider: "private" },
+            message: "Resume is temporarily unavailable.",
+          },
+        }),
+        headers: { "content-type": "application/json" },
+        status: 503,
+      },
+    });
+    await waitForRemoteThread(harness, threadA);
+
+    await waitFor(
+      () => assert.equal(harness.resumeRequests.length, 1),
+      boundedWait,
+    );
+    await within(document.body).findByText(
+      "Resume is temporarily unavailable.",
+    );
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+    assert.equal(harness.resumeRequests.length, 1);
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.doesNotMatch(document.body.textContent ?? "", /private|provider/);
+  },
+);
+
+test(
+  "canonical hydration failure releases resume cleanup without a reconnect loop",
+  { timeout: 5_000 },
+  async (t) => {
+    window.sessionStorage.setItem(resumableKey(threadA), "blocked-by-history");
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      messagesResponse: {
+        body: JSON.stringify({ error: { message: "private SQL failure" } }),
+        headers: { "content-type": "application/json" },
+        status: 503,
+      },
+      renderToaster: true,
+    });
+    await waitForRemoteThread(harness, threadA);
+
+    await within(document.body).findByText(
+      "Unable to resume the assistant response.",
+    );
+    await waitFor(() => {
+      assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    }, boundedWait);
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+    assert.deepEqual(harness.resumeRequests, []);
+    assert.doesNotMatch(document.body.textContent ?? "", /private SQL failure/);
+  },
+);
+
+test(
+  "a new draft stores only its initialized canonical thread identity",
+  { timeout: 5_000 },
+  async (t) => {
+    window.sessionStorage.setItem(resumableKey(threadA), "existing-stream-a");
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectB,
+      renderChatPanel: true,
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+
+    await submitComposer(harness, "Draft question");
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+    const initializedId = refineCanonicalThreadId(
+      harness.putRequests[0]!.threadId,
+    );
+    await waitForStream(harness, initializedId);
+
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadA)),
+      "existing-stream-a",
+    );
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(initializedId)),
+      `stream-${initializedId}`,
+    );
+    assert.equal(
+      [...Array(window.sessionStorage.length).keys()]
+        .map((index) => window.sessionStorage.key(index))
+        .some((key) => key?.includes("__LOCALID_")),
+      false,
+    );
+    await act(async () => harness.stream(initializedId).finish());
+    await waitForStopped(harness.snapshot().runtime, [initializedId]);
+  },
+);
+
+test(
+  "explicit Stop reaches the exact backend stream before detaching locally",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    await submitComposer(harness, "Stop this run");
+    await waitForStream(harness, threadA);
+    await waitFor(() => {
+      assert.equal(
+        window.sessionStorage.getItem(resumableKey(threadA)),
+        `stream-${threadA}`,
+      );
+    }, boundedWait);
+    const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
+
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "Stop" }),
+    );
+    await waitFor(
+      () => assert.equal(harness.stopRequests.length, 1),
+      boundedWait,
+    );
+    await waitForStopped(runtime, [threadA]);
+
+    assert.deepEqual(harness.stopRequests, [
+      { streamId: `stream-${threadA}`, threadId: threadA },
+    ]);
+    assert.ok(harness.aborted.has(threadA));
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.ok(
+      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+        harness.events.indexOf(`abort:${threadA}`),
+    );
+    const expected = expectedSettlementInvalidations(apiUrl, projectA, threadA);
+    await waitFor(() => {
+      assert.deepEqual(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
+        [...expected, ...expected],
+      );
+    }, boundedWait);
+  },
+);
+
+test(
+  "explicit Stop waits for delayed POST headers before server cancellation",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayStreamResponse: true,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    await submitComposer(harness, "Stop before headers");
+    await waitFor(() => {
+      assert.equal(harness.postThreadIds.length, 1);
+      assert.equal(runtime.threads.getById(threadA).getState().isRunning, true);
+    }, boundedWait);
+
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "Stop" }),
+    );
+    assert.deepEqual(harness.stopRequests, []);
+    assert.equal(runtime.threads.getById(threadA).getState().isRunning, true);
+
+    await act(async () => harness.releaseStreamResponse());
+    await waitFor(
+      () => assert.equal(harness.stopRequests.length, 1),
+      boundedWait,
+    );
+    await waitForStopped(runtime, [threadA]);
+    assert.deepEqual(harness.stopRequests, [
+      { streamId: `stream-${threadA}`, threadId: threadA },
+    ]);
+    assert.ok(
+      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+        harness.events.indexOf(`abort:${threadA}`),
+    );
+  },
+);
+
+test(
+  "failed Stop reports unconfirmed server cancellation and still cleans up locally",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+      renderToaster: true,
+      stopResponse: {
+        body: JSON.stringify({
+          error: { message: "The Stop command was not accepted." },
+        }),
+        headers: { "content-type": "application/json" },
+        status: 503,
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    await submitComposer(harness, "Try to stop this run");
+    await waitForStream(harness, threadA);
+
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "Stop" }),
+    );
+    await within(document.body).findByText("Unable to confirm Stop.");
+    assert.match(
+      document.body.textContent ?? "",
+      /may still be running on the server/i,
+    );
+    await waitForStopped(runtime, [threadA]);
+    assert.deepEqual(harness.stopRequests, [
+      { streamId: `stream-${threadA}`, threadId: threadA },
+    ]);
+    assert.ok(harness.aborted.has(threadA));
+    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+  },
+);
+
+test(
   "same-project A to B navigation retains two independently progressing streams",
   { timeout: 5_000 },
   async (t) => {
@@ -214,6 +687,14 @@ test(
     await appendRun(sessionRuntime, "Run C");
     await waitForStream(harness, threadC);
     await waitForRunning(sessionRuntime, [threadA, threadC]);
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadA)),
+      `stream-${threadA}`,
+    );
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadC)),
+      `stream-${threadC}`,
+    );
 
     await act(async () => {
       harness.stream(threadA).pushText("A across projects");

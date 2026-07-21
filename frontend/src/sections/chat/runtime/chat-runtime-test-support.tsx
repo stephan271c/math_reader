@@ -266,6 +266,7 @@ function createControlledStream(
     response: new Response(stream, {
       headers: {
         "content-type": "text/event-stream",
+        "x-resumable-stream-id": `stream-${messageId}`,
         "x-vercel-ai-ui-message-stream": "v1",
       },
       status: 200,
@@ -512,6 +513,14 @@ export type RuntimeHarness = Readonly<{
   invalidatedQueryKeys: readonly unknown[][];
   pendingQueryCount: () => number;
   postThreadIds: string[];
+  resumeRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
+  resumeSnapshots: Array<
+    Readonly<{
+      messages: Array<Readonly<{ id: string; role: string }>>;
+      streamId: string;
+      threadId: string;
+    }>
+  >;
   streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   >;
@@ -526,6 +535,8 @@ export type RuntimeHarness = Readonly<{
   rejectNavigation: () => void;
   replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
+  releaseMessages: () => void;
+  releaseStreamResponse: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
   runtimeIdentities: AssistantRuntime[];
@@ -534,6 +545,7 @@ export type RuntimeHarness = Readonly<{
   stream: (threadId: string) => ControlledStream;
   streamBodies: ChatStreamRequest[];
   streams: Map<string, ControlledStream>;
+  stopRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
   workspaceCaptureCount: () => number;
 }>;
 
@@ -541,16 +553,34 @@ export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
     delayInitialization?: boolean;
+    delayMessages?: boolean;
+    delayStreamResponse?: boolean;
     failInitialization?: boolean;
     gateNavigation?: boolean;
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatMessageRead[];
+    messagesResponse?: Readonly<{
+      body?: BodyInit | null;
+      headers?: HeadersInit;
+      status: number;
+    }>;
+    onResumeRequest?: (threadId: string, streamId: string) => void;
     pendingSelectionText?: string;
     renderChatPanel?: boolean;
     renderMessages?: boolean;
     renderProjectNavigation?: boolean;
     renderToaster?: boolean;
+    resumeResponse?: Readonly<{
+      body?: BodyInit | null;
+      headers?: HeadersInit;
+      status: number;
+    }>;
+    stopResponse?: Readonly<{
+      body?: BodyInit | null;
+      headers?: HeadersInit;
+      status: number;
+    }>;
     streamError?: Readonly<{
       code: string;
       details: Record<string, unknown>;
@@ -576,6 +606,18 @@ export function renderRuntimeHarness(
   const invalidatedQueryKeys: unknown[][] = [];
   const navigationAttempts: string[] = [];
   const postThreadIds: string[] = [];
+  const resumeRequests: Array<
+    Readonly<{ streamId: string; threadId: string }>
+  > = [];
+  const resumeSnapshots: Array<
+    Readonly<{
+      messages: Array<Readonly<{ id: string; role: string }>>;
+      streamId: string;
+      threadId: string;
+    }>
+  > = [];
+  const stopRequests: Array<Readonly<{ streamId: string; threadId: string }>> =
+    [];
   const streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   > = [];
@@ -614,6 +656,8 @@ export function renderRuntimeHarness(
   let initializationSettled = !options.delayInitialization;
   let initializationFailuresRemaining = options.failInitialization ? 1 : 0;
   let resolveInitializationGate: (() => void) | undefined;
+  let resolveMessagesGate: (() => void) | undefined;
+  let resolveStreamResponseGate: (() => void) | undefined;
   let workspaceCaptureCount = 0;
   const initializationGate = options.delayInitialization
     ? new Promise<void>((resolve) => {
@@ -624,6 +668,24 @@ export function renderRuntimeHarness(
     if (initializationSettled) return;
     initializationSettled = true;
     resolveInitializationGate?.();
+  };
+  const messagesGate = options.delayMessages
+    ? new Promise<void>((resolve) => {
+        resolveMessagesGate = resolve;
+      })
+    : Promise.resolve();
+  const releaseMessages = () => {
+    resolveMessagesGate?.();
+    resolveMessagesGate = undefined;
+  };
+  const streamResponseGate = options.delayStreamResponse
+    ? new Promise<void>((resolve) => {
+        resolveStreamResponseGate = resolve;
+      })
+    : Promise.resolve();
+  const releaseStreamResponse = () => {
+    resolveStreamResponseGate?.();
+    resolveStreamResponseGate = undefined;
   };
   const onChatThreadNavigation = (
     nextThreadId: string,
@@ -683,6 +745,9 @@ export function renderRuntimeHarness(
     );
     const streamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/stream$/,
+    );
+    const retainedStreamMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/,
     );
     const knownThread = threads.find((candidate) =>
       url.pathname.includes(candidate.id),
@@ -752,7 +817,53 @@ export function renderRuntimeHarness(
       return new Response(null, { status: 204 });
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      events.push(`messages:${url.pathname.split("/")[5]}`);
+      await messagesGate;
+      if (options.messagesResponse) {
+        return new Response(options.messagesResponse.body ?? null, {
+          headers: options.messagesResponse.headers,
+          status: options.messagesResponse.status,
+        });
+      }
       return Response.json(options.initialMessages ?? []);
+    }
+    if (request.method === "GET" && retainedStreamMatch) {
+      const [, threadId, streamId] = retainedStreamMatch;
+      resumeRequests.push({ streamId, threadId });
+      const messages = (() => {
+        try {
+          return (
+            latest?.runtime.threads.getById(threadId).getState().messages ?? []
+          ).map((message) => ({ id: message.id, role: message.role }));
+        } catch {
+          return [];
+        }
+      })();
+      resumeSnapshots.push({ messages, streamId, threadId });
+      events.push(`resume:${threadId}:${streamId}`);
+      options.onResumeRequest?.(threadId, streamId);
+      const configured = options.resumeResponse ?? { status: 204 };
+      return new Response(configured.body ?? null, {
+        headers:
+          configured.headers ??
+          (configured.status === 200
+            ? {
+                "content-type": "text/event-stream",
+                "x-vercel-ai-ui-message-stream": "v1",
+              }
+            : undefined),
+        status: configured.status,
+      });
+    }
+    if (request.method === "DELETE" && retainedStreamMatch) {
+      const [, threadId, streamId] = retainedStreamMatch;
+      stopRequests.push({ streamId, threadId });
+      events.push(`stop:${threadId}:${streamId}`);
+      const configured = options.stopResponse ?? { status: 204 };
+      return new Response(configured.body ?? null, {
+        headers: configured.headers,
+        status: configured.status,
+      });
     }
     if (request.method === "GET" && knownThread) {
       return Response.json(knownThread);
@@ -783,6 +894,7 @@ export function renderRuntimeHarness(
       });
       streamBodies.push(body as ChatStreamRequest);
       events.push(`post:${threadId}`);
+      await streamResponseGate;
       if (options.streamError) {
         return Response.json(
           {
@@ -946,6 +1058,8 @@ export function renderRuntimeHarness(
       for (const stream of [...activeStreams]) stream.abort();
     };
     releaseInitialization();
+    releaseMessages();
+    releaseStreamResponse();
     resolvePendingNavigation?.();
     abortControlledStreams();
     try {
@@ -965,6 +1079,20 @@ export function renderRuntimeHarness(
       ensuredThreads.length = 0;
       globalThis.fetch = originalFetch;
       window.matchMedia = originalMatchMedia;
+      try {
+        for (
+          let index = window.sessionStorage.length - 1;
+          index >= 0;
+          index -= 1
+        ) {
+          const key = window.sessionStorage.key(index);
+          if (key?.startsWith("math-reader:chat-stream:")) {
+            window.sessionStorage.removeItem(key);
+          }
+        }
+      } catch {
+        // A blocked sessionStorage is already isolated from later harnesses.
+      }
     }
   });
   const view = render(createElement(TestTree));
@@ -985,6 +1113,8 @@ export function renderRuntimeHarness(
     pendingQueryCount: () => queryClient.isFetching(),
     navigationAttempts,
     postThreadIds,
+    resumeRequests,
+    resumeSnapshots,
     streamRequests,
     putRequests,
     rejectNavigation: () => {
@@ -997,6 +1127,8 @@ export function renderRuntimeHarness(
       replaceWorkspaceCapture();
     },
     releaseInitialization,
+    releaseMessages,
+    releaseStreamResponse,
     resolveNavigation: () => {
       assert.ok(resolvePendingNavigation);
       resolvePendingNavigation();
@@ -1018,6 +1150,7 @@ export function renderRuntimeHarness(
     },
     streamBodies,
     streams,
+    stopRequests,
     workspaceCaptureCount: () => workspaceCaptureCount,
   };
 }

@@ -12,6 +12,7 @@ import {
 } from "@assistant-ui/react";
 import {
   AssistantChatTransport,
+  RESUMABLE_STREAM_ID_HEADER,
   useChatRuntime,
 } from "@assistant-ui/react-ai-sdk";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,6 +31,7 @@ import {
   type RefObject,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
+import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useThreadMessages } from "@/hooks/use-server-state";
@@ -77,6 +79,12 @@ import {
   deleteCanonicalThread,
   renameCanonicalThread,
 } from "./canonical-thread-actions";
+import {
+  createCanonicalHydrationBarrier,
+  createThreadResumableStorage,
+  isTerminalUiMessageStreamEvent,
+  type ResumableChatScope,
+} from "./resumable-chat";
 
 export type { MathReaderRunContext } from "./stream-request";
 
@@ -99,12 +107,31 @@ type ChatRuntimeContextValue = Readonly<{
     title: string,
   ) => boolean;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
+  stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   workspaceStateForThread: (
     localThreadId: string,
   ) => ThreadWorkspacePayload | null;
 }>;
 
 export type DraftTransitionOutcome = "ready" | "superseded" | "failed";
+export type ChatStopOutcome = "stopped" | "unconfirmed";
+
+type RegisterStopHandler = (
+  localThreadId: string,
+  handler: () => Promise<ChatStopOutcome>,
+) => () => void;
+
+class ResumableScopeController {
+  #scope: ResumableChatScope | null = null;
+
+  assign(scope: ResumableChatScope | null): void {
+    this.#scope = scope;
+  }
+
+  resolve(): ResumableChatScope | null {
+    return this.#scope;
+  }
+}
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
 
@@ -157,7 +184,27 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const [sessionCancellationIndex] = useState(
     () => new SessionChatCancellationIndex(),
   );
+  const stopHandlersRef = useRef(
+    new Map<string, () => Promise<ChatStopOutcome>>(),
+  );
   const runtimeRef = useRef<AssistantRuntime | null>(null);
+
+  const registerStopHandler = useCallback<RegisterStopHandler>(
+    (localThreadId, handler) => {
+      stopHandlersRef.current.set(localThreadId, handler);
+      return () => {
+        if (stopHandlersRef.current.get(localThreadId) === handler) {
+          stopHandlersRef.current.delete(localThreadId);
+        }
+      };
+    },
+    [],
+  );
+  const stopRun = useCallback(async (localThreadId: string) => {
+    return (
+      (await stopHandlersRef.current.get(localThreadId)?.()) ?? "unconfirmed"
+    );
+  }, []);
 
   const ownershipForCanonical = useCallback(
     (targetThreadId: CanonicalThreadId) =>
@@ -503,6 +550,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         projectId,
         agentSettingsRef,
         sessionCancellationIndex,
+        registerStopHandler,
         consumePendingCreatedThreadNavigation,
         ownershipForCanonical,
         threadOwnerships,
@@ -653,7 +701,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatRuntimeContext.Provider
-      value={{ prepareRun, startNewDraft, workspaceStateForThread }}
+      value={{ prepareRun, startNewDraft, stopRun, workspaceStateForThread }}
     >
       <SessionChatRuntimeDestructiveActionsProvider
         actions={sessionCancellationIndex}
@@ -671,6 +719,7 @@ function useMathReaderThreadRuntime(
   projectId: string,
   settingsRef: RefObject<AgentSettingsInput>,
   sessionCancellationIndex: SessionChatCancellationIndex,
+  registerStopHandler: RegisterStopHandler,
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
     remoteThreadId: CanonicalThreadId,
@@ -713,6 +762,29 @@ function useMathReaderThreadRuntime(
     enabled: remoteCanonicalId !== null,
     staleTime: 0,
   });
+  const resumableScope = (
+    remoteCanonicalId
+      ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
+      : ownership?.lifecycle.state === "ready"
+        ? {
+            apiUrl: ownership.apiUrl,
+            threadId: ownership.lifecycle.canonicalThreadId,
+          }
+        : null
+  ) satisfies ResumableChatScope | null;
+  const [resumableScopeController] = useState(
+    () => new ResumableScopeController(),
+  );
+  useLayoutEffect(() => {
+    resumableScopeController.assign(resumableScope);
+  }, [resumableScope, resumableScopeController]);
+  const [resumableStorage] = useState(() =>
+    createThreadResumableStorage(() => resumableScopeController.resolve()),
+  );
+  useLayoutEffect(() => {
+    resumableStorage.armRefreshRecovery();
+  }, [resumableStorage]);
+  const [hydrationBarrier] = useState(createCanonicalHydrationBarrier);
 
   const resolveCanonicalThreadId = useCallback((): CanonicalThreadId => {
     if (remoteCanonicalId) return remoteCanonicalId;
@@ -748,16 +820,77 @@ function useMathReaderThreadRuntime(
     () =>
       new AssistantChatTransport<PdfChatMessage>({
         async fetch(input, init) {
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          const isResume = method.toUpperCase() === "GET";
+          if (isResume) {
+            const scope = resumableScopeController.resolve();
+            const hydration = await hydrationBarrier.wait();
+            if (!scope || hydration === "failed") {
+              resumableStorage.clear();
+              if (scope) settleCanonicalHistory(scope.threadId);
+              toast.error("Unable to resume the assistant response.", {
+                description: "Canonical chat history could not be loaded.",
+              });
+              throw new Error(
+                "Unable to resume the assistant response because chat history could not be loaded.",
+              );
+            }
+            try {
+              const response = await globalThis.fetch(input, init);
+              if (response.status === 204) {
+                resumableStorage.clear();
+                settleCanonicalHistory(scope.threadId);
+                return response;
+              }
+              if (!response.ok) {
+                resumableStorage.clear();
+                settleCanonicalHistory(scope.threadId);
+                const sanitized = await sanitizeChatTransportResponse(response);
+                toast.error("Unable to resume the assistant response.", {
+                  description: await sanitized.clone().text(),
+                });
+                return sanitized;
+              }
+              return response;
+            } catch (error) {
+              resumableStorage.clear();
+              settleCanonicalHistory(scope.threadId);
+              logApiError("Failed to resume chat response", error);
+              toast.error("Unable to resume the assistant response.", {
+                description: "Canonical chat history was refreshed.",
+              });
+              throw new Error(
+                "Unable to resume the assistant response. Canonical chat history was refreshed.",
+              );
+            }
+          }
+
           const request = globalThis.fetch(input, init);
           consumePendingCreatedThreadNavigation(
             localThreadId,
             resolveCanonicalThreadId(),
           );
-          return sanitizeChatTransportResponse(await request);
+          try {
+            const response = await sanitizeChatTransportResponse(await request);
+            const streamId = response.headers.get(RESUMABLE_STREAM_ID_HEADER);
+            if (streamId) resumableStorage.setStreamId(streamId);
+            else resumableStorage.settleStreamIdCapture();
+            return response;
+          } catch (error) {
+            resumableStorage.settleStreamIdCapture();
+            throw error;
+          }
         },
         prepareSendMessagesRequest(options) {
           const canonicalId = resolveCanonicalThreadId();
           const owner = readOwnership();
+          const transportApiUrl = owner?.apiUrl ?? ownedApiUrl;
+          resumableScopeController.assign({
+            apiUrl: transportApiUrl,
+            threadId: canonicalId,
+          });
+          resumableStorage.beginStreamIdCapture();
           return prepareMathReaderStreamRequest({
             action: buildMathReaderStreamAction({
               fallbackSettings: settingsRef.current,
@@ -765,17 +898,34 @@ function useMathReaderThreadRuntime(
               requestMetadata: options.requestMetadata,
               trigger: options.trigger,
             }),
-            apiUrl: owner?.apiUrl ?? ownedApiUrl,
+            apiUrl: transportApiUrl,
             canonicalThreadId: canonicalId,
           });
+        },
+        resumable: {
+          isFinishEvent: isTerminalUiMessageStreamEvent,
+          resumeApi(streamId) {
+            const scope = resumableScopeController.resolve();
+            if (!scope) {
+              throw new Error(
+                "Canonical chat thread is unavailable for resume.",
+              );
+            }
+            return `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/streams/${encodeURIComponent(streamId)}`;
+          },
+          storage: resumableStorage,
         },
       }),
     [
       consumePendingCreatedThreadNavigation,
+      hydrationBarrier,
       localThreadId,
       ownedApiUrl,
       readOwnership,
       resolveCanonicalThreadId,
+      resumableScopeController,
+      resumableStorage,
+      settleCanonicalHistory,
       settingsRef,
     ],
   );
@@ -796,8 +946,71 @@ function useMathReaderThreadRuntime(
     toCreateMessage: createPdfChatMessage,
     onError: handleSettlement,
     onFinish: handleSettlement,
+    onResumeError(error) {
+      resumableStorage.clear();
+      handleSettlement();
+      logApiError("Failed to resume chat response", error);
+      toast.error("Unable to resume the assistant response.", {
+        description: "Canonical chat history was refreshed.",
+      });
+    },
   });
   const hydratedAtRef = useRef(0);
+  const initialHydrationImportedRef = useRef(false);
+
+  const stopActiveRun = useCallback(async (): Promise<ChatStopOutcome> => {
+    const scope = resumableScopeController.resolve();
+    let outcome: ChatStopOutcome = "unconfirmed";
+    if (scope) {
+      const timeoutController = new AbortController();
+      const timeout = window.setTimeout(
+        () => timeoutController.abort(),
+        10_000,
+      );
+      try {
+        const streamId = await resumableStorage.waitForActiveStreamId(
+          timeoutController.signal,
+        );
+        if (streamId && !timeoutController.signal.aborted) {
+          const response = await globalThis.fetch(
+            `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/streams/${encodeURIComponent(streamId)}`,
+            { method: "DELETE", signal: timeoutController.signal },
+          );
+          if (response.ok) {
+            outcome = "stopped";
+          } else {
+            const sanitized = await sanitizeChatTransportResponse(response);
+            logApiError(
+              "Failed to stop chat response",
+              new Error(await sanitized.text()),
+            );
+          }
+        }
+      } catch (error) {
+        logApiError("Failed to stop chat response", error);
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    try {
+      runtime.thread.cancelRun();
+    } finally {
+      resumableStorage.clear();
+      if (scope) settleCanonicalHistory(scope.threadId);
+    }
+    return outcome;
+  }, [
+    resumableScopeController,
+    resumableStorage,
+    runtime,
+    settleCanonicalHistory,
+  ]);
+
+  useEffect(
+    () => registerStopHandler(localThreadId, stopActiveRun),
+    [localThreadId, registerStopHandler, stopActiveRun],
+  );
 
   useEffect(() => {
     if (!remoteCanonicalId || !ownedProjectId) return;
@@ -818,19 +1031,36 @@ function useMathReaderThreadRuntime(
   ]);
 
   useEffect(() => {
+    if (!remoteCanonicalId) return;
     if (
-      !messagesQuery.data ||
-      !messagesQuery.dataUpdatedAt ||
-      messagesQuery.dataUpdatedAt === hydratedAtRef.current ||
-      isRunning
+      messagesQuery.data &&
+      messagesQuery.dataUpdatedAt &&
+      messagesQuery.dataUpdatedAt !== hydratedAtRef.current &&
+      (!isRunning ||
+        (!initialHydrationImportedRef.current &&
+          resumableStorage.hasRefreshRecoveryCandidate()))
     ) {
+      hydratedAtRef.current = messagesQuery.dataUpdatedAt;
+      runtime.thread.importExternalState(
+        canonicalMessageRepository(messagesQuery.data),
+      );
+      initialHydrationImportedRef.current = true;
+      hydrationBarrier.release("ready");
       return;
     }
-    hydratedAtRef.current = messagesQuery.dataUpdatedAt;
-    runtime.thread.importExternalState(
-      canonicalMessageRepository(messagesQuery.data),
-    );
-  }, [isRunning, messagesQuery.data, messagesQuery.dataUpdatedAt, runtime]);
+    if (messagesQuery.isError && !messagesQuery.data) {
+      hydrationBarrier.release("failed");
+    }
+  }, [
+    hydrationBarrier,
+    isRunning,
+    messagesQuery.data,
+    messagesQuery.dataUpdatedAt,
+    messagesQuery.isError,
+    remoteCanonicalId,
+    resumableStorage,
+    runtime,
+  ]);
 
   return runtime;
 }

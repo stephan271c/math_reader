@@ -2,11 +2,13 @@
 
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
 import { LoaderCircle } from "lucide-react";
-import { useId, type Ref } from "react";
+import { useId, useState, type Ref } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useMathReaderChatRuntime } from "@/sections/chat/runtime/chat-runtime-provider";
 
 interface ChatComposerProps {
   hideToolCalls: boolean;
@@ -31,6 +33,29 @@ export function ChatComposer({
   const hideToolCallsId = `${composerId}-render-tool-calls`;
   const showReasoningId = `${composerId}-render-reasoning`;
   const isRunning = useAuiState((state) => state.thread.isRunning);
+  const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const { stopRun } = useMathReaderChatRuntime();
+  const [isStopping, setIsStopping] = useState(false);
+
+  const handleStop = async () => {
+    if (isStopping) return;
+    setIsStopping(true);
+    try {
+      if ((await stopRun(localThreadId)) === "unconfirmed") {
+        toast.error("Unable to confirm Stop.", {
+          description:
+            "The assistant may still be running on the server. Canonical chat history was refreshed.",
+        });
+      }
+    } catch {
+      toast.error("Unable to confirm Stop.", {
+        description:
+          "The assistant may still be running on the server. Canonical chat history was refreshed.",
+      });
+    } finally {
+      setIsStopping(false);
+    }
+  };
 
   return (
     <ComposerPrimitive.Root
@@ -68,9 +93,17 @@ export function ChatComposer({
           </div>
 
           {isRunning ? (
-            <ComposerPrimitive.Cancel render={<Button type="button" />}>
+            <Button
+              type="button"
+              aria-label="Stop"
+              disabled={isStopping}
+              onClick={() => void handleStop()}
+            >
+              {isStopping ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : null}
               Stop
-            </ComposerPrimitive.Cancel>
+            </Button>
           ) : (
             <Button type="submit" disabled={isSubmissionBlocked}>
               {isSubmissionBlocked ? (

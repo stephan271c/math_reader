@@ -1,0 +1,206 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { AssistantChatTransport } from "@assistant-ui/react-ai-sdk";
+
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { PdfChatMessage } from "@/lib/chat/types";
+import {
+  createCanonicalHydrationBarrier,
+  createThreadResumableStorage,
+  isTerminalUiMessageStreamEvent,
+  resumableChatStorageKey,
+  type ResumableChatScope,
+} from "./resumable-chat";
+
+const fixtureRoot = new URL(
+  "../../../../../backend/tests/fixtures/chat_ui_stream/",
+  import.meta.url,
+);
+const apiUrl = "http://api.test/backend-path";
+const threadA = canonicalThreadId("11111111-1111-4111-8111-111111111111");
+const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
+
+async function fixtureBytes(name: "success" | "error") {
+  return new Uint8Array(await readFile(new URL(`${name}.sse`, fixtureRoot)));
+}
+
+async function drain(stream: ReadableStream<unknown>): Promise<void> {
+  const reader = stream.getReader();
+  while (!(await reader.read()).done) {
+    // The pinned parser and resumable terminal tap both run while draining.
+  }
+}
+
+test("thread storage scopes IDs by API origin and canonical thread", () => {
+  window.sessionStorage.clear();
+  const scopeA = { apiUrl, threadId: threadA } satisfies ResumableChatScope;
+  const scopeB = { apiUrl, threadId: threadB } satisfies ResumableChatScope;
+  const storageA = createThreadResumableStorage(() => scopeA);
+  const storageB = createThreadResumableStorage(() => scopeB);
+
+  storageA.setStreamId("stream-a");
+  storageB.setStreamId("stream-b");
+
+  assert.notEqual(
+    resumableChatStorageKey(scopeA),
+    resumableChatStorageKey(scopeB),
+  );
+  assert.match(resumableChatStorageKey(scopeA), /http%3A%2F%2Fapi\.test/);
+  assert.equal(storageA.getStreamId(), "stream-a");
+  assert.equal(storageB.getStreamId(), "stream-b");
+  storageA.clear();
+  assert.equal(storageA.getStreamId(), null);
+  assert.equal(storageB.getStreamId(), "stream-b");
+  storageB.clear();
+});
+
+test("an unresolved draft cannot read or overwrite a canonical stream ID", () => {
+  window.sessionStorage.clear();
+  const canonicalScope = { apiUrl, threadId: threadA };
+  const canonicalStorage = createThreadResumableStorage(() => canonicalScope);
+  canonicalStorage.setStreamId("canonical-stream");
+
+  let draftScope: ResumableChatScope | null = null;
+  const draftStorage = createThreadResumableStorage(() => draftScope);
+  assert.equal(draftStorage.getStreamId(), null);
+  draftStorage.setStreamId("draft-stream");
+  draftStorage.clear();
+  assert.equal(canonicalStorage.getStreamId(), "canonical-stream");
+
+  draftScope = { apiUrl, threadId: threadB };
+  assert.equal(draftStorage.getStreamId(), null);
+  canonicalStorage.clear();
+});
+
+test("blocked session storage retains the mounted runtime's in-memory ID", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("blocked", "SecurityError");
+    },
+  });
+  try {
+    const storage = createThreadResumableStorage(() => ({
+      apiUrl,
+      threadId: threadA,
+    }));
+    storage.setStreamId("memory-stream");
+    assert.equal(storage.getStreamId(), "memory-stream");
+    storage.clear();
+    assert.equal(storage.getStreamId(), null);
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(window, "sessionStorage", descriptor);
+    } else {
+      Reflect.deleteProperty(window, "sessionStorage");
+    }
+  }
+});
+
+test("terminal detector recognizes finish and sanitized stream error only", () => {
+  const bytes = new Uint8Array();
+  assert.equal(
+    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"text-delta"}\n\n'),
+    false,
+  );
+  assert.equal(
+    isTerminalUiMessageStreamEvent(
+      bytes,
+      'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n',
+    ),
+    false,
+  );
+  assert.equal(
+    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"finish"}\n\n'),
+    true,
+  );
+  assert.equal(
+    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"error"}\n\n'),
+    true,
+  );
+});
+
+test("Stop can wait for the current POST to publish its stream ID", async () => {
+  window.sessionStorage.clear();
+  const storage = createThreadResumableStorage(() => ({
+    apiUrl,
+    threadId: threadA,
+  }));
+  const signal = new AbortController().signal;
+  storage.beginStreamIdCapture();
+  const pendingId = storage.waitForActiveStreamId(signal);
+  storage.setStreamId("delayed-header-stream");
+
+  assert.equal(await pendingId, "delayed-header-stream");
+  storage.clear();
+});
+
+test("canonical hydration barrier releases exactly one terminal outcome", async () => {
+  const barrier = createCanonicalHydrationBarrier();
+  barrier.release("ready");
+  barrier.release("failed");
+  assert.equal(await barrier.wait(), "ready");
+});
+
+test("automatic recovery sees only the ID captured at mount", () => {
+  window.sessionStorage.clear();
+  const scope = { apiUrl, threadId: threadA };
+  const storage = createThreadResumableStorage(() => scope);
+  storage.armRefreshRecovery();
+  storage.setStreamId("new-run-after-mount");
+
+  assert.equal(storage.getStreamId(), null);
+  assert.equal(storage.getActiveStreamId(), "new-run-after-mount");
+  storage.clear();
+
+  storage.setStreamId("refresh-candidate");
+  storage.armRefreshRecovery();
+  assert.equal(storage.getStreamId(), "refresh-candidate");
+  storage.clear();
+});
+
+for (const fixture of ["success", "error"] as const) {
+  test(`POST header is stored and ${fixture} terminal bytes clear it`, async () => {
+    window.sessionStorage.clear();
+    const scope = { apiUrl, threadId: threadA };
+    const storage = createThreadResumableStorage(() => scope);
+    const bytes = await fixtureBytes(fixture);
+    const transport = new AssistantChatTransport<PdfChatMessage>({
+      api: `${apiUrl}/unused`,
+      fetch: async () =>
+        new Response(new Uint8Array(bytes).buffer, {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": `stream-${fixture}`,
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        }),
+      resumable: {
+        isFinishEvent: isTerminalUiMessageStreamEvent,
+        resumeApi: `${apiUrl}/unused-resume`,
+        storage,
+      },
+    });
+
+    const stream = await transport.sendMessages({
+      abortSignal: new AbortController().signal,
+      chatId: threadA,
+      messageId: undefined,
+      messages: [
+        {
+          id: "human-1",
+          parts: [{ type: "text", text: "Question" }],
+          role: "user",
+        },
+      ],
+      trigger: "submit-message",
+    });
+    assert.equal(storage.getStreamId(), `stream-${fixture}`);
+    await drain(stream);
+    assert.equal(storage.getStreamId(), null);
+  });
+}

@@ -63,6 +63,10 @@ test("pinned AI SDK parser accepts the Python success stream bytes", async () =>
     chunks[0]?.type === "start" ? chunks[0].messageId : undefined,
     "assistant-stable",
   );
+  assert.deepEqual(
+    chunks[0]?.type === "start" ? chunks[0].messageMetadata : undefined,
+    { backend_message_id: "assistant-stable" },
+  );
   assert.deepEqual(chunks.slice(1, 7), [
     { type: "text-start", id: "text-assistant-stable" },
     {
@@ -127,6 +131,13 @@ test("pinned AI SDK parser accepts the Python success stream bytes", async () =>
     },
   });
   assert.deepEqual(chunks.at(-1), { type: "finish", finishReason: "stop" });
+  assert.deepEqual(
+    chunks.find((chunk) => chunk.type === "message-metadata"),
+    {
+      type: "message-metadata",
+      messageMetadata: { backend_message_id: "assistant-stable" },
+    },
+  );
 });
 
 test("pinned AI SDK parser accepts the Python sanitized error stream bytes", async () => {
