@@ -1299,34 +1299,6 @@ export type MineruOcrPreference = {
 };
 
 /**
- * MineruRuntimeStatus
- *
- * Safe readiness details for the MinerU selected at process boot.
- */
-export type MineruRuntimeStatus = {
-    /**
-     * Available
-     */
-    available: boolean;
-    /**
-     * Discovery Source
-     */
-    discovery_source: 'configured' | 'path';
-    /**
-     * Executable
-     */
-    executable: string | null;
-    /**
-     * Reason
-     */
-    reason: string | null;
-    /**
-     * Version
-     */
-    version: string | null;
-};
-
-/**
  * ObservabilityTimelineEventItem
  */
 export type ObservabilityTimelineEventItem = {
@@ -1575,7 +1547,6 @@ export type OcrSettingsStatus = {
     } & GlmOcrPreference) | ({
         provider: 'mineru';
     } & MineruOcrPreference);
-    active_mineru_runtime: MineruRuntimeStatus | null;
     /**
      * Configured
      */

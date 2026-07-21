@@ -371,17 +371,9 @@ def test_service_update_persists_and_returns_preference_without_rereading(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    readiness = MineruRuntimeStatus(
-        available=True,
-        executable=active.mineru_executable,
-        version="2.7.1",
-        discovery_source="configured",
-        reason=None,
-    )
     service = OcrSettingsService(
         repository,
         active=active,
-        active_mineru_runtime=readiness,
     )
     configured = MineruOcrPreference(
         provider="mineru",
@@ -402,7 +394,6 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     }
     assert changed.configured is configured
     assert changed.active is active
-    assert changed.active_mineru_runtime is readiness
     assert changed.restart_required is True
 
     restored = service.update(active)
@@ -410,7 +401,6 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     assert OcrConfigRepository(path).read() == active
     assert restored.configured is active
     assert restored.active is active
-    assert restored.active_mineru_runtime is readiness
     assert restored.restart_required is False
 
 
@@ -434,26 +424,6 @@ def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
                     "active_mineru_runtime": runtime_payload,
                 },
             }
-        )
-
-
-def test_settings_service_rejects_runtime_for_wrong_active_provider(
-    tmp_path: Path,
-) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
-    readiness = MineruRuntimeStatus(
-        available=False,
-        executable=None,
-        version=None,
-        discovery_source="path",
-        reason="MinerU executable was not found on PATH.",
-    )
-
-    with pytest.raises(ValueError, match="cannot have MinerU readiness"):
-        OcrSettingsService(
-            repository,
-            active=GlmOcrPreference(provider="glmocr"),
-            active_mineru_runtime=readiness,
         )
 
 

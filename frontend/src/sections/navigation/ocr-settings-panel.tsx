@@ -22,8 +22,6 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
     updateDraft,
   } = useOcrSettings({ apiUrl });
   const activeProvider = status?.active.provider ?? null;
-  const configuredProvider = status?.configured.provider ?? null;
-  const activeMineruRuntime = status?.active_mineru_runtime ?? null;
 
   return (
     <div className="space-y-6 pb-5 pr-3">
@@ -145,58 +143,13 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
                   Install MinerU independently. Math Reader only invokes the
                   selected executable.
                 </p>
+                <p>
+                  The OCR worker checks the selected executable when Math Reader
+                  starts. Readiness is reported through OCR task success or
+                  failure.
+                </p>
               </div>
             </fieldset>
-          ) : null}
-
-          {activeProvider === "mineru" ? (
-            <div className="space-y-2 rounded-lg border p-4 text-sm">
-              <p className="font-medium">Active MinerU status</p>
-              {activeMineruRuntime ? (
-                <>
-                  <p>
-                    Availability:{" "}
-                    <span className="font-medium">
-                      {activeMineruRuntime.available
-                        ? "Available"
-                        : "Unavailable"}
-                    </span>
-                  </p>
-                  {activeMineruRuntime.executable ? (
-                    <p className="break-all text-muted-foreground">
-                      Executable: {activeMineruRuntime.executable}
-                    </p>
-                  ) : null}
-                  {activeMineruRuntime.version ? (
-                    <p className="text-muted-foreground">
-                      Version: {activeMineruRuntime.version}
-                    </p>
-                  ) : null}
-                  <p className="text-muted-foreground">
-                    Discovery:{" "}
-                    {activeMineruRuntime.discovery_source === "path"
-                      ? "PATH"
-                      : "configured path"}
-                  </p>
-                  {!activeMineruRuntime.available &&
-                  activeMineruRuntime.reason ? (
-                    <p role="alert" className="text-destructive">
-                      {activeMineruRuntime.reason}
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <p role="alert" className="text-destructive">
-                  MinerU availability details were not reported.
-                </p>
-              )}
-            </div>
-          ) : null}
-          {configuredProvider === "mineru" && activeProvider !== "mineru" ? (
-            <p className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground">
-              MinerU availability has not been checked yet. It will be checked
-              after the full app is restarted.
-            </p>
           ) : null}
           {status.restart_required && activeProvider ? (
             <p

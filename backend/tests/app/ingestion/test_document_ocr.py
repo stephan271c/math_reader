@@ -44,6 +44,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.observability.logging_helpers import capture_app_logger
@@ -164,6 +165,18 @@ class _FailingParseProvider(_FakeProvider):
         raise RuntimeError("ocr failed")
 
 
+class _BlocklessProvider(_FakeProvider):
+    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        assert source_pdf == b"%PDF-1.4 fake"
+        self.parse_calls += 1
+        return OcrParseResult(
+            markdown="Caption remains in Markdown",
+            blocks=[[]],
+            provider_name=self.identity.name,
+            provider_version=self.identity.version,
+        )
+
+
 class _FakeGlmRuntimeManager:
     def __init__(self) -> None:
         self.calls = 0
@@ -180,6 +193,40 @@ def test_ocr_parse_result_rejects_empty_markdown() -> None:
             blocks=canonical_ocr_payload("Parsed OCR", index=1),
             provider_name="fake-ocr",
         )
+
+
+def test_ocr_parse_result_rejects_empty_outer_page_payload() -> None:
+    with pytest.raises(ValueError, match="must contain at least one page"):
+        OcrParseResult(
+            markdown="# Parsed OCR",
+            blocks=[],
+            provider_name="fake-ocr",
+        )
+
+
+@pytest.mark.parametrize("blocks", [[[]], [[], []]])
+def test_ocr_parse_result_rejects_pages_without_retained_text_blocks(
+    blocks: OcrBlocksPayload,
+) -> None:
+    with pytest.raises(ValueError, match="at least one retained text block"):
+        OcrParseResult(
+            markdown="Caption remains in Markdown",
+            blocks=blocks,
+            provider_name="fake-ocr",
+        )
+
+
+def test_ocr_parse_result_accepts_empty_pages_when_one_page_has_retained_text() -> None:
+    parse_result = OcrParseResult(
+        markdown="# Parsed OCR",
+        blocks=[[], *canonical_ocr_payload("Parsed OCR", index=1), []],
+        provider_name="fake-ocr",
+    )
+
+    assert len(parse_result.blocks) == 3
+    assert parse_result.blocks[0] == []
+    assert parse_result.blocks[1][0]["content"] == "Parsed OCR"
+    assert parse_result.blocks[2] == []
 
 
 def test_ocr_parse_result_exposes_summary_payload() -> None:
@@ -951,6 +998,34 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     )
     assert parse_failure_log.ocr_provider == "fake-ocr"
     assert parse_failure_log.ocr_provider_version == "1.0"
+
+
+async def test_blockless_provider_result_fails_before_storage_and_marks_document_failed(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    provider = _BlocklessProvider()
+    service = DocumentOcrService(session_factory, provider=provider)
+
+    with pytest.raises(ValueError, match="at least one retained text block"):
+        await service.process_document(document_id)
+
+    assert provider.ready_calls == 1
+    assert provider.parse_calls == 1
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        assert document.status == DocumentStatus.failed
+        assert artifact.ocr_markdown is None
+        assert artifact.ocr_blocks_json is None
+
+    events = await _events_for_document(session_factory, document_id)
+    event_types = {event.event_type for event in events}
+    assert "document_pipeline.ocr.parse.failed" in event_types
+    assert "document_pipeline.ocr.storage.started" not in event_types
 
 
 async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(

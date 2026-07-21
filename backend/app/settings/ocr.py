@@ -128,7 +128,6 @@ class OcrSettingsStatus(_StrictFrozenModel):
     active: OcrPreference
     configured: OcrPreference
     restart_required: bool
-    active_mineru_runtime: MineruRuntimeStatus | None
 
 
 DEFAULT_OCR_PREFERENCE = GlmOcrPreference(provider="glmocr")
@@ -329,13 +328,6 @@ class OcrSettingsService:
 
     repository: OcrConfigRepository
     active: OcrPreference
-    active_mineru_runtime: MineruRuntimeStatus | None
-
-    def __post_init__(self) -> None:
-        if self.active.provider == "mineru" and self.active_mineru_runtime is None:
-            raise ValueError("Active MinerU preference requires captured readiness.")
-        if self.active.provider != "mineru" and self.active_mineru_runtime is not None:
-            raise ValueError("Active GLM-OCR preference cannot have MinerU readiness.")
 
     def status(self) -> OcrSettingsStatus:
         return self._status(self.repository.read())
@@ -349,7 +341,6 @@ class OcrSettingsService:
             active=self.active,
             configured=configured,
             restart_required=configured != self.active,
-            active_mineru_runtime=self.active_mineru_runtime,
         )
 
 

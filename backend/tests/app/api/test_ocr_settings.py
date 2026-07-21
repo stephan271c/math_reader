@@ -6,7 +6,6 @@ import pytest
 
 from app.settings.ocr import (
     MineruOcrPreference,
-    MineruRuntimeStatus,
     OcrSettingsService,
 )
 
@@ -19,7 +18,6 @@ async def test_get_ocr_settings_reports_default_active_and_configured(client) ->
         "active": {"provider": "glmocr"},
         "configured": {"provider": "glmocr"},
         "restart_required": False,
-        "active_mineru_runtime": None,
     }
 
 
@@ -43,7 +41,6 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
             "mineru_executable": executable,
         },
         "restart_required": True,
-        "active_mineru_runtime": None,
     }
     reread = await client.get("/api/v1/settings/ocr")
     assert reread.json() == changed.json()
@@ -58,7 +55,6 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
         "active": {"provider": "glmocr"},
         "configured": {"provider": "glmocr"},
         "restart_required": False,
-        "active_mineru_runtime": None,
     }
 
 
@@ -73,10 +69,10 @@ async def test_put_preserves_mineru_null_discovery(client) -> None:
         "provider": "mineru",
         "mineru_executable": None,
     }
-    assert response.json()["active_mineru_runtime"] is None
+    assert "active_mineru_runtime" not in response.json()
 
 
-async def test_get_and_put_reuse_cached_active_mineru_readiness(
+async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
     client,
     app,
     monkeypatch: pytest.MonkeyPatch,
@@ -86,18 +82,10 @@ async def test_get_and_put_reuse_cached_active_mineru_readiness(
         provider="mineru",
         mineru_executable="/opt/MinerU Install/bin/mineru",
     )
-    readiness = MineruRuntimeStatus(
-        available=True,
-        executable=active.mineru_executable,
-        version="2.7.1",
-        discovery_source="configured",
-        reason=None,
-    )
     existing_service.repository.write(active)
     app.state.ocr_settings_service = OcrSettingsService(
         existing_service.repository,
         active=active,
-        active_mineru_runtime=readiness,
     )
     monkeypatch.setattr(
         "app.ingestion.ocr_providers.mineru_runtime.shutil.which",
@@ -110,46 +98,15 @@ async def test_get_and_put_reuse_cached_active_mineru_readiness(
         json={"provider": "mineru", "mineru_executable": None},
     )
 
-    expected_runtime = {
-        "available": True,
-        "executable": active.mineru_executable,
-        "version": "2.7.1",
-        "discovery_source": "configured",
-        "reason": None,
-    }
     assert current.status_code == 200
-    assert current.json()["active_mineru_runtime"] == expected_runtime
-    assert changed.status_code == 200
-    assert changed.json()["active_mineru_runtime"] == expected_runtime
-    assert changed.json()["restart_required"] is True
-
-
-async def test_active_mineru_unavailable_status_still_succeeds(client, app) -> None:
-    existing_service = app.state.ocr_settings_service
-    active = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    existing_service.repository.write(active)
-    app.state.ocr_settings_service = OcrSettingsService(
-        existing_service.repository,
-        active=active,
-        active_mineru_runtime=MineruRuntimeStatus(
-            available=False,
-            executable=None,
-            version=None,
-            discovery_source="path",
-            reason="MinerU executable was not found on PATH.",
-        ),
-    )
-
-    response = await client.get("/api/v1/settings/ocr")
-
-    assert response.status_code == 200
-    assert response.json()["active_mineru_runtime"] == {
-        "available": False,
-        "executable": None,
-        "version": None,
-        "discovery_source": "path",
-        "reason": "MinerU executable was not found on PATH.",
+    assert current.json() == {
+        "active": active.model_dump(mode="json"),
+        "configured": active.model_dump(mode="json"),
+        "restart_required": False,
     }
+    assert changed.status_code == 200
+    assert "active_mineru_runtime" not in changed.json()
+    assert changed.json()["restart_required"] is True
 
 
 async def test_invalid_put_preserves_existing_config_bytes_and_status(

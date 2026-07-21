@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypeAlias
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.bbox_index import OcrBlocksPayload, iter_ocr_page_blocks
 
 
 OcrObservabilityValue: TypeAlias = str | int | bool | None
@@ -86,6 +86,12 @@ class OcrParseResult:
     def __post_init__(self) -> None:
         if not self.markdown.strip():
             raise ValueError("OCR markdown output was empty.")
+        if not self.blocks:
+            raise ValueError("OCR blocks output must contain at least one page.")
+        if not any(iter_ocr_page_blocks(self.blocks)):
+            raise ValueError(
+                "OCR blocks output must contain at least one retained text block."
+            )
         OcrProviderIdentity(self.provider_name, self.provider_version)
 
     def summary_payload(self) -> dict[str, int | str]:

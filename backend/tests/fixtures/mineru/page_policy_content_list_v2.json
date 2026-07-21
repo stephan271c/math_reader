@@ -1,0 +1,99 @@
+[
+  [
+    {
+      "type": "paragraph",
+      "content": {
+        "paragraph_content": [
+          {
+            "type": "text",
+            "content": "Synthetic Reference Routing Report"
+          }
+        ]
+      },
+      "bbox": [178, 80, 818, 101]
+    },
+    {
+      "type": "page_aside_text",
+      "content": {
+        "page_aside_text_content": [
+          {
+            "type": "text",
+            "content": "SYNTHETIC-DOC-07"
+          }
+        ]
+      },
+      "bbox": [23, 294, 58, 700]
+    },
+    {
+      "type": "page_number",
+      "content": {
+        "page_number_content": [
+          {
+            "type": "text",
+            "content": "1"
+          }
+        ]
+      },
+      "bbox": [492, 942, 504, 954]
+    }
+  ],
+  [],
+  [],
+  [],
+  [
+    {
+      "type": "page_footnote",
+      "content": {
+        "page_footnote_content": [
+          {
+            "type": "text",
+            "content": "<sup>1</sup>All counts and labels in this fixture are invented."
+          }
+        ]
+      },
+      "bbox": [112, 785, 490, 847]
+    }
+  ],
+  [],
+  [
+    {
+      "type": "table",
+      "content": {
+        "image_source": {
+          "path": "images/synthetic-page-policy-table.jpg"
+        },
+        "table_caption": [
+          {
+            "type": "text",
+            "content": "Figure 2: Invented verdict counts by similarity bin (candidates "
+          },
+          {
+            "type": "equation_inline",
+            "content": "s \\geq 0.8"
+          },
+          {
+            "type": "text",
+            "content": "). Amber and violet judges diverge as the score rises."
+          },
+          {
+            "type": "text",
+            "content": "Table 5: Synthetic routing outcomes for eight fictional statements. "
+          },
+          {
+            "type": "equation_inline",
+            "content": "R C ="
+          },
+          {
+            "type": "text",
+            "content": "reviewed cases."
+          }
+        ],
+        "table_footnote": [],
+        "html": "<table><tr><td>Mode</td><td>Exact</td><td>Review</td><td>Calls</td></tr><tr><td>None</td><td>2/8</td><td>3/8</td><td>12</td></tr><tr><td>Index</td><td>5/8</td><td>6/8</td><td>9</td></tr><tr><td>Atlas</td><td>7/8</td><td>8/8</td><td>6</td></tr></table>",
+        "table_type": "simple_table",
+        "table_nest_level": 1
+      },
+      "bbox": [166, 360, 433, 422]
+    }
+  ]
+]

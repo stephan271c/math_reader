@@ -43,7 +43,6 @@ function glmStatus(): OcrSettingsStatus {
     active: { provider: "glmocr" },
     configured: { provider: "glmocr" },
     restart_required: false,
-    active_mineru_runtime: null,
   };
 }
 
@@ -183,7 +182,11 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
     view.getByRole("status").textContent ?? "",
     /continue using GLM-OCR/,
   );
-  assert.ok(view.getByText(/availability has not been checked yet/i));
+  assert.ok(
+    view.getByText(
+      /OCR worker checks the selected executable when Math Reader starts/i,
+    ),
+  );
 
   await user.click(view.getByRole("radio", { name: /^GLM-OCR/ }));
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
@@ -193,7 +196,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.deepEqual(putBodies.at(-1), { provider: "glmocr" });
 });
 
-test("active MinerU availability details render from the server status", async (t) => {
+test("active MinerU shows worker-owned readiness guidance without an API status card", async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json({
@@ -206,13 +209,6 @@ test("active MinerU availability details render from the server status", async (
         mineru_executable: "/opt/MinerU env/bin/mineru",
       },
       restart_required: false,
-      active_mineru_runtime: {
-        available: true,
-        executable: "/opt/MinerU env/bin/mineru",
-        version: "2.7.1",
-        discovery_source: "configured",
-        reason: null,
-      },
     } satisfies OcrSettingsStatus);
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -220,18 +216,16 @@ test("active MinerU availability details render from the server status", async (
 
   const { view } = renderPanel();
 
-  await view.findByText("Availability:");
-  assert.ok(view.getByText("Available"));
-  assert.ok(view.getByText("Executable: /opt/MinerU env/bin/mineru"));
-  assert.ok(view.getByText("Version: 2.7.1"));
-  assert.match(
-    view.getByText(/Discovery:/).textContent ?? "",
-    /configured path/,
+  await view.findByText(
+    /OCR worker checks the selected executable when Math Reader starts/i,
   );
+  assert.equal(view.queryByText("Active MinerU status"), null);
+  assert.equal(view.queryByText("Availability:"), null);
+  assert.equal(view.queryByText(/Version:/), null);
 });
 
-test("unavailable MinerU and failed PUT stay visible without selecting GLM", async (t) => {
-  const unavailableStatus: OcrSettingsStatus = {
+test("active MinerU and failed PUT stay visible without selecting GLM", async (t) => {
+  const mineruStatus: OcrSettingsStatus = {
     active: {
       provider: "mineru",
       mineru_executable: "/opt/mineru/bin/mineru",
@@ -241,19 +235,12 @@ test("unavailable MinerU and failed PUT stay visible without selecting GLM", asy
       mineru_executable: "/opt/mineru/bin/mineru",
     },
     restart_required: false,
-    active_mineru_runtime: {
-      available: false,
-      executable: "/opt/mineru/bin/mineru",
-      version: null,
-      discovery_source: "configured",
-      reason: "MinerU failed its startup version check.",
-    },
   };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
-      return Response.json(unavailableStatus);
+      return Response.json(mineruStatus);
     }
     return Response.json(
       {
@@ -272,7 +259,9 @@ test("unavailable MinerU and failed PUT stay visible without selecting GLM", asy
 
   const user = userEvent.setup();
   const { view } = renderPanel();
-  await view.findByText("MinerU failed its startup version check.");
+  await view.findByText(
+    /OCR worker checks the selected executable when Math Reader starts/i,
+  );
   assert.equal(
     (view.getByRole("radio", { name: /^MinerU/ }) as HTMLInputElement).checked,
     true,

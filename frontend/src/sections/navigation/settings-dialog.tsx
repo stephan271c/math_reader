@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
 import { Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { mutationKeys } from "@/lib/query-keys";
 import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model-settings-panel";
 import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
 
@@ -25,8 +27,16 @@ function isSettingsSection(value: string): value is SettingsSection {
 export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<SettingsSection>("language-models");
+  const isSavingOcr =
+    useIsMutating({
+      exact: true,
+      mutationKey: mutationKeys.ocrSettings(apiUrl),
+    }) > 0;
 
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && isSavingOcr) {
+      return;
+    }
     if (nextOpen) {
       setSection("language-models");
     }

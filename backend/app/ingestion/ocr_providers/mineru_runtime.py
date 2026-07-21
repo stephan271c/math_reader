@@ -152,6 +152,10 @@ async def _terminate_and_reap(
         await process.wait()
         return
 
+    # Math Reader deliberately owns only the launched CLI. MinerU 3.4 starts and
+    # owns a separate-session local API: terminating the CLI propagates EOF to it,
+    # but cold model initialization can delay MinerU-owned GPU teardown after the
+    # CLI has been reaped.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:

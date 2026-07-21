@@ -14,7 +14,6 @@ test("getOcrSettings uses the typed route and forwards cancellation", async (t) 
       active: { provider: "glmocr" },
       configured: { provider: "glmocr" },
       restart_required: false,
-      active_mineru_runtime: null,
     });
   };
   t.after(() => {
@@ -45,7 +44,6 @@ test("updateOcrSettings preserves an explicit POSIX path exactly", async (t) => 
       active: { provider: "glmocr" },
       configured,
       restart_required: true,
-      active_mineru_runtime: null,
     });
   };
   t.after(() => {

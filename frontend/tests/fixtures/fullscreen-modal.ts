@@ -179,7 +179,6 @@ function settingsHandlers(): MockApiHandler[] {
         active: { provider: "glmocr" },
         configured: { provider: "glmocr" },
         restart_required: false,
-        active_mineru_runtime: null,
       });
       return true;
     },

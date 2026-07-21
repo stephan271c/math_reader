@@ -2426,66 +2426,6 @@
         "title": "MineruOcrPreference",
         "type": "object"
       },
-      "MineruRuntimeStatus": {
-        "additionalProperties": false,
-        "description": "Safe readiness details for the MinerU selected at process boot.",
-        "properties": {
-          "available": {
-            "title": "Available",
-            "type": "boolean"
-          },
-          "discovery_source": {
-            "enum": [
-              "configured",
-              "path"
-            ],
-            "title": "Discovery Source",
-            "type": "string"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "available",
-          "executable",
-          "version",
-          "discovery_source",
-          "reason"
-        ],
-        "title": "MineruRuntimeStatus",
-        "type": "object"
-      },
       "ObservabilityTimelineEventItem": {
         "properties": {
           "celery_task_id": {
@@ -3035,16 +2975,6 @@
             ],
             "title": "Active"
           },
-          "active_mineru_runtime": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MineruRuntimeStatus"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "configured": {
             "discriminator": {
               "mapping": {
@@ -3071,8 +3001,7 @@
         "required": [
           "active",
           "configured",
-          "restart_required",
-          "active_mineru_runtime"
+          "restart_required"
         ],
         "title": "OcrSettingsStatus",
         "type": "object"

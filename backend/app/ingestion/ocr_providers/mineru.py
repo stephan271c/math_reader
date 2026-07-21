@@ -350,6 +350,9 @@ def _render_block(
             native_label=native_label,
             context=content_context,
         )
+    # V2 compound captions lack an independent trustworthy bbox and may merge
+    # captions or preceding prose. Their text stays Markdown-only; only the body
+    # gets geometry.
     if native_label in {"code", "algorithm"}:
         return _render_code_body(
             content,
@@ -372,6 +375,8 @@ def _convert_v2(payload: object) -> list[list[_BlockCandidate]]:
             "MinerU v2 content list must contain at least one page."
         )
     pages: list[list[_BlockCandidate]] = []
+    # In v2 the outer array position is the page index; paired block objects do
+    # not need a redundant page_idx field.
     for page_index, raw_page in enumerate(raw_pages):
         entries = _as_list(raw_page, context=f"MinerU v2 page [{page_index}]")
         page: list[_BlockCandidate] = []
@@ -380,6 +385,8 @@ def _convert_v2(payload: object) -> list[list[_BlockCandidate]]:
             block = _as_block(raw_entry, context=context)
             native_label = _as_string(block["type"], context=f"{context}.type")
             if native_label in _DISCARDED_DECORATION_TYPES:
+                # Paired Markdown omits page numbers, footnotes, and asides, so
+                # they cannot provide geometry or advance the alignment cursor.
                 continue
             if native_label not in _SUPPORTED_BLOCK_TYPES:
                 raise MineruRuntimeError(
@@ -536,18 +543,23 @@ def normalize_mineru_output(
         raise MineruRuntimeError(
             f"MinerU canonical OCR conversion failed: {exc}"
         ) from exc
-    return OcrParseResult(
-        markdown=normalized_markdown,
-        blocks=blocks,
-        provider_name=metadata.provider,
-        provider_version=metadata.version,
-        provider_metadata=OcrProviderMetadata(
-            method=metadata.method,
-            backend=metadata.backend,
-            effort=metadata.effort,
-            content_list_version=metadata.content_list_version,
-        ),
-    )
+    try:
+        return OcrParseResult(
+            markdown=normalized_markdown,
+            blocks=blocks,
+            provider_name=metadata.provider,
+            provider_version=metadata.version,
+            provider_metadata=OcrProviderMetadata(
+                method=metadata.method,
+                backend=metadata.backend,
+                effort=metadata.effort,
+                content_list_version=metadata.content_list_version,
+            ),
+        )
+    except ValueError as exc:
+        raise MineruRuntimeError(
+            f"MinerU canonical OCR conversion failed: {exc}"
+        ) from exc
 
 
 class MineruProvider:

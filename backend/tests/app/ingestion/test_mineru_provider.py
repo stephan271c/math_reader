@@ -472,12 +472,20 @@ def test_fully_empty_compound_blocks_do_not_require_geometry(
     content: dict[str, object],
 ) -> None:
     result = normalize_mineru_output(
-        markdown="unrelated Markdown remains valid",
-        content_list=[[{"type": native_label, "content": content}]],
+        markdown="retained body",
+        content_list=[
+            [
+                {"type": native_label, "content": content},
+                _block(
+                    "paragraph",
+                    _spans("paragraph_content", _text("retained body")),
+                ),
+            ]
+        ],
         metadata=_metadata(),
     )
 
-    assert result.blocks == [[]]
+    assert [block["native_label"] for block in result.blocks[0]] == ["paragraph"]
 
 
 @pytest.mark.parametrize(
@@ -530,15 +538,47 @@ def test_empty_compound_bodies_ignore_caption_and_footnote_shapes_without_geomet
     native_label: str,
     content: dict[str, object],
 ) -> None:
-    markdown = "Caption and footnote text remains in Markdown"
+    markdown = "Caption and footnote text remains in Markdown\n\nretained body"
     result = normalize_mineru_output(
         markdown=markdown,
-        content_list=[[{"type": native_label, "content": content}]],
+        content_list=[
+            [
+                {"type": native_label, "content": content},
+                _block(
+                    "paragraph",
+                    _spans("paragraph_content", _text("retained body")),
+                ),
+            ]
+        ],
         metadata=_metadata(),
     )
 
     assert result.markdown == markdown
-    assert result.blocks == [[]]
+    assert [block["native_label"] for block in result.blocks[0]] == ["paragraph"]
+
+
+def test_blockless_visual_output_fails_canonical_mineru_admission() -> None:
+    with pytest.raises(
+        MineruRuntimeError,
+        match="canonical OCR conversion failed.*at least one retained text block",
+    ):
+        normalize_mineru_output(
+            markdown="![](images/temporary.png)\nFigure caption remains in Markdown\n",
+            content_list=[
+                [
+                    _block(
+                        "image",
+                        {
+                            "image_source": {"path": "images/temporary.png"},
+                            "image_caption": [
+                                _text("Figure caption remains in Markdown")
+                            ],
+                        },
+                    )
+                ]
+            ],
+            metadata=_metadata(),
+        )
 
 
 @pytest.mark.parametrize(
@@ -1091,6 +1131,11 @@ async def test_provider_normalizes_runner_output_and_carries_metadata() -> None:
             1,
             {"table"},
         ),
+        (
+            "page_policy",
+            7,
+            {"paragraph", "table"},
+        ),
     ],
 )
 def test_compact_real_mineru_v2_fixture_is_admitted(
@@ -1320,6 +1365,44 @@ def test_real_ocr_table_fixture_retains_only_the_html_body_geometry() -> None:
     assert "Table 4. Our library of primitives for A, b." in result.markdown
 
 
+def test_real_page_policy_fixture_preserves_pages_and_conservative_geometry() -> None:
+    markdown = (FIXTURE_ROOT / "page_policy.md").read_text(encoding="utf-8")
+    payload = json.loads(
+        (FIXTURE_ROOT / "page_policy_content_list_v2.json").read_text(encoding="utf-8")
+    )
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        metadata=_metadata(),
+    )
+
+    assert len(result.blocks) == 7
+    assert [len(page) for page in result.blocks] == [1, 0, 0, 0, 0, 0, 1]
+    assert result.blocks[0][0]["native_label"] == "paragraph"
+    assert result.blocks[0][0]["bbox_2d"] == [178, 80, 818, 101]
+    assert result.blocks[6][0]["native_label"] == "table"
+    assert result.blocks[6][0]["bbox_2d"] == [166, 360, 433, 422]
+    assert all(
+        block["native_label"] not in {"page_number", "page_footnote", "page_aside_text"}
+        for page in result.blocks
+        for block in page
+    )
+    assert "Figure 2: Verdict composition" in result.markdown
+    assert "Table 5: Statement-only autoformalization" in result.markdown
+    assert [block["content"] for page in result.blocks for block in page] == [
+        "TheoremGraph: Bridging Formal and Informal Mathematics",
+        "<table><tr><td>Cond.</td><td>TC</td><td>Strict</td><td>Eval.</td>"
+        "<td>Tok.</td><td>Calls</td></tr><tr><td>None</td><td>22/24</td>"
+        "<td>4/24</td><td>5/24</td><td>52k</td><td>276</td></tr>"
+        "<tr><td>RAG</td><td>20/24</td><td>6/24</td><td>8/24</td>"
+        "<td>14k</td><td>68</td></tr><tr><td>Library</td><td>23/24</td>"
+        "<td>5/24</td><td>6/24</td><td>52k</td><td>275</td></tr>"
+        "<tr><td>RAG+Library</td><td>24/24</td><td>7/24</td><td>8/24</td>"
+        "<td>37k</td><td>188</td></tr></table>",
+    ]
+
+
 def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:
     markdown = (FIXTURE_ROOT / "documented_hyperlink.md").read_text(encoding="utf-8")
     payload = json.loads(
@@ -1415,3 +1498,47 @@ async def test_ready_mineru_composition_does_not_import_glm(
 
     assert isinstance(provider, MineruProvider)
     assert provider.identity.version == readiness.version
+
+
+async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprobe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable="/opt/mineru",
+    )
+    readiness = MineruRuntimeStatus(
+        available=True,
+        executable="/opt/mineru",
+        version="3.4.0",
+        discovery_source="configured",
+        reason=None,
+    )
+
+    class _Resolver:
+        calls = 0
+
+        async def resolve(self, selected_preference):
+            self.calls += 1
+            assert selected_preference == preference
+            return readiness
+
+    resolver = _Resolver()
+    await capture_process_mineru_readiness(preference, resolver=resolver)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(preference),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+
+    try:
+        first = build_boot_ocr_provider(Settings(_env_file=None))
+        second = build_boot_ocr_provider(Settings(_env_file=None))
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+
+    assert isinstance(first, MineruProvider)
+    assert isinstance(second, MineruProvider)
+    assert first.readiness is readiness
+    assert second.readiness is readiness
+    assert resolver.calls == 1
