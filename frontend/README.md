@@ -11,6 +11,8 @@ with their backend IDs so navigation never depends on an optimistic transcript.
 
 ## Setup
 
+Use Node.js 24 or newer.
+
 ```bash
 cd frontend
 ```

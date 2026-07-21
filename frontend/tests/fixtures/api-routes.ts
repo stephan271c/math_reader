@@ -74,8 +74,10 @@ type ApiRouteData<TRoute extends ApiRoute> =
   TRoute extends ApiRoute<infer TData, infer _TPathParams> ? TData : never;
 
 export type ApiRoutePathParams<TRoute extends ApiRoute> = {
-  -readonly [ParamName in keyof TRoute["pathParams"] as TRoute["pathParams"][ParamName] &
-    string]: string;
+  -readonly [
+    ParamName in keyof TRoute["pathParams"] as TRoute["pathParams"][ParamName] &
+      string
+  ]: string;
 };
 
 type BuildPathArgs<TData extends ApiOperationData> = [

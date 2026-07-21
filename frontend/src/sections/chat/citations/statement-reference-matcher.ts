@@ -37,8 +37,7 @@ type NameStatementCandidate<T extends StatementReferenceTarget> = {
 };
 
 type PreparedStatementCandidate<T extends StatementReferenceTarget> =
-  | TypedStatementCandidate<T>
-  | NameStatementCandidate<T>;
+  TypedStatementCandidate<T> | NameStatementCandidate<T>;
 
 function isWordChar(value: string | undefined): boolean {
   return value !== undefined && /[A-Za-z0-9_]/.test(value);

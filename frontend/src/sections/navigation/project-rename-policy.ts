@@ -3,8 +3,7 @@
 export const PROJECT_NAME_MAX_LENGTH = 255;
 
 export type ProjectRenameSubmission =
-  | { kind: "cancel" }
-  | { kind: "submit"; name: string };
+  { kind: "cancel" } | { kind: "submit"; name: string };
 
 export function normalizeProjectNameDraft(value: string): string | null {
   const name = value.trim();

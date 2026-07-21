@@ -17,7 +17,7 @@ function transportFor(body: Uint8Array) {
   return new DefaultChatTransport<PdfChatMessage>({
     api: "/unused",
     fetch: async () =>
-      new Response(body, {
+      new Response(new Uint8Array(body).buffer, {
         headers: {
           "content-type": "text/event-stream",
           "x-vercel-ai-ui-message-stream": "v1",

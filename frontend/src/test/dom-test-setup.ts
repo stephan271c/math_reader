@@ -3,7 +3,6 @@ import { cleanup } from "@testing-library/react";
 import { JSDOM } from "jsdom";
 
 declare global {
-  // eslint-disable-next-line no-var
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
 }
 
@@ -17,6 +16,7 @@ const { window } = dom;
 
 type GlobalInstallKey =
   | "window"
+  | "location"
   | "document"
   | "navigator"
   | "HTMLElement"
@@ -284,6 +284,7 @@ function installDomEnvironment() {
   installResizeObserverFake();
 
   installGlobal("window", window);
+  installGlobal("location", window.location);
   installGlobal("document", window.document);
   installGlobal("navigator", window.navigator);
   installGlobal("HTMLElement", window.HTMLElement);

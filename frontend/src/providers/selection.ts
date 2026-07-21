@@ -53,9 +53,7 @@ export type PendingSelectionAdmissionResult =
   | { ok: false; reason: PendingSelectionAdmissionFailure };
 
 export type PendingSelectionResolutionResult =
-  | "resolved"
-  | "limit-fallback"
-  | "missing";
+  "resolved" | "limit-fallback" | "missing";
 
 interface ReservePendingSelectionInput {
   backendDocumentId: string;

@@ -109,12 +109,10 @@ async function annotationProbe(
       const viewer = container as EmbedPdfViewerElement;
       const registry = await viewer.registry;
       const manager = registry.getPlugin("document-manager")?.provides?.() as
-        | { getActiveDocumentId: () => string | null }
-        | undefined;
+        { getActiveDocumentId: () => string | null } | undefined;
       const documentId = manager?.getActiveDocumentId();
       const annotations = registry.getPlugin("annotation")?.provides?.() as
-        | AnnotationCapability
-        | undefined;
+        AnnotationCapability | undefined;
       if (!documentId || !annotations) {
         throw new Error("Annotation capability is unavailable.");
       }

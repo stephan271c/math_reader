@@ -12,8 +12,12 @@ import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-vie
 const TRANSIENT_HIGHLIGHT_ID_PREFIX = "math-reader-highlight-";
 const TRANSIENT_HIGHLIGHT_SOURCE = "math-reader-highlight";
 const TRANSIENT_HIGHLIGHT_OWNER_PREFIX = "math-reader-highlight-owner:";
-// EmbedPDF 2.14's React layer only treats "locked", not "readOnly", as non-interactive.
-const TRANSIENT_HIGHLIGHT_INERT_FLAG: PdfAnnotationFlagName = "locked";
+// `locked` prevents structural edits while `readOnly` prevents all interaction.
+// EmbedPDF 2.14.1 aligned these flags with their distinct PDF semantics.
+const TRANSIENT_HIGHLIGHT_INERT_FLAGS: PdfAnnotationFlagName[] = [
+  "locked",
+  "readOnly",
+];
 
 declare const transientHighlightOwnerKeyBrand: unique symbol;
 
@@ -113,7 +117,7 @@ function buildTransientHighlightAnnotation({
     strokeColor: "#f59e0b",
     contents,
     author: "Math Reader",
-    flags: [TRANSIENT_HIGHLIGHT_INERT_FLAG],
+    flags: [...TRANSIENT_HIGHLIGHT_INERT_FLAGS],
     custom: {
       source: TRANSIENT_HIGHLIGHT_SOURCE,
       transient: true,

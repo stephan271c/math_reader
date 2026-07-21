@@ -1,4 +1,4 @@
-import { expect, type Page, type Route } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
@@ -310,15 +310,17 @@ function workspaceStateRead(
 }
 
 function uiMessageStream(messageId: string, text: string): string {
-  return [
-    { type: "start", messageId },
-    { type: "text-start", id: "text-1" },
-    { type: "text-delta", id: "text-1", delta: text },
-    { type: "text-end", id: "text-1" },
-    { type: "finish", finishReason: "stop" },
-  ]
-    .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
-    .join("") + "data: [DONE]\n\n";
+  return (
+    [
+      { type: "start", messageId },
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: text },
+      { type: "text-end", id: "text-1" },
+      { type: "finish", finishReason: "stop" },
+    ]
+      .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+      .join("") + "data: [DONE]\n\n"
+  );
 }
 
 function projectHandlers(): MockApiHandler[] {

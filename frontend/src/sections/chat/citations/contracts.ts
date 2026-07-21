@@ -126,7 +126,7 @@ export const ragSourcesDataSchema = z
     toolCallId: nonBlankStringSchema,
     sources: z.array(ragSourceDataSchema),
   })
-  .strict() satisfies z.ZodType<RagSourcesData, z.ZodTypeDef, unknown>;
+  .strict() satisfies z.ZodType<RagSourcesData>;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

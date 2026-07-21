@@ -25,8 +25,7 @@ function renderStartupHarness(projectId = "project-a") {
     installedRegistries.push(registry);
     docManagerRef.current =
       (registry.getPlugin("document-manager")?.provides?.() as
-        | DocumentManagerCapability
-        | undefined) ?? null;
+        DocumentManagerCapability | undefined) ?? null;
   };
   const isRunTokenActive = (token: number) => token === activeToken;
   const hook = renderHook(

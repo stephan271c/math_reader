@@ -7,14 +7,7 @@ import type {
 } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
-  | ""
-  | "default"
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh";
+  "" | "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
 export const LITELLM_CHAT_PROVIDERS = [
   "zai",
   "openai",

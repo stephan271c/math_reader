@@ -42,8 +42,7 @@ export function ProjectFolderThreadList({
   const canShowMore = hasCachedHiddenThreads || threadsQuery.hasMore;
 
   const handleShowMore = () => {
-    const nextVisibleCount =
-      visibleThreadCount + pagination.appendVisibleCount;
+    const nextVisibleCount = visibleThreadCount + pagination.appendVisibleCount;
     onVisibleThreadCountChange(nextVisibleCount);
     if (!hasCachedHiddenThreads && threadsQuery.hasMore) {
       threadsQuery.loadMore();
@@ -60,9 +59,7 @@ export function ProjectFolderThreadList({
         )}
 
       {!threadsQuery.isLoadingInitial && visibleThreads.length === 0 && (
-        <div className="px-2 py-2 text-xs text-slate-500">
-          No threads yet.
-        </div>
+        <div className="px-2 py-2 text-xs text-slate-500">No threads yet.</div>
       )}
 
       {visibleThreads.map((thread) => {

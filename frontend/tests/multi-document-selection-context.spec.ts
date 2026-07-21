@@ -1,7 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type {
-  ActiveSelectionRequest,
   ChatStreamRequest,
   ChatStreamSubmitRequest,
   ResolvedSelectionResponse,

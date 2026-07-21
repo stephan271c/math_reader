@@ -83,9 +83,7 @@ type ActivateOperation = Readonly<{
 }>;
 
 type HydrationOperation =
-  | OpenOperation
-  | RestorePageOperation
-  | ActivateOperation;
+  OpenOperation | RestorePageOperation | ActivateOperation;
 
 function operationFailureType(
   operation: HydrationOperation,

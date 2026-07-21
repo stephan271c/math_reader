@@ -3,6 +3,7 @@ import type {
   ChatMessageRead,
   ChatStreamRequest,
   DocumentChatAnchorRead,
+  PublicChatSelection,
 } from "../../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
@@ -102,6 +103,16 @@ function submittedText(body: ChatStreamRequest): string {
   return body.message.parts.map((part) => part.text).join("");
 }
 
+function publicSelections(
+  selections: ActiveSelectionRequest[],
+): PublicChatSelection[] {
+  return selections.map(({ document_id, pages, text }) => ({
+    document_id,
+    pages,
+    text,
+  }));
+}
+
 function uiMessageStream(messageId: string, text: string): string {
   const chunks = [
     { type: "start", messageId },
@@ -192,9 +203,7 @@ export function chatHandlers(
           id: targetId ?? body.message.id,
           metadata_json: selections.length
             ? {
-                selections: selections as NonNullable<
-                  ChatMessageRead["metadata_json"]
-                >["selections"],
+                selections: publicSelections(selections),
               }
             : null,
           role: "human",

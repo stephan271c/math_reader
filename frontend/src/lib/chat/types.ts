@@ -16,9 +16,7 @@ export type ChatThread = Omit<ChatThreadRead, "id"> & {
   id: CanonicalThreadId;
 };
 export type ModelDocumentStatus =
-  | "no_ocr_markdown"
-  | "ocr_markdown_no_rag_chunks"
-  | "fully_indexed";
+  "no_ocr_markdown" | "ocr_markdown_no_rag_chunks" | "fully_indexed";
 
 export interface DocumentSummary {
   id: string;
@@ -207,9 +205,7 @@ export type HumanChatMessage = BasePdfChatMessage & { role: "user" };
 export type SystemChatMessage = BasePdfChatMessage & { role: "system" };
 
 export type PdfChatMessage =
-  | AssistantChatMessage
-  | HumanChatMessage
-  | SystemChatMessage;
+  AssistantChatMessage | HumanChatMessage | SystemChatMessage;
 
 /** @deprecated Use PdfChatMessage directly. */
 export type Message = PdfChatMessage;

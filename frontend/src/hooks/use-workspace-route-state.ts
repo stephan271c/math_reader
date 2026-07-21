@@ -47,8 +47,7 @@ export type ProjectScopedRouteStateUpdater = (
   current: WorkspaceRouteValues,
 ) => ProjectScopedRouteState;
 export type ProjectScopedRouteStateUpdate =
-  | ProjectScopedRouteState
-  | ProjectScopedRouteStateUpdater;
+  ProjectScopedRouteState | ProjectScopedRouteStateUpdater;
 
 export interface WorkspaceRouteState extends WorkspaceRouteValues {
   hasDocumentIdsQuery: boolean;

@@ -510,7 +510,7 @@ test("rejected chat admission leaves selected-thread PDFs open without a workspa
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   await composer.fill("Reject this workspace command");
   await page.keyboard.press("Enter");
-  await expect(composer).toHaveValue("Reject this workspace command");
+  await expect(composer).toHaveValue("");
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })

@@ -12,12 +12,18 @@ type PageRestoreConfirmation = {
 type PendingPageRestore = {
   confirmation: PageRestoreConfirmation | null;
   pageNumber: number;
+  provisional: boolean;
 };
 
 type PageRestoreRecord = {
   layoutReady: boolean;
   pendingRestore: PendingPageRestore | null;
 };
+
+// EmbedPDF can emit a delayed page-1 event while it is mounting a restored
+// document. Keep the confirmed page authoritative through that transition,
+// while still releasing the guard before a subsequent user navigation.
+const PRE_LAYOUT_RESTORE_GUARD_MS = 750;
 
 interface UsePageRestoreWorkaroundOptions {
   isDocumentOpen: (documentId: string) => boolean;
@@ -88,8 +94,40 @@ export function usePageRestoreWorkaround({
         return false;
       }
       record.pendingRestore = null;
-      setDocumentCurrentPage(documentId, pendingRestore.pageNumber);
+      if (!pendingRestore.provisional) {
+        setDocumentCurrentPage(documentId, pendingRestore.pageNumber);
+      }
       pendingRestore.confirmation?.resolve();
+      return true;
+    },
+    [setDocumentCurrentPage],
+  );
+
+  const confirmPendingRestoreBeforeLayout = useCallback(
+    (
+      documentId: string,
+      record: PageRestoreRecord,
+      pendingRestore: PendingPageRestore,
+    ) => {
+      if (record.pendingRestore !== pendingRestore) {
+        return false;
+      }
+      setDocumentCurrentPage(documentId, pendingRestore.pageNumber);
+      pendingRestore.provisional = true;
+      pendingRestore.confirmation?.resolve();
+      pendingRestore.confirmation = null;
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          const currentRecord = pageRestoreByDocumentRef.current[documentId];
+          if (
+            currentRecord?.pendingRestore === pendingRestore &&
+            pendingRestore.provisional &&
+            !currentRecord.layoutReady
+          ) {
+            currentRecord.pendingRestore = null;
+          }
+        }, PRE_LAYOUT_RESTORE_GUARD_MS);
+      }
       return true;
     },
     [setDocumentCurrentPage],
@@ -201,7 +239,11 @@ export function usePageRestoreWorkaround({
         return;
       }
       settleSupersededRestore(record);
-      record.pendingRestore = { confirmation: null, pageNumber };
+      record.pendingRestore = {
+        confirmation: null,
+        pageNumber,
+        provisional: false,
+      };
       schedulePendingRestore(documentId);
     },
     [getPageRestoreRecord, schedulePendingRestore, settleSupersededRestore],
@@ -230,7 +272,11 @@ export function usePageRestoreWorkaround({
         settleSupersededRestore(record);
       }
       const confirmation = createPageRestoreConfirmation();
-      record.pendingRestore = { confirmation, pageNumber };
+      record.pendingRestore = {
+        confirmation,
+        pageNumber,
+        provisional: false,
+      };
       schedulePendingRestore(documentId);
       return confirmation.promise;
     },
@@ -284,10 +330,20 @@ export function usePageRestoreWorkaround({
       const record = existingRecord ?? getPageRestoreRecord(documentId);
       const pendingRestore = record.pendingRestore;
       if (pendingRestore) {
-        if (record.layoutReady && pendingRestore.pageNumber === pageNumber) {
-          confirmPendingRestore(documentId, record, pendingRestore);
+        if (pendingRestore.pageNumber === pageNumber) {
+          if (record.layoutReady) {
+            confirmPendingRestore(documentId, record, pendingRestore);
+          } else {
+            confirmPendingRestoreBeforeLayout(
+              documentId,
+              record,
+              pendingRestore,
+            );
+          }
         } else if (record.layoutReady) {
           restorePendingDocumentPage(documentId);
+        } else {
+          schedulePendingRestore(documentId);
         }
         return;
       }
@@ -295,9 +351,11 @@ export function usePageRestoreWorkaround({
     },
     [
       confirmPendingRestore,
+      confirmPendingRestoreBeforeLayout,
       getPageRestoreRecord,
       isDocumentOpen,
       restorePendingDocumentPage,
+      schedulePendingRestore,
       setDocumentCurrentPage,
     ],
   );

@@ -123,8 +123,7 @@ function renderLocalUploadRuntimeFlowHarness({
   let previewId: string | null = null;
   let viewerState: ViewerState = createViewerState();
   let settleOnNextLayout:
-    | ((owner: LocalUploadOpenOperationOwner) => void)
-    | null = null;
+    ((owner: LocalUploadOpenOperationOwner) => void) | null = null;
   let uploadDrafts!: ReturnType<typeof useLocalUploadDraftRuntime>;
   let uploadActions!: ReturnType<typeof useLocalUploadActionsRuntime>;
 

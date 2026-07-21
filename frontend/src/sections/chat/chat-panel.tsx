@@ -92,8 +92,7 @@ export function ChatPanel() {
       selections: MathReaderRunContext["selections"],
       expectedScope: VisibleWorkspaceScope,
       acknowledgedWorkspaceState:
-        | MathReaderRunContext["workspaceState"]
-        | null = null,
+        MathReaderRunContext["workspaceState"] | null = null,
     ): MathReaderRunContext | null => {
       if (!expectedScope.projectId) {
         toast.error(MISSING_PROJECT_MESSAGE);
