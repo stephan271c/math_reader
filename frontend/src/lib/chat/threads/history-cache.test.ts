@@ -8,6 +8,7 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import {
   SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
@@ -35,7 +36,7 @@ const RAW_SELECTED_HISTORY_KEY_OWNER = "lib/chat/threads/history-cache.ts";
 function threadFixture(id: string, projectId: string): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,

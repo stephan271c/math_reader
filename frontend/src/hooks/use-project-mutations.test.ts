@@ -8,6 +8,7 @@ import { act, render, waitFor } from "@testing-library/react";
 
 import type { ProjectRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   useProjectMutations,
   type ProjectMutations,
@@ -16,6 +17,8 @@ import {
 function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
 }
+
+const cid = canonicalThreadId;
 
 function createDeferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
@@ -448,17 +451,23 @@ test("project delete removes scoped caches without coordinating route fallback",
     "project-1",
   );
   const projectOneThreadsKey = queryKeys.projectThreads(apiUrl, "project-1");
-  const projectOneSingleThreadKey = queryKeys.chatThread(apiUrl, "thread-1");
+  const projectOneSingleThreadKey = queryKeys.chatThread(
+    apiUrl,
+    cid("thread-1"),
+  );
   const projectOneDirectSingleThreadKey = queryKeys.chatThread(
     apiUrl,
-    "thread-direct",
+    cid("thread-direct"),
   );
   const projectTwoDocumentsKey = queryKeys.projectDocuments(
     apiUrl,
     "project-2",
   );
   const projectTwoThreadsKey = queryKeys.projectThreads(apiUrl, "project-2");
-  const projectTwoSingleThreadKey = queryKeys.chatThread(apiUrl, "thread-2");
+  const projectTwoSingleThreadKey = queryKeys.chatThread(
+    apiUrl,
+    cid("thread-2"),
+  );
   const otherApi = "http://other-api.test";
   const otherApiProjectOneDocumentsKey = queryKeys.projectDocuments(
     otherApi,
@@ -468,17 +477,26 @@ test("project delete removes scoped caches without coordinating route fallback",
     otherApi,
     "project-1",
   );
-  const removedThreadMessagesKey = queryKeys.threadMessages(apiUrl, "thread-1");
+  const removedThreadMessagesKey = queryKeys.threadMessages(
+    apiUrl,
+    cid("thread-1"),
+  );
   const removedDirectThreadMessagesKey = queryKeys.threadMessages(
     apiUrl,
-    "thread-direct",
+    cid("thread-direct"),
   );
-  const otherThreadMessagesKey = queryKeys.threadMessages(apiUrl, "thread-2");
+  const otherThreadMessagesKey = queryKeys.threadMessages(
+    apiUrl,
+    cid("thread-2"),
+  );
   const otherApiThreadMessagesKey = queryKeys.threadMessages(
     otherApi,
-    "thread-1",
+    cid("thread-1"),
   );
-  const otherApiSingleThreadKey = queryKeys.chatThread(otherApi, "thread-1");
+  const otherApiSingleThreadKey = queryKeys.chatThread(
+    otherApi,
+    cid("thread-1"),
+  );
   const removedDocumentAnchorsKey = queryKeys.documentChatAnchors(
     apiUrl,
     "document-1",

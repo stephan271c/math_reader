@@ -10,6 +10,7 @@ import type { ToastT } from "sonner";
 
 import { queryKeys } from "@/lib/query-keys";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   captureFetchRequest,
   jsonResponse,
@@ -29,13 +30,13 @@ const now = "2026-06-22T12:00:00.000Z";
 const request = {
   apiUrl: "http://api.test",
   projectId: "project-1",
-  threadId: "thread-1",
+  threadId: canonicalThreadId("thread-1"),
 };
 
 function threadFixture(id: string): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: request.projectId,
     title: id,

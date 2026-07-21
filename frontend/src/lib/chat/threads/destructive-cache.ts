@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { DocumentRead } from "@/lib/api/backend";
 import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat/threads/anchor-cache";
 import type { ChatThread } from "@/lib/chat/types";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 import {
   projectThreadsFromCachedQueryData,
@@ -11,7 +12,7 @@ import {
 } from "@/lib/chat/threads/list-cache";
 
 export type DeletedThreadCacheScope = ProjectThreadScope & {
-  threadId: string;
+  threadId: CanonicalThreadId;
 };
 
 export type DeletedProjectCacheScope = {
@@ -22,7 +23,7 @@ export type DeletedProjectCacheScope = {
 function removeThreadMessages(
   queryClient: QueryClient,
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): void {
   queryClient.removeQueries({
     exact: true,
@@ -33,7 +34,7 @@ function removeThreadMessages(
 function removeSingleChatThread(
   queryClient: QueryClient,
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): void {
   queryClient.removeQueries({
     exact: true,

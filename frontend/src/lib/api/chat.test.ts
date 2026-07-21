@@ -5,11 +5,14 @@ import {
   ensureProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
   listChatThreadMessagesForApi,
+  listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
 import { ApiError } from "@/lib/api/errors";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 
 const apiUrl = "http://api.test";
+const threadId = canonicalThreadId("thread-1");
 const now = "2026-07-13T12:00:00.000Z";
 const workspaceState = {
   activeDocumentId: "document-1",
@@ -39,7 +42,7 @@ test("fork sends the current workspace as its only request body", async () => {
     () =>
       forkChatThreadAtMessageForApi(
         apiUrl,
-        "thread-1",
+        threadId,
         "assistant-1",
         workspaceState,
       ),
@@ -57,7 +60,7 @@ test("thread initialization validates returned identity and workspace", async ()
   const initialized = await withMockFetch(
     async () => jsonResponse(threadResponse()),
     () =>
-      ensureProjectChatThreadForApi(apiUrl, "project-1", "thread-1", {
+      ensureProjectChatThreadForApi(apiUrl, "project-1", threadId, {
         title: "Question",
         workspaceState,
       }),
@@ -74,7 +77,7 @@ test("thread initialization validates returned identity and workspace", async ()
         ensureProjectChatThreadForApi(
           apiUrl,
           "project-1",
-          "thread-1",
+          threadId,
           "Question",
         ),
     ),
@@ -87,7 +90,7 @@ test("thread initialization validates returned identity and workspace", async ()
         ensureProjectChatThreadForApi(
           apiUrl,
           "project-1",
-          "thread-1",
+          threadId,
           "Question",
         ),
     ),
@@ -96,6 +99,16 @@ test("thread initialization validates returned identity and workspace", async ()
       assert.match(error.message, /missing required workspaceState/);
       return true;
     },
+  );
+});
+
+test("generated thread responses reject assistant-ui local ids", async () => {
+  await assert.rejects(
+    withMockFetch(
+      async () => jsonResponse([threadResponse("__LOCALID_0")]),
+      () => listProjectChatThreadsForApi(apiUrl, "project-1"),
+    ),
+    /initialization did not settle/,
   );
 });
 
@@ -156,7 +169,7 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
           updated_at: now,
         },
       ]),
-    () => listChatThreadMessagesForApi(apiUrl, "thread-1"),
+    () => listChatThreadMessagesForApi(apiUrl, threadId),
   );
 
   assert.deepEqual(

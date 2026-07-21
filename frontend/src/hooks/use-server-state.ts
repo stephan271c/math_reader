@@ -26,6 +26,7 @@ import {
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   type ProjectThreadPaginationProfile,
   renderedProjectThreadsFromInfiniteData,
@@ -141,16 +142,27 @@ export function useProjectThreadsInfinite(
 
 export function useChatThread(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId | null,
   options?: ServerQueryOptions<ChatThread>,
 ) {
   const queryClient = useQueryClient();
   return useQuery<ChatThread, Error>({
     ...options,
-    queryKey: queryKeys.chatThread(apiUrl, threadId),
-    queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
-    enabled: queryEnabled([apiUrl, threadId], options?.enabled),
-    placeholderData: () => findCachedChatThread(queryClient, apiUrl, threadId),
+    queryKey:
+      threadId === null
+        ? (["backend", apiUrl, "threads", null] as const)
+        : queryKeys.chatThread(apiUrl, threadId),
+    queryFn: ({ signal }) => {
+      if (threadId === null) {
+        throw new Error("No canonical chat thread is selected.");
+      }
+      return getChatThreadForApi(apiUrl, threadId, { signal });
+    },
+    enabled: threadId !== null && queryEnabled([apiUrl], options?.enabled),
+    placeholderData: () =>
+      threadId === null
+        ? undefined
+        : findCachedChatThread(queryClient, apiUrl, threadId),
   });
 }
 
@@ -176,15 +188,22 @@ export function setChatThreadDetailCache(
 
 export function useThreadMessages(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId | null,
   options?: ServerQueryOptions<PdfChatMessage[]>,
 ) {
   return useQuery<PdfChatMessage[], Error>({
     ...options,
-    queryKey: queryKeys.threadMessages(apiUrl, threadId),
-    queryFn: ({ signal }) =>
-      listChatThreadMessagesForApi(apiUrl, threadId, { signal }),
-    enabled: queryEnabled([apiUrl, threadId], options?.enabled),
+    queryKey:
+      threadId === null
+        ? (["backend", apiUrl, "threads", null, "messages"] as const)
+        : queryKeys.threadMessages(apiUrl, threadId),
+    queryFn: ({ signal }) => {
+      if (threadId === null) {
+        throw new Error("No canonical chat thread is selected.");
+      }
+      return listChatThreadMessagesForApi(apiUrl, threadId, { signal });
+    },
+    enabled: threadId !== null && queryEnabled([apiUrl], options?.enabled),
   });
 }
 

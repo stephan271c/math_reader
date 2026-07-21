@@ -1,4 +1,4 @@
-import type { ChatMessageSelection, Message } from "@/lib/chat/types";
+import type { ChatMessageSelection } from "@/lib/chat/types";
 import type {
   ActiveSelectionRequest,
   ActiveSelectionExpansionRequest,
@@ -433,23 +433,6 @@ export interface SelectionDocumentTitleSource {
   title?: string | null;
 }
 
-export interface ChatRunContext {
-  selections: ActiveSelectionRequest[];
-  agentModel: string | null;
-  agentApiKey: string | null;
-  agentProvider: string | null;
-  agentBaseUrl: string | null;
-  agentReasoningEffort: Exclude<AgentReasoningEffort, ""> | null;
-}
-
-export interface AgentSettingsInput {
-  agentModel?: string | null;
-  agentApiKey?: string | null;
-  agentProvider?: string | null;
-  agentBaseUrl?: string | null;
-  agentReasoningEffort?: AgentReasoningEffort;
-}
-
 export function formatSelectionPages(pages: SelectionPage[]): string {
   if (!pages.length) {
     return "no pages";
@@ -522,50 +505,6 @@ export function parseDocumentIds(value: string): string[] {
 
 export function serializeDocumentIds(value: string[]): string {
   return [...new Set(value)].join(",");
-}
-
-function blankToNull(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-}
-
-function emptyToNull<T extends string>(value: T | "" | undefined): T | null {
-  return value ? value : null;
-}
-
-function providerToNull(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-}
-
-export function buildRunContextFromBackendSelections(
-  selections: readonly ActiveSelectionRequest[],
-  settings: AgentSettingsInput = {},
-): ChatRunContext {
-  return {
-    selections: structuredClone([...selections]),
-    agentModel: blankToNull(settings.agentModel),
-    agentApiKey: blankToNull(settings.agentApiKey),
-    agentProvider: providerToNull(settings.agentProvider),
-    agentBaseUrl: blankToNull(settings.agentBaseUrl),
-    agentReasoningEffort: emptyToNull(settings.agentReasoningEffort),
-  };
-}
-
-export function buildHumanMessage(
-  id: string,
-  content: string,
-  selections: ActiveSelectionRequest[],
-): Message {
-  return {
-    id,
-    role: "user",
-    parts: [{ type: "text", text: content }],
-    metadata: {
-      backend_message_id: id,
-      ...(selections.length > 0 ? { selections } : {}),
-    },
-  };
 }
 
 export function backendSelectionsForChat(

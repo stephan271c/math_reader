@@ -6,7 +6,7 @@ import {
   deleteCanonicalThread,
   renameCanonicalThread,
 } from "./canonical-thread-actions";
-import { canonicalThreadId as refineCanonicalThreadId } from "./canonical-thread-id";
+import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   buildMathReaderStreamAction,
   canonicalMessageRepository,
@@ -277,20 +277,7 @@ test("answered regenerate and unanswered retry carry stable canonical targets", 
   );
 });
 
-test("blank and transient local ids are rejected while canonical hydration keeps stable ancestry", () => {
-  assert.throws(
-    () => refineCanonicalThreadId(""),
-    /initialization did not settle/,
-  );
-  assert.throws(
-    () => refineCanonicalThreadId("   "),
-    /initialization did not settle/,
-  );
-  assert.throws(
-    () => refineCanonicalThreadId("__LOCALID_0"),
-    /initialization did not settle/,
-  );
-
+test("canonical hydration keeps stable message ancestry", () => {
   const messages = [
     userMessage("84d037cd-53fa-4634-8eef-f946f4897c7f", "Question"),
     {

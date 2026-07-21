@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { updateChatThreadTitleForApi } from "@/lib/api/chat";
 import type { ChatThread } from "@/lib/chat/types";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import { upsertProjectThread } from "@/lib/chat/threads/list-cache";
@@ -16,7 +17,7 @@ type ThreadRenameTarget = Pick<ChatThread, "id" | "title">;
 type ThreadRenameRequest = {
   apiUrl: string;
   projectId: string;
-  threadId: string;
+  threadId: CanonicalThreadId;
   title: string;
 };
 

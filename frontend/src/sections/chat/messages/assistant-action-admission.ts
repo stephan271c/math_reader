@@ -21,8 +21,7 @@ export function appendRuntimeUserEdit<Message>(
   } catch (error) {
     logApiError("Failed to admit edited chat message", error);
     toast.error("Unable to submit this edit.", {
-      description:
-        error instanceof Error ? error.message : "Please try again.",
+      description: "Please try again.",
     });
     return false;
   }

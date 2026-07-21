@@ -5,10 +5,11 @@ import { Loader2, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
 
 export interface ThreadListItem {
-  id: string;
+  id: CanonicalThreadId;
   preview: string;
   title: string;
 }

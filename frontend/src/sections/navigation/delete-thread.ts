@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { deleteProjectChatThreadForApi } from "@/lib/api/chat";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import {
   invalidateProjectThreads,
@@ -8,7 +9,7 @@ import {
 } from "@/lib/chat/threads/list-cache";
 
 export type DeleteThreadRequest = ProjectThreadScope & {
-  threadId: string;
+  threadId: CanonicalThreadId;
 };
 
 export interface DeleteThreadOptions {

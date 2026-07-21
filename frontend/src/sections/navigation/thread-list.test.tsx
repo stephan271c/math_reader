@@ -8,15 +8,16 @@ import { fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ThreadList, type ThreadListItem } from "./thread-list";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 const threadA: ThreadListItem = {
-  id: "thread-1",
+  id: canonicalThreadId("thread-1"),
   preview: "Thread A (2)",
   title: "Thread A (2)",
 };
 
 const threadB: ThreadListItem = {
-  id: "thread-2",
+  id: canonicalThreadId("thread-2"),
   preview: "Thread B (3)",
   title: "Thread B (3)",
 };

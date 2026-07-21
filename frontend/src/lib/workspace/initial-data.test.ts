@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
 import type { ChatThread } from "@/lib/chat/types";
 import {
@@ -40,7 +41,7 @@ function documentFixture(id: string): DocumentRead {
 function threadFixture(id: string, projectId: string): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,

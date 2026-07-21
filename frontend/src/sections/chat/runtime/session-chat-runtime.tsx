@@ -4,11 +4,12 @@
 
 import type { ThreadRuntime } from "@assistant-ui/react";
 import { createContext, use, type ReactNode } from "react";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export type SessionChatRuntimeTarget = Readonly<{
   apiUrl: string;
   projectId: string;
-  threadId: string;
+  threadId: CanonicalThreadId;
 }>;
 
 export type SessionChatProjectTarget = Readonly<{

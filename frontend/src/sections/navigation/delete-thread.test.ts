@@ -5,19 +5,20 @@ import { QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { deleteThreadWithCache } from "./delete-thread";
 
 const now = "2026-06-22T12:00:00.000Z";
 const request = {
   apiUrl: "http://api.test",
   projectId: "project-1",
-  threadId: "thread-1",
+  threadId: canonicalThreadId("thread-1"),
 };
 
 function threadFixture(id: string, projectId = request.projectId): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,
@@ -60,7 +61,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   );
   const otherThreadMessagesKey = queryKeys.threadMessages(
     request.apiUrl,
-    "thread-2",
+    canonicalThreadId("thread-2"),
   );
   const otherApiMessagesKey = queryKeys.threadMessages(
     "http://other-api.test",
@@ -199,7 +200,7 @@ test("deleteThreadWithCache does not clear a newer selected thread", async () =>
     request,
   });
 
-  currentThreadId = "thread-2";
+  currentThreadId = canonicalThreadId("thread-2");
   resolveDelete();
   await deletePromise;
 

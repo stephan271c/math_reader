@@ -22,6 +22,10 @@ import type {
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import {
+  canonicalThreadId,
+  type CanonicalThreadId,
+} from "@/lib/chat/canonical-thread-id";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import {
   decodeCitationContext,
@@ -103,6 +107,7 @@ function normalizeChatThread(thread: ChatThreadRead): ChatThread {
   }
   return {
     ...thread,
+    id: canonicalThreadId(thread.id),
     workspaceState: thread.workspaceState,
   };
 }
@@ -131,7 +136,7 @@ export async function listProjectChatThreadsForApi(
 
 export async function getChatThreadForApi(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
   requestOptions: ChatThreadRequestOptions = {},
 ): Promise<ChatThread> {
   try {
@@ -150,7 +155,7 @@ export async function getChatThreadForApi(
 export async function ensureProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
   input: string | EnsureProjectChatThreadInput,
   signal?: AbortSignal,
 ): Promise<ChatThread> {
@@ -184,7 +189,7 @@ export async function ensureProjectChatThreadForApi(
 
 export async function updateChatThreadTitleForApi(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
   title: string,
   signal?: AbortSignal,
 ): Promise<ChatThread> {
@@ -205,7 +210,7 @@ export async function updateChatThreadTitleForApi(
 export async function deleteProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): Promise<void> {
   try {
     await deleteProjectChatThread({
@@ -220,7 +225,7 @@ export async function deleteProjectChatThreadForApi(
 
 export async function forkChatThreadAtMessageForApi(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
   assistantMessageId: string,
   workspaceState: ChatThreadWorkspaceStateUpdate,
   signal?: AbortSignal,
@@ -251,7 +256,7 @@ function defaultThreadTitle(text: string): string {
 
 export async function listChatThreadMessagesForApi(
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
   requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
 ): Promise<PdfChatMessage[]> {
   try {

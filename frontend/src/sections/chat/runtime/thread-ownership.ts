@@ -1,21 +1,19 @@
 import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
-import type { CanonicalThreadId } from "./canonical-thread-id";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export type ThreadRouteOwner = Readonly<{
   apiUrl: string;
   projectId: string;
 }>;
 
-export type ThreadRouteOrigin = ThreadRouteOwner &
-  Readonly<{
-    generation: number;
-    localThreadId: string;
-    visibleThreadId: string | null;
-  }>;
+export type ThreadNavigationIntent = Readonly<{
+  generation: number;
+  visibleThreadId: CanonicalThreadId | null;
+}>;
 
 export type ThreadInitialization = Readonly<{
   candidateRemoteId: CanonicalThreadId;
-  routeOrigin: ThreadRouteOrigin;
+  navigationIntent: ThreadNavigationIntent;
   state: "initializing";
   title: string;
 }>;
@@ -25,7 +23,7 @@ export type ThreadOwnershipLifecycle =
   | ThreadInitialization
   | Readonly<{
       canonicalThreadId: CanonicalThreadId;
-      pendingNavigationOrigin: ThreadRouteOrigin | null;
+      pendingNavigationIntent: ThreadNavigationIntent | null;
       state: "ready";
       // Hydrated remote threads have no locally acknowledged workspace snapshot.
       workspaceState: ThreadWorkspacePayload | null;
@@ -78,7 +76,7 @@ export function claimThreadOwnership(
         ? (current?.lifecycle ?? { state: "draft" })
         : {
             canonicalThreadId: canonicalId,
-            pendingNavigationOrigin: null,
+            pendingNavigationIntent: null,
             state: "ready",
             workspaceState: null,
           },
@@ -90,7 +88,7 @@ export function claimThreadOwnership(
 export function beginThreadInitialization(
   ownership: ThreadOwnership,
   candidateRemoteId: CanonicalThreadId,
-  routeOrigin: ThreadRouteOrigin,
+  navigationIntent: ThreadNavigationIntent,
   title: string,
 ): ThreadOwnership {
   if (ownership.lifecycle.state === "ready") {
@@ -103,10 +101,10 @@ export function beginThreadInitialization(
         ownership.lifecycle.state === "initializing"
           ? ownership.lifecycle.candidateRemoteId
           : candidateRemoteId,
-      routeOrigin:
+      navigationIntent:
         ownership.lifecycle.state === "initializing"
-          ? ownership.lifecycle.routeOrigin
-          : routeOrigin,
+          ? ownership.lifecycle.navigationIntent
+          : navigationIntent,
       state: "initializing",
       title,
     },
@@ -128,14 +126,14 @@ export function completeThreadInitialization(
     ...ownership,
     lifecycle: {
       canonicalThreadId: canonicalId,
-      pendingNavigationOrigin: ownership.lifecycle.routeOrigin,
+      pendingNavigationIntent: ownership.lifecycle.navigationIntent,
       state: "ready",
       workspaceState,
     },
   };
 }
 
-export function consumeThreadNavigationOrigin(
+export function consumeThreadNavigationIntent(
   ownership: ThreadOwnership,
 ): ThreadOwnership {
   if (ownership.lifecycle.state !== "ready") {
@@ -145,7 +143,7 @@ export function consumeThreadNavigationOrigin(
     ...ownership,
     lifecycle: {
       ...ownership.lifecycle,
-      pendingNavigationOrigin: null,
+      pendingNavigationIntent: null,
     },
   };
 }

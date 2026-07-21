@@ -1,21 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { canonicalThreadId } from "./canonical-thread-id";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   beginThreadInitialization,
   claimThreadOwnership,
   completeThreadInitialization,
-  consumeThreadNavigationOrigin,
+  consumeThreadNavigationIntent,
 } from "./thread-ownership";
 
 const owner = { apiUrl: "http://owner.test", projectId: "project-a" };
 const localThreadId = "__LOCALID_draft";
 const candidate = canonicalThreadId("candidate-thread-id");
-const routeOrigin = {
-  ...owner,
+const navigationIntent = {
   generation: 4,
-  localThreadId,
   visibleThreadId: null,
 };
 const workspaceState = {
@@ -31,13 +29,13 @@ test("draft initialization retry retains candidate owner and route identity", ()
   const initializing = beginThreadInitialization(
     draft,
     candidate,
-    routeOrigin,
+    navigationIntent,
     "First title",
   );
   const retry = beginThreadInitialization(
     initializing,
     canonicalThreadId("discarded-retry-candidate"),
-    { ...routeOrigin, generation: 99 },
+    { ...navigationIntent, generation: 99 },
     "Retried title",
   );
 
@@ -45,7 +43,7 @@ test("draft initialization retry retains candidate owner and route identity", ()
     ...owner,
     lifecycle: {
       candidateRemoteId: candidate,
-      routeOrigin,
+      navigationIntent,
       state: "initializing",
       title: "Retried title",
     },
@@ -58,7 +56,7 @@ test("initializing becomes ready without losing owner workspace or pending navig
   const initializing = beginThreadInitialization(
     draft,
     candidate,
-    routeOrigin,
+    navigationIntent,
     "Chat title",
   );
   const ready = completeThreadInitialization(
@@ -71,17 +69,17 @@ test("initializing becomes ready without losing owner workspace or pending navig
     ...owner,
     lifecycle: {
       canonicalThreadId: candidate,
-      pendingNavigationOrigin: routeOrigin,
+      pendingNavigationIntent: navigationIntent,
       state: "ready",
       workspaceState,
     },
     localThreadId,
   });
 
-  const settled = consumeThreadNavigationOrigin(ready);
+  const settled = consumeThreadNavigationIntent(ready);
   assert.deepEqual(settled, {
     ...ready,
-    lifecycle: { ...ready.lifecycle, pendingNavigationOrigin: null },
+    lifecycle: { ...ready.lifecycle, pendingNavigationIntent: null },
   });
 });
 
@@ -110,7 +108,7 @@ test("ready transition rejects a backend ID different from its retry candidate",
   const initializing = beginThreadInitialization(
     claimThreadOwnership(localThreadId, owner, null),
     candidate,
-    routeOrigin,
+    navigationIntent,
     "Chat title",
   );
   assert.throws(
@@ -128,7 +126,7 @@ test("ownership claims cannot bypass the initializing-to-ready transition", () =
   const initializing = beginThreadInitialization(
     claimThreadOwnership(localThreadId, owner, null),
     candidate,
-    routeOrigin,
+    navigationIntent,
     "Chat title",
   );
   assert.throws(

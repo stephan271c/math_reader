@@ -78,7 +78,7 @@ This is the user-facing Next.js application.
 - `src/lib/api-client/`: generated Hey API TypeScript client for FastAPI REST and SSE endpoints.
 - `src/lib/api/backend.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
 - `src/lib/api/chat.ts`: typed wrappers for durable thread/message CRUD and Fork; AI SDK transport calls the generated direct stream route.
-- `src/lib/chat/scope.ts`: constructs complete `ChatRunContext` values and human messages from project/document/selection-collection/settings state. Current PDF name, document ID, and page are explicit on every operation; there is no frontend last-sent snapshot or PDF-context delta module.
+- `src/lib/chat/scope.ts`: owns pending-selection identities, validation, document-title projection, and backend selection request projection.
 - `src/lib/pdf/selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
 - `src/lib/pdf/highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
@@ -613,10 +613,10 @@ are listed below. This is not an exhaustive inventory of the public chat API.
 - `POST /api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork`
 - `GET /api/v1/chat/threads/{thread_id}/messages`
 
-Every submit, edit, and rerun builds a complete `ChatRunContext` at action
-time. It includes project scope, optional selection, agent settings, and the
-current PDF name/document/page snapshot. Cleared PDF fields are sent as
-explicit `null`; the frontend keeps no last-sent map or delta ledger.
+Each submit or edit captures its current workspace and agent settings at action
+time; submits also capture the current ordered selections. Regeneration actions
+carry their stable target message and use the current agent settings. The
+frontend keeps no last-sent map or workspace delta ledger.
 
 1. New thread:
 - The frontend allocates the thread UUID and creates it with an idempotent PUT.

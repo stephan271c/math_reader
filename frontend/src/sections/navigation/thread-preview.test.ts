@@ -2,11 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { threadPreview } from "./thread-preview";
 
 function thread(overrides: Partial<ChatThread>): ChatThread {
   return {
-    id: "thread-123",
+    id: canonicalThreadId("thread-123"),
     project_id: "project-1",
     title: "Named thread",
     preview: null,

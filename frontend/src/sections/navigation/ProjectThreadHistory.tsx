@@ -9,6 +9,7 @@ import { useThreadRename } from "@/sections/navigation/hooks/use-thread-rename";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   ThreadList,
   type ThreadListItem,
@@ -18,7 +19,7 @@ type PendingThreadDelete = {
   scope: {
     apiUrl: string;
     projectId: string;
-    threadId: string;
+    threadId: CanonicalThreadId;
   };
   thread: ThreadListItem;
 };

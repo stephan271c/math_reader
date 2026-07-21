@@ -8,6 +8,7 @@ import { act, render, waitFor } from "@testing-library/react";
 
 import type { DocumentRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import type {
   ProjectThreadInfiniteData,
@@ -83,7 +84,7 @@ function ThreadMessagesProbe({
   apiUrl: string;
   threadId: string;
 }) {
-  useThreadMessages(apiUrl, threadId);
+  useThreadMessages(apiUrl, canonicalThreadId(threadId));
   return null;
 }
 
@@ -96,7 +97,7 @@ function ChatThreadProbe({
   onThread: (thread: ChatThread | undefined) => void;
   threadId: string;
 }) {
-  const query = useChatThread(apiUrl, threadId);
+  const query = useChatThread(apiUrl, canonicalThreadId(threadId));
   useEffect(() => {
     onThread(query.data);
   }, [onThread, query.data]);
@@ -121,7 +122,7 @@ function ChatThreadQueryProbe({
   onSnapshot: (snapshot: ChatThreadQuerySnapshot) => void;
   threadId: string;
 }) {
-  const query = useChatThread(apiUrl, threadId, {
+  const query = useChatThread(apiUrl, canonicalThreadId(threadId), {
     retry: false,
     staleTime: 0,
   });
@@ -156,7 +157,7 @@ function ProjectThreadsInfiniteProbe({
 function threadFixture(index: number): ChatThread {
   return {
     created_at: "2026-01-01T00:00:00.000Z",
-    id: `thread-${index}`,
+    id: canonicalThreadId(`thread-${index}`),
     preview: `Thread ${index}`,
     project_id: "project-1",
     title: `Thread ${index}`,
@@ -274,7 +275,7 @@ test("useChatThread waits for an after-mount update when detail data is already 
   });
 
   queryClient.setQueryData(
-    queryKeys.chatThread("http://api.test", "thread-2"),
+    queryKeys.chatThread("http://api.test", canonicalThreadId("thread-2")),
     cachedThread,
   );
   t.after(() => {

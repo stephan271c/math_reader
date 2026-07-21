@@ -4,6 +4,7 @@ import type {
   ChatThreadRead,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
@@ -11,7 +12,9 @@ import type {
 
 export type { ChatMessageRead };
 export type ChatMessageSelection = PublicChatSelection;
-export type ChatThread = ChatThreadRead;
+export type ChatThread = Omit<ChatThreadRead, "id"> & {
+  id: CanonicalThreadId;
+};
 export type ModelDocumentStatus =
   | "no_ocr_markdown"
   | "ocr_markdown_no_rag_chunks"

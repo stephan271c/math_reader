@@ -4,8 +4,6 @@ import assert from "node:assert/strict";
 import {
   applyResolvedPendingSelectionData,
   backendSelectionsForChat,
-  buildHumanMessage,
-  buildRunContextFromBackendSelections,
   createPendingSelection,
   parseDocumentIds,
   pendingSelectionDocumentTitle,
@@ -14,103 +12,9 @@ import {
   serializeDocumentIds,
 } from "@/lib/chat/scope";
 
-test("scope helpers and empty run context use canonical values", () => {
+test("scope helpers use canonical values", () => {
   assert.deepEqual(parseDocumentIds("a,b,,c"), ["a", "b", "c"]);
   assert.equal(serializeDocumentIds(["a", "b", "a"]), "a,b");
-  assert.deepEqual(buildRunContextFromBackendSelections([]), {
-    selections: [],
-    agentModel: null,
-    agentApiKey: null,
-    agentProvider: null,
-    agentBaseUrl: null,
-    agentReasoningEffort: null,
-  });
-});
-
-test("run context includes backend selections and model settings", () => {
-  assert.deepEqual(
-    buildRunContextFromBackendSelections(
-      backendSelectionsForChat([
-        createPendingSelection({
-          identity: {
-            type: "backend",
-            backendDocumentId: "doc-1",
-            viewerDocumentId: "viewer-doc-1",
-          },
-          document_title: "Active Paper.pdf",
-          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-          text: "Selected text",
-        }),
-      ]),
-      {
-        agentModel: " glm-5.1 ",
-        agentApiKey: " sk-test ",
-        agentProvider: " zai ",
-        agentBaseUrl: " https://api.z.ai/api/paas/v4/ ",
-        agentReasoningEffort: "high",
-      },
-    ),
-    {
-      selections: [
-        {
-          document_id: "doc-1",
-          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-          text: "Selected text",
-        },
-      ],
-      agentModel: "glm-5.1",
-      agentApiKey: "sk-test",
-      agentProvider: "zai",
-      agentBaseUrl: "https://api.z.ai/api/paas/v4/",
-      agentReasoningEffort: "high",
-    },
-  );
-});
-
-test("run context detaches captured backend selections", () => {
-  const selections = [
-    {
-      document_id: "doc-a",
-      pages: [
-        {
-          page_index: 0,
-          rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
-        },
-      ],
-      text: "Selection A",
-    },
-  ];
-  const context = buildRunContextFromBackendSelections(selections, {});
-  selections[0]!.text = "mutated";
-  selections[0]!.pages[0]!.rects[0]!.x1 = 99;
-
-  assert.equal(context.selections[0]?.text, "Selection A");
-  assert.equal(context.selections[0]?.pages[0]?.rects[0]?.x1, 1);
-});
-
-test("run context keeps unknown provider strings for backend validation", () => {
-  assert.deepEqual(
-    buildRunContextFromBackendSelections([], {
-      agentProvider: " custom-backend-provider ",
-    }),
-    {
-      selections: [],
-      agentModel: null,
-      agentApiKey: null,
-      agentProvider: "custom-backend-provider",
-      agentBaseUrl: null,
-      agentReasoningEffort: null,
-    },
-  );
-});
-
-test("run context normalizes blank provider strings to null", () => {
-  assert.equal(
-    buildRunContextFromBackendSelections([], {
-      agentProvider: "   ",
-    }).agentProvider,
-    null,
-  );
 });
 
 test("pending selection keeps local identity separate from API document id", () => {
@@ -719,30 +623,4 @@ test("pendingSelectionDocumentTitle resolves explicit backend identity", () => {
     ),
     "Backend Title",
   );
-});
-
-test("human message includes the submitted selection fields", () => {
-  const message = buildHumanMessage("m1", "Explain this", [
-    {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-      text: "Selected text",
-    },
-  ]);
-
-  assert.deepEqual(message, {
-    id: "m1",
-    role: "user",
-    parts: [{ type: "text", text: "Explain this" }],
-    metadata: {
-      backend_message_id: "m1",
-      selections: [
-        {
-          document_id: "doc-1",
-          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-          text: "Selected text",
-        },
-      ],
-    },
-  });
 });

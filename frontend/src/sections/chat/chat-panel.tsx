@@ -31,7 +31,7 @@ import {
   ScrollToBottom,
 } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
-import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
+import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import {
   useMathReaderChatRuntime,
@@ -68,8 +68,8 @@ export function ChatPanel() {
   const { pendingSelections } = useSelection();
   const { removePendingEntries } = usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
-  const { settingsPayload } = useChatRunContext();
-  const settingsPayloadRef = useLatestRef(settingsPayload);
+  const agentSettings = useAgentSettingsSnapshot();
+  const agentSettingsRef = useLatestRef(agentSettings);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
   const threadMessages = useAuiState((state) => state.thread.messages);
@@ -117,11 +117,11 @@ export function ChatPanel() {
       }
       return {
         selections,
-        settings: settingsPayloadRef.current,
+        settings: agentSettingsRef.current,
         workspaceState,
       };
     },
-    [captureWorkspaceRef, settingsPayloadRef],
+    [agentSettingsRef, captureWorkspaceRef],
   );
   const captureRunContextRef = useLatestRef(captureRunContext);
   const pendingSelectionsRef = useLatestRef(pendingSelections);

@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { ChatThread } from "@/lib/chat/types";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -36,7 +37,7 @@ function isProjectThreadsListQuery(
 
 function removeThreadFromInfiniteData(
   data: ProjectThreadInfiniteData,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): ProjectThreadInfiniteData {
   let removed = false;
   const pages = data.pages.map((page) => {
@@ -83,7 +84,7 @@ export function projectThreadsFromCachedQueryData(data: unknown): ChatThread[] {
 export function findCachedChatThread(
   queryClient: QueryClient,
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): ChatThread | undefined {
   const singleThread = queryClient.getQueryData<ChatThread>(
     queryKeys.chatThread(apiUrl, threadId),
@@ -111,7 +112,7 @@ export function findCachedChatThread(
 export function removeProjectThread(
   queryClient: QueryClient,
   scope: ProjectThreadScope,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): void {
   if (!hasProjectThreadScope(scope)) {
     return;

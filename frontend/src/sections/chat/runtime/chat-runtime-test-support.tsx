@@ -34,6 +34,7 @@ import type {
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
@@ -100,9 +101,15 @@ export const apiUrl = "http://api.test";
 const now = "2026-07-19T12:00:00.000Z";
 export const projectA = "project-a";
 export const projectB = "project-b";
-export const threadA = "11111111-1111-4111-8111-111111111111";
-export const threadB = "22222222-2222-4222-8222-222222222222";
-export const threadC = "33333333-3333-4333-8333-333333333333";
+export const threadA = canonicalThreadId(
+  "11111111-1111-4111-8111-111111111111",
+);
+export const threadB = canonicalThreadId(
+  "22222222-2222-4222-8222-222222222222",
+);
+export const threadC = canonicalThreadId(
+  "33333333-3333-4333-8333-333333333333",
+);
 export const boundedWait = { interval: 10, timeout: 1_000 } as const;
 export const runConfig = {
   custom: {
@@ -171,7 +178,7 @@ export function historyMessage(
 function threadFixture(id: string, projectId: string): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,

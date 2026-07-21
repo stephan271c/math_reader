@@ -32,6 +32,7 @@ import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
 import {
@@ -56,7 +57,7 @@ const inertRuntimeActions: SessionChatRuntimeDestructiveActions = {
 function threadFixture(projectId: string, index: number): ChatThread {
   return {
     created_at: now,
-    id: `${projectId}-thread-${index}`,
+    id: canonicalThreadId(`${projectId}-thread-${index}`),
     preview: `Preview ${projectId} ${index}`,
     project_id: projectId,
     title: `Thread ${projectId} ${index}`,

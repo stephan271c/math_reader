@@ -6,9 +6,17 @@ import type {
   PdfChatSubmittedMessageRequest,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
-import type { AgentSettingsInput } from "@/lib/chat/scope";
+import type { AgentReasoningEffort } from "@/lib/chat/scope";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import type { CanonicalThreadId } from "./canonical-thread-id";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+
+export interface AgentSettingsInput {
+  agentModel?: string | null;
+  agentApiKey?: string | null;
+  agentProvider?: string | null;
+  agentBaseUrl?: string | null;
+  agentReasoningEffort?: AgentReasoningEffort;
+}
 
 export type MathReaderRunContext = Readonly<{
   settings: AgentSettingsInput;

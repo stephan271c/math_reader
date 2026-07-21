@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -90,7 +91,7 @@ function PersistenceHarness({
 function threadFixture(threadId: string): ChatThread {
   return {
     created_at: "2026-07-15T12:00:00.000Z",
-    id: threadId,
+    id: canonicalThreadId(threadId),
     preview: threadId,
     project_id: PROJECT_A_ID,
     title: threadId,

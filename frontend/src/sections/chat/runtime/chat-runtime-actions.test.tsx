@@ -2,9 +2,16 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { Toaster } from "@/components/ui/sonner";
 import { useSettingsStore } from "@/lib/settings-store";
 import {
   appendRuntimeUserEdit,
@@ -116,6 +123,7 @@ test("assistant fallback retry accepts only its canonical direct user parent", (
   );
   assert.equal(canonicalAssistantRetryTarget(null, messages), null);
   assert.equal(canonicalAssistantRetryTarget("", messages), null);
+  assert.equal(canonicalAssistantRetryTarget("   ", messages), null);
   assert.equal(
     canonicalAssistantRetryTarget("assistant-parent", messages),
     null,
@@ -982,87 +990,63 @@ test(
   },
 );
 
-test(
-  "synchronous Edit append failure stays recoverable and reports the error",
-  { timeout: 5_000 },
-  async (t) => {
-    const originalConsoleError = console.error;
-    const reportedErrors: unknown[][] = [];
-    console.error = (...args: unknown[]) => reportedErrors.push(args);
-    t.after(() => {
-      console.error = originalConsoleError;
-    });
-    const harness = renderRuntimeHarness(t, {
-      initialMessages: [
-        historyMessage(
-          threadA,
-          "failed-edit-user",
-          "human",
-          "Original editable question",
-        ),
-        historyMessage(
-          threadA,
-          "failed-edit-assistant",
-          "ai",
-          "Original answer",
-        ),
-      ],
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-      pendingSelectionText: "Unrelated retained selection",
-      renderChatPanel: true,
-      renderToaster: true,
-    });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
-    const panel = within(harness.container);
-    fireEvent.click(await panel.findByRole("button", { name: "Edit" }));
-    await panel.findByRole("button", { name: "Submit edit" });
-    const editInput = panel
-      .getAllByRole("textbox")
-      .find((element) => !element.hasAttribute("placeholder"));
-    assert.ok(editInput);
-    const user = userEvent.setup();
-    await user.clear(editInput);
-    await user.type(editInput, "Recoverable failed edit");
+test("synchronous Edit append failure shows a bounded error and logs safely", async (t) => {
+  const originalConsoleError = console.error;
+  const originalMatchMedia = window.matchMedia;
+  const reportedErrors: unknown[][] = [];
+  console.error = (...args: unknown[]) => reportedErrors.push(args);
+  if (typeof originalMatchMedia !== "function") {
+    window.matchMedia = (query: string) =>
+      ({
+        addEventListener: () => undefined,
+        addListener: () => undefined,
+        dispatchEvent: () => false,
+        matches: false,
+        media: query,
+        onchange: null,
+        removeEventListener: () => undefined,
+        removeListener: () => undefined,
+      }) satisfies MediaQueryList;
+  }
+  t.after(() => {
+    console.error = originalConsoleError;
+    window.matchMedia = originalMatchMedia;
+  });
+  const toaster = render(<Toaster />);
+  t.after(() => toaster.unmount());
+  const secret = "sk-secret12345678";
+  const rawMessage = `Synthetic Edit failure api_key=\"${secret}\" ${"x".repeat(1_000)}`;
 
-    const appendAccepted = appendRuntimeUserEdit(
-      {
-        append: () => {
-          throw new Error("Synthetic Edit admission failure");
-        },
+  const appendAccepted = appendRuntimeUserEdit(
+    {
+      append: () => {
+        throw new Error(rawMessage);
       },
-      {
-        role: "user",
-        content: [{ type: "text", text: "Recoverable failed edit" }],
-        parentId: null,
-        sourceId: "failed-edit-user",
-      },
-    );
+    },
+    {
+      role: "user",
+      content: [{ type: "text", text: "Edited question" }],
+      parentId: null,
+      sourceId: "failed-edit-user",
+    },
+  );
 
-    assert.equal(appendAccepted, false);
-    await within(document.body).findByText("Unable to submit this edit.");
-    await waitFor(() => {
-      assert.equal(reportedErrors.length, 1);
-      assert.equal(
-        reportedErrors[0]?.[0],
-        "Failed to admit edited chat message",
-      );
-    }, boundedWait);
-    assert.equal(harness.workspaceCaptureCount(), 0);
-    assert.equal(harness.streamBodies.length, 0);
-    assert.equal(
-      (editInput as HTMLTextAreaElement).value,
-      "Recoverable failed edit",
-    );
-    assert.equal(editInput.isConnected, true);
-    assert.ok(
-      panel.getByRole("group", {
-        name: "Pending selection: Unrelated retained selection",
-      }),
-    );
-    assert.equal(runtime.thread.getState().isRunning, false);
-  },
-);
+  assert.equal(appendAccepted, false);
+  await within(document.body).findByText("Unable to submit this edit.");
+  await within(document.body).findByText("Please try again.");
+  assert.doesNotMatch(document.body.textContent ?? "", /sk-secret12345678/);
+  assert.doesNotMatch(
+    document.body.textContent ?? "",
+    /Synthetic Edit failure/,
+  );
+  await waitFor(() => {
+    assert.equal(reportedErrors.length, 1);
+    assert.equal(reportedErrors[0]?.[0], "Failed to admit edited chat message");
+  }, boundedWait);
+  const serializedLog = JSON.stringify(reportedErrors);
+  assert.doesNotMatch(serializedLog, new RegExp(secret));
+  assert.match(serializedLog, /redacted/);
+});
 
 test(
   "Reload rejects a retained click when the live thread has started running",

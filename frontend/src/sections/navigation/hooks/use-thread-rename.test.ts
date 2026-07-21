@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
@@ -25,7 +26,7 @@ const now = "2026-07-11T12:00:00.000Z";
 function threadFixture(title: string): ChatThread {
   return {
     created_at: now,
-    id: "thread-1",
+    id: canonicalThreadId("thread-1"),
     preview: title,
     project_id: projectId,
     title,
@@ -97,7 +98,9 @@ test("useThreadRename updates thread caches after a successful rename", async ()
     [renamedThread],
   );
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.chatThread(apiUrl, "thread-1")),
+    queryClient.getQueryData(
+      queryKeys.chatThread(apiUrl, canonicalThreadId("thread-1")),
+    ),
     renamedThread,
   );
 });

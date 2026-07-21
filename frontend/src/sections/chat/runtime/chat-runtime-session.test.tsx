@@ -5,6 +5,9 @@ import test from "node:test";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { queryKeys } from "@/lib/query-keys";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   apiUrl,
   appendRun,
@@ -23,6 +26,24 @@ import {
   waitForStopped,
   waitForStream,
 } from "./chat-runtime-test-support";
+
+function expectedSettlementInvalidations(
+  targetApiUrl: string,
+  projectId: string,
+  threadId: CanonicalThreadId,
+): unknown[][] {
+  return [
+    [...queryKeys.threadMessages(targetApiUrl, threadId)],
+    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
+    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+  ];
+}
+
+// Settlement cannot precede canonical initialization through the public
+// runtime: request preparation resolves the canonical ID before transport
+// starts. The provider's unresolved-local return therefore remains a bounded
+// defensive guard; manufacturing private assistant-ui state to execute it
+// would misrepresent the supported lifecycle.
 
 async function submitComposer(
   harness: RuntimeHarness,
@@ -67,6 +88,51 @@ async function selectProjectThreadFromControls(
   fireEvent.click(await controls.findByRole("button", { name: projectName }));
   fireEvent.click(await controls.findByRole("button", { name: threadId }));
 }
+
+test(
+  "assistant-ui remote fetch rejects a transient local id before backend access",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const sessionRuntime = (await waitForRemoteThread(harness, threadA))
+      .runtime;
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+
+    const harnessFetch = globalThis.fetch;
+    const backendRequests: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      backendRequests.push(request.url);
+      return harnessFetch(input, init);
+    };
+    let rejection: unknown;
+    try {
+      await act(async () => {
+        try {
+          await sessionRuntime.threads.switchToThread(
+            "__LOCALID_untrusted-framework-id",
+          );
+        } catch (error) {
+          rejection = error;
+        }
+      });
+    } finally {
+      globalThis.fetch = harnessFetch;
+    }
+
+    assert.ok(rejection instanceof Error);
+    assert.match(rejection.message, /initialization did not settle/);
+    assert.deepEqual(backendRequests, []);
+    assert.equal(sessionRuntime.threads.mainItem.getState().remoteId, threadA);
+  },
+);
 
 test(
   "same-project A to B navigation retains two independently progressing streams",
@@ -186,6 +252,24 @@ test(
       harness.stream(threadC).finish();
     });
     await waitForStopped(sessionRuntime, [threadA, threadC]);
+    const harnessFetch = globalThis.fetch;
+    const deleteUrls: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (request.method === "DELETE") deleteUrls.push(request.url);
+      return harnessFetch(input, init);
+    };
+    try {
+      await act(async () => {
+        await sessionRuntime.threads.getItemById(threadA).delete();
+      });
+    } finally {
+      globalThis.fetch = harnessFetch;
+    }
+    assert.deepEqual(deleteUrls, [
+      `${apiUrl}/api/v1/projects/${projectA}/chat/threads/${threadA}`,
+    ]);
     assert.ok(
       harness.runtimeIdentities.every((runtime) => runtime === sessionRuntime),
     );
@@ -737,7 +821,9 @@ test(
       () => assert.equal(harness.putRequests.length, 1),
       boundedWait,
     );
-    const canonicalThreadId = harness.putRequests[0].threadId;
+    const canonicalThreadId = refineCanonicalThreadId(
+      harness.putRequests[0].threadId,
+    );
     assert.equal(harness.putRequests[0].projectId, projectB);
     await waitForStream(harness, canonicalThreadId);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
@@ -748,10 +834,8 @@ test(
     await waitForStopped(draft.runtime, [canonicalThreadId]);
     await waitFor(() => {
       assert.deepEqual(
-        harness.invalidatedQueryKeys
-          .slice(invalidationsBeforeFinish)
-          .filter((key) => key[2] === "projects" && key[4] === "threads"),
-        [["backend", apiUrl, "projects", projectB, "threads"]],
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
+        expectedSettlementInvalidations(apiUrl, projectB, canonicalThreadId),
       );
     }, boundedWait);
   },
@@ -960,6 +1044,7 @@ for (const failure of [
         },
       });
       const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+      const invalidationsBeforeError = harness.invalidatedQueryKeys.length;
 
       await appendRun(runtime, `Trigger ${failure.code}`);
       await waitFor(() => {
@@ -968,6 +1053,18 @@ for (const failure of [
         assert.equal(alerts[0]?.textContent, failure.message);
       }, boundedWait);
       await waitForStopped(runtime, [threadA]);
+      await waitFor(() => {
+        const expected = expectedSettlementInvalidations(
+          apiUrl,
+          projectA,
+          threadA,
+        );
+        // AI SDK reports request failures through onError, then settles through onFinish.
+        assert.deepEqual(
+          harness.invalidatedQueryKeys.slice(invalidationsBeforeError),
+          [...expected, ...expected],
+        );
+      }, boundedWait);
       await waitFor(() => {
         assert.equal(
           harness.container.querySelectorAll('[role="alert"]').length,

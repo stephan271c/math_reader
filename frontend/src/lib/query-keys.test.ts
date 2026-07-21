@@ -5,10 +5,12 @@ import {
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/chat/threads/history-cache";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY } from "@/sections/navigation/thread-pagination-profile";
 import { mutationKeys, queryKeys } from "./query-keys";
 
 test("query keys include backend api url and scoped ids", () => {
+  const threadId = canonicalThreadId("thread-1");
   assert.deepEqual(queryKeys.projects("http://api-a.test"), [
     "backend",
     "http://api-a.test",
@@ -37,7 +39,7 @@ test("query keys include backend api url and scoped ids", () => {
       SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
     ],
   );
-  assert.deepEqual(queryKeys.threadMessages("http://api-a.test", "thread-1"), [
+  assert.deepEqual(queryKeys.threadMessages("http://api-a.test", threadId), [
     "backend",
     "http://api-a.test",
     "threads",

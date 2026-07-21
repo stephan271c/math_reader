@@ -1,4 +1,4 @@
-import type { CanonicalThreadId } from "./canonical-thread-id";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 type CanonicalThreadOwner = Readonly<{
   apiUrl: string;

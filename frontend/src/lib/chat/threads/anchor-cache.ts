@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
 export function upsertChatAnchorInDocument(
@@ -12,7 +13,7 @@ export function upsertChatAnchorInDocument(
 
 export function removeChatAnchorsForThreadFromDocument(
   anchors: DocumentChatAnchorRead[] | undefined,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): DocumentChatAnchorRead[] | undefined {
   if (!anchors) {
     return undefined;
@@ -25,7 +26,7 @@ export function removeChatAnchorsForThreadFromDocument(
 export function removeChatAnchorsForThreadFromCachedDocuments(
   queryClient: QueryClient,
   apiUrl: string,
-  threadId: string,
+  threadId: CanonicalThreadId,
 ): void {
   queryClient.setQueriesData<DocumentChatAnchorRead[]>(
     { queryKey: queryKeys.documentChatAnchorsRoot(apiUrl) },

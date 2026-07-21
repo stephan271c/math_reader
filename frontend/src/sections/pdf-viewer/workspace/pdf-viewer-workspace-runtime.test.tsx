@@ -20,6 +20,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
@@ -53,8 +54,8 @@ const OptionalChildrenNuqsTestingAdapter =
 
 const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
-const THREAD_A = "thread-a";
-const THREAD_B = "thread-b";
+const THREAD_A = canonicalThreadId("thread-a");
+const THREAD_B = canonicalThreadId("thread-b");
 const NOW = "2026-07-19T12:00:00.000Z";
 const SCOPE_A: VisibleWorkspaceScope = {
   apiUrl: API_URL,
@@ -99,7 +100,7 @@ function threadFixture(
 ): ChatThread {
   return {
     created_at: NOW,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: PROJECT_ID,
     title: id,

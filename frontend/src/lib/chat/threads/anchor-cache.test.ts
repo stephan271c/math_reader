@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   removeChatAnchorsForThreadFromCachedDocuments,
   removeChatAnchorsForThreadFromDocument,
@@ -52,18 +53,20 @@ test("upsertChatAnchorInDocument replaces anchors with the same id", () => {
 test("removeChatAnchorsForThreadFromDocument removes deleted thread anchors from one document", () => {
   const keep = anchor("anchor-keep", "thread-keep");
   const remove = anchor("anchor-remove", "thread-delete");
+  const deletedThreadId = canonicalThreadId("thread-delete");
 
   assert.deepEqual(
-    removeChatAnchorsForThreadFromDocument([remove, keep], "thread-delete"),
+    removeChatAnchorsForThreadFromDocument([remove, keep], deletedThreadId),
     [keep],
   );
 });
 
 test("removeChatAnchorsForThreadFromDocument preserves cache identity when unchanged", () => {
   const anchors = [anchor("anchor-keep", "thread-keep")];
+  const deletedThreadId = canonicalThreadId("thread-delete");
 
   assert.equal(
-    removeChatAnchorsForThreadFromDocument(anchors, "thread-delete"),
+    removeChatAnchorsForThreadFromDocument(anchors, deletedThreadId),
     anchors,
   );
 });
@@ -74,6 +77,7 @@ test("removeChatAnchorsForThreadFromCachedDocuments patches only matching docume
   const keep = anchor("anchor-keep", "thread-keep");
   const removeOne = anchor("anchor-remove-1", "thread-delete", "doc-1");
   const removeTwo = anchor("anchor-remove-2", "thread-delete", "doc-2");
+  const deletedThreadId = canonicalThreadId("thread-delete");
 
   queryClient.setQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1"), [
     removeOne,
@@ -92,7 +96,7 @@ test("removeChatAnchorsForThreadFromCachedDocuments patches only matching docume
   removeChatAnchorsForThreadFromCachedDocuments(
     queryClient,
     apiUrl,
-    "thread-delete",
+    deletedThreadId,
   );
 
   assert.deepEqual(
