@@ -18,7 +18,7 @@ from app.chat.context.types import (
     PdfChatModelCallContext,
     project_pdf_chat_context,
 )
-from app.chat.observability import record_chat_stream_timing
+from app.chat.observability import ChatStreamTimingStatus, record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
     AssistantStreamState,
@@ -79,6 +79,10 @@ class _AsyncClosable(Protocol):
 
 class _ReaderAsyncBody(AsyncIterator[str | bytes], Protocol):
     def aclose(self) -> Awaitable[object]: ...
+
+
+class _DurableCommitNotification(Protocol):
+    def mark_durable_commit_won(self) -> None: ...
 
 
 class ReaderStreamingResponse(StreamingResponse):
@@ -149,6 +153,9 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     if not _supports_async_close(agent_stream):
         return
 
+    # Cancellation has reached the retained producer, but a nested external
+    # iterator may not cooperate. Bound and suppress close failures proportionally
+    # for this trusted single-process app; provider-owned work can outlive the call.
     try:
         async with asyncio.timeout(AGENT_STREAM_CLOSE_TIMEOUT_SECONDS):
             await agent_stream.aclose()
@@ -165,18 +172,17 @@ async def stream_chat_run(
     request_id: str,
     prepared: PreparedChatRun,
     checkpoint_history: PdfChatCheckpointHistory,
+    durable_commit: _DurableCommitNotification | None = None,
 ) -> AsyncGenerator[StreamChunk, None]:
     """Execute one run for its process-owned retained producer."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
-    status: str | None = None
+    status: ChatStreamTimingStatus | None = None
     error_type: str | None = None
-    error_message: str | None = None
     agent_stream: AsyncIterator[object] | None = None
     durable_committed = False
-    cancelled = False
     try:
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
@@ -272,32 +278,34 @@ async def stream_chat_run(
                 canonical_checkpoint=canonical_checkpoint,
             )
             durable_committed = True
+            if durable_commit is not None:
+                durable_commit.mark_durable_commit_won()
 
-        # The assistant commit is one cancellation-shielded linearization
-        # boundary. Cancellation propagates only after it settles, so producer
-        # outcome cannot contradict already durable assistant data.
+        # Stop intent is ordered against this shielded SQL commit. Once it returns,
+        # the committed assistant wins even if browser-visible metadata and finish
+        # bytes are still pending; the narrow notification lets the retained manager
+        # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
         yield MessageMetadataChunk(messageMetadata=message_metadata)
         yield FinishChunk(finishReason="stop")
         status = "completed"
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        cancelled = True
+        # Stop intent and the durable winner are distinct: pre-commit cancellation
+        # records cancelled timing, while a commit-winning race records completed.
         status = "completed" if durable_committed else "cancelled"
         if durable_committed:
             return
         error_type = type(exc).__name__
-        error_message = str(exc) or None
         raise
     except Exception as exc:
         status = "failed"
         error_type = type(exc).__name__
-        error_message = str(exc)
         raise
     finally:
         if agent_stream is not None:
             await _close_agent_stream_best_effort(agent_stream)
-        if correlation is not None and not cancelled:
+        if correlation is not None:
             await _record_timing_bounded(
                 record_chat_stream_timing(
                     service=observability_service,
@@ -305,7 +313,6 @@ async def stream_chat_run(
                     status=status or "failed",
                     duration_ms=duration_ms_since(started_at),
                     error_type=error_type,
-                    error_message=error_message,
                 )
             )
 

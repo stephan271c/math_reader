@@ -1,9 +1,10 @@
 """Process-local serialization for short chat database mutations.
 
 The supported deployment has one trusted user and one chat-serving backend
-process.  This authority covers only preparation and durable mutation
-transactions.  Provider execution remains owned by its HTTP response and is
-never registered here.
+process. ``ChatMutationAuthority`` serializes short preparation and durable
+mutation transactions. ``RetainedChatRunManager`` owns process-local provider
+execution after preparation commits; disposable HTTP readers do not own its
+lifetime.
 """
 
 from __future__ import annotations

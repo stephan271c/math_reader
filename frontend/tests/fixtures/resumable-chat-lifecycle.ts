@@ -67,6 +67,7 @@ export type ResumableChatLifecycleFixture = {
   run: (threadId: string) =>
     | Readonly<{
         assistantId: string;
+        humanId: string;
         streamId: string;
       }>
     | undefined;
@@ -237,6 +238,8 @@ export async function setupResumableChatLifecycleMocks(
     response.on("close", () => {
       run.consumers.delete(response);
       if (!response.writableEnded && run.state === "active") {
+        // Producer lifetime is independent of a browser reader; detach only
+        // triggers completion/loss when a scenario explicitly controls it.
         log.consumerDetached.push({
           streamId: run.streamId,
           threadId: run.threadId,
@@ -318,6 +321,7 @@ export async function setupResumableChatLifecycleMocks(
         if (request.method === "GET") {
           log.resumeRequests.push({ streamId, threadId });
           if (!run || run.threadId !== threadId || run.state !== "active") {
+            // A terminal 204 makes canonical SQL history authoritative.
             response.writeHead(204, { "access-control-allow-origin": "*" });
             response.end();
             return;
@@ -328,6 +332,8 @@ export async function setupResumableChatLifecycleMocks(
         }
         if (request.method === "DELETE") {
           log.stopRequests.push({ streamId, threadId });
+          // Production Stop may lose to a canonical commit. This controlled
+          // active branch fixes the Stop-wins outcome for browser assertions.
           if (run && run.threadId === threadId && run.state === "active") {
             run.state = "stopped";
             endConsumers(run);
@@ -495,7 +501,11 @@ export async function setupResumableChatLifecycleMocks(
     run(threadId) {
       const run = runsByThread.get(threadId);
       return run
-        ? { assistantId: run.assistantId, streamId: run.streamId }
+        ? {
+            assistantId: run.assistantId,
+            humanId: run.humanId,
+            streamId: run.streamId,
+          }
         : undefined;
     },
     runState(threadId) {

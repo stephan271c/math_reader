@@ -151,16 +151,25 @@ async def _start_test_retained_run(
     async def prepare(_session) -> PreparedChatRun:
         return prepared
 
+    def managed_stream(
+        run: PreparedChatRun,
+        _execution: object,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        return stream_factory(run)
+
     return await app.state.retained_chat_run_manager.start(
         thread_id=thread_id,
         project_id=project_id,
         request_id=f"controlled-{thread_id}",
         prepare=prepare,
-        stream_factory=stream_factory,
+        stream_factory=managed_stream,
     )
 
 
 class _FailingAgent:
+    def __init__(self, message: str = "bad llm configuration") -> None:
+        self._message = message
+
     async def astream(
         self,
         agent_input: PdfTurnAgentInput,
@@ -171,7 +180,7 @@ class _FailingAgent:
         version: str,
     ) -> AsyncIterator[dict]:
         del agent_input, config, context, stream_mode, version
-        raise RuntimeError("bad llm configuration")
+        raise RuntimeError(self._message)
         yield {}
 
 

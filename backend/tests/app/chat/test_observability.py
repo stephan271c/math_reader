@@ -153,7 +153,6 @@ async def test_chat_stream_timing_records_event_shape() -> None:
         status="failed",
         duration_ms=3,
         error_type="ChatStreamError",
-        error_message="model unavailable",
     )
 
     assert len(service.records) == 1
@@ -164,7 +163,7 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert record.level == "error"
     assert record.duration_ms == 3
     assert record.error_type == "ChatStreamError"
-    assert record.error_message == "model unavailable"
+    assert record.error_message is None
     assert record.payload_json == {"status": "failed"}
 
 

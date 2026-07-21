@@ -329,11 +329,13 @@ are disposable buffer readers and canonical thread/message reads remain pure.
 Thread create, Fork, title/workspace updates, and human/context admission use
 one process-local mutation authority. Thread/project deletion and Fork first
 acquire the appropriate retained-run fence, then take that short authority.
-Deletion awaits matching producer settlement before SQL commit and performs
-namespaced checkpoint cleanup afterward. This resolves the old late-checkpoint
-race inside one API process. Cleanup remains best effort, and a failed cleanup
-does not roll back committed SQL. Deleted UUIDs may be created again because no
-permanent in-memory tombstone remains.
+Deletion awaits manager-owned producer settlement before SQL commit and then
+attempts namespaced checkpoint cleanup. Nested provider close and checkpoint
+cleanup remain bounded best-effort operations: failure or process death can
+leave orphan rows, but canonical SQL deletion makes them unreachable absent
+unsupported exact UUID reuse. No cleanup failure rolls back committed SQL. A
+successful cleanup leaves no permanent tombstone, while exact reuse after a
+failed cleanup is outside the supported contract.
 
 These guarantees require one trusted local user and exactly one chat-serving
 backend process. Celery workers do not mutate `ChatThread.metadata_json`, and
@@ -680,7 +682,10 @@ frontend keeps no last-sent map or workspace delta ledger.
   local chat mutation authority. They cancel and settle those producers before
   SQL deletion, then attempt checkpoint cleanup after commit. Fork uses a
   non-cancelling source fence and rejects an active source.
-- Successful deletion leaves no permanent in-memory tombstone, so a later
+- Nested provider close and checkpoint cleanup are best effort. Close failure
+  or process death can leave orphan checkpoints, but SQL deletion remains
+  canonical; exact UUID reuse after failed cleanup is unsupported.
+- Successful cleanup leaves no permanent in-memory tombstone, so a later
   caller-addressed PUT can reuse the UUID.
 - Chat task and metadata ownership is correct only for one trusted local user
   and one chat-serving backend process. Celery does not write chat-thread

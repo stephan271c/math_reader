@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 
 from app.chat.runs.mutation import ChatMutationAuthority
-from app.chat.runs.retained import RetainedChatRunManager
+from app.chat.runs.retained import RetainedChatRunExecution, RetainedChatRunManager
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.core.config import Settings
@@ -120,7 +120,10 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
         async def prepare(_session):
             return prepared
 
-        async def blocked_stream(_prepared):
+        async def blocked_stream(
+            _prepared: PreparedChatRun,
+            _execution: RetainedChatRunExecution,
+        ):
             producer_started.set()
             try:
                 await asyncio.Event().wait()

@@ -3,18 +3,20 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
 import logging
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.chat.runs.retained as retained_module
 from app.chat.exceptions import (
     ChatRunActiveError,
     ChatRunCapacityError,
     ChatRunQuiescenceError,
 )
 from app.chat.runs.retained import (
+    RetainedChatRunExecution,
     RetainedChatRunLimits,
     RetainedChatRunManager,
     RetainedChatRunOutcome,
@@ -83,8 +85,18 @@ async def _start(
         project_id=prepared.context.project_id,
         request_id=f"req-{prepared.thread_id}",
         prepare=prepare,
-        stream_factory=stream_factory,
+        stream_factory=_managed_stream_factory(stream_factory),
     )
+
+
+def _managed_stream_factory(stream_factory):
+    def managed_stream(
+        run: PreparedChatRun,
+        _execution: RetainedChatRunExecution,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        return stream_factory(run)
+
+    return managed_stream
 
 
 async def _bytes(reader: RetainedChatRunReader) -> bytes:
@@ -102,7 +114,9 @@ async def test_reader_detach_does_not_cancel_and_replay_follows_new_bytes() -> N
     first_chunk = StartChunk(messageId=str(uuid4()))
     second_chunk = TextDeltaChunk(id="text-1", delta="continued")
 
-    async def stream(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
         yield first_chunk
         await release.wait()
         yield second_chunk
@@ -428,6 +442,98 @@ async def test_cancellation_reports_completion_when_stream_commit_won() -> None:
     await manager.shutdown()
 
 
+async def test_immediate_stop_awaits_run_settlement_before_producer_starts() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    producer_started = False
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        nonlocal producer_started
+        producer_started = True
+        yield StartChunk(messageId=str(uuid4()))
+
+    admitted = await _start(manager, prepared, stream)
+
+    assert (
+        await manager.cancel(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+        is RetainedChatRunOutcome.CANCELLED
+    )
+    assert not producer_started
+    assert await _bytes(admitted.reader) == b""
+    await manager.shutdown()
+
+
+async def test_stop_after_commit_waits_for_terminal_append(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    append_entered = asyncio.Event()
+    release_append = asyncio.Event()
+    stop_requested = asyncio.Event()
+    original_append = manager._append
+
+    async def blocked_append(run: Any, chunk: bytes) -> None:
+        append_entered.set()
+        await release_append.wait()
+        await original_append(run, chunk)
+
+    monkeypatch.setattr(manager, "_append", blocked_append)
+    original_log = retained_module._log_retained_lifecycle
+
+    def observed_log(**fields: Any) -> None:
+        if fields["event"] == "stop_requested":
+            stop_requested.set()
+        original_log(**fields)
+
+    monkeypatch.setattr(
+        "app.chat.runs.retained._log_retained_lifecycle",
+        observed_log,
+    )
+
+    chunk = TextDeltaChunk(id="text", delta="durable")
+
+    async def committed(
+        _prepared: PreparedChatRun,
+        execution: RetainedChatRunExecution,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        execution.mark_durable_commit_won()
+        yield chunk
+
+    async def prepare(_session: AsyncSession) -> PreparedChatRun:
+        return prepared
+
+    admitted = await manager.start(
+        thread_id=prepared.thread_id,
+        project_id=prepared.context.project_id,
+        request_id=f"req-{prepared.thread_id}",
+        prepare=prepare,
+        stream_factory=committed,
+    )
+    await append_entered.wait()
+    stop_task = asyncio.create_task(
+        manager.cancel(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+    )
+    await stop_requested.wait()
+    assert not stop_task.done()
+
+    release_append.set()
+    assert await stop_task is RetainedChatRunOutcome.COMPLETED
+    assert (
+        await _bytes(admitted.reader)
+        == (encode_ui_sse_chunk(chunk) + encode_ui_done()).encode()
+    )
+    await manager.shutdown()
+
+
 async def test_thread_reservation_conflicts_but_different_threads_progress() -> None:
     authority = _PreparationAuthority()
     manager = RetainedChatRunManager(authority)
@@ -468,7 +574,9 @@ async def test_thread_quiescence_cancels_preparation_and_fences_replacement() ->
         await asyncio.Event().wait()
         return prepared
 
-    async def stream(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
         yield StartChunk(messageId=str(uuid4()))
 
     admission = asyncio.create_task(
@@ -477,7 +585,7 @@ async def test_thread_quiescence_cancels_preparation_and_fences_replacement() ->
             project_id=project_id,
             request_id="reservation",
             prepare=prepare,
-            stream_factory=stream,
+            stream_factory=_managed_stream_factory(stream),
         )
     )
     await asyncio.wait_for(preparation_started.wait(), timeout=1)
@@ -722,7 +830,9 @@ async def test_preparation_failure_releases_reservation_without_starting_task() 
     async def reject(_session: AsyncSession) -> PreparedChatRun:
         raise RuntimeError("preparation failed")
 
-    async def stream(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
         nonlocal execution_count
         execution_count += 1
         yield StartChunk(messageId=str(uuid4()))
@@ -733,7 +843,7 @@ async def test_preparation_failure_releases_reservation_without_starting_task() 
             project_id=uuid4(),
             request_id=f"req-{thread_id}",
             prepare=reject,
-            stream_factory=stream,
+            stream_factory=_managed_stream_factory(stream),
         )
 
     assert not await manager.is_thread_active(thread_id)
@@ -910,7 +1020,7 @@ async def test_shutdown_invalidates_preparation_before_task_promotion() -> None:
             project_id=prepared.context.project_id,
             request_id=f"req-{prepared.thread_id}",
             prepare=prepare,
-            stream_factory=stream,
+            stream_factory=_managed_stream_factory(stream),
         )
     )
     await asyncio.wait_for(preparation_started.wait(), timeout=1)

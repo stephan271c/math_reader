@@ -1,0 +1,281 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { PdfChatMessage } from "@/lib/chat/types";
+import {
+  resumableChatStorageKey,
+  type ResumableChatScope,
+} from "./resumable-chat";
+import { ResumableChatSession } from "./resumable-chat-session";
+
+const fixtureRoot = new URL(
+  "../../../../../backend/tests/fixtures/chat_ui_stream/",
+  import.meta.url,
+);
+const apiUrl = "http://api.test/backend-path";
+const threadId = canonicalThreadId("11111111-1111-4111-8111-111111111111");
+const scope = { apiUrl, threadId } satisfies ResumableChatScope;
+
+function storageKey(): string {
+  return resumableChatStorageKey(scope);
+}
+
+function createSession(
+  fetch: typeof globalThis.fetch,
+  settled: string[],
+  submissions: ResumableChatScope[] = [],
+  stopTimeoutMs = 50,
+): ResumableChatSession {
+  const session = new ResumableChatSession(
+    {
+      onSubmissionStarted(submissionScope) {
+        submissions.push(submissionScope);
+      },
+      prepareSendMessagesRequest(_options, submissionScope) {
+        return {
+          api: `${submissionScope.apiUrl}/api/v1/chat/threads/${submissionScope.threadId}/stream`,
+          body: { id: submissionScope.threadId },
+        };
+      },
+      resolveSubmissionScope: () => scope,
+      settleCanonicalHistory(canonicalId) {
+        settled.push(canonicalId);
+      },
+    },
+    { fetch, stopTimeoutMs },
+  );
+  session.assignScope(scope);
+  return session;
+}
+
+function sendMessage(session: ResumableChatSession) {
+  return session.transport.sendMessages({
+    abortSignal: new AbortController().signal,
+    chatId: threadId,
+    messageId: undefined,
+    messages: [
+      {
+        id: "human-1",
+        parts: [{ type: "text", text: "Question" }],
+        role: "user",
+      },
+    ] satisfies PdfChatMessage[],
+    trigger: "submit-message",
+  });
+}
+
+async function drain(stream: ReadableStream<unknown>): Promise<void> {
+  const reader = stream.getReader();
+  while (!(await reader.read()).done) {
+    // Exercise the pinned transport's parser and terminal-event tap.
+  }
+}
+
+test("resume waits for canonical hydration and normalizes terminal 204", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "settled-stream");
+  const settled: string[] = [];
+  const requests: string[] = [];
+  const session = createSession(async (input, init) => {
+    requests.push(new Request(input, init).url);
+    return new Response(null, { status: 204 });
+  }, settled);
+  session.armRefreshRecovery();
+
+  const reconnect = session.transport.reconnectToStream({ chatId: threadId });
+  await Promise.resolve();
+  assert.deepEqual(requests, []);
+
+  session.releaseHydration("ready");
+  assert.equal(await reconnect, null);
+  assert.deepEqual(requests, [
+    `${apiUrl}/api/v1/chat/threads/${threadId}/streams/settled-stream`,
+  ]);
+  assert.deepEqual(settled, [threadId]);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+test("successful active resume clears its identity on terminal bytes", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "active-stream");
+  const bytes = await readFile(new URL("success.sse", fixtureRoot));
+  const settled: string[] = [];
+  const session = createSession(
+    async () =>
+      new Response(bytes, {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    settled,
+  );
+  session.armRefreshRecovery();
+  session.releaseHydration("ready");
+
+  const replay = await session.transport.reconnectToStream({
+    chatId: threadId,
+  });
+  assert.ok(replay);
+  await drain(replay);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  assert.deepEqual(settled, []);
+});
+
+test("resume and ordinary POST failures expose only sanitized errors", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "failed-stream");
+  const settled: string[] = [];
+  const submissions: ResumableChatScope[] = [];
+  let method = "GET";
+  const session = createSession(
+    async (_input, init) => {
+      method = init?.method ?? "GET";
+      return new Response(
+        JSON.stringify({
+          error: {
+            details: { provider: "private-provider" },
+            message:
+              method === "GET"
+                ? "Resume is temporarily unavailable."
+                : "Submission is temporarily unavailable.",
+          },
+        }),
+        { headers: { "content-type": "application/json" }, status: 503 },
+      );
+    },
+    settled,
+    submissions,
+  );
+  session.armRefreshRecovery();
+  session.releaseHydration("ready");
+
+  await assert.rejects(
+    session.transport.reconnectToStream({ chatId: threadId }),
+    (error: Error) => {
+      assert.equal(error.message, "Resume is temporarily unavailable.");
+      assert.doesNotMatch(error.message, /private-provider|provider/);
+      return true;
+    },
+  );
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  assert.deepEqual(settled, [threadId]);
+
+  await assert.rejects(sendMessage(session), (error: Error) => {
+    assert.equal(error.message, "Submission is temporarily unavailable.");
+    assert.doesNotMatch(error.message, /private-provider|provider/);
+    return true;
+  });
+  assert.deepEqual(submissions, [scope]);
+});
+
+test("Stop sends the exact DELETE before local detach and always settles", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "stream/a b");
+  const events: string[] = [];
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    events.push(`${request.method} ${request.url}`);
+    return new Response(null, { status: 204 });
+  }, events);
+
+  assert.equal(await session.stop(() => events.push("detach")), "stopped");
+  assert.deepEqual(events, [
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/stream%2Fa%20b`,
+    "detach",
+    threadId,
+  ]);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+test("unconfirmed Stop still detaches, clears, and settles", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "rejected-stream");
+  const events: string[] = [];
+  const session = createSession(
+    async () =>
+      new Response(
+        JSON.stringify({ error: { message: "Stop was not accepted." } }),
+        { headers: { "content-type": "application/json" }, status: 503 },
+      ),
+    events,
+  );
+
+  assert.equal(await session.stop(() => events.push("detach")), "unconfirmed");
+  assert.deepEqual(events, ["detach", threadId]);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+test("Stop waits for a delayed POST stream ID before detaching", async () => {
+  window.sessionStorage.clear();
+  const events: string[] = [];
+  let releasePost!: (response: Response) => void;
+  let markPostStarted!: () => void;
+  const postStarted = new Promise<void>((resolve) => {
+    markPostStarted = resolve;
+  });
+  const pendingPost = new Promise<Response>((resolve) => {
+    releasePost = resolve;
+  });
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "POST") {
+      events.push("POST");
+      markPostStarted();
+      return pendingPost;
+    }
+    events.push(`DELETE ${request.url}`);
+    return new Response(null, { status: 204 });
+  }, events);
+
+  const submission = sendMessage(session);
+  await postStarted;
+  const stopping = session.stop(() => events.push("detach"));
+  await Promise.resolve();
+  assert.deepEqual(events, ["POST"]);
+
+  releasePost(
+    new Response('data: {"type":"text-start","id":"text-1"}\n\n', {
+      headers: {
+        "content-type": "text/event-stream",
+        "x-resumable-stream-id": "delayed-stream",
+        "x-vercel-ai-ui-message-stream": "v1",
+      },
+    }),
+  );
+  await submission;
+  assert.equal(await stopping, "stopped");
+  assert.deepEqual(events, [
+    "POST",
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/delayed-stream`,
+    "detach",
+    threadId,
+  ]);
+});
+
+test("confirmed deletion only detaches and clears its scoped reader", () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "deleted-stream");
+  const settled: string[] = [];
+  const requests: string[] = [];
+  const session = createSession(async (input, init) => {
+    requests.push(new Request(input, init).url);
+    return new Response(null, { status: 204 });
+  }, settled);
+  let detached = 0;
+
+  session.detachAfterDeletion(() => {
+    detached += 1;
+  });
+
+  assert.equal(detached, 1);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(settled, []);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});

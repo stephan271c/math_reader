@@ -724,6 +724,20 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
             pass
     assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 200
 
+    async def followup_stream(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+
+    followup = await _start_test_retained_run(
+        app,
+        project_id=UUID(project["id"]),
+        thread_id=UUID(thread["id"]),
+        stream_factory=followup_stream,
+    )
+    assert await anext(followup.reader)
+    assert await anext(followup.reader)
+    with pytest.raises(StopAsyncIteration):
+        await anext(followup.reader)
+
 
 async def test_delete_commit_failure_rolls_back_durable_state(
     client,

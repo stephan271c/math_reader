@@ -182,4 +182,5 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert timing_event.status == "completed"
     assert timing_event.level == "info"
     assert timing_event.payload_json == {"status": "completed"}
+    assert timing_event.error_message is None
     assert timing_event.duration_ms is not None

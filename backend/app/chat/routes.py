@@ -31,7 +31,10 @@ from app.chat.runs.commands import (
     EditSelectionRequest,
 )
 from app.chat.runs.mutation import get_chat_mutation_authority
-from app.chat.runs.retained import get_retained_chat_run_manager
+from app.chat.runs.retained import (
+    RetainedChatRunExecution,
+    get_retained_chat_run_manager,
+)
 from app.chat.agent.runtime import (
     get_pdf_chat_agent,
     get_pdf_chat_checkpoint_history,
@@ -225,6 +228,8 @@ async def delete_project_chat_thread(
                 await session.rollback()
                 raise
 
+        # SQL deletion is authoritative. This post-commit checkpoint attempt cannot
+        # roll it back or change the successful response.
         try:
             await checkpoint_history.delete_thread(thread_id)
         except Exception:
@@ -350,13 +355,17 @@ async def stream_chat_response(
             payload=stream_request,
         )
 
-    def produce(prepared: PreparedChatRun):
+    def produce(
+        prepared: PreparedChatRun,
+        execution: RetainedChatRunExecution,
+    ):
         return stream_chat_run(
             agent=agent,
             observability_service=observability_service,
             request_id=request_id,
             prepared=prepared,
             checkpoint_history=checkpoint_history,
+            durable_commit=execution,
         )
 
     admitted = await manager.start(
@@ -421,6 +430,8 @@ async def stop_chat_response_stream(
         stream_id=stream_id,
         request_id=require_request_id(request),
     )
+    # Stop deliberately exposes no race winner: canonical history answers whether
+    # cancellation or the already-started durable assistant commit won.
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

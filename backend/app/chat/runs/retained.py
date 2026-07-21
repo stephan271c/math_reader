@@ -55,7 +55,9 @@ class ChatRunStreamFactory(Protocol):
     """Build the existing domain stream after its preparation commit."""
 
     def __call__(
-        self, prepared: PreparedChatRun
+        self,
+        prepared: PreparedChatRun,
+        execution: RetainedChatRunExecution,
     ) -> AsyncGenerator[StreamChunk, None]: ...
 
 
@@ -66,6 +68,20 @@ class ChatRunPreparationAuthority(Protocol):
         thread_id: UUID,
         prepare: RunPreparer,
     ) -> PreparedChatRun: ...
+
+
+@dataclass(slots=True)
+class RetainedChatRunExecution:
+    """Narrow producer-to-manager notification that durable commit won."""
+
+    _durable_commit_won: bool = False
+
+    @property
+    def durable_commit_won(self) -> bool:
+        return self._durable_commit_won
+
+    def mark_durable_commit_won(self) -> None:
+        self._durable_commit_won = True
 
 
 class RetainedChatRunOutcome(StrEnum):
@@ -127,6 +143,7 @@ class _RetainedChatRun:
     thread_id: UUID
     project_id: UUID
     request_id: str
+    execution: RetainedChatRunExecution
     settled: asyncio.Future[RetainedChatRunOutcome]
     admission_task: asyncio.Task[object] | None
     chunks: list[bytes] = field(default_factory=list)
@@ -253,6 +270,7 @@ class RetainedChatRunManager:
             thread_id=thread_id,
             project_id=project_id,
             request_id=request_id,
+            execution=RetainedChatRunExecution(),
             settled=asyncio.get_running_loop().create_future(),
             admission_task=asyncio.current_task(),
         )
@@ -400,11 +418,19 @@ class RetainedChatRunManager:
             else:
                 outcome = None
                 task = run.task
-                if task is not None and not task.done() and task.cancelling() == 0:
+                if (
+                    task is not None
+                    and not task.done()
+                    and task.cancelling() == 0
+                    and not run.execution.durable_commit_won
+                ):
                     run.cancellation_reason = (
                         RetainedChatRunSettlementReason.EXPLICIT_STOP
                     )
                     task.cancel()
+                settlement = run.settled
+            if run is None or outcome is not None:
+                settlement = None
             lifecycle_metrics = self._lifecycle_metrics_locked()
 
         _log_retained_lifecycle(
@@ -417,11 +443,13 @@ class RetainedChatRunManager:
             lifecycle_metrics=lifecycle_metrics,
         )
 
-        if task is not None and task is not asyncio.current_task():
-            await asyncio.shield(task)
-        if run is not None and outcome is None:
+        # Stop is intent ordered against an asynchronous durable commit. A committed
+        # assistant wins even while the browser still looks active; awaiting the
+        # run-owned settlement (not task scheduling) lets DELETE return the same 204
+        # for either the completed or cancelled winner.
+        if settlement is not None:
+            outcome = await asyncio.shield(settlement)
             async with self._changed:
-                outcome = run.outcome
                 lifecycle_metrics = self._lifecycle_metrics_locked()
         _log_retained_lifecycle(
             event="stop_settled",
@@ -607,7 +635,7 @@ class RetainedChatRunManager:
         settlement_reason = RetainedChatRunSettlementReason.FAILED
         terminal_bytes = _FAILURE_BYTES
         try:
-            stream = stream_factory(prepared)
+            stream = stream_factory(prepared, run.execution)
             async with aclosing(stream):
                 async for chunk in stream:
                     await self._append(run, encode_ui_sse_chunk(chunk).encode("utf-8"))
@@ -615,11 +643,16 @@ class RetainedChatRunManager:
             settlement_reason = RetainedChatRunSettlementReason.COMPLETED
             terminal_bytes = _DONE_BYTES
         except (asyncio.CancelledError, GeneratorExit):
-            outcome = RetainedChatRunOutcome.CANCELLED
-            settlement_reason = (
-                run.cancellation_reason or RetainedChatRunSettlementReason.CANCELLED
-            )
-            terminal_bytes = b""
+            if run.execution.durable_commit_won:
+                outcome = RetainedChatRunOutcome.COMPLETED
+                settlement_reason = RetainedChatRunSettlementReason.COMPLETED
+                terminal_bytes = _DONE_BYTES
+            else:
+                outcome = RetainedChatRunOutcome.CANCELLED
+                settlement_reason = (
+                    run.cancellation_reason or RetainedChatRunSettlementReason.CANCELLED
+                )
+                terminal_bytes = b""
         except _RetainedBufferLimitError:
             logger.warning(
                 "Retained chat stream exceeded its replay limit. "
@@ -802,7 +835,12 @@ class RetainedChatRunManager:
     ) -> None:
         for run in runs:
             task = run.task or run.admission_task
-            if task is not None and not task.done() and task.cancelling() == 0:
+            if (
+                task is not None
+                and not task.done()
+                and task.cancelling() == 0
+                and not run.execution.durable_commit_won
+            ):
                 run.cancellation_reason = reason
                 task.cancel()
 
@@ -816,6 +854,9 @@ class RetainedChatRunManager:
         settlements = {run.settled for run in runs if not run.settled.done()}
         if not settlements:
             return
+        # An unsettled manager-owned task is a known in-process writer, so this
+        # bounded gate must fail before SQL deletion. Nested provider cleanup is a
+        # separate best-effort boundary in the trusted single-process topology.
         _, pending = await asyncio.wait(
             settlements,
             timeout=self._limits.quiescence_timeout_seconds,
@@ -1005,6 +1046,7 @@ __all__ = [
     "RetainedChatRunAdmission",
     "RetainedChatRunLimits",
     "RetainedChatRunManager",
+    "RetainedChatRunExecution",
     "RetainedChatRunOutcome",
     "RetainedChatRunSettlementReason",
     "RetainedChatReaderKind",

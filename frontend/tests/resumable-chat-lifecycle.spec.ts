@@ -9,6 +9,10 @@ import {
   THREAD_FIRST_ID,
   THREAD_SECOND_ID,
 } from "./fixtures/sidebar-workflow";
+import {
+  MESSAGE_ASSISTANT_ID,
+  MESSAGE_HUMAN_ID,
+} from "./fixtures/sidebar-workflow/state";
 
 function workspaceUrl(
   fixture: ResumableChatLifecycleFixture,
@@ -24,12 +28,18 @@ function projectUrl(fixture: ResumableChatLifecycleFixture) {
 async function selectAlphaThread(page: Page, preview: string) {
   const navigation = page.locator("aside").first();
   const target = navigation.getByText(preview, { exact: true });
-  if (!(await target.isVisible())) {
-    await navigation
-      .getByRole("button", { name: "Alpha Project", exact: true })
-      .click();
+  const back = navigation.getByLabel("Back to projects");
+  const alpha = navigation.getByRole("button", {
+    name: "Alpha Project",
+    exact: true,
+  });
+  await expect(back.or(alpha).first()).toBeVisible();
+  if (await back.isVisible()) {
+    await expect(target).toBeVisible();
+  } else if (!(await target.isVisible())) {
+    await alpha.click();
+    await expect(target).toBeVisible();
   }
-  await expect(target).toBeVisible();
   await target.click();
 }
 
@@ -123,12 +133,17 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
     ).toHaveCount(1);
 
     await expect
-      .poll(() => fixture.state.messagesByThread[THREAD_FIRST_ID])
-      .toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: run.assistantId, role: "ai" }),
-        ]),
-      );
+      .poll(() =>
+        fixture.state.messagesByThread[THREAD_FIRST_ID]?.map(
+          ({ id, role }) => ({ id, role }),
+        ),
+      )
+      .toEqual([
+        { id: MESSAGE_HUMAN_ID, role: "human" },
+        { id: MESSAGE_ASSISTANT_ID, role: "ai" },
+        { id: run.humanId, role: "human" },
+        { id: run.assistantId, role: "ai" },
+      ]);
     await expectProjectFolderPreview(page, answer);
   } finally {
     await fixture.close();
@@ -272,6 +287,17 @@ test("navigation keeps producer work alive, explicit Stop cancels it, and deleti
       .poll(() => fixture.log.stopRequests)
       .toEqual([{ streamId: first.streamId, threadId: THREAD_FIRST_ID }]);
     expect(fixture.runState(THREAD_FIRST_ID)).toBe("stopped");
+    await expect
+      .poll(() =>
+        fixture.state.messagesByThread[THREAD_FIRST_ID]?.map(
+          ({ id, role }) => ({ id, role }),
+        ),
+      )
+      .toEqual([
+        { id: MESSAGE_HUMAN_ID, role: "human" },
+        { id: MESSAGE_ASSISTANT_ID, role: "ai" },
+        { id: first.humanId, role: "human" },
+      ]);
 
     await selectAlphaThread(page, "Second thread preview");
     await submitControlledQuestion(
@@ -288,6 +314,12 @@ test("navigation keeps producer work alive, explicit Stop cancels it, and deleti
       .poll(() => fixture.log.deleteOrder)
       .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
     expect(fixture.runState(THREAD_SECOND_ID)).toBe("stopped");
+    expect(fixture.state.messagesByThread[THREAD_SECOND_ID]).toBeUndefined();
+    expect(
+      fixture.state.threadsByProject[PROJECT_ALPHA_ID]?.map(
+        (thread) => thread.id,
+      ),
+    ).not.toContain(THREAD_SECOND_ID);
     await expect(page).not.toHaveURL(
       new RegExp(`threadId=${THREAD_SECOND_ID}`),
     );

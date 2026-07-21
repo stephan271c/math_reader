@@ -159,6 +159,8 @@ async def delete_project(
                 await session.rollback()
                 raise
 
+        # SQL is already committed; isolate auxiliary cleanup per namespace so one
+        # best-effort failure cannot roll back deletion or skip later threads.
         for thread_id in thread_ids:
             try:
                 await checkpoint_history.delete_thread(thread_id)
