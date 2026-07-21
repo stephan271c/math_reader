@@ -444,6 +444,71 @@ def test_stream_projection_preserves_submit_and_edit_selection_intent() -> None:
     assert _project_submit_stream_command(submit).selections == ()
 
 
+def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() -> None:
+    thread_id = str(uuid4())
+    first_document_id = uuid4()
+    second_document_id = uuid4()
+    selections = [
+        {
+            "document_id": str(first_document_id),
+            "pages": [
+                {
+                    "page_index": 2,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 30, "y1": 40}],
+                }
+            ],
+            "text": "first theorem",
+            "raw_pdf_text": "raw first theorem",
+            "source_offsets": {"start": 3, "end": 16},
+        },
+        {
+            "document_id": str(second_document_id),
+            "pages": [
+                {
+                    "page_index": 5,
+                    "rects": [{"x0": 4, "y0": 6, "x1": 44, "y1": 66}],
+                }
+            ],
+            "text": "second corollary",
+            "sentence_indices": [1, 3],
+        },
+    ]
+    submit_body = _submit_body(thread_id, "Compare selections")
+    submit_body["selections"] = selections
+    edit_body = _submit_body(thread_id, "Revise comparison")
+    edit_body["selections"] = selections
+    edit_body["action"] = {
+        "type": "edit",
+        "targetMessageId": str(uuid4()),
+    }
+
+    submit = ChatStreamRequest.model_validate(submit_body).root
+    edit = ChatStreamRequest.model_validate(edit_body).root
+
+    assert isinstance(submit, ChatStreamSubmitRequest)
+    assert isinstance(edit, ChatStreamSubmitRequest)
+    submit_command = _project_submit_stream_command(submit)
+    edit_command = _project_edit_stream_command(edit)
+    assert submit_command.selections == tuple(submit.selections)
+    assert (
+        edit_command.selection_request.kind
+        is EditSelectionRequestKind.EXPLICIT_NONEMPTY
+    )
+    assert edit_command.selections == tuple(edit.selections)
+    assert [selection.document_id for selection in submit_command.selections] == [
+        first_document_id,
+        second_document_id,
+    ]
+    assert submit_command.selections[0].pages[0].page_index == 2
+    assert submit_command.selections[0].pages[0].rects[0].x1 == 30
+    assert submit_command.selections[0].text == "first theorem"
+    assert submit_command.selections[0].raw_pdf_text == "raw first theorem"
+    assert submit_command.selections[0].source_offsets is not None
+    assert submit_command.selections[0].source_offsets.start == 3
+    assert submit_command.selections[1].pages[0].page_index == 5
+    assert submit_command.selections[1].sentence_indices == [1, 3]
+
+
 @pytest.mark.parametrize("required_field", ["message", "workspaceState"])
 async def test_stream_route_requires_submit_context(
     client,

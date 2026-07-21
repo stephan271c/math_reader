@@ -14,11 +14,15 @@ from app.chat.context.current_pdf import (
 from app.chat.context.rendering import render_reading_position_context
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.runs.current_pdf import (
+    ResolvedCurrentPdf,
     resolve_current_pdf_for_workspace,
     should_add_new_reading_position,
 )
+from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
+from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.projects.snapshots import ProjectDocumentSnapshot
+from app.statement_index.types import MentionedStatementSnapshot
 
 
 def _baseline(current_pdf: CurrentPdfContext) -> PdfChatContextBaseline:
@@ -48,13 +52,15 @@ async def test_workspace_without_active_document_produces_empty_current_pdf() ->
         page_by_document_id={},
     )
 
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=cast(Any, None),
         workspace_state=workspace,
         document_loader=cast(Any, loader),
     )
 
-    assert current_pdf == CurrentPdfContext()
+    assert resolved_current_pdf.context == CurrentPdfContext()
+    assert resolved_current_pdf.active_document_id is None
+    assert resolved_current_pdf.document is None
     assert loader.list_calls == 0
 
 
@@ -77,18 +83,163 @@ async def test_active_document_without_page_uses_trusted_backend_title() -> None
         page_by_document_id={},
     )
 
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=cast(Any, None),
         workspace_state=workspace,
         document_loader=cast(Any, loader),
     )
 
-    assert current_pdf == CurrentPdfContext(
+    assert resolved_current_pdf.context == CurrentPdfContext(
         name="Trusted backend title.pdf",
         document_id=str(document_id),
         page=None,
     )
+    assert resolved_current_pdf.active_document_id == document_id
+    assert resolved_current_pdf.document is document
     assert loader.list_calls == 1
+
+
+async def test_admitted_current_pdf_reaches_mentions_without_second_loader_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    document = ProjectDocumentSnapshot(
+        id=str(document_id),
+        title="Admitted.pdf",
+        status="uploaded",
+        checksum_sha256=None,
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+    loader = _DocumentLoader([document])
+    workspace = ThreadWorkspaceState(
+        schema_version=1,
+        open_document_ids=(document_id,),
+        active_document_id=document_id,
+        page_by_document_id={},
+    )
+    resolved = await resolve_current_pdf_for_workspace(
+        session=cast(Any, None),
+        workspace_state=workspace,
+        document_loader=cast(Any, loader),
+    )
+    query: dict[str, object] = {}
+    statement = MentionedStatementSnapshot(
+        statement_index=1,
+        name="Lemma 1",
+        reference_names=(),
+        used_by_names=(),
+        markdown_start_line=None,
+        markdown_end_line=None,
+        proof_markdown_start_line=None,
+        proof_markdown_end_line=None,
+    )
+
+    async def resolve_mentions(*, session: object, document_id, text: str):
+        query.update(session=session, document_id=document_id, text=text)
+        return (statement,)
+
+    monkeypatch.setattr(
+        "app.chat.runs.mentioned_statements.resolve_mentioned_statement_context",
+        resolve_mentions,
+    )
+    mentioned = await mentioned_statements_for_current_pdf(
+        session=cast(Any, None),
+        current_pdf=resolved,
+        human_content="Lemma 1",
+    )
+
+    assert loader.list_calls == 1
+    assert query["document_id"] == document_id
+    assert mentioned is not None
+    assert mentioned.document_id == document.id
+    assert mentioned.document_title == document.title
+    assert mentioned.mentioned_statements == (statement,)
+
+
+async def test_no_current_pdf_skips_loader_and_mention_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loader = _DocumentLoader([])
+    workspace = ThreadWorkspaceState(
+        schema_version=1,
+        open_document_ids=(),
+        active_document_id=None,
+        page_by_document_id={},
+    )
+
+    async def fail_resolve_mentions(**kwargs):
+        raise AssertionError(f"unexpected mention query: {kwargs}")
+
+    monkeypatch.setattr(
+        "app.chat.runs.mentioned_statements.resolve_mentioned_statement_context",
+        fail_resolve_mentions,
+    )
+    resolved = await resolve_current_pdf_for_workspace(
+        session=cast(Any, None),
+        workspace_state=workspace,
+        document_loader=cast(Any, loader),
+    )
+
+    assert (
+        await mentioned_statements_for_current_pdf(
+            session=cast(Any, None),
+            current_pdf=resolved,
+            human_content="Lemma 1",
+        )
+        is None
+    )
+    assert loader.list_calls == 0
+
+
+async def test_foreign_active_document_is_rejected_at_workspace_admission() -> None:
+    foreign_document_id = uuid4()
+    loader = _DocumentLoader([])
+    workspace = ThreadWorkspaceState(
+        schema_version=1,
+        open_document_ids=(foreign_document_id,),
+        active_document_id=foreign_document_id,
+        page_by_document_id={},
+    )
+
+    with pytest.raises(ChatCurrentPageInvalidError):
+        await resolve_current_pdf_for_workspace(
+            session=cast(Any, None),
+            workspace_state=workspace,
+            document_loader=cast(Any, loader),
+        )
+
+    assert loader.list_calls == 1
+
+
+def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
+    document_id = uuid4()
+    document = ProjectDocumentSnapshot(
+        id=str(document_id),
+        title="Admitted.pdf",
+        status="uploaded",
+        checksum_sha256=None,
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+
+    with pytest.raises(ValueError, match="complete"):
+        ResolvedCurrentPdf(
+            context=CurrentPdfContext(),
+            active_document_id=document_id,
+            document=None,
+        )
+    with pytest.raises(ValueError, match="same document"):
+        ResolvedCurrentPdf(
+            context=CurrentPdfContext(
+                name=document.title,
+                document_id=str(uuid4()),
+            ),
+            active_document_id=document_id,
+            document=document,
+        )
 
 
 def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:

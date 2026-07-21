@@ -18,11 +18,12 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import EditReplacementPlan
+from app.chat.runs.commands import ChatEditCommand
 from app.chat.runs.service import ChatRunService, PreparedChatRun
-from app.chat.schemas import ChatEditRequest
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_edit_request,
+    chat_edit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 from tests.app.chat_run_service_helpers import (
@@ -45,7 +46,7 @@ _VALID_SELECTION_METADATA = {"selections": [_REPLAY_SELECTION]}
 class _SelectionReplayScenario:
     id: str
     original_metadata: dict
-    edit_payload: ChatEditRequest
+    edit_payload: ChatEditCommand
     expected_context_selections: list[dict]
     expected_generated_context_events: tuple[str, ...]
     expected_active_selections_prompt: bool
@@ -57,7 +58,7 @@ _SELECTION_REPLAY_SCENARIOS = (
     _SelectionReplayScenario(
         id="preserve-omitted",
         original_metadata=_VALID_SELECTION_METADATA,
-        edit_payload=chat_edit_request(message="new question"),
+        edit_payload=chat_edit_command(message="new question"),
         expected_context_selections=[_EXPECTED_REPLAY_SELECTION],
         expected_generated_context_events=("active_selections",),
         expected_active_selections_prompt=True,
@@ -157,13 +158,13 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
             thread_id=thread_id,
             human_id=human_id,
             assistant_id=assistant_id,
-            edit_payload=chat_edit_request(
+            edit_payload=chat_edit_command(
                 message="new question",
-                workspaceState={
-                    "openDocumentIds": [page_context["document_id"]],
-                    "activeDocumentId": page_context["document_id"],
-                    "pageByDocumentId": {page_context["document_id"]: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(UUID(str(page_context["document_id"])),),
+                    active_document_id=UUID(str(page_context["document_id"])),
+                    page_by_document_id={UUID(str(page_context["document_id"])): 3},
+                ),
             ),
         )
 
@@ -219,7 +220,7 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
             thread_id=thread_id,
             human_id=second_human_id,
             assistant_id=second_assistant_id,
-            edit_payload=chat_edit_request(message="new follow-up"),
+            edit_payload=chat_edit_command(message="new follow-up"),
         )
 
     _assert_later_turn_replay_without_initial_prompt(
@@ -248,13 +249,12 @@ async def test_prepare_edit_persists_workspace_without_parallel_current_pdf_stat
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(
+            payload=chat_edit_command(
                 message="new question",
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                ),
             ),
         )
         await session.commit()
@@ -265,7 +265,7 @@ async def test_prepare_edit_persists_workspace_without_parallel_current_pdf_stat
     assert thread is not None
     assert thread.metadata_json is not None
     assert "current_pdf_state" not in thread.metadata_json
-    assert prepared.context["currentPdf"] == {
+    assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
         "document_id": str(document_id),
         "page": None,
@@ -288,7 +288,7 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=second_human_id,
-            payload=chat_edit_request(message="new follow-up"),
+            payload=chat_edit_command(message="new follow-up"),
         )
 
     assert prepared.replacement_plan is not None
@@ -367,7 +367,7 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
                 thread_id=thread_id,
                 human_id=human_id,
                 assistant_id=assistant_id,
-                edit_payload=chat_edit_request(message="updated legacy question"),
+                edit_payload=chat_edit_command(message="updated legacy question"),
                 checkpoint_history=checkpoint_history,
             )
 
@@ -438,7 +438,7 @@ async def test_prepare_edit_selection_contract(
         )
 
     _assert_selection_contract(prepared, scenario)
-    assert [selection.text for selection in prepared.context["selections"]] == [
+    assert [selection.text for selection in prepared.context.selections] == [
         "selected text",
         "second selected text",
     ]
@@ -533,7 +533,7 @@ async def _prepare_replay(
     thread_id: UUID,
     human_id: UUID,
     assistant_id: UUID,
-    edit_payload: ChatEditRequest | None = None,
+    edit_payload: ChatEditCommand | None = None,
     checkpoint_history: _FakeCheckpointHistory | None = None,
 ) -> PreparedChatRun:
     service = ChatRunService(
@@ -546,7 +546,7 @@ async def _prepare_replay(
     return await service.prepare_edit_for_streaming(
         thread_id=thread_id,
         human_message_id=human_id,
-        payload=edit_payload or chat_edit_request(message="new question"),
+        payload=edit_payload or chat_edit_command(message="new question"),
     )
 
 
@@ -579,7 +579,7 @@ def _assert_replay_rebuilt_reading_position(
     page_context: dict[str, Any],
     assistant_id: UUID,
 ) -> None:
-    assert prepared.context["currentPdf"] == {
+    assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
         "document_id": page_context["document_id"],
         "page": {
@@ -643,7 +643,7 @@ def _assert_selection_contract(
     scenario: _SelectionReplayScenario,
 ) -> None:
     assert [
-        selection.to_metadata() for selection in prepared.context["selections"]
+        selection.to_metadata() for selection in prepared.context.selections
     ] == scenario.expected_context_selections
     assert prepared.replacement_plan is not None
     assert (

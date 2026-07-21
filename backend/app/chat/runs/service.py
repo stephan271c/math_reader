@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, cast
+from typing import Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +26,7 @@ from app.chat.exceptions import (
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
     EditSelectionCollectionKind,
     EditSelectionCollectionState,
@@ -35,10 +34,8 @@ from app.chat.runs.message_metadata import (
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selections as _message_metadata_from_selections,
-    message_turn_id as _message_turn_id,
     stored_message_selections as _stored_message_selections,
 )
-from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
@@ -55,7 +52,6 @@ from app.chat.runs.replacement import (
 )
 from app.chat.runs.regeneration import (
     RegenerationEligibility,
-    require_regeneration_eligibility,
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
@@ -152,11 +148,9 @@ class CanonicalRunBase:
 class PreparedChatRun:
     """Immutable prepared run state handed to request-bound execution.
 
-    Mutable LangGraph and JSON context values are serialized at construction and
-    freshly materialized for each consumer. Deeply immutable selection snapshots
-    and runtime configuration are retained as typed values. The admitted run
-    therefore cannot be changed through a request payload, ORM JSON value, or
-    agent mutation.
+    LangGraph messages are detached from their mutable integration values at
+    construction. The already immutable admitted PDF context is retained as one
+    typed domain value without serialization or repeated hydration.
     """
 
     thread_id: UUID
@@ -164,9 +158,7 @@ class PreparedChatRun:
     turn_id: UUID
     canonical_base: CanonicalRunBase
     _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
-    _selections: tuple[ChatSelectionSnapshot, ...] = field(repr=False)
-    _agent_runtime_override: AgentRuntimeOverride = field(repr=False)
-    _context_json: str = field(repr=False)
+    _context: PreparedPdfChatContext = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
 
     def __init__(
@@ -176,7 +168,7 @@ class PreparedChatRun:
         human_message_id: UUID,
         turn_id: UUID,
         agent_input: PdfTurnAgentInput,
-        context: PdfChatContext,
+        context: PreparedPdfChatContext,
         canonical_base: CanonicalRunBase,
         replacement_plan: ChatReplacementPlan | None = None,
     ) -> None:
@@ -199,21 +191,7 @@ class PreparedChatRun:
                 for message in agent_input["messages"]
             ),
         )
-        object.__setattr__(
-            self,
-            "_selections",
-            tuple(context["selections"]),
-        )
-        object.__setattr__(
-            self,
-            "_agent_runtime_override",
-            context["agentRuntimeOverride"],
-        )
-        object.__setattr__(
-            self,
-            "_context_json",
-            _serialize_non_selection_chat_context(context),
-        )
+        object.__setattr__(self, "_context", context)
         object.__setattr__(
             self,
             "_replacement_plan",
@@ -230,29 +208,12 @@ class PreparedChatRun:
         }
 
     @property
-    def context(self) -> PdfChatContext:
-        payload = _deserialize_non_selection_chat_context(self._context_json)
-        payload["selections"] = list(self._selections)
-        payload["agentRuntimeOverride"] = self._agent_runtime_override
-        return cast(PdfChatContext, payload)
+    def context(self) -> PreparedPdfChatContext:
+        return self._context
 
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
         return _copy_replacement_plan(self._replacement_plan)
-
-
-def _serialize_non_selection_chat_context(context: PdfChatContext) -> str:
-    payload: dict[str, Any] = dict(context)
-    del payload["selections"]
-    del payload["agentRuntimeOverride"]
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _deserialize_non_selection_chat_context(raw: str) -> dict[str, Any]:
-    payload = json.loads(raw)
-    if not isinstance(payload, dict):
-        raise RuntimeError("Prepared chat context must decode to an object.")
-    return payload
 
 
 def _copy_replacement_plan(
@@ -280,12 +241,6 @@ def _copy_replacement_plan(
             generated_context_drafts=plan.generated_context_drafts,
         )
     raise RuntimeError("Prepared chat replacement plan type is invalid.")
-
-
-@dataclass(slots=True)
-class _LoadedThread:
-    thread: ChatThread
-    project_id: UUID
 
 
 @dataclass(slots=True)
@@ -325,9 +280,9 @@ class ChatRunService:
     ) -> PreparedChatRun:
         """Prepare a new human turn in the caller-owned transaction."""
 
-        loaded = await _load_thread(self.repository, thread_id)
+        thread = await require_thread(self.repository, thread_id)
         workspace_state = await self.repository.replace_thread_workspace_state(
-            loaded.thread,
+            thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
@@ -344,7 +299,7 @@ class ChatRunService:
         turn_id = uuid4()
         document_loader = CachedProjectDocumentLoader(
             session=self.session,
-            project_id=loaded.project_id,
+            project_id=thread.project_id,
         )
         selections = await admit_chat_selections(
             requests=payload.selections,
@@ -374,8 +329,8 @@ class ChatRunService:
         resolved_context = await _resolve_new_turn_context(
             session=self.session,
             repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
+            thread=thread,
+            project_id=thread.project_id,
             payload=payload,
             human_message_id=human_message_id,
             selections=selections,
@@ -403,29 +358,6 @@ class ChatRunService:
             canonical_base=canonical_base,
         )
 
-    async def prepare_regeneration(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        payload: ChatRegenerateCommand,
-    ) -> PreparedChatRun:
-        """Prepare the latest admitted human turn without canonical mutation."""
-
-        loaded = await _load_thread(self.repository, thread_id)
-        eligibility = await require_regeneration_eligibility(
-            repository=self.repository,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            expected_assistant_message_id=payload.expected_assistant_message_id,
-        )
-        return await self._prepare_resolved_regeneration(
-            loaded=loaded,
-            thread_id=thread_id,
-            payload=payload,
-            eligibility=eligibility,
-        )
-
     async def prepare_regeneration_for_streaming_target(
         self,
         *,
@@ -435,7 +367,7 @@ class ChatRunService:
     ) -> PreparedChatRun:
         """Validate an AI SDK regeneration target against canonical SQL state."""
 
-        loaded = await _load_thread(self.repository, thread_id)
+        thread = await require_thread(self.repository, thread_id)
         eligibility = await resolve_regeneration_eligibility(
             repository=self.repository,
             thread_id=thread_id,
@@ -448,7 +380,7 @@ class ChatRunService:
                 "The regeneration message target is stale."
             )
         return await self._prepare_resolved_regeneration(
-            loaded=loaded,
+            thread=thread,
             thread_id=thread_id,
             payload=payload,
             eligibility=eligibility,
@@ -457,7 +389,7 @@ class ChatRunService:
     async def _prepare_resolved_regeneration(
         self,
         *,
-        loaded: _LoadedThread,
+        thread: ChatThread,
         thread_id: UUID,
         payload: ChatRegenerateCommand,
         eligibility: RegenerationEligibility,
@@ -472,8 +404,8 @@ class ChatRunService:
         )
         resolved_context = await _resolve_regeneration_turn_context(
             repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
+            thread=thread,
+            project_id=thread.project_id,
             payload=payload,
             human_message=human_message,
             human_message_id=eligibility.target.human_message_id,
@@ -507,7 +439,7 @@ class ChatRunService:
     ) -> PreparedChatRun:
         """Prepare a latest-human edit and defer tail replacement until success."""
 
-        loaded = await _load_thread(self.repository, thread_id)
+        thread = await require_thread(self.repository, thread_id)
         human_message = await self.repository.get_message_by_role(
             thread_id=thread_id,
             message_id=human_message_id,
@@ -520,7 +452,7 @@ class ChatRunService:
             human_message_id,
         )
         workspace_state = await self.repository.replace_thread_workspace_state(
-            loaded.thread,
+            thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
@@ -528,7 +460,7 @@ class ChatRunService:
 
         document_loader = CachedProjectDocumentLoader(
             session=self.session,
-            project_id=loaded.project_id,
+            project_id=thread.project_id,
         )
         selection_collection_state = await _edit_selection_collection_state(
             payload,
@@ -556,7 +488,7 @@ class ChatRunService:
             message=human_message,
         )
         replay = await self._prepare_replay(
-            loaded=loaded,
+            thread=thread,
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
@@ -606,7 +538,7 @@ class ChatRunService:
     async def _prepare_replay(
         self,
         *,
-        loaded: _LoadedThread,
+        thread: ChatThread,
         thread_id: UUID,
         human_message: ChatMessage,
         payload: ChatEditCommand,
@@ -618,7 +550,7 @@ class ChatRunService:
     ) -> _ReplayPreparation:
         """Resolve checkpoint and context for an atomic human edit."""
 
-        turn_id = _message_turn_id(human_message)
+        turn_id = human_message.turn_id
         if turn_id is None:
             raise ChatTurnReplayUnavailableError()
 
@@ -658,8 +590,8 @@ class ChatRunService:
         resolved_context = await _resolve_replay_turn_context(
             session=self.session,
             repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
+            thread=thread,
+            project_id=thread.project_id,
             payload=payload,
             human_message_id=human_message_id,
             source_turn_id=turn_id,
@@ -736,13 +668,6 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
     if thread is None:
         raise ThreadNotFoundError()
     return thread
-
-
-async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedThread:
-    thread = await repository.get_thread_basic(thread_id)
-    if thread is None:
-        raise ThreadNotFoundError()
-    return _LoadedThread(thread=thread, project_id=thread.project_id)
 
 
 def _regeneration_replacement_plan(

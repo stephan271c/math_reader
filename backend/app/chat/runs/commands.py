@@ -95,7 +95,6 @@ class ChatSubmitCommand:
 @dataclass(frozen=True, slots=True)
 class ChatRegenerateCommand:
     agent_runtime_override: AgentRuntimeOverride
-    expected_assistant_message_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

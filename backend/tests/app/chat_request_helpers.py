@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -8,11 +8,13 @@ from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
 from app.chat.runs.commands import (
     ChatEditCommand,
+    ChatRegenerateCommand,
     ChatSubmitCommand,
     ChatWorkspaceInput,
     EditSelectionRequest,
 )
-from app.chat.schemas import ChatEditRequest, ChatRunRequest
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.schemas import ActiveSelectionRequest
 
 
 def empty_workspace_state_payload() -> dict[str, object]:
@@ -56,48 +58,76 @@ def checkpoint_history_dependency(
     return NoopChatCheckpointHistory()
 
 
-def chat_run_request(
+def chat_workspace_input(
+    *,
+    open_document_ids: Sequence[UUID] = (),
+    active_document_id: UUID | None = None,
+    page_by_document_id: Mapping[UUID, int] | None = None,
+) -> ChatWorkspaceInput:
+    """Build the immutable workspace value consumed by chat commands."""
+
+    return ChatWorkspaceInput(
+        open_document_ids=tuple(open_document_ids),
+        active_document_id=active_document_id,
+        page_by_document_id=page_by_document_id or {},
+    )
+
+
+def selection_requests(
+    *payloads: ActiveSelectionRequest | Mapping[str, object],
+) -> tuple[ActiveSelectionRequest, ...]:
+    """Admit explicit selection fixtures into their command-carried type."""
+
+    return tuple(
+        payload
+        if isinstance(payload, ActiveSelectionRequest)
+        else ActiveSelectionRequest.model_validate(payload)
+        for payload in payloads
+    )
+
+
+def chat_submit_command(
     *,
     message: str,
-    **kwargs: Any,
+    message_id: UUID | None = None,
+    selections: Sequence[ActiveSelectionRequest] = (),
+    workspace_state: ChatWorkspaceInput | None = None,
+    agent_runtime_override: AgentRuntimeOverride | None = None,
 ) -> ChatSubmitCommand:
-    """Build a submit payload with a caller-owned identity for service tests."""
+    """Build the actual command consumed by submit service methods."""
 
-    message_id = kwargs.pop("message_id", uuid4())
-    selections = kwargs.pop("selections", [])
-    workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
-    request = ChatRunRequest(
-        message=message,
-        message_id=message_id,
-        selections=selections,
-        workspaceState=workspace_state,
-        **kwargs,
-    )
     return ChatSubmitCommand(
-        message=request.message,
-        message_id=request.message_id,
-        selections=tuple(request.selections),
-        workspace_state=ChatWorkspaceInput.from_request(request.workspace_state),
-        agent_runtime_override=request.agent_runtime_override,
-    )
-
-
-def chat_edit_request(*, message: str, **kwargs: Any) -> ChatEditCommand:
-    """Build an edit payload with an explicit empty command workspace."""
-
-    workspace_state = kwargs.pop("workspaceState", empty_workspace_state_payload())
-    request = ChatEditRequest(
         message=message,
-        workspaceState=workspace_state,
-        **kwargs,
+        message_id=message_id or uuid4(),
+        selections=tuple(selections),
+        workspace_state=workspace_state or chat_workspace_input(),
+        agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
     )
+
+
+def chat_edit_command(
+    *,
+    message: str,
+    selection_request: EditSelectionRequest = EditSelectionRequest.omitted(),
+    workspace_state: ChatWorkspaceInput | None = None,
+    agent_runtime_override: AgentRuntimeOverride | None = None,
+) -> ChatEditCommand:
+    """Build the actual command consumed by Edit service methods."""
+
     return ChatEditCommand(
-        message=request.message,
-        selection_request=(
-            EditSelectionRequest.explicit(request.selections)
-            if "selections" in request.model_fields_set
-            else EditSelectionRequest.omitted()
-        ),
-        workspace_state=ChatWorkspaceInput.from_request(request.workspace_state),
-        agent_runtime_override=request.agent_runtime_override,
+        message=message,
+        selection_request=selection_request,
+        workspace_state=workspace_state or chat_workspace_input(),
+        agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
+    )
+
+
+def chat_regenerate_command(
+    *,
+    agent_runtime_override: AgentRuntimeOverride | None = None,
+) -> ChatRegenerateCommand:
+    """Build the actual command consumed by regeneration service methods."""
+
+    return ChatRegenerateCommand(
+        agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
     )

@@ -64,9 +64,7 @@ async function selectProjectThreadFromControls(
   threadId: string,
 ): Promise<void> {
   const controls = within(container);
-  fireEvent.click(
-    await controls.findByRole("button", { name: projectName }),
-  );
+  fireEvent.click(await controls.findByRole("button", { name: projectName }));
   fireEvent.click(await controls.findByRole("button", { name: threadId }));
 }
 
@@ -275,6 +273,9 @@ test(
   },
 );
 
+// The removed delayed-A/select-existing-C composition remains intentionally
+// piecemeal: cross-project A/C concurrency, delayed same-project selection,
+// and cross-project draft ownership each have a stable focused scenario.
 test(
   "queued New Chat waits for A acknowledgement, then selects B before A streams",
   { timeout: 5_000 },
@@ -288,6 +289,17 @@ test(
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
     }, boundedWait);
+    const controls = within(harness.container);
+    fireEvent.click(
+      await controls.findByRole("button", {
+        name: "New thread in Project A",
+      }),
+    );
+    const chatsTab = await controls.findByRole("button", { name: "Chats" });
+    fireEvent.click(chatsTab);
+    await waitFor(() => {
+      assert.equal(chatsTab.getAttribute("aria-pressed"), "true");
+    }, boundedWait);
     const first = harness.snapshot();
     const localA = first.localThreadId;
     await submitComposer(harness, "Draft A");
@@ -297,18 +309,19 @@ test(
     );
     const canonicalA = harness.putRequests[0]!.threadId;
 
-    fireEvent.click(
-      within(harness.container).getByRole("button", { name: "New chat" }),
-    );
-    await act(async () => Promise.resolve());
-    assert.equal(harness.snapshot().localThreadId, localA);
-    assert.equal(harness.putRequests.length, 1);
-    assert.deepEqual(harness.postThreadIds, []);
+    fireEvent.click(controls.getByRole("button", { name: "New chat" }));
+    await waitFor(() => {
+      assert.equal(chatsTab.getAttribute("aria-pressed"), "true");
+      assert.equal(harness.snapshot().localThreadId, localA);
+      assert.equal(harness.putRequests.length, 1);
+      assert.deepEqual(harness.postThreadIds, []);
+    }, boundedWait);
 
     await act(async () => {
       harness.releaseInitialization();
     });
     await waitFor(() => {
+      assert.equal(chatsTab.getAttribute("aria-pressed"), "false");
       assert.notEqual(harness.snapshot().localThreadId, localA);
       assert.equal(
         first.runtime.threads.mainItem.getState().remoteId,
@@ -340,13 +353,11 @@ test(
       );
     }, boundedWait);
 
-    const controls = within(harness.container);
     fireEvent.click(
-      await controls.findByRole("button", { name: "Project A" }),
+      await controls.findByRole("button", { name: "Back to projects" }),
     );
-    fireEvent.click(
-      await controls.findByRole("button", { name: canonicalA }),
-    );
+    fireEvent.click(await controls.findByRole("button", { name: "Project A" }));
+    fireEvent.click(await controls.findByRole("button", { name: canonicalA }));
     await waitFor(() => {
       assert.equal(
         first.runtime.threads.mainItem.getState().remoteId,
@@ -363,19 +374,82 @@ test(
 );
 
 test(
+  "rejected draft selection reports failure without New Chat workspace navigation",
+  { timeout: 5_000 },
+  async (t) => {
+    const originalConsoleError = console.error;
+    const reportedErrors: unknown[][] = [];
+    console.error = (...args: unknown[]) => reportedErrors.push(args);
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    const initial = await waitForRemoteThread(harness, threadA);
+    const originalSwitchToNewThread = initial.runtime.threads.switchToNewThread;
+    Object.defineProperty(initial.runtime.threads, "switchToNewThread", {
+      configurable: true,
+      value: () => Promise.reject(new Error("Synthetic draft rejection")),
+    });
+    t.after(() => {
+      Object.defineProperty(initial.runtime.threads, "switchToNewThread", {
+        configurable: true,
+        value: originalSwitchToNewThread,
+      });
+    });
+
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "New chat" }),
+    );
+
+    await within(document.body).findByText("Unable to start a new chat.");
+    await waitFor(() => {
+      assert.equal(reportedErrors.length, 1);
+      assert.equal(reportedErrors[0]?.[0], "Failed to select a new chat draft");
+    }, boundedWait);
+    assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadA);
+    assert.deepEqual(harness.routeUpdates, []);
+    assert.deepEqual(harness.navigationAttempts, []);
+  },
+);
+
+test(
   "threadless project B waits for A acknowledgement and owns its singleton draft",
   { timeout: 5_000 },
   async (t) => {
+    const workspaceA = {
+      activeDocumentId: "project-a-active-document",
+      openDocumentIds: [
+        "project-a-active-document",
+        "project-a-secondary-document",
+      ],
+      pageByDocumentId: {
+        "project-a-active-document": 2,
+        "project-a-secondary-document": 11,
+      },
+    };
+    const workspaceB = {
+      activeDocumentId: "project-b-active-document",
+      openDocumentIds: [
+        "project-b-active-document",
+        "project-b-secondary-document",
+      ],
+      pageByDocumentId: {
+        "project-b-active-document": 5,
+        "project-b-secondary-document": 17,
+      },
+    };
     const harness = renderRuntimeHarness(t, {
       delayInitialization: true,
       initialProjectId: projectA,
       renderChatPanel: true,
       renderProjectNavigation: true,
-      workspaceStateForCapture: (_captureNumber, projectId) => ({
-        activeDocumentId: `${projectId}-document`,
-        openDocumentIds: [`${projectId}-document`],
-        pageByDocumentId: { [`${projectId}-document`]: 1 },
-      }),
+      workspaceStateForCapture: (_captureNumber, projectId) =>
+        projectId === projectA ? workspaceA : workspaceB,
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
@@ -425,27 +499,53 @@ test(
       { bodyThreadId: canonicalA, pathThreadId: canonicalA },
       { bodyThreadId: canonicalB, pathThreadId: canonicalB },
     ]);
-    assert.deepEqual(
-      harness.streamBodies.map((request) => {
-        assert.equal(request.trigger, "submit-message");
-        if (request.trigger !== "submit-message") {
-          assert.fail("Expected submit request");
-        }
-        return request.workspaceState;
-      }),
-      [
-        {
-          activeDocumentId: "project-a-document",
-          openDocumentIds: ["project-a-document"],
-          pageByDocumentId: { "project-a-document": 1 },
-        },
-        {
-          activeDocumentId: "project-b-document",
-          openDocumentIds: ["project-b-document"],
-          pageByDocumentId: { "project-b-document": 1 },
-        },
-      ],
-    );
+    const [streamA, streamB] = harness.streamBodies;
+    assert.equal(streamA?.trigger, "submit-message");
+    assert.equal(streamB?.trigger, "submit-message");
+    if (streamA?.trigger !== "submit-message") {
+      assert.fail("Expected project A submit request");
+    }
+    if (streamB?.trigger !== "submit-message") {
+      assert.fail("Expected project B submit request");
+    }
+    const initializationWorkspaceA =
+      harness.putRequests[0]!.body.workspaceState;
+    const initializationWorkspaceB =
+      harness.putRequests[1]!.body.workspaceState;
+    assert.ok(initializationWorkspaceA);
+    assert.ok(initializationWorkspaceB);
+    assert.deepEqual(initializationWorkspaceA, workspaceA);
+    assert.deepEqual(streamA.workspaceState, workspaceA);
+    assert.deepEqual(initializationWorkspaceB, workspaceB);
+    assert.deepEqual(streamB.workspaceState, workspaceB);
+    for (const documentId of workspaceA.openDocumentIds) {
+      assert.equal(
+        initializationWorkspaceB.openDocumentIds.includes(documentId),
+        false,
+      );
+      assert.equal(
+        documentId in initializationWorkspaceB.pageByDocumentId,
+        false,
+      );
+      assert.equal(
+        streamB.workspaceState.openDocumentIds.includes(documentId),
+        false,
+      );
+      assert.equal(
+        documentId in streamB.workspaceState.pageByDocumentId,
+        false,
+      );
+    }
+    for (const page of Object.values(workspaceA.pageByDocumentId)) {
+      assert.equal(
+        Object.values(initializationWorkspaceB.pageByDocumentId).includes(page),
+        false,
+      );
+      assert.equal(
+        Object.values(streamB.workspaceState.pageByDocumentId).includes(page),
+        false,
+      );
+    }
     assert.equal(harness.aborted.has(canonicalA), false);
 
     await act(async () => {
@@ -865,7 +965,7 @@ for (const failure of [
       await waitFor(() => {
         const alerts = harness.container.querySelectorAll('[role="alert"]');
         assert.equal(alerts.length, 1);
-        assert.equal(alerts[0]?.textContent, `${failure.message}Retry`);
+        assert.equal(alerts[0]?.textContent, failure.message);
       }, boundedWait);
       await waitForStopped(runtime, [threadA]);
       await waitFor(() => {
@@ -899,7 +999,7 @@ for (const failure of [
       await waitFor(() => {
         const alerts = harness.container.querySelectorAll('[role="alert"]');
         assert.equal(alerts.length, 1);
-        assert.equal(alerts[0]?.textContent, `${failure.message}Retry`);
+        assert.equal(alerts[0]?.textContent, failure.message);
       }, boundedWait);
     },
   );

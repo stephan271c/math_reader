@@ -59,7 +59,7 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
 
 
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
@@ -128,8 +128,8 @@ def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
 
 def test_pdf_chat_prompt_excludes_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(
-        _pdf_chat_context(
-            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        _prepared_pdf_chat_context(
+            project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
             current_pdf=CurrentPdfContext(name="Active Paper.pdf"),
             selections=[
                 _selection_snapshot(
@@ -158,7 +158,9 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
 
 def test_pdf_chat_prompt_handles_empty_baseline_context() -> None:
     prompt = build_pdf_chat_system_prompt(
-        _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
+        _prepared_pdf_chat_context(
+            project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
+        )
     )
 
     assert "Turn context:" not in prompt
@@ -168,8 +170,8 @@ def test_pdf_chat_prompt_handles_empty_baseline_context() -> None:
 
 def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     prompt = build_pdf_chat_system_prompt(
-        _pdf_chat_context(
-            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        _prepared_pdf_chat_context(
+            project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
             context_baseline={
                 "schemaVersion": 3,
                 "projectDocumentSnapshots": [
@@ -403,7 +405,7 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
         human_message_id=human_message_id,
         human_content="Explain this",
         generated_context_drafts=generated_context_drafts,
-        chat_context=_pdf_chat_context(project_id=str(uuid4())),
+        chat_context=_prepared_pdf_chat_context(project_id=uuid4()),
         is_initial_turn=True,
     )
 

@@ -3,10 +3,12 @@ import type { MessageFormatRepository } from "@assistant-ui/react";
 import type {
   ActiveSelectionRequest,
   ChatStreamRequest,
+  PdfChatSubmittedMessageRequest,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
 import type { AgentSettingsInput } from "@/lib/chat/scope";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import type { CanonicalThreadId } from "./canonical-thread-id";
 
 export type MathReaderRunContext = Readonly<{
   settings: AgentSettingsInput;
@@ -18,13 +20,37 @@ export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
 }>;
 
+export type MathReaderStreamAction =
+  | Readonly<{
+      kind: "submit";
+      message: PdfChatSubmittedMessageRequest;
+      selections: ActiveSelectionRequest[];
+      settings: AgentSettingsInput;
+      workspaceState: ChatThreadWorkspaceStateUpdate;
+    }>
+  | Readonly<{
+      kind: "edit";
+      message: PdfChatSubmittedMessageRequest;
+      settings: AgentSettingsInput;
+      targetMessageId: string;
+      workspaceState: ChatThreadWorkspaceStateUpdate;
+    }>
+  | Readonly<{
+      kind: "regenerate";
+      settings: AgentSettingsInput;
+      targetMessageId: string;
+    }>;
+
 type StreamRequestPreparation = Readonly<{
+  action: MathReaderStreamAction;
   apiUrl: string;
-  canonicalThreadId: string;
+  canonicalThreadId: CanonicalThreadId;
+}>;
+
+type StreamActionPreparation = Readonly<{
   fallbackSettings: AgentSettingsInput;
   messages: PdfChatMessage[];
-  regenerationContext: MathReaderRegenerationContext | null;
-  runContext: MathReaderRunContext | null;
+  requestMetadata: unknown;
   trigger: "submit-message" | "regenerate-message";
 }>;
 
@@ -64,65 +90,106 @@ export async function sanitizeChatTransportResponse(
 }
 
 export function prepareMathReaderStreamRequest({
+  action,
   apiUrl,
   canonicalThreadId,
+}: StreamRequestPreparation): { api: string; body: ChatStreamRequest } {
+  const api = `${apiUrl}/api/v1/chat/threads/${canonicalThreadId}/stream`;
+  switch (action.kind) {
+    case "submit":
+      return {
+        api,
+        body: {
+          id: canonicalThreadId,
+          trigger: "submit-message",
+          message: action.message,
+          selections: action.selections,
+          workspaceState: action.workspaceState,
+          ...action.settings,
+        },
+      };
+    case "edit":
+      return {
+        api,
+        body: {
+          id: canonicalThreadId,
+          trigger: "submit-message",
+          message: action.message,
+          action: {
+            type: "edit",
+            targetMessageId: action.targetMessageId,
+          },
+          workspaceState: action.workspaceState,
+          ...action.settings,
+        },
+      };
+    case "regenerate":
+      return {
+        api,
+        body: {
+          id: canonicalThreadId,
+          trigger: "regenerate-message",
+          messageId: action.targetMessageId,
+          ...action.settings,
+        },
+      };
+  }
+}
+
+export function buildMathReaderStreamAction({
   fallbackSettings,
   messages,
-  regenerationContext,
-  runContext,
+  requestMetadata,
   trigger,
-}: StreamRequestPreparation): { api: string; body: ChatStreamRequest } {
-  if (!canonicalThreadId || canonicalThreadId.startsWith("__LOCALID_")) {
-    throw new Error("Chat thread initialization did not settle.");
-  }
-  const settings = runContext?.settings ?? fallbackSettings;
-  const api = `${apiUrl}/api/v1/chat/threads/${canonicalThreadId}/stream`;
+}: StreamActionPreparation): MathReaderStreamAction {
   if (trigger === "regenerate-message") {
-    const targetMessageId = regenerationContext?.targetMessageId;
-    if (!targetMessageId) {
+    const regenerationContext = mathReaderRegenerationContext(requestMetadata);
+    if (!regenerationContext?.targetMessageId.trim()) {
       throw new Error("Chat regeneration target is missing.");
     }
     return {
-      api,
-      body: {
-        id: canonicalThreadId,
-        trigger,
-        messageId: targetMessageId,
-        ...settings,
-      },
+      kind: "regenerate",
+      settings: fallbackSettings,
+      targetMessageId: regenerationContext.targetMessageId,
     };
   }
 
+  const runContext = mathReaderRunContext(requestMetadata);
   const submitted = messages.at(-1);
-  if (!submitted || submitted.role !== "user" || !runContext) {
+  if (
+    !submitted ||
+    submitted.role !== "user" ||
+    !submitted.id.trim() ||
+    !runContext
+  ) {
     throw new Error("Chat submission context is missing.");
   }
-  return {
-    api,
-    body: {
-      id: canonicalThreadId,
-      trigger,
-      message: {
-        id: submitted.id,
-        role: "user",
-        parts: submitted.parts
-          .filter((part) => part.type === "text")
-          .map((part) => ({ type: "text" as const, text: part.text })),
-      },
-      ...(submitted.metadata?.edit_target_message_id
-        ? {
-            action: {
-              type: "edit" as const,
-              targetMessageId: submitted.metadata.edit_target_message_id,
-            },
-          }
-        : {}),
-      ...(submitted.metadata?.edit_target_message_id
-        ? {}
-        : { selections: runContext.selections }),
+  const message = {
+    id: submitted.id,
+    role: "user" as const,
+    parts: submitted.parts
+      .filter((part) => part.type === "text")
+      .map((part) => ({ type: "text" as const, text: part.text })),
+  };
+  const targetMessageId = submitted.metadata?.edit_target_message_id;
+  if (targetMessageId !== undefined) {
+    if (!targetMessageId.trim()) {
+      throw new Error("Chat edit target is missing.");
+    }
+    return {
+      kind: "edit",
+      message,
+      settings: runContext.settings,
+      targetMessageId,
       workspaceState: runContext.workspaceState,
-      ...settings,
-    },
+    };
+  }
+  return {
+    kind: "submit",
+    message,
+    selections: runContext.selections,
+    settings: runContext.settings,
+    workspaceState: runContext.workspaceState,
   };
 }
 
@@ -134,6 +201,29 @@ export function regenerationRunConfig(targetMessageId: string) {
   } satisfies {
     custom: { mathReaderRegeneration: MathReaderRegenerationContext };
   };
+}
+
+export function mathReaderRunContext(
+  metadata: unknown,
+): MathReaderRunContext | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const custom = (metadata as { custom?: unknown }).custom;
+  if (!custom || typeof custom !== "object") return null;
+  return (custom as { mathReader?: MathReaderRunContext }).mathReader ?? null;
+}
+
+function mathReaderRegenerationContext(
+  metadata: unknown,
+): MathReaderRegenerationContext | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const custom = (metadata as { custom?: unknown }).custom;
+  if (!custom || typeof custom !== "object") return null;
+  const context = (custom as { mathReaderRegeneration?: unknown })
+    .mathReaderRegeneration;
+  if (!context || typeof context !== "object") return null;
+  const targetMessageId = (context as { targetMessageId?: unknown })
+    .targetMessageId;
+  return typeof targetMessageId === "string" ? { targetMessageId } : null;
 }
 
 export function canonicalMessageRepository(

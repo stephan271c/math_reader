@@ -16,8 +16,6 @@ from uuid import UUID
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.enums import ChatMessageRole
-from app.chat.repository import ChatRepository
 from app.chat.runs.service import PreparedChatRun
 
 type RunPreparer = Callable[[AsyncSession], Awaitable[PreparedChatRun]]
@@ -53,7 +51,6 @@ class ChatMutationAuthority:
                 prepared = await prepare(session)
                 if prepared.thread_id != thread_id:
                     raise RuntimeError("Prepared stream changed thread identity.")
-                await _validate_prepared_human_identity(session, prepared)
                 await session.commit()
         return prepared
 
@@ -62,24 +59,6 @@ class ChatMutationAuthority:
 
         async with self._mutex:
             self._accepting = False
-
-
-async def _validate_prepared_human_identity(
-    session: AsyncSession,
-    prepared: PreparedChatRun,
-) -> None:
-    if not session.in_transaction():
-        raise RuntimeError("Chat admission requires an active preparation transaction.")
-    human_message = await ChatRepository(session).get_message_by_role(
-        thread_id=prepared.thread_id,
-        message_id=prepared.human_message_id,
-        role=ChatMessageRole.human,
-    )
-    if human_message is None:
-        raise RuntimeError("Prepared chat run human message does not match admission.")
-    durable_turn_id = human_message.turn_id
-    if durable_turn_id is None or durable_turn_id != prepared.turn_id:
-        raise RuntimeError("Prepared chat run turn does not match admission.")
 
 
 def get_chat_mutation_authority(request: Request) -> ChatMutationAuthority:

@@ -10,7 +10,6 @@ from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -19,6 +18,11 @@ from tests.app.chat_streaming_helpers import (
     _install_test_pdf_chat_agent,
 )
 from tests.app.factories import AppTestFactory
+from tests.app.chat_request_helpers import (
+    chat_submit_command,
+    chat_workspace_input,
+    selection_requests,
+)
 
 
 def _selection_payload(document_id: UUID) -> dict[str, object]:
@@ -237,15 +241,15 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
             app.state.pdf_chat_checkpoint_history,
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_submit_command(
                 message="Explain this selection",
                 message_id=message_id,
-                selections=[_selection_payload(document_id)],
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {str(document_id): 2},
-                },
+                selections=selection_requests(_selection_payload(document_id)),
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 2},
+                ),
             ),
         )
         await session.commit()
@@ -487,7 +491,7 @@ async def test_public_run_rejects_client_document_title_before_persistence(
     assert error["code"] == "request_validation_failed"
     assert error["details"]["issues"] == [
         {
-            "path": ["body", "selections", 0, "document_title"],
+            "path": ["body", "submit-message", "selections", 0, "document_title"],
             "message": "Extra inputs are not permitted",
             "type": "extra_forbidden",
         }

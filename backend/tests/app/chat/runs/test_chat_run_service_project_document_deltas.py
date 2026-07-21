@@ -17,7 +17,8 @@ from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
@@ -48,7 +49,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -66,7 +67,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 2
@@ -89,14 +90,13 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
                 message_id=first_human_message_id,
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                ),
             ),
         )
         await _commit_and_complete_turn(
@@ -129,7 +129,7 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
                 ),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
+                payload=chat_submit_command(message="What changed?"),
             )
 
 
@@ -145,7 +145,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -188,7 +188,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
+                payload=chat_submit_command(message="What changed?"),
             )
 
 
@@ -204,7 +204,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -229,7 +229,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 1
@@ -253,7 +253,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -272,7 +272,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=prepared.turn_id
@@ -317,7 +317,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Anything else?"),
+            payload=chat_submit_command(message="Anything else?"),
         )
 
     assert len(unchanged.agent_input["messages"]) == 1
@@ -335,7 +335,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -359,7 +359,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What was added?"),
+            payload=chat_submit_command(message="What was added?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=added.turn_id
@@ -379,7 +379,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Is the new paper ready?"),
+            payload=chat_submit_command(message="Is the new paper ready?"),
         )
         await session.commit()
 
@@ -399,8 +399,8 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     assert thread is not None
     assert isinstance(thread.metadata_json, dict)
     assert thread.metadata_json["context_baseline"] == frozen_baseline_metadata
-    assert added.context["contextBaseline"] == frozen_baseline_metadata
-    assert changed.context["contextBaseline"] == frozen_baseline_metadata
+    assert added.context.baseline.to_metadata() == frozen_baseline_metadata
+    assert changed.context.baseline.to_metadata() == frozen_baseline_metadata
     added_events = [
         message
         for message in messages
@@ -447,7 +447,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -465,7 +465,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Is OCR ready?"),
+            payload=chat_submit_command(message="Is OCR ready?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=first_change.turn_id
@@ -486,7 +486,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Did OCR content change?"),
+            payload=chat_submit_command(message="Did OCR content change?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=second_change.turn_id
@@ -503,7 +503,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Anything else changed?"),
+            payload=chat_submit_command(message="Anything else changed?"),
         )
         messages = await ChatRepository(session).list_messages(thread_id)
 
@@ -543,7 +543,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -584,7 +584,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 2
@@ -640,7 +640,7 @@ async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
+                payload=chat_submit_command(message="What changed?"),
             )
 
     async with session_factory() as session:

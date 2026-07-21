@@ -19,7 +19,10 @@ import {
 import { forkChatThreadAtMessageForApi } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
-import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
+import {
+  sameVisibleWorkspaceScope,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
@@ -51,7 +54,8 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { prepareRun, startNewDraft } = useMathReaderChatRuntime();
+  const { prepareRun, startNewDraft, workspaceStateForThread } =
+    useMathReaderChatRuntime();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -65,6 +69,7 @@ export function ChatPanel() {
   const { removePendingEntries } = usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const { settingsPayload } = useChatRunContext();
+  const settingsPayloadRef = useLatestRef(settingsPayload);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
   const threadMessages = useAuiState((state) => state.thread.messages);
@@ -85,28 +90,38 @@ export function ChatPanel() {
   const captureRunContext = useCallback(
     (
       selections: MathReaderRunContext["selections"],
-      captureWorkspace = captureWorkspaceRef.current,
+      expectedScope: VisibleWorkspaceScope,
+      acknowledgedWorkspaceState:
+        | MathReaderRunContext["workspaceState"]
+        | null = null,
     ): MathReaderRunContext | null => {
-      if (!projectId) {
+      if (!expectedScope.projectId) {
         toast.error(MISSING_PROJECT_MESSAGE);
         return null;
       }
-      const workspaceCapture = captureWorkspace?.() ?? null;
-      const expectedScope = { apiUrl, projectId, threadId: threadId ?? null };
-      if (
-        !workspaceCapture ||
-        !sameVisibleWorkspaceScope(workspaceCapture.scope, expectedScope)
-      ) {
+      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+      const workspaceState =
+        workspaceCapture &&
+        sameVisibleWorkspaceScope(workspaceCapture.scope, expectedScope)
+          ? workspaceCapture.payload
+          : // A queued navigation can replace A's live capture with B's before
+            // A's acknowledged submit resumes. Never attach B's workspace to
+            // A: use the snapshot accepted by A's initialization instead. The
+            // tradeoff is a normally millisecond-scale window in which a final
+            // A-only viewer change is not retained, without adding per-action
+            // state or navigation choreography for that rare race.
+            acknowledgedWorkspaceState;
+      if (!workspaceState) {
         toast.error("The reader workspace is not ready for chat.");
         return null;
       }
       return {
         selections,
-        settings: settingsPayload,
-        workspaceState: workspaceCapture.payload,
+        settings: settingsPayloadRef.current,
+        workspaceState,
       };
     },
-    [apiUrl, captureWorkspaceRef, projectId, settingsPayload, threadId],
+    [captureWorkspaceRef, settingsPayloadRef],
   );
   const captureRunContextRef = useLatestRef(captureRunContext);
   const pendingSelectionsRef = useLatestRef(pendingSelections);
@@ -118,22 +133,27 @@ export function ChatPanel() {
         const initialThread = runtime.threads.getById(localThreadId);
         const initialComposer = initialThread.composer;
         const initialState = initialComposer.getState();
+        const initialPending = pendingSelectionsRef.current;
         if (
           initialThread.getState().isRunning ||
           !initialState.canSend ||
-          hasResolvingSelection
+          initialPending.some((entry) => entry.status === "resolving")
         ) {
           return;
         }
-        const captureActionContext = captureRunContextRef.current;
-        const captureActionWorkspace = captureWorkspaceRef.current;
         const title = initialState.text.trim();
-        if (!title || !prepareRun(localThreadId, remoteThreadId, title)) {
+        if (!title) return;
+        const actionScope = {
+          apiUrl,
+          projectId,
+          threadId: threadId ?? null,
+        } satisfies VisibleWorkspaceScope;
+        if (!prepareRun(localThreadId, remoteThreadId, title)) {
           toast.error("Wait for the selected chat to finish opening.");
           return;
         }
         try {
-          if (!remoteThreadId || remoteThreadId.startsWith("__LOCALID_")) {
+          if (!remoteThreadId) {
             await runtime.threads.getItemById(localThreadId).initialize();
           }
 
@@ -150,9 +170,10 @@ export function ChatPanel() {
           ) {
             return;
           }
-          const context = captureActionContext(
+          const context = captureRunContextRef.current(
             backendSelectionsForChat(pending.map((entry) => entry.selection)),
-            captureActionWorkspace,
+            actionScope,
+            workspaceStateForThread(localThreadId),
           );
           if (!context) return;
 
@@ -165,7 +186,7 @@ export function ChatPanel() {
           removePendingEntries(pending.map(({ id }) => ({ id })));
         } catch (error) {
           toast.error(
-            remoteThreadId && !remoteThreadId.startsWith("__LOCALID_")
+            remoteThreadId
               ? "Unable to send this message."
               : "Unable to start this chat.",
             {
@@ -178,20 +199,27 @@ export function ChatPanel() {
     },
     [
       captureRunContextRef,
-      captureWorkspaceRef,
-      hasResolvingSelection,
+      apiUrl,
       localThreadId,
       pendingSelectionsRef,
       prepareRun,
+      projectId,
       remoteThreadId,
       removePendingEntries,
       runtime,
+      threadId,
+      workspaceStateForThread,
     ],
   );
 
   const createEditRunContext = useCallback(
-    () => captureRunContext([]),
-    [captureRunContext],
+    () =>
+      captureRunContextRef.current([], {
+        apiUrl,
+        projectId,
+        threadId: threadId ?? null,
+      }),
+    [apiUrl, captureRunContextRef, projectId, threadId],
   );
 
   const handleFork = useCallback(
@@ -233,8 +261,23 @@ export function ChatPanel() {
   );
 
   const handleNewThread = useCallback(() => {
-    void startNewDraft();
-    navigation.startNewChatFromHeader();
+    void (async () => {
+      try {
+        const outcome = await startNewDraft();
+        if (outcome === "ready") {
+          navigation.startNewChatFromHeader();
+        } else if (outcome === "failed") {
+          toast.error("Unable to start a new chat.", {
+            description: "Please try again.",
+          });
+        }
+      } catch (error) {
+        toast.error("Unable to start a new chat.", {
+          description:
+            error instanceof Error ? error.message : "Please try again.",
+        });
+      }
+    })();
   }, [navigation, startNewDraft]);
 
   return (

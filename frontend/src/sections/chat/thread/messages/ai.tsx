@@ -228,22 +228,32 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
 });
 
-export function AssistantMessageErrorFallback() {
+export function AssistantMessageErrorFallback({
+  onRetry,
+}: {
+  onRetry?: () => void;
+}) {
   return (
     <MessagePrimitive.Root className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2">
-      <AssistantMessageError />
+      <AssistantMessageError onRetry={onRetry} />
     </MessagePrimitive.Root>
   );
 }
 
-function AssistantMessageError() {
+function AssistantMessageError({ onRetry }: { onRetry?: () => void }) {
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
         <ErrorPrimitive.Message />
-        <ActionBarPrimitive.Reload className="rounded-md border border-red-300 bg-white px-2 py-1 font-medium hover:bg-red-100">
-          Retry
-        </ActionBarPrimitive.Reload>
+        {onRetry ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-md border border-red-300 bg-white px-2 py-1 font-medium hover:bg-red-100"
+          >
+            Retry
+          </button>
+        ) : null}
       </ErrorPrimitive.Root>
     </MessagePrimitive.Error>
   );

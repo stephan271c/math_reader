@@ -367,9 +367,7 @@ async def _prepare_stream_run(
         return await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=payload.message_id,
-            payload=ChatRegenerateCommand(
-                agent_runtime_override=payload.agent_runtime_override,
-            ),
+            payload=_project_regenerate_stream_command(payload),
         )
 
     if payload.action is None:
@@ -394,6 +392,14 @@ def _project_submit_stream_command(
         message_id=payload.message.id,
         selections=tuple(payload.selections),
         workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
+        agent_runtime_override=payload.agent_runtime_override,
+    )
+
+
+def _project_regenerate_stream_command(
+    payload: ChatStreamRegenerateRequest,
+) -> ChatRegenerateCommand:
+    return ChatRegenerateCommand(
         agent_runtime_override=payload.agent_runtime_override,
     )
 

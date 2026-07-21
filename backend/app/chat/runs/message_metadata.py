@@ -225,7 +225,3 @@ def _required_stored_selections(
         raise ChatSelectionsMetadataInvalidError(
             f"Stored chat message {message_id} selections metadata is malformed."
         ) from exc
-
-
-def message_turn_id(message: ChatMessage) -> UUID | None:
-    return message.turn_id

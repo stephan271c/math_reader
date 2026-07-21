@@ -11,8 +11,10 @@ from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
     PdfChatContext,
+    PdfChatContextBaseline,
     PdfChatContextBaselineMetadata,
     PdfChatModelCallContext,
+    PreparedPdfChatContext,
 )
 from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.documents.enums import DocumentStatus
@@ -95,6 +97,25 @@ def _pdf_chat_context_baseline(
         "projectDocumentSnapshots": project_document_snapshots,
         "initialCurrentPdf": current_pdf.to_metadata(),
     }
+
+
+def _prepared_pdf_chat_context(
+    *,
+    project_id: UUID,
+    selections: list[ChatSelectionSnapshot] | None = None,
+    agent_runtime_override: AgentRuntimeOverride = AgentRuntimeOverride(),
+    current_pdf: CurrentPdfContext = CurrentPdfContext(),
+    context_baseline: PdfChatContextBaselineMetadata | None = None,
+) -> PreparedPdfChatContext:
+    return PreparedPdfChatContext(
+        project_id=project_id,
+        selections=() if selections is None else selections,
+        current_pdf=current_pdf,
+        baseline=PdfChatContextBaseline.from_metadata(
+            context_baseline or _pdf_chat_context_baseline(current_pdf=current_pdf)
+        ),
+        agent_runtime_override=agent_runtime_override,
+    )
 
 
 def _pdf_chat_model_call_context(

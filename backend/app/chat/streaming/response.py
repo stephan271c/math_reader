@@ -17,8 +17,10 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,
 )
-from app.chat.context.types import PdfChatModelCallContext
-from app.chat.correlation import parse_optional_uuid_boundary
+from app.chat.context.types import (
+    PdfChatModelCallContext,
+    project_pdf_chat_context,
+)
 from app.chat.observability import record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
@@ -330,10 +332,7 @@ def _stream_correlation(
 ) -> CorrelationSnapshot:
     return CorrelationSnapshot(
         request_id=request_id,
-        project_id=parse_optional_uuid_boundary(
-            prepared.context["project_id"],
-            "project_id",
-        ),
+        project_id=prepared.context.project_id,
         thread_id=prepared.thread_id,
         chat_message_id=assistant_message_id,
         chat_turn_id=prepared.turn_id,
@@ -346,7 +345,7 @@ def _agent_context_with_observability(
     correlation: CorrelationSnapshot,
 ) -> PdfChatModelCallContext:
     return {
-        **prepared.context,
+        **project_pdf_chat_context(prepared.context),
         "observabilityRequestId": _required_observability_request_id(correlation),
         "observabilityThreadId": str(
             _required_observability_uuid(correlation.thread_id, "thread_id")

@@ -11,6 +11,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
   type ComponentProps,
   type ComponentType,
@@ -29,6 +30,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import type {
   ChatMessageRead,
   ChatStreamRequest,
+  ChatThreadCreate,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
@@ -38,7 +40,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { Toaster } from "@/components/ui/sonner";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { MessageList } from "@/sections/chat/messages/message-list";
-import { ProjectFolderSidebar } from "@/sections/navigation/ProjectFolderSidebar";
+import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { PdfViewerSelectionContext } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
@@ -378,8 +380,10 @@ const emptyPdfViewerHighlights = {
 };
 
 function ChatPanelSelectionFixture({
+  onControls,
   pendingSelectionText,
 }: {
+  onControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
 }) {
   const {
@@ -388,38 +392,58 @@ function ChatPanelSelectionFixture({
     reservePendingSelection,
   } = useSelection();
 
+  const addPendingSelection = useCallback(
+    (text: string, ready = true) => {
+      const admitted = reservePendingSelection({
+        backendDocumentId: "fixture-backend-document",
+        highlightRegions: [],
+        rawSelection: createPendingSelection({
+          document_title: "fixture.pdf",
+          identity: {
+            type: "viewer",
+            viewerDocumentId: "fixture-viewer-document",
+          },
+          pages: [
+            {
+              page_index: 0,
+              rects: [{ x0: 0, y0: 0, x1: 10, y1: 10 }],
+            },
+          ],
+          text,
+        }),
+      });
+      assert.equal(admitted.ok, true);
+      if (!admitted.ok) throw new Error("Expected pending selection admission");
+      if (ready) {
+        assert.equal(
+          completePendingSelectionWithRawFallback(admitted.entry.id),
+          true,
+        );
+      }
+      return admitted.entry.id;
+    },
+    [completePendingSelectionWithRawFallback, reservePendingSelection],
+  );
+
+  const controls = useMemo<SelectionFixtureControls>(
+    () => ({
+      addPendingSelection,
+      completePendingSelection: (id: string) => {
+        assert.equal(completePendingSelectionWithRawFallback(id), true);
+      },
+    }),
+    [addPendingSelection, completePendingSelectionWithRawFallback],
+  );
+
+  useLayoutEffect(() => {
+    onControls(controls);
+    return () => onControls(null);
+  }, [controls, onControls]);
+
   useLayoutEffect(() => {
     if (!pendingSelectionText) return;
-    const admitted = reservePendingSelection({
-      backendDocumentId: "fixture-backend-document",
-      highlightRegions: [],
-      rawSelection: createPendingSelection({
-        document_title: "fixture.pdf",
-        identity: {
-          type: "viewer",
-          viewerDocumentId: "fixture-viewer-document",
-        },
-        pages: [
-          {
-            page_index: 0,
-            rects: [{ x0: 0, y0: 0, x1: 10, y1: 10 }],
-          },
-        ],
-        text: pendingSelectionText,
-      }),
-    });
-    assert.equal(admitted.ok, true);
-    if (admitted.ok) {
-      assert.equal(
-        completePendingSelectionWithRawFallback(admitted.entry.id),
-        true,
-      );
-    }
-  }, [
-    completePendingSelectionWithRawFallback,
-    pendingSelectionText,
-    reservePendingSelection,
-  ]);
+    addPendingSelection(pendingSelectionText);
+  }, [addPendingSelection, pendingSelectionText]);
 
   return (
     <PdfViewerSelectionContext.Provider
@@ -438,9 +462,11 @@ function ChatPanelSelectionFixture({
 
 function ProjectKeyedChatPanel({
   onCapture,
+  onSelectionControls,
   pendingSelectionText,
 }: {
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
+  onSelectionControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
 }) {
   const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
@@ -449,6 +475,7 @@ function ProjectKeyedChatPanel({
       <PdfViewerHighlightContext.Provider value={emptyPdfViewerHighlights}>
         <WorkspaceCaptureRegistration onCapture={onCapture} />
         <ChatPanelSelectionFixture
+          onControls={onSelectionControls}
           pendingSelectionText={pendingSelectionText}
         />
       </PdfViewerHighlightContext.Provider>
@@ -456,16 +483,23 @@ function ProjectKeyedChatPanel({
   );
 }
 
+type SelectionFixtureControls = Readonly<{
+  addPendingSelection: (text: string, ready?: boolean) => string;
+  completePendingSelection: (id: string) => void;
+}>;
+
 function ProjectNavigation() {
   return (
     <ProjectActionsProvider>
-      <ProjectFolderSidebar onCollapse={() => undefined} />
+      <NavigationSidebar onCollapse={() => undefined} />
     </ProjectActionsProvider>
   );
 }
 
 export type RuntimeHarness = Readonly<{
+  addPendingSelection: (text: string, ready?: boolean) => string;
   aborted: Set<string>;
+  completePendingSelection: (id: string) => void;
   container: HTMLElement;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
@@ -474,9 +508,16 @@ export type RuntimeHarness = Readonly<{
   streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   >;
-  putRequests: Array<Readonly<{ projectId: string; threadId: string }>>;
+  putRequests: Array<
+    Readonly<{
+      body: ChatThreadCreate;
+      projectId: string;
+      threadId: string;
+    }>
+  >;
   navigationAttempts: string[];
   rejectNavigation: () => void;
+  replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
@@ -512,6 +553,11 @@ export function renderRuntimeHarness(
       captureNumber: number,
       projectId: string,
     ) => MathReaderRunContext["workspaceState"];
+    workspaceStateForRegistration?: (
+      registrationNumber: number,
+      captureNumber: number,
+      projectId: string,
+    ) => MathReaderRunContext["workspaceState"];
   }>,
 ): RuntimeHarness {
   const streams = new Map<string, ControlledStream>();
@@ -527,8 +573,13 @@ export function renderRuntimeHarness(
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   > = [];
   const streamBodies: ChatStreamRequest[] = [];
-  const putRequests: Array<Readonly<{ projectId: string; threadId: string }>> =
-    [];
+  const putRequests: Array<
+    Readonly<{
+      body: ChatThreadCreate;
+      projectId: string;
+      threadId: string;
+    }>
+  > = [];
   const routeUpdates: URLSearchParams[] = [];
   const runtimeIdentities: AssistantRuntime[] = [];
   const queryClient = new QueryClient({
@@ -546,9 +597,13 @@ export function renderRuntimeHarness(
   }) as typeof queryClient.invalidateQueries;
   let latest: RuntimeSnapshot | undefined;
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
+  let replaceWorkspaceCapture: (() => void) | undefined;
+  let selectionControls: SelectionFixtureControls | null = null;
   let cleanupStarted = false;
   let rejectPendingNavigation: (() => void) | undefined;
   let resolvePendingNavigation: (() => void) | undefined;
+  const workspaceStateForCapture = options.workspaceStateForCapture;
+  const workspaceStateForRegistration = options.workspaceStateForRegistration;
   let initializationSettled = !options.delayInitialization;
   let initializationFailuresRemaining = options.failInitialization ? 1 : 0;
   let resolveInitializationGate: (() => void) | undefined;
@@ -608,17 +663,11 @@ export function renderRuntimeHarness(
     latest = snapshot;
     runtimeIdentities.push(snapshot.runtime);
   };
-  const handleWorkspaceCapture = (projectId: string) => {
-    workspaceCaptureCount += 1;
-    return (
-      options.workspaceStateForCapture?.(workspaceCaptureCount, projectId) ?? {
-        activeDocumentId: null,
-        openDocumentIds: [],
-        pageByDocumentId: {},
-      }
-    );
+  const handleSelectionControls = (
+    controls: SelectionFixtureControls | null,
+  ) => {
+    selectionControls = controls;
   };
-
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
@@ -659,7 +708,12 @@ export function renderRuntimeHarness(
     }
     if (request.method === "PUT" && projectThreadMatch) {
       const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;
+      const body: unknown = await request.clone().json();
+      assert.ok(body && typeof body === "object");
+      assert.ok("title" in body && typeof body.title === "string");
+      assert.ok("workspaceState" in body && body.workspaceState !== null);
       putRequests.push({
+        body: body as ChatThreadCreate,
         projectId: capturedProjectId,
         threadId: candidateRemoteId,
       });
@@ -753,6 +807,25 @@ export function renderRuntimeHarness(
 
   function TestTree() {
     const [searchParams, setSearchParams] = useState(initialSearchParams);
+    const [workspaceRegistration, setWorkspaceRegistration] = useState(0);
+    const handleWorkspaceCapture = useCallback(
+      (projectId: string) => {
+        workspaceCaptureCount += 1;
+        return (
+          workspaceStateForRegistration?.(
+            workspaceRegistration,
+            workspaceCaptureCount,
+            projectId,
+          ) ??
+          workspaceStateForCapture?.(workspaceCaptureCount, projectId) ?? {
+            activeDocumentId: null,
+            openDocumentIds: [],
+            pageByDocumentId: {},
+          }
+        );
+      },
+      [workspaceRegistration],
+    );
     useEffect(() => {
       selectRoute = (nextProjectId, nextThreadId) => {
         setSearchParams(
@@ -765,6 +838,14 @@ export function renderRuntimeHarness(
       };
       return () => {
         selectRoute = undefined;
+      };
+    }, []);
+    useEffect(() => {
+      replaceWorkspaceCapture = () => {
+        setWorkspaceRegistration((current) => current + 1);
+      };
+      return () => {
+        replaceWorkspaceCapture = undefined;
       };
     }, []);
     const onUrlUpdate = useCallback((event: UrlUpdateEvent) => {
@@ -804,6 +885,7 @@ export function renderRuntimeHarness(
                   options.renderChatPanel
                     ? createElement(ProjectKeyedChatPanel, {
                         onCapture: handleWorkspaceCapture,
+                        onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,
                       })
                     : null,
@@ -881,7 +963,15 @@ export function renderRuntimeHarness(
   const view = render(createElement(TestTree));
 
   return {
+    addPendingSelection: (text, ready) => {
+      assert.ok(selectionControls);
+      return selectionControls.addPendingSelection(text, ready);
+    },
     aborted,
+    completePendingSelection: (id) => {
+      assert.ok(selectionControls);
+      selectionControls.completePendingSelection(id);
+    },
     container: view.container,
     events,
     invalidatedQueryKeys,
@@ -894,6 +984,10 @@ export function renderRuntimeHarness(
       assert.ok(rejectPendingNavigation);
       const rejectNavigation = rejectPendingNavigation;
       rejectNavigation();
+    },
+    replaceWorkspaceCapture: () => {
+      assert.ok(replaceWorkspaceCapture);
+      replaceWorkspaceCapture();
     },
     releaseInitialization,
     resolveNavigation: () => {
@@ -994,7 +1088,7 @@ export async function selectHarnessRoute(
 
 export function assertRequestSettings(
   request: ChatStreamRequest,
-  settings: typeof newSettings,
+  settings: typeof newSettings | typeof oldSettings,
 ) {
   assert.deepEqual(
     {

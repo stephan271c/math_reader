@@ -32,6 +32,10 @@ import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
 import { regenerationRunConfig } from "@/sections/chat/runtime/stream-request";
+import {
+  appendRuntimeUserEdit,
+  canonicalAssistantRetryTarget,
+} from "./assistant-action-admission";
 
 type MessageListContextValue = Readonly<{
   assistantRendering: Readonly<{
@@ -144,8 +148,29 @@ function RuntimeAssistantMessage() {
   const message = usePdfChatMessage();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
+  const retryTargetId = useAuiState((state) => {
+    return canonicalAssistantRetryTarget(
+      state.message.parentId,
+      state.thread.messages,
+    );
+  });
   if (!message || message.role !== "assistant") {
-    return <AssistantMessageErrorFallback />;
+    return (
+      <AssistantMessageErrorFallback
+        onRetry={
+          typeof retryTargetId === "string"
+            ? () => {
+                runThreadActionIfIdle(aui.thread(), () => {
+                  aui.thread().startRun({
+                    parentId: retryTargetId,
+                    runConfig: regenerationRunConfig(retryTargetId),
+                  });
+                });
+              }
+            : undefined
+        }
+      />
+    );
   }
   return (
     <AssistantMessage
@@ -197,24 +222,37 @@ function RuntimeUserEditComposer() {
     const composer = aui.composer();
     const composerState = composer.getState();
     const messageState = aui.message().getState();
+    const submittedText = composerState.text.trim();
     const sourceId = messageState.id;
     const parentId = messageState.parentId;
-    if (!composerState.canSend) return;
+    if (!composerState.canSend || !submittedText) return;
     if (parentId !== null && typeof parentId !== "string") return;
+    const sourceText = messageState.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n\n");
+    const sourceAttachments = messageState.attachments ?? [];
+    const attachmentsUnchanged =
+      composerState.attachments.length === sourceAttachments.length &&
+      composerState.attachments.every(
+        (attachment, index) => attachment.id === sourceAttachments[index]?.id,
+      );
+    if (submittedText === sourceText && attachmentsUnchanged) {
+      composer.cancel();
+      return;
+    }
     const runContext = context.createEditRunContext();
     if (!runContext) return;
-    try {
-      aui.thread().append({
-        role: "user",
-        content: [{ type: "text", text: composerState.text }],
-        parentId,
-        sourceId,
-        runConfig: { custom: { mathReader: runContext } },
-      });
-      composer.cancel();
-    } catch {
-      // The edit remains open with its unsent text when admission fails.
-    }
+    const appendAccepted = appendRuntimeUserEdit(aui.thread(), {
+      role: "user",
+      content: [{ type: "text", text: submittedText }],
+      parentId,
+      sourceId,
+      runConfig: { custom: { mathReader: runContext } },
+    });
+    // The edit remains open with its unsent text when admission fails.
+    if (!appendAccepted) return;
+    composer.cancel();
   };
   return (
     <ComposerPrimitive.Root

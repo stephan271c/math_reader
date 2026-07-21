@@ -18,10 +18,13 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
     ChatWorkspaceStateInvalidError,
+    ThreadNotFoundError,
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.replacement import apply_replacement_plan
+from app.chat.runs.commands import EditSelectionRequest
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
@@ -29,22 +32,26 @@ from app.chat.runs.service import (
     PreparedChatRun,
 )
 from app.chat.schemas import (
-    ChatRegenerateRequest,
-    ChatRunRequest,
+    ActiveSelectionRequest,
+    ChatStreamRequest,
+    ChatStreamSubmitRequest,
 )
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_edit_request,
-    chat_run_request,
+    chat_edit_command,
+    chat_regenerate_command,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
+    selection_requests,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _fail_list_messages,
 )
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.observability.logging_helpers import capture_app_logger
 
@@ -62,6 +69,26 @@ def _valid_chat_selection() -> dict[str, object]:
     }
 
 
+def _admit_public_submit_selection(
+    selection: dict[str, object],
+) -> ActiveSelectionRequest:
+    request = ChatStreamRequest.model_validate(
+        {
+            "id": str(uuid4()),
+            "trigger": "submit-message",
+            "message": {
+                "id": str(uuid4()),
+                "role": "user",
+                "parts": [{"type": "text", "text": "question"}],
+            },
+            "selections": [selection],
+            "workspaceState": empty_workspace_state_payload(),
+        }
+    ).root
+    assert isinstance(request, ChatStreamSubmitRequest)
+    return request.selections[0]
+
+
 def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
     return {
         "document_id": str(document_id),
@@ -77,7 +104,6 @@ def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
 
 def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     message = HumanMessage(content="Original", id="human-1")
-    context = _pdf_chat_context(project_id=str(uuid4()))
     snapshot = admitted_chat_selection(
         {
             "document_id": str(uuid4()),
@@ -90,7 +116,11 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
             ],
         }
     )
-    context["selections"] = [snapshot]
+    caller_selections = [snapshot]
+    context = _prepared_pdf_chat_context(
+        project_id=uuid4(),
+        selections=caller_selections,
+    )
     prepared = PreparedChatRun(
         thread_id=uuid4(),
         human_message_id=uuid4(),
@@ -101,20 +131,46 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     )
 
     message.content = "Mutated"
-    context["selections"].clear()
-    context["contextBaseline"]["initialCurrentPdf"]["name"] = "Mutated source"
+    caller_selections.clear()
     first_input = prepared.agent_input
     first_context = prepared.context
     first_input["messages"][0].content = "Consumer mutation"
-    first_context["selections"].clear()
-    first_context["contextBaseline"]["initialCurrentPdf"]["name"] = "Mutated consumer"
 
     assert prepared.agent_input["messages"][0].content == "Original"
     second_context = prepared.context
-    assert second_context["selections"][0] is snapshot
-    assert second_context["selections"][0].text == "Selected"
-    assert second_context["selections"] is not first_context["selections"]
-    assert second_context["contextBaseline"]["initialCurrentPdf"]["name"] is None
+    assert second_context is first_context
+    assert second_context.selections == (snapshot,)
+    assert second_context.selections[0].text == "Selected"
+    assert second_context.baseline.initial_current_pdf.name is None
+
+
+@pytest.mark.parametrize("operation", ["new", "edit", "regenerate"])
+async def test_run_preparers_share_thread_not_found_boundary(
+    session_factory: async_sessionmaker[AsyncSession],
+    operation: str,
+) -> None:
+    missing_thread_id = uuid4()
+    service: ChatRunService
+    async with session_factory() as session:
+        service = ChatRunService(session, checkpoint_history_dependency())
+        with pytest.raises(ThreadNotFoundError):
+            if operation == "new":
+                await service.prepare_new_run_for_streaming(
+                    thread_id=missing_thread_id,
+                    payload=chat_submit_command(message="Question"),
+                )
+            elif operation == "edit":
+                await service.prepare_edit_for_streaming(
+                    thread_id=missing_thread_id,
+                    human_message_id=uuid4(),
+                    payload=chat_edit_command(message="Edited question"),
+                )
+            else:
+                await service.prepare_regeneration_for_streaming_target(
+                    thread_id=missing_thread_id,
+                    target_message_id=uuid4(),
+                    payload=chat_regenerate_command(),
+                )
 
 
 async def test_runtime_api_key_is_process_local_not_conversation_data(
@@ -129,11 +185,14 @@ async def test_runtime_api_key_is_process_local_not_conversation_data(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Question", agentApiKey=secret),
+            payload=chat_submit_command(
+                message="Question",
+                agent_runtime_override=AgentRuntimeOverride(api_key=secret),
+            ),
         )
         await session.commit()
 
-    assert prepared.context["agentRuntimeOverride"].api_key == secret
+    assert prepared.context.agent_runtime_override.api_key == secret
     assert secret not in repr(prepared)
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
@@ -227,13 +286,13 @@ def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
         {"sentence_indices": [-1]},
     ],
 )
-def test_chat_run_request_rejects_invalid_selection_collection_member(
+def test_public_submit_request_rejects_invalid_selection_collection_member(
     selection_patch: dict[str, object],
 ) -> None:
     selection = _valid_chat_selection() | selection_patch
 
     with pytest.raises(ValidationError):
-        chat_run_request(message="question", selections=[selection])
+        _admit_public_submit_selection(selection)
 
 
 @pytest.mark.parametrize(
@@ -333,7 +392,7 @@ def test_chat_run_request_rejects_invalid_selection_collection_member(
         },
     ],
 )
-def test_chat_run_request_rejects_invalid_selection_expansion(
+def test_public_submit_request_rejects_invalid_selection_expansion(
     selection_expansion: dict[str, object],
 ) -> None:
     selection = _valid_chat_selection() | {
@@ -341,10 +400,10 @@ def test_chat_run_request_rejects_invalid_selection_expansion(
     }
 
     with pytest.raises(ValidationError):
-        chat_run_request(message="question", selections=[selection])
+        _admit_public_submit_selection(selection)
 
 
-def test_chat_run_request_preserves_resolved_selection_fields() -> None:
+def test_public_submit_request_preserves_resolved_selection_fields() -> None:
     selection = _valid_chat_selection() | {
         "source_offsets": {"start": 1, "end": 14},
         "sentence_indices": [0, 2],
@@ -357,8 +416,8 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
         },
     }
 
-    request = chat_run_request(message="question", selections=[selection])
-    snapshot = admitted_chat_selection(request.selections[0])
+    admitted_selection = _admit_public_submit_selection(selection)
+    snapshot = admitted_chat_selection(admitted_selection)
 
     assert snapshot.source_offsets is not None
     assert snapshot.source_offsets.to_metadata() == {
@@ -394,8 +453,8 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
-                message="original question", selections=[selection]
+            payload=chat_submit_command(
+                message="original question", selections=selection_requests(selection)
             ),
         )
         await session.commit()
@@ -421,9 +480,11 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=admitted.human_message_id,
-            payload=chat_edit_request(
+            payload=chat_edit_command(
                 message="edited question",
-                selections=[selection],
+                selection_request=EditSelectionRequest.explicit(
+                    selection_requests(selection)
+                ),
             ),
         )
         await apply_replacement_plan(
@@ -443,10 +504,10 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         regenerated = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-        ).prepare_regeneration(
+        ).prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
-            human_message_id=admitted.human_message_id,
-            payload=ChatRegenerateRequest(),
+            target_message_id=admitted.human_message_id,
+            payload=chat_regenerate_command(),
         )
 
     assert edited_message is not None
@@ -456,7 +517,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
     )
     assert edited_anchor is not None
     assert edited_anchor.source_offsets_json is None
-    regenerated_offsets = regenerated.context["selections"][0].source_offsets
+    regenerated_offsets = regenerated.context.selections[0].source_offsets
     assert regenerated_offsets is not None
     assert regenerated_offsets.to_metadata() == null_offsets
 
@@ -483,7 +544,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="follow-up"),
+            payload=chat_submit_command(message="follow-up"),
         )
 
     assert prepared.canonical_base.kind == CanonicalRunBaseKind.CHECKPOINT
@@ -527,15 +588,15 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_submit_command(
                 message="Explain the proof",
                 message_id=message_id,
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 4},
-                },
-                selections=[selection],
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 4},
+                ),
+                selections=selection_requests(selection),
             ),
         )
         await session.commit()
@@ -544,11 +605,11 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert len(admission_calls) == 1
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
-    assert prepared.context["project_id"] == str(project_id)
-    assert [
-        selection.to_metadata() for selection in prepared.context["selections"]
-    ] == [enriched_selection]
-    assert prepared.context["currentPdf"] == {
+    assert prepared.context.project_id == project_id
+    assert [selection.to_metadata() for selection in prepared.context.selections] == [
+        enriched_selection
+    ]
+    assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
         "document_id": str(document_id),
         "page": {"page_index": 3, "markdown_window": None},
@@ -589,7 +650,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert workspace_state.page_by_document_id == {document_id: 4}
     baseline = thread.metadata_json["context_baseline"]
     assert baseline["schemaVersion"] == 3
-    assert baseline["initialCurrentPdf"] == prepared.context["currentPdf"]
+    assert baseline["initialCurrentPdf"] == prepared.context.current_pdf.to_metadata()
     assert "projectDocuments" not in baseline
     assert "projectDocumentIds" not in baseline
     assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
@@ -637,7 +698,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Keep session usable"),
+            payload=chat_submit_command(message="Keep session usable"),
         )
         assert await session.scalar(text("select 1")) == 1
 
@@ -672,12 +733,14 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Compare", selections=selections),
+            payload=chat_submit_command(
+                message="Compare", selections=selection_requests(*selections)
+            ),
         )
         await session.commit()
 
-    assert [item.text for item in prepared.context["selections"]] == expected_texts
-    assert [item.document_title for item in prepared.context["selections"]] == [
+    assert [item.text for item in prepared.context.selections] == expected_texts
+    assert [item.document_title for item in prepared.context.selections] == [
         "Document B" if document_id == document_b_id else "Document A"
         for document_id in document_ids
     ]
@@ -708,12 +771,12 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     ]
     assert context_messages[0].metadata_json == {
         "selections": [
-            selection.to_metadata() for selection in prepared.context["selections"]
+            selection.to_metadata() for selection in prepared.context.selections
         ]
     }
     assert human_messages[0].metadata_json == {
         "selections": [
-            selection.to_metadata() for selection in prepared.context["selections"]
+            selection.to_metadata() for selection in prepared.context.selections
         ]
     }
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
@@ -735,13 +798,12 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Create the baseline",
-                workspaceState={
-                    "openDocumentIds": [initial_document_id],
-                    "activeDocumentId": initial_document_id,
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(initial_document_id,),
+                    active_document_id=initial_document_id,
+                ),
             ),
         )
         await ChatRepository(session).create_message(
@@ -768,14 +830,14 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Use the later document",
-                selections=[later_selection],
+                selections=selection_requests(later_selection),
             ),
         )
         await session.commit()
 
-    admitted = prepared.context["selections"][0]
+    admitted = prepared.context.selections[0]
     assert admitted.document_title == "Later Document"
     assert admitted.to_metadata() == {
         **later_selection,
@@ -849,10 +911,10 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
                     session, checkpoint_history_dependency()
                 ).prepare_new_run_for_streaming(
                     thread_id=thread_id,
-                    payload=chat_run_request(
+                    payload=chat_submit_command(
                         message="Reject all",
                         message_id=message_id,
-                        selections=selections,
+                        selections=selection_requests(*selections),
                     ),
                 )
 
@@ -897,13 +959,13 @@ async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=chat_run_request(
+                payload=chat_submit_command(
                     message="Do not admit",
-                    workspaceState={
-                        "openDocumentIds": [foreign_document_id],
-                        "activeDocumentId": foreign_document_id,
-                        "pageByDocumentId": {foreign_document_id: 3},
-                    },
+                    workspace_state=chat_workspace_input(
+                        open_document_ids=(foreign_document_id,),
+                        active_document_id=foreign_document_id,
+                        page_by_document_id={foreign_document_id: 3},
+                    ),
                 ),
             )
 
@@ -971,16 +1033,19 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=ChatRunRequest(
+                payload=chat_submit_command(
                     message="Explain the proof",
                     message_id=message_id,
-                    workspaceState=empty_workspace_state_payload(),
-                    selections=[selection, second_selection],
+                    workspace_state=chat_workspace_input(),
+                    selections=[
+                        _admit_public_submit_selection(selection),
+                        _admit_public_submit_selection(second_selection),
+                    ],
                 ),
             )
             await session.commit()
 
-    assert [snapshot.to_metadata() for snapshot in prepared.context["selections"]] == [
+    assert [snapshot.to_metadata() for snapshot in prepared.context.selections] == [
         expected_selection,
         expected_second_selection,
     ]
@@ -1042,7 +1107,7 @@ async def test_prepare_new_run_does_not_load_full_message_list(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain without full load",
             ),
         )

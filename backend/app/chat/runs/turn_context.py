@@ -22,8 +22,8 @@ from app.chat.context.project_documents import (
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
-    PdfChatContext,
     PdfChatContextBaseline,
+    PreparedPdfChatContext,
 )
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
@@ -65,7 +65,7 @@ class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
-    chat_context: PdfChatContext
+    chat_context: PreparedPdfChatContext
 
 
 def chat_context(
@@ -75,16 +75,16 @@ def chat_context(
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
     payload: ChatSubmitCommand | ChatRegenerateCommand | ChatEditCommand,
-) -> PdfChatContext:
+) -> PreparedPdfChatContext:
     """Build the model-visible context object stored with the prepared run."""
 
-    return {
-        "project_id": str(project_id),
-        "selections": list(selections),
-        "currentPdf": current_pdf.to_metadata(),
-        "contextBaseline": baseline.to_metadata(),
-        "agentRuntimeOverride": payload.agent_runtime_override,
-    }
+    return PreparedPdfChatContext(
+        project_id=project_id,
+        selections=selections,
+        current_pdf=current_pdf,
+        baseline=baseline,
+        agent_runtime_override=payload.agent_runtime_override,
+    )
 
 
 async def resolve_new_turn_context(
@@ -106,7 +106,7 @@ async def resolve_new_turn_context(
         thread_id,
         project_id=project_id,
     )
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
         document_loader=document_loader,
@@ -114,7 +114,7 @@ async def resolve_new_turn_context(
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
-        current_pdf=current_pdf,
+        current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
     project_document_context_records = (
@@ -130,16 +130,15 @@ async def resolve_new_turn_context(
     )
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
-        current_pdf=current_pdf,
-        document_loader=document_loader,
+        current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             include_reading_position=should_add_new_reading_position(
-                current_pdf=current_pdf,
+                current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
                 latest_reading_position=await repository.get_latest_reading_position_context(
                     thread_id
@@ -155,7 +154,7 @@ async def resolve_new_turn_context(
         chat_context=chat_context(
             project_id=project_id,
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
         ),
@@ -189,7 +188,7 @@ async def resolve_replay_turn_context(
         thread.id,
         project_id=project_id,
     )
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
         document_loader=document_loader,
@@ -197,22 +196,21 @@ async def resolve_replay_turn_context(
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
-        current_pdf=current_pdf,
+        current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
     # Edits change user text, so statement mentions must be recomputed.
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
-        current_pdf=current_pdf,
-        document_loader=document_loader,
+        current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             include_reading_position=should_preserve_or_add_replay_reading_position(
-                current_pdf=current_pdf,
+                current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
             ),
             project_documents_added=project_documents_from_turn(
@@ -233,7 +231,7 @@ async def resolve_replay_turn_context(
         chat_context=chat_context(
             project_id=project_id,
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
         ),

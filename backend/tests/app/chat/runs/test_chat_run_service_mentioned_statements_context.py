@@ -12,7 +12,8 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 
@@ -61,14 +62,13 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="How does Lemma 4.5 depend on Theorem 4.1?",
                 message_id=human_message_id,
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                ),
             ),
         )
         await session.commit()
@@ -144,7 +144,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Start on the first document.",
             ),
         )
@@ -179,13 +179,12 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Can you locate Lemma 4.5?",
-                workspaceState={
-                    "openDocumentIds": [str(second_document_id)],
-                    "activeDocumentId": str(second_document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(second_document_id,),
+                    active_document_id=second_document_id,
+                ),
             ),
         )
 

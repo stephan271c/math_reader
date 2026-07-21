@@ -6,6 +6,10 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { useSettingsStore } from "@/lib/settings-store";
+import {
+  appendRuntimeUserEdit,
+  canonicalAssistantRetryTarget,
+} from "@/sections/chat/messages/assistant-action-admission";
 import { runThreadActionIfIdle } from "@/sections/chat/messages/message-list";
 import {
   applyAgentSettings,
@@ -97,6 +101,27 @@ const regenerationCases = [
     label: "Retry",
   },
 ] as const;
+
+test("assistant fallback retry accepts only its canonical direct user parent", () => {
+  const messages = [
+    { id: "earlier-user", role: "user" },
+    { id: "assistant-parent", role: "assistant" },
+    { id: "direct-user", role: "user" },
+    { id: "later-user", role: "user" },
+  ];
+
+  assert.equal(
+    canonicalAssistantRetryTarget("direct-user", messages),
+    "direct-user",
+  );
+  assert.equal(canonicalAssistantRetryTarget(null, messages), null);
+  assert.equal(canonicalAssistantRetryTarget("", messages), null);
+  assert.equal(
+    canonicalAssistantRetryTarget("assistant-parent", messages),
+    null,
+  );
+  assert.equal(canonicalAssistantRetryTarget("missing-parent", messages), null);
+});
 
 for (const regenerationCase of regenerationCases) {
   test(
@@ -432,6 +457,83 @@ test(
 );
 
 test(
+  "a post-append transport failure cannot leak its context into a later submit",
+  { timeout: 5_000 },
+  async (t) => {
+    useSettingsStore.getState().reset();
+    useSettingsStore.getState().setAgentSettings(oldSettings);
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(
+          threadA,
+          "post-append-user-message",
+          "human",
+          "Question before the failed accepted send",
+        ),
+        historyMessage(
+          threadA,
+          "post-append-assistant-message",
+          "ai",
+          "Answer before the failed accepted send",
+        ),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Consumed failed selection",
+      renderChatPanel: true,
+      streamError: {
+        code: "stale_regeneration_target",
+        details: {},
+        message: "Synthetic post-append transport failure",
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(input, "Accepted before transport failure");
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 1),
+      boundedWait,
+    );
+    await waitForStopped(runtime, [threadA]);
+    const failedRequest = harness.streamBodies[0]!;
+    assert.equal(failedRequest.trigger, "submit-message");
+    assertRequestSettings(failedRequest, oldSettings);
+    assert.equal(
+      failedRequest.selections?.[0]?.text,
+      "Consumed failed selection",
+    );
+    assert.equal(
+      panel.queryByRole("group", {
+        name: "Pending selection: Consumed failed selection",
+      }),
+      null,
+    );
+
+    await applyAgentSettings(newSettings);
+    const currentInput = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(currentInput, "Submit with current context");
+    fireEvent.submit(currentInput.closest("form")!);
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 2),
+      boundedWait,
+    );
+    await waitForStopped(runtime, [threadA]);
+    const laterRequest = harness.streamBodies[1]!;
+    assert.equal(laterRequest.trigger, "submit-message");
+    assertRequestSettings(laterRequest, newSettings);
+    assert.deepEqual(laterRequest.selections, []);
+    assert.equal(harness.workspaceCaptureCount(), 2);
+  },
+);
+
+test(
   "a successful submit transfers pending selections before clearing them",
   { timeout: 5_000 },
   async (t) => {
@@ -475,6 +577,235 @@ test(
       harness.stream(threadA).finish();
     });
     await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "successful delayed initialization captures current settings workspace and selections at final admission",
+  { timeout: 5_000 },
+  async (t) => {
+    useSettingsStore.getState().reset();
+    useSettingsStore.getState().setAgentSettings(oldSettings);
+    const harness = renderRuntimeHarness(t, {
+      delayInitialization: true,
+      initialProjectId: projectA,
+      pendingSelectionText: "Selection removed before admission",
+      renderChatPanel: true,
+      workspaceStateForRegistration: (registrationNumber) => ({
+        activeDocumentId: `registration-${registrationNumber}`,
+        openDocumentIds: [`registration-${registrationNumber}`],
+        pageByDocumentId: { [`registration-${registrationNumber}`]: 7 },
+      }),
+    });
+    await waitFor(() => {
+      assert.equal(harness.pendingQueryCount(), 0);
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(input, "Delayed current context");
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitFor(
+      () => assert.equal(harness.putRequests.length, 1),
+      boundedWait,
+    );
+
+    await applyAgentSettings(newSettings);
+    await act(async () => {
+      harness.replaceWorkspaceCapture();
+    });
+    let addedSelectionId = "";
+    await act(async () => {
+      addedSelectionId = harness.addPendingSelection(
+        "Selection added and resolved before admission",
+        false,
+      );
+    });
+    assert.ok(
+      panel.getByRole("group", {
+        name: "Resolving selection: Selection added and resolved before admission",
+      }),
+    );
+    await act(async () => {
+      harness.completePendingSelection(addedSelectionId);
+    });
+    await panel.findByRole("group", {
+      name: "Pending selection: Selection added and resolved before admission",
+    });
+    const pendingSelection = panel.getByRole("group", {
+      name: "Pending selection: Selection removed before admission",
+    });
+    fireEvent.click(
+      within(pendingSelection).getByRole("button", { name: "Clear" }),
+    );
+    assert.equal(
+      panel.queryByRole("group", {
+        name: "Pending selection: Selection removed before admission",
+      }),
+      null,
+    );
+
+    await act(async () => {
+      harness.releaseInitialization();
+    });
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 1),
+      boundedWait,
+    );
+    const request = harness.streamBodies[0]!;
+    assert.equal(request.trigger, "submit-message");
+    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assertRequestSettings(request, newSettings);
+    assert.deepEqual(request.workspaceState, {
+      activeDocumentId: "registration-1",
+      openDocumentIds: ["registration-1"],
+      pageByDocumentId: { "registration-1": 7 },
+    });
+    assert.equal(request.selections?.length, 1);
+    assert.equal(
+      request.selections?.[0]?.text,
+      "Selection added and resolved before admission",
+    );
+    assert.equal(
+      panel.queryByRole("group", {
+        name: "Pending selection: Selection added and resolved before admission",
+      }),
+      null,
+    );
+    assert.equal(harness.workspaceCaptureCount(), 2);
+
+    const canonicalThreadId = harness.postThreadIds[0]!;
+    await act(async () => {
+      harness.stream(canonicalThreadId).finish();
+    });
+    await waitForStopped(harness.snapshot().runtime, [canonicalThreadId]);
+  },
+);
+
+test(
+  "whitespace-only submit is rejected without initialization or context capture",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      pendingSelectionText: "Whitespace selection",
+      renderChatPanel: true,
+    });
+    await waitFor(() => {
+      assert.equal(harness.pendingQueryCount(), 0);
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    const composer = harness
+      .snapshot()
+      .runtime.threads.getById(harness.snapshot().localThreadId).composer;
+    composer.setText("  \n\t  ");
+    fireEvent.submit(input.closest("form")!);
+    await act(async () => Promise.resolve());
+
+    assert.equal(composer.getState().text, "  \n\t  ");
+    assert.equal(harness.putRequests.length, 0);
+    assert.equal(harness.workspaceCaptureCount(), 0);
+    assert.equal(harness.streamBodies.length, 0);
+    assert.ok(
+      panel.getByRole("group", {
+        name: "Pending selection: Whitespace selection",
+      }),
+    );
+  },
+);
+
+test(
+  "accepted submit trims leading and trailing whitespace on the message and wire request",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(input, "  normalized message  ");
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 1),
+      boundedWait,
+    );
+    const request = harness.streamBodies[0]!;
+    assert.equal(request.trigger, "submit-message");
+    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assert.equal(request.message.parts[0]?.text, "normalized message");
+    const accepted = runtime.threads
+      .getById(harness.snapshot().localThreadId)
+      .getState()
+      .messages.at(-2);
+    assert.equal(accepted?.content[0]?.type, "text");
+    if (accepted?.content[0]?.type !== "text") {
+      assert.fail("Expected accepted user text");
+    }
+    assert.equal(accepted.content[0].text, "normalized message");
+
+    await act(async () => {
+      harness.stream(threadA).finish();
+    });
+    await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "unchanged Edit closes without context capture request or pending-selection clearing",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(
+          threadA,
+          "unchanged-edit-user",
+          "human",
+          "Unchanged question",
+        ),
+        historyMessage(
+          threadA,
+          "unchanged-edit-assistant",
+          "ai",
+          "Original answer",
+        ),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Unrelated pending selection",
+      renderChatPanel: true,
+    });
+    await waitForRemoteThread(harness, threadA);
+    const panel = within(harness.container);
+    fireEvent.click(await panel.findByRole("button", { name: "Edit" }));
+    const submit = await panel.findByRole("button", { name: "Submit edit" });
+    const editForm = submit.closest("form");
+    assert.ok(editForm);
+    fireEvent.submit(editForm);
+    await waitFor(() => assert.equal(editForm.isConnected, false), boundedWait);
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+
+    assert.equal(harness.workspaceCaptureCount(), 0);
+    assert.equal(harness.streamBodies.length, 0);
+    assert.ok(
+      panel.getByRole("group", {
+        name: "Pending selection: Unrelated pending selection",
+      }),
+    );
   },
 );
 
@@ -648,6 +979,88 @@ test(
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
+  },
+);
+
+test(
+  "synchronous Edit append failure stays recoverable and reports the error",
+  { timeout: 5_000 },
+  async (t) => {
+    const originalConsoleError = console.error;
+    const reportedErrors: unknown[][] = [];
+    console.error = (...args: unknown[]) => reportedErrors.push(args);
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(
+          threadA,
+          "failed-edit-user",
+          "human",
+          "Original editable question",
+        ),
+        historyMessage(
+          threadA,
+          "failed-edit-assistant",
+          "ai",
+          "Original answer",
+        ),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Unrelated retained selection",
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const panel = within(harness.container);
+    fireEvent.click(await panel.findByRole("button", { name: "Edit" }));
+    await panel.findByRole("button", { name: "Submit edit" });
+    const editInput = panel
+      .getAllByRole("textbox")
+      .find((element) => !element.hasAttribute("placeholder"));
+    assert.ok(editInput);
+    const user = userEvent.setup();
+    await user.clear(editInput);
+    await user.type(editInput, "Recoverable failed edit");
+
+    const appendAccepted = appendRuntimeUserEdit(
+      {
+        append: () => {
+          throw new Error("Synthetic Edit admission failure");
+        },
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "Recoverable failed edit" }],
+        parentId: null,
+        sourceId: "failed-edit-user",
+      },
+    );
+
+    assert.equal(appendAccepted, false);
+    await within(document.body).findByText("Unable to submit this edit.");
+    await waitFor(() => {
+      assert.equal(reportedErrors.length, 1);
+      assert.equal(
+        reportedErrors[0]?.[0],
+        "Failed to admit edited chat message",
+      );
+    }, boundedWait);
+    assert.equal(harness.workspaceCaptureCount(), 0);
+    assert.equal(harness.streamBodies.length, 0);
+    assert.equal(
+      (editInput as HTMLTextAreaElement).value,
+      "Recoverable failed edit",
+    );
+    assert.equal(editInput.isConnected, true);
+    assert.ok(
+      panel.getByRole("group", {
+        name: "Pending selection: Unrelated retained selection",
+      }),
+    );
+    assert.equal(runtime.thread.getState().isRunning, false);
   },
 );
 

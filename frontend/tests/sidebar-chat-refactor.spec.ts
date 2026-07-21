@@ -471,6 +471,15 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
 
   await page.getByText("What does Lemma 1 say?").hover();
   await page.getByRole("button", { name: "Edit" }).click();
+  const unchangedEditForm = page
+    .getByRole("button", { name: "Submit edit" })
+    .locator("xpath=ancestor::form");
+  await unchangedEditForm.getByRole("button", { name: "Submit edit" }).click();
+  await expect(unchangedEditForm).toHaveCount(0);
+  expect(log.editBodies).toHaveLength(0);
+
+  await page.getByText("What does Lemma 1 say?").hover();
+  await page.getByRole("button", { name: "Edit" }).click();
   const editForm = page
     .getByRole("button", { name: "Submit edit" })
     .locator("xpath=ancestor::form");
@@ -551,12 +560,26 @@ test("a failed first response hydrates its canonical human tail and Retry regene
   await expect(
     page.getByText("Generation failed.", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByLabel("Back to projects").click();
+  await page.getByTitle("Settings").click();
+  await page.locator("#agentModel").fill("model-selected-before-retry");
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page
+    .locator("aside")
+    .first()
+    .getByText(failedQuestion, { exact: true })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+  await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
 
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
   const failedMessageId = (log.startBodies[0] as { message: { id: string } })
     .message.id;
   expect(log.regenerateBodies[0]).toMatchObject({
+    agentModel: "model-selected-before-retry",
     id: createdThreadId,
     trigger: "regenerate-message",
     messageId: failedMessageId,

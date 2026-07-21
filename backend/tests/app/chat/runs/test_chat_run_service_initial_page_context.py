@@ -23,7 +23,8 @@ from doc_processing.selection.alignment import (
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 from tests.app.chat_run_service_helpers import (
@@ -43,13 +44,13 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 7},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 7},
+                ),
             ),
         )
         await session.commit()
@@ -57,7 +58,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<reading_position>" not in prepared.agent_input["messages"][0].content
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
+    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
     assert baseline_page == {
         "page_index": 6,
         "markdown_window": None,
@@ -97,19 +98,20 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 7},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 7},
+                ),
             ),
         )
 
     assert list_document_calls == 1
-    assert "projectDocumentIds" not in prepared.context["contextBaseline"]
-    snapshots = prepared.context["contextBaseline"]["projectDocumentSnapshots"]
+    baseline_metadata = prepared.context.baseline.to_metadata()
+    assert "projectDocumentIds" not in baseline_metadata
+    snapshots = baseline_metadata["projectDocumentSnapshots"]
     assert len(snapshots) == 1
     assert snapshots[0]["id"] == str(document_id)
     assert snapshots[0]["title"] == "Scoped document"
@@ -119,7 +121,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert snapshots[0]["source_pdf_sha256"] is None
     assert snapshots[0]["ocr_markdown_sha256"] is None
     assert snapshots[0]["ocr_blocks_sha256"] is None
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 6,
         "markdown_window": None,
     }
@@ -206,17 +208,17 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
+    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
     assert baseline_page == {
         "page_index": 2,
         "markdown_window": None,
@@ -315,17 +317,17 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 2,
         "markdown_window": {
             "start_line": 2,
@@ -394,17 +396,17 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 2,
         "markdown_window": None,
     }

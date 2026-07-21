@@ -33,14 +33,17 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
-from app.chat.schemas import ChatEditRequest
+from app.chat.runs.commands import EditSelectionRequest, EditSelectionRequestKind
+from app.chat.schemas import ChatStreamRequest
 from app.projects.models import ProjectDocument
 
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_edit_request,
+    chat_edit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
+    selection_requests,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
@@ -76,21 +79,54 @@ def _malformed_selection_metadata(selection: dict) -> dict:
         [{"page_index": 0, "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}]}],
     ],
 )
-def test_chat_edit_request_rejects_invalid_selection_collection_member(
+def test_public_edit_request_rejects_invalid_selection_collection_member(
     pages: list[dict[str, object]],
 ) -> None:
+    thread_id = str(uuid4())
     with pytest.raises(ValidationError):
-        ChatEditRequest(
-            message="updated question",
-            workspaceState=empty_workspace_state_payload(),
-            selections=[
+        ChatStreamRequest.model_validate(
+            {
+                "id": thread_id,
+                "trigger": "submit-message",
+                "message": {
+                    "id": str(uuid4()),
+                    "role": "user",
+                    "parts": [{"type": "text", "text": "updated question"}],
+                },
+                "action": {
+                    "type": "edit",
+                    "targetMessageId": str(uuid4()),
+                },
+                "workspaceState": empty_workspace_state_payload(),
+                "selections": [
+                    {
+                        "document_id": str(uuid4()),
+                        "text": "selected text",
+                        "pages": pages,
+                    }
+                ],
+            }
+        )
+
+
+def test_edit_selection_request_enforces_command_intent_invariants() -> None:
+    [selection] = selection_requests(
+        {
+            "document_id": str(uuid4()),
+            "text": "selected text",
+            "pages": [
                 {
-                    "document_id": str(uuid4()),
-                    "text": "selected text",
-                    "pages": pages,
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-        )
+        }
+    )
+
+    with pytest.raises(ValueError, match="requires values"):
+        EditSelectionRequest(EditSelectionRequestKind.EXPLICIT_NONEMPTY)
+    with pytest.raises(ValueError, match="cannot carry values"):
+        EditSelectionRequest(EditSelectionRequestKind.OMITTED, (selection,))
 
 
 def test_edit_selection_collection_state_controls_next_metadata() -> None:
@@ -314,7 +350,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
-                payload=chat_edit_request(message="wrong role"),
+                payload=chat_edit_command(message="wrong role"),
             )
     assert exc_info.value.status_code == 409
     assert "not a user message" in exc_info.value.detail
@@ -326,7 +362,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
-                payload=chat_edit_request(message="old human"),
+                payload=chat_edit_command(message="old human"),
             )
     assert exc_info.value.status_code == 409
     assert "latest user message" in exc_info.value.detail
@@ -355,7 +391,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question"),
+            payload=chat_edit_command(message="new question"),
         )
 
     assert prepared.turn_id is not None
@@ -410,13 +446,13 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(
+            payload=chat_edit_command(
                 message="new question",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 6},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 6},
+                ),
             ),
         )
         await session.commit()
@@ -468,13 +504,12 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=chat_edit_request(
+                payload=chat_edit_command(
                     message="new question",
-                    workspaceState={
-                        "openDocumentIds": [foreign_document_id],
-                        "activeDocumentId": foreign_document_id,
-                        "pageByDocumentId": {},
-                    },
+                    workspace_state=chat_workspace_input(
+                        open_document_ids=(foreign_document_id,),
+                        active_document_id=foreign_document_id,
+                    ),
                 ),
             )
 
@@ -543,14 +578,16 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
                 ).prepare_edit_for_streaming(
                     thread_id=thread_id,
                     human_message_id=human_id,
-                    payload=chat_edit_request(
+                    payload=chat_edit_command(
                         message="rejected replacement",
-                        selections=selections,
-                        workspaceState={
-                            "openDocumentIds": [document_id],
-                            "activeDocumentId": document_id,
-                            "pageByDocumentId": {document_id: 7},
-                        },
+                        selection_request=EditSelectionRequest.explicit(
+                            selection_requests(*selections)
+                        ),
+                        workspace_state=chat_workspace_input(
+                            open_document_ids=(document_id,),
+                            active_document_id=document_id,
+                            page_by_document_id={document_id: 7},
+                        ),
                     ),
                 )
 
@@ -604,7 +641,7 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="question saved before a crash"),
+            payload=chat_edit_command(message="question saved before a crash"),
         )
 
     assert prepared.canonical_base == CanonicalRunBase.clean_root()
@@ -655,7 +692,7 @@ async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=chat_edit_request(message="new question"),
+                payload=chat_edit_command(message="new question"),
             )
 
     assert checkpoint_history.before_turn_calls
@@ -686,7 +723,7 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question"),
+            payload=chat_edit_command(message="new question"),
         )
 
     assert prepared.replacement_plan is not None
@@ -731,10 +768,10 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="edited after unlink"),
+            payload=chat_edit_command(message="edited after unlink"),
         )
 
-    assert [selection.text for selection in prepared.context["selections"]] == [
+    assert [selection.text for selection in prepared.context.selections] == [
         "first historical excerpt",
         "second historical excerpt",
     ]
@@ -769,7 +806,10 @@ async def test_prepare_edit_clears_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question", selections=[]),
+            payload=chat_edit_command(
+                message="new question",
+                selection_request=EditSelectionRequest.explicit(()),
+            ),
         )
 
     assert prepared.replacement_plan is not None
@@ -818,18 +858,20 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(
+            payload=chat_edit_command(
                 message="new question",
-                selections=replacement_selections,
+                selection_request=EditSelectionRequest.explicit(
+                    selection_requests(*replacement_selections)
+                ),
             ),
         )
 
-    assert [item.text for item in prepared.context["selections"]] == [
+    assert [item.text for item in prepared.context.selections] == [
         "B replacement",
         "A replacement",
     ]
     assert [
-        item.to_metadata() for item in prepared.context["selections"]
+        item.to_metadata() for item in prepared.context.selections
     ] == admitted_replacement_selections
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.selection_collection_kind is (
@@ -870,10 +912,13 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_request(message="new question", selections=[]),
+            payload=chat_edit_command(
+                message="new question",
+                selection_request=EditSelectionRequest.explicit(()),
+            ),
         )
 
-    assert prepared.context["selections"] == []
+    assert prepared.context.selections == ()
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_update.metadata_json is None
     assert prepared.replacement_plan.generated_context_drafts == ()
@@ -907,7 +952,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=chat_edit_request(message="new question"),
+                payload=chat_edit_command(message="new question"),
             )
 
     async with session_factory() as session:
@@ -940,9 +985,12 @@ async def test_prepare_edit_rejects_present_non_object_message_metadata(
         await session.commit()
 
     payload = (
-        chat_edit_request(message="new question", selections=[])
+        chat_edit_command(
+            message="new question",
+            selection_request=EditSelectionRequest.explicit(()),
+        )
         if explicit_empty
-        else chat_edit_request(message="new question")
+        else chat_edit_command(message="new question")
     )
     async with session_factory() as session:
         with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
@@ -989,5 +1037,5 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
-                payload=chat_edit_request(message="new question"),
+                payload=chat_edit_command(message="new question"),
             )

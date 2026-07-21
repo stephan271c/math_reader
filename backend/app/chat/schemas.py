@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -19,6 +19,7 @@ from pydantic import (
     RootModel,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from app.chat.context.selection_types import (
@@ -316,24 +317,6 @@ class _SelectionChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
         return value
 
 
-class ChatRunRequest(_SelectionChatRuntimeContextRequest):
-    message: str
-    message_id: UUID
-    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
-
-
-class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):
-    """Regenerate the latest human turn with an optimistic answer guard."""
-
-    expected_assistant_message_id: UUID | None = None
-
-
-class ChatEditRequest(_SelectionChatRuntimeContextRequest):
-    selections: list[ActiveSelectionRequest] = Field(default_factory=list)
-    message: str
-    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
-
-
 class PdfChatTextPartRequest(BaseModel):
     """Text input from the configured AI SDK UIMessage transport."""
 
@@ -351,6 +334,12 @@ class PdfChatSubmittedMessageRequest(BaseModel):
     id: UUID
     role: Literal["user"]
     parts: list[PdfChatTextPartRequest] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def reject_blank_text(self) -> Self:
+        if not self.text.strip():
+            raise ValueError("submitted message text must not be blank")
+        return self
 
     @property
     def text(self) -> str:

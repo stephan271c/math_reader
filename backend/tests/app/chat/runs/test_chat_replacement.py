@@ -28,7 +28,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
@@ -144,7 +144,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         human_message_id=human_message_id,
         turn_id=turn_id,
         agent_input={"messages": [HumanMessage(content="edited")]},
-        context=_pdf_chat_context(project_id=str(uuid4()), selections=selections),
+        context=_prepared_pdf_chat_context(project_id=uuid4(), selections=selections),
         canonical_base=CanonicalRunBase.clean_root(),
         replacement_plan=plan,
     )

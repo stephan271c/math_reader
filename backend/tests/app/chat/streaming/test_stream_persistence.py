@@ -15,7 +15,7 @@ from app.chat.streaming.persistence import (
     persist_assistant_message,
     stream_message_metadata,
 )
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.factories import AppTestFactory
 
 
@@ -107,22 +107,24 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
 
 def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> None:
     assert citation_context_from_chat_context(
-        _pdf_chat_context(
-            project_id=str(uuid4()),
+        _prepared_pdf_chat_context(
+            project_id=uuid4(),
             current_pdf=CurrentPdfContext(document_id="  doc-active  "),
         )
     ) == {"current_pdf_document_id": "doc-active"}
     assert (
         citation_context_from_chat_context(
-            _pdf_chat_context(
-                project_id=str(uuid4()),
+            _prepared_pdf_chat_context(
+                project_id=uuid4(),
                 current_pdf=CurrentPdfContext(document_id="   "),
             )
         )
         is None
     )
     assert (
-        citation_context_from_chat_context(_pdf_chat_context(project_id=str(uuid4())))
+        citation_context_from_chat_context(
+            _prepared_pdf_chat_context(project_id=uuid4())
+        )
         is None
     )
 

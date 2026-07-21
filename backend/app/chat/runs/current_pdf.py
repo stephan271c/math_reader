@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfContextKey
@@ -10,6 +13,45 @@ from app.chat.context.types import PdfChatContextBaseline
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.thread_workspace_state import ThreadWorkspaceState
+from app.projects.snapshots import ProjectDocumentSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedCurrentPdf:
+    """Current-PDF context together with its admitted project document facts."""
+
+    context: CurrentPdfContext
+    active_document_id: UUID | None
+    document: ProjectDocumentSnapshot | None
+
+    def __post_init__(self) -> None:
+        if self.active_document_id is None or self.document is None:
+            if self.active_document_id is not None or self.document is not None:
+                raise ValueError(
+                    "Resolved current PDF document identity must be complete."
+                )
+            if self.context != CurrentPdfContext():
+                raise ValueError(
+                    "An empty resolved current PDF cannot carry document context."
+                )
+            return
+        document_id = str(self.active_document_id)
+        if (
+            self.document.id != document_id
+            or self.context.document_id != document_id
+            or self.context.name != self.document.title
+        ):
+            raise ValueError(
+                "Resolved current PDF facts do not describe the same document."
+            )
+
+    @classmethod
+    def empty(cls) -> "ResolvedCurrentPdf":
+        return cls(
+            context=CurrentPdfContext(),
+            active_document_id=None,
+            document=None,
+        )
 
 
 async def resolve_current_pdf_for_workspace(
@@ -17,12 +59,12 @@ async def resolve_current_pdf_for_workspace(
     session: AsyncSession,
     workspace_state: ThreadWorkspaceState,
     document_loader: ProjectDocumentLoader,
-) -> CurrentPdfContext:
+) -> ResolvedCurrentPdf:
     """Derive trusted document, page, and alignment facts from the workspace."""
 
     active_document_id = workspace_state.active_document_id
     if active_document_id is None:
-        return CurrentPdfContext()
+        return ResolvedCurrentPdf.empty()
 
     active_document_id_text = str(active_document_id)
     document = next(
@@ -50,10 +92,14 @@ async def resolve_current_pdf_for_workspace(
             page_index=page_number - 1,
         )
     )
-    return CurrentPdfContext(
-        name=document.title,
-        document_id=active_document_id_text,
-        page=page,
+    return ResolvedCurrentPdf(
+        context=CurrentPdfContext(
+            name=document.title,
+            document_id=active_document_id_text,
+            page=page,
+        ),
+        active_document_id=active_document_id,
+        document=document,
     )
 
 
