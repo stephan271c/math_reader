@@ -142,6 +142,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "document_alignment_pages",
             "document_statements",
             "document_statement_labels",
+            "arxiv_document_sources",
             "observability_events",
             "llm_usage_events",
             "extraction_pipeline_configs",

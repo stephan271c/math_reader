@@ -11,6 +11,7 @@ from starlette.datastructures import Headers
 from app.documents.exceptions import InvalidPdfUploadError
 from app.documents.pdf_uploads import (
     ValidatedAnnotatedPdfUpload,
+    ValidatedSourcePdf,
     ValidatedSourcePdfUpload,
 )
 
@@ -72,6 +73,22 @@ async def test_source_pdf_upload_accepts_valid_pdf() -> None:
     assert upload.title == "Paper Title"
     assert upload.payload == payload
     assert upload.page_count == 1
+
+
+def test_source_pdf_bytes_use_the_same_validation_contract() -> None:
+    payload = _one_page_pdf()
+
+    source = ValidatedSourcePdf.from_bytes(
+        payload,
+        filename=" exact-version.pdf ",
+        title=" Metadata title ",
+        max_size_bytes=len(payload),
+    )
+
+    assert source.filename == "exact-version.pdf"
+    assert source.title == "Metadata title"
+    assert source.payload == payload
+    assert source.page_count == 1
 
 
 async def test_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None:

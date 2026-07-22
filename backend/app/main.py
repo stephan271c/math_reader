@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # routers use the application session factory.
 import app.db.models  # noqa: F401
 from app.api.router import api_router
+from app.arxiv.client import ArxivClient, ArxivRequestLimiter, build_httpx_client
 from app.chat.agent.runtime import (
     close_pdf_chat_agent,
     start_pdf_chat_agent,
@@ -45,6 +46,10 @@ from app.settings.ocr import (
 
 
 logger = logging.getLogger(__name__)
+
+# arXiv asks clients to serialize request starts at a three-second cadence. The
+# limiter is process-wide so separate requests cannot accidentally bypass it.
+_ARXIV_REQUEST_LIMITER = ArxivRequestLimiter(3.0)
 
 
 async def _run_startup_maintenance(app: FastAPI) -> None:
@@ -87,6 +92,12 @@ async def _lifespan(app: FastAPI):
         ocr_config_repository,
         active=active_ocr_preference,
     )
+    arxiv_http_client = build_httpx_client(app.state.settings)
+    app.state.arxiv_client = ArxivClient(
+        arxiv_http_client,
+        app.state.settings,
+        limiter=_ARXIV_REQUEST_LIMITER,
+    )
     # Retention cleanup is best effort; serving should not wait on daily
     # maintenance once required chat startup checks have completed.
     startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
@@ -94,12 +105,15 @@ async def _lifespan(app: FastAPI):
         await start_pdf_chat_agent(app)
         yield
     finally:
-        if not startup_maintenance_task.done():
-            startup_maintenance_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await startup_maintenance_task
-        await app.state.thread_run_coordinator.shutdown()
-        await close_pdf_chat_agent(app)
+        try:
+            if not startup_maintenance_task.done():
+                startup_maintenance_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await startup_maintenance_task
+            await app.state.thread_run_coordinator.shutdown()
+            await close_pdf_chat_agent(app)
+        finally:
+            await arxiv_http_client.aclose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

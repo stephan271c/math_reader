@@ -11,7 +11,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.api.extraction_config import resolve_upload_extraction_config
+from app.api.extraction_config import (
+    resolve_request_extraction_config,
+    resolve_upload_extraction_config,
+)
+from app.arxiv.reference import normalize_arxiv_reference
+from app.arxiv.schemas import ArxivDocumentImportRequest
+from app.arxiv.service import ArxivImportService
 from app.chat.runs.coordinator import get_thread_run_coordinator
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
@@ -223,6 +229,48 @@ async def upload_project_document(
             # The upload remains valid if queue dispatch fails; surface the
             # failure through document state rather than rolling back the file.
             await ingest.record_ocr_enqueue_failure(document_id)
+            await session.commit()
+    return await _read_document_response(session, document_id)
+
+
+@router.post(
+    "/projects/{project_id}/documents/arxiv",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="importArxivProjectDocument",
+)
+async def import_arxiv_project_document(
+    project_id: UUID,
+    payload: ArxivDocumentImportRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> DocumentRead:
+    """Resolve one exact arXiv version, persist it, and optionally enqueue OCR."""
+
+    await _require_project(ProjectsRepository(session), project_id)
+    extraction_config = resolve_request_extraction_config(
+        payload.extraction_config,
+        settings=request.app.state.settings,
+    )
+    requested = normalize_arxiv_reference(payload.arxiv_reference)
+    service = ArxivImportService(session, request.app.state.arxiv_client)
+    document = await service.create_record(
+        project_id=project_id,
+        requested=requested,
+        requested_title=payload.title,
+    )
+    document_id = document.id
+    # As with uploads, workers need committed source bytes and provenance.
+    await session.commit()
+    if service.ingest.settings.ocr_auto_process_on_upload:
+        try:
+            await service.ingest.enqueue_ocr_task(
+                document_id,
+                extraction_config=extraction_config,
+                parent_request_id=get_request_id(request),
+            )
+        except Exception:
+            await service.ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
     return await _read_document_response(session, document_id)
 

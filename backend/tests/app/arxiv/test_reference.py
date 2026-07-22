@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import pytest
+
+from app.arxiv.reference import (
+    InvalidArxivReferenceError,
+    normalize_arxiv_reference,
+)
+
+
+@pytest.mark.parametrize(
+    ("submitted", "base_id", "version"),
+    [
+        ("2012.40013", "2012.40013", None),
+        ("  2012.40013v2  ", "2012.40013", 2),
+        ("arXiv:2012.40013v12", "2012.40013", 12),
+        ("ARXIV:1412.9999", "1412.9999", None),
+        ("2012.40004", "2012.40004", None),
+        ("math/0312999", "math/0312999", None),
+        ("arXiv:hep-th/9912999v3", "hep-th/9912999", 3),
+        ("solv-int/9712999", "solv-int/9712999", None),
+        ("https://arxiv.org/abs/2012.40013", "2012.40013", None),
+        ("http://www.arxiv.org/pdf/2012.40013v2.pdf", "2012.40013", 2),
+        ("https://export.arxiv.org/src/math/0312999", "math/0312999", None),
+        ("https://arxiv.org/e-print/hep-th/9912999v3/", "hep-th/9912999", 3),
+        (
+            "https://arxiv.org/abs/2012.40013.pdf/?download=1#page=2",
+            "2012.40013",
+            None,
+        ),
+    ],
+)
+def test_normalizes_supported_references(
+    submitted: str,
+    base_id: str,
+    version: int | None,
+) -> None:
+    reference = normalize_arxiv_reference(submitted)
+
+    assert reference.base_id == base_id
+    assert reference.requested_version == version
+
+
+def test_constructs_urls_from_identity_instead_of_submitted_url() -> None:
+    reference = normalize_arxiv_reference(
+        "http://www.arxiv.org/src/math/0312999v2/?download=1#source"
+    )
+
+    assert reference.requested_id == "math/0312999v2"
+    assert reference.metadata_url == (
+        "https://export.arxiv.org/api/query?id_list=math/0312999v2"
+    )
+    assert reference.abstract_url == "https://arxiv.org/abs/math/0312999v2"
+    assert reference.pdf_url == "https://arxiv.org/pdf/math/0312999v2.pdf"
+    assert reference.source_url == "https://arxiv.org/e-print/math/0312999v2"
+
+
+def test_can_pin_an_unversioned_reference() -> None:
+    latest = normalize_arxiv_reference("2012.40013")
+
+    exact = latest.with_version(4)
+
+    assert latest.requested_version is None
+    assert exact.base_id == latest.base_id
+    assert exact.requested_version == 4
+    assert exact.requested_id == "2012.40013v4"
+
+
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        "",
+        "not-an-id",
+        "2012.40013 2012.40014",
+        "arXiv:2012.40013,arXiv:2012.40014",
+        "https://example.com/abs/2012.40013",
+        "https://arxiv.org.example.com/abs/2012.40013",
+        "https://example-arxiv.org/abs/2012.40013",
+        "https://user@arxiv.org/abs/2012.40013",
+        "https://user:secret@arxiv.org/abs/2012.40013",
+        "https://arxiv.org:443/abs/2012.40013",
+        "ftp://arxiv.org/abs/2012.40013",
+        "file://arxiv.org/abs/2012.40013",
+        "//arxiv.org/abs/2012.40013",
+        "https://arxiv.org/html/2012.40013",
+        "https://arxiv.org/abs/2012.40013/extra",
+        "https://arxiv.org/abs/2012.40013//",
+        "https://arxiv.org/abs/2012.40013.pdf.exe",
+        "https://arxiv.org/abs%2f2012.40013",
+        "https://arxiv.org/abs/math%2F0309136",
+        "https://arxiv.org/abs/%2e%2e/2012.40013",
+        "https://arxiv.org/abs/..%252f2012.40013",
+        "https://arxiv.org/abs/2012.40013?other=2012.40014",
+        "https://arxiv.org/abs/2012.40013#arXiv:2012.40014",
+        "https://arxiv.org/abs/2012.40013?next=%31%37%30%31.00001",
+        "1613.09375",
+        "1600.09375",
+        "0703.0001",
+        "1412.00001",
+        "1501.0001",
+        "1612.00000",
+        "1612.123",
+        "1612.123456",
+        "2012.40013v0",
+        "2012.40013v01",
+        "2012.40013v",
+        "math/0313136",
+        "math/0300136",
+        "math/0309000",
+        "unknown/0309136",
+        "Math/0309136",
+        "math/0312999v0",
+        "math/0312999v01",
+        "math%2F0309136",
+        "2012.40013.pdf",
+    ],
+)
+def test_rejects_invalid_or_ambiguous_references(submitted: str) -> None:
+    with pytest.raises(
+        InvalidArxivReferenceError, match="^Invalid arXiv reference\\.$"
+    ):
+        normalize_arxiv_reference(submitted)
+
+
+@pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
+def test_pin_requires_a_positive_integer(version: object) -> None:
+    reference = normalize_arxiv_reference("2012.40013")
+
+    with pytest.raises(ValueError, match="positive integer"):
+        reference.with_version(version)  # type: ignore[arg-type]

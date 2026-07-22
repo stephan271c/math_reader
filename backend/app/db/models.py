@@ -6,6 +6,7 @@ at import review time instead of during migration generation.
 """
 
 from app.chat.models import ChatMessage, ChatThread
+from app.arxiv.models import ArxivDocumentSource
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -22,6 +23,7 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 __all__ = [
     "ChatMessage",
     "ChatThread",
+    "ArxivDocumentSource",
     "Document",
     "DocumentAlignmentPage",
     "DocumentArtifact",

@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import hashlib
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select
+
+from app.arxiv.contracts import (
+    AcquiredArxivDocument,
+    ArxivSourceFetch,
+    ArxivSourceMagicType,
+    ArxivSourceStatus,
+    ResolvedArxivMetadata,
+)
+from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.reference import ArxivReference
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.projects.models import ProjectDocument
+
+
+class _FakeArxivClient:
+    def __init__(self, acquired: AcquiredArxivDocument) -> None:
+        self.acquired = acquired
+        self.requests: list[ArxivReference] = []
+
+    async def acquire(self, requested: ArxivReference) -> AcquiredArxivDocument:
+        self.requests.append(requested)
+        return self.acquired
+
+
+def _acquired(
+    pdf_bytes: bytes,
+    *,
+    source: ArxivSourceFetch | None = None,
+    title: str | None = "Resolved arXiv title",
+) -> AcquiredArxivDocument:
+    source_payload = b"\\documentclass{article}"
+    return AcquiredArxivDocument(
+        metadata=ResolvedArxivMetadata(
+            reference=ArxivReference("2012.40013", 2),
+            title=title,
+            license_uri="https://creativecommons.org/licenses/by/4.0/",
+        ),
+        pdf_bytes=pdf_bytes,
+        source=source
+        or ArxivSourceFetch(
+            status=ArxivSourceStatus.downloaded,
+            diagnostic="source_downloaded",
+            payload=source_payload,
+            size_bytes=len(source_payload),
+            sha256=hashlib.sha256(source_payload).hexdigest(),
+            magic_type=ArxivSourceMagicType.tex,
+        ),
+    )
+
+
+async def _create_project(client, name: str = "arXiv imports") -> str:
+    response = await client.post("/api/v1/projects", json={"name": name})
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+async def _count(session, model) -> int:
+    value = await session.scalar(select(func.count()).select_from(model))
+    return int(value or 0)
+
+
+async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
+    app,
+    client,
+    session_factory,
+    captured_document_tasks,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client)
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+    app.state.arxiv_client = fake
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        headers={"X-Request-ID": "req_arxiv_import"},
+        json={
+            "arxiv_reference": "https://www.arxiv.org/pdf/2012.40013?download=1",
+            "title": "Caller fallback",
+            "extraction_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    document_id = UUID(body["id"])
+    assert body["title"] == "Resolved arXiv title"
+    assert body["original_filename"] == "2012.40013v2.pdf"
+    assert body["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
+    assert body["project_ids"] == [project_id]
+    assert fake.requests == [ArxivReference("2012.40013", None)]
+    assert len(captured_document_tasks.ocr_calls) == 1
+    task_call = captured_document_tasks.ocr_calls[0]
+    assert task_call.document_id == str(document_id)
+    assert task_call.parent_request_id == "req_arxiv_import"
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        provenance = await session.get(ArxivDocumentSource, document_id)
+        assert document is not None
+        assert artifact is not None
+        assert provenance is not None
+        assert document.file_size == len(pdf_bytes)
+        assert artifact.source_pdf == pdf_bytes
+        assert artifact.source_pdf_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
+        assert provenance.base_id == "2012.40013"
+        assert provenance.requested_version is None
+        assert provenance.resolved_arxiv_id == "2012.40013v2"
+        assert provenance.resolved_version == 2
+        assert provenance.abstract_url == "https://arxiv.org/abs/2012.40013v2"
+        assert provenance.pdf_url == "https://arxiv.org/pdf/2012.40013v2.pdf"
+        assert provenance.source_url == "https://arxiv.org/e-print/2012.40013v2"
+        assert provenance.source_fetch_status == "downloaded"
+        assert provenance.source_archive == b"\\documentclass{article}"
+        assert (
+            provenance.source_sha256
+            == hashlib.sha256(b"\\documentclass{article}").hexdigest()
+        )
+        assert await _count(session, ProjectDocument) == 1
+
+
+async def test_arxiv_import_succeeds_when_source_is_unavailable(
+    app,
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client)
+    source = ArxivSourceFetch(
+        status=ArxivSourceStatus.unavailable,
+        diagnostic="source_http_404",
+    )
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes, source=source))
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013v2"},
+    )
+
+    assert response.status_code == 201
+    async with session_factory() as session:
+        provenance = await session.get(
+            ArxivDocumentSource,
+            UUID(response.json()["id"]),
+        )
+        assert provenance is not None
+        assert provenance.source_fetch_status == "unavailable"
+        assert provenance.source_fetch_diagnostic == "source_http_404"
+        assert provenance.source_archive is None
+
+
+async def test_arxiv_import_validates_project_and_body_before_remote_work(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+    app.state.arxiv_client = fake
+
+    missing_project = await client.post(
+        f"/api/v1/projects/{uuid4()}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013"},
+    )
+    invalid_reference = await client.post(
+        f"/api/v1/projects/{uuid4()}/documents/arxiv",
+        json={"arxiv_reference": "https://arxiv.org.evil.test/abs/2012.40013"},
+    )
+
+    assert missing_project.status_code == 404
+    assert invalid_reference.status_code == 422
+    assert fake.requests == []
+
+
+async def test_arxiv_import_validates_config_before_remote_work(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client)
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+    app.state.arxiv_client = fake
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={
+            "arxiv_reference": "2012.40013",
+            "extraction_config": {"api_key": "incomplete"},
+        },
+    )
+
+    assert response.status_code == 422
+    assert fake.requests == []
+
+
+async def test_invalid_arxiv_pdf_persists_nothing(
+    app,
+    client,
+    session_factory,
+) -> None:
+    project_id = await _create_project(client)
+    app.state.arxiv_client = _FakeArxivClient(_acquired(b"<html>not a PDF</html>"))
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013"},
+    )
+
+    assert response.status_code == 422
+    async with session_factory() as session:
+        assert await _count(session, Document) == 0
+        assert await _count(session, DocumentArtifact) == 0
+        assert await _count(session, ArxivDocumentSource) == 0
+        assert await _count(session, ProjectDocument) == 0
+
+
+async def test_arxiv_queue_failure_preserves_document_as_failed(
+    app,
+    client,
+    session_factory,
+    captured_document_tasks,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client)
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes))
+    captured_document_tasks.fail_ocr_with(RuntimeError("broker unavailable"))
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013"},
+    )
+
+    assert response.status_code == 201
+    document_id = UUID(response.json()["id"])
+    assert response.json()["status"] == DocumentStatus.failed.value
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is not None
+        assert await session.get(DocumentArtifact, document_id) is not None
+        assert await session.get(ArxivDocumentSource, document_id) is not None
+
+
+async def test_duplicate_arxiv_imports_create_distinct_documents(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client)
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes))
+
+    responses = [
+        await client.post(
+            f"/api/v1/projects/{project_id}/documents/arxiv",
+            json={"arxiv_reference": "2012.40013v2"},
+        )
+        for _ in range(2)
+    ]
+
+    assert [response.status_code for response in responses] == [201, 201]
+    assert responses[0].json()["id"] != responses[1].json()["id"]

@@ -19,7 +19,7 @@ from app.documents.exceptions import (
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
-from app.documents.pdf_uploads import ValidatedSourcePdfUpload
+from app.documents.pdf_uploads import ValidatedSourcePdf, ValidatedSourcePdfUpload
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     require_ocr_source_artifact,
@@ -78,7 +78,20 @@ class DocumentIngestService:
             title=title,
             max_size_bytes=self.settings.pdf_upload_max_bytes,
         )
-        payload = validated_upload.payload
+        return await self.create_validated_document_record(
+            project_id=project_id,
+            source_pdf=validated_upload,
+        )
+
+    async def create_validated_document_record(
+        self,
+        *,
+        project_id: UUID,
+        source_pdf: ValidatedSourcePdf,
+    ) -> Document:
+        """Create the upload-equivalent core graph from validated PDF bytes."""
+
+        payload = source_pdf.payload
         checksum = hashlib.sha256(payload).hexdigest()
         initial_status = (
             DocumentStatus.ocr_pending
@@ -86,8 +99,8 @@ class DocumentIngestService:
             else DocumentStatus.uploaded
         )
         document = await self.documents.create_document(
-            title=validated_upload.title,
-            original_filename=validated_upload.filename,
+            title=source_pdf.title,
+            original_filename=source_pdf.filename,
             file_size=len(payload),
             checksum_sha256=checksum,
             status=initial_status,

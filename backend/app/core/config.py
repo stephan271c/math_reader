@@ -48,6 +48,22 @@ class Settings(BaseSettings):
     app_extraction_delay_seconds: float = Field(default=0.0, ge=0.0)
     app_extraction_delay_after_request: float = Field(default=0.0, ge=0.0)
     pdf_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    arxiv_user_agent: str = "MathReader/0.1 (arXiv document import)"
+    arxiv_request_interval_seconds: float = Field(default=3.0, ge=0.0)
+    arxiv_connect_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    arxiv_read_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    arxiv_total_timeout_seconds: float = Field(default=180.0, gt=0.0)
+    arxiv_max_redirects: int = Field(default=2, ge=0, le=5)
+    arxiv_max_retries: int = Field(default=2, ge=0, le=5)
+    arxiv_retry_backoff_seconds: float = Field(default=1.0, ge=0.0)
+    arxiv_max_retry_after_seconds: float = Field(default=30.0, ge=0.0)
+    arxiv_metadata_max_bytes: int = Field(default=2 * 1024 * 1024, ge=1)
+    arxiv_source_max_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
+    arxiv_source_expanded_inspection_max_bytes: int = Field(
+        default=100 * 1024 * 1024,
+        ge=1,
+    )
+    arxiv_artifact_cache_entries: int = Field(default=32, ge=1, le=256)
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"

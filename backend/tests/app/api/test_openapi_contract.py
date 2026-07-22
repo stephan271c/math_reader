@@ -83,6 +83,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "uploadProjectDocument",
         (
             "post",
+            "/api/v1/projects/{project_id}/documents/arxiv",
+        ): "importArxivProjectDocument",
+        (
+            "post",
             "/api/v1/projects/{project_id}/documents/link-existing",
         ): "linkExistingDocuments",
         (
@@ -181,7 +185,34 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 39
+    assert len(actual) == 40
+
+
+def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(
+    openapi_schema: dict,
+) -> None:
+    operation = _operation(
+        openapi_schema,
+        "/api/v1/projects/{project_id}/documents/arxiv",
+        "post",
+    )
+    request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert request_schema == {"$ref": "#/components/schemas/ArxivDocumentImportRequest"}
+
+    schemas = openapi_schema["components"]["schemas"]
+    arxiv_request = schemas["ArxivDocumentImportRequest"]
+    assert arxiv_request["additionalProperties"] is False
+    assert arxiv_request["required"] == ["arxiv_reference"]
+    assert set(arxiv_request["properties"]) == {
+        "arxiv_reference",
+        "title",
+        "extraction_config",
+    }
+    assert any(
+        candidate.get("$ref") == "#/components/schemas/ExtractionPipelineConfig"
+        for candidate in arxiv_request["properties"]["extraction_config"]["anyOf"]
+    )
+    assert schemas["ExtractionPipelineConfig"]["additionalProperties"] is False
 
 
 def test_openapi_ocr_settings_uses_preference_only_request_union(

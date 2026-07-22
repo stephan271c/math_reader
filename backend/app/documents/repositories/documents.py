@@ -15,6 +15,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
+from app.arxiv.models import ArxivDocumentSource
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
@@ -229,6 +230,11 @@ class DocumentsRepository:
 
         # Bulk deletes bypass ORM cascades, so dependent rows are removed
         # explicitly before deleting the document rows.
+        await self.session.execute(
+            delete(ArxivDocumentSource).where(
+                ArxivDocumentSource.document_id.in_(orphaned_document_ids)
+            )
+        )
         await self.session.execute(
             delete(DocumentStatementLabel).where(
                 DocumentStatementLabel.document_id.in_(orphaned_document_ids)

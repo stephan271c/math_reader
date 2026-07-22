@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 
 from app.core.config import Settings
@@ -17,6 +17,8 @@ ExtractionConfigHandoff = Literal["none", "environment", "database"]
 
 
 class ExtractionPipelineConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     api_key: str | None = Field(default=None, min_length=1)
     model: str | None = Field(default=None, min_length=1)
     provider: str | None = Field(default=None, min_length=1)

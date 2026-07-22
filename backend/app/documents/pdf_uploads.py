@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from http import HTTPStatus
+from typing import Self
 
 import pymupdf
 from fastapi import UploadFile
@@ -21,10 +22,42 @@ class ValidatedPdfUpload:
 
 
 @dataclass(frozen=True, slots=True)
-class ValidatedSourcePdfUpload(ValidatedPdfUpload):
-    """Validated original upload used to create document identity and provenance."""
+class ValidatedSourcePdf(ValidatedPdfUpload):
+    """Validated original PDF bytes used for document identity and provenance."""
 
     title: str
+
+    @classmethod
+    def from_bytes(
+        cls,
+        payload: bytes,
+        *,
+        filename: str,
+        title: str,
+        max_size_bytes: int,
+    ) -> Self:
+        normalized_title = title.strip()
+        if not normalized_title:
+            raise InvalidPdfUploadError(
+                "Source PDF upload title is required.",
+                reason="missing_pdf_upload_title",
+                status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
+            )
+        return cls(
+            filename=_normalized_filename(filename),
+            payload=payload,
+            page_count=_validated_page_count(
+                payload,
+                max_size_bytes=max_size_bytes,
+                purpose="Source",
+            ),
+            title=normalized_title,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedSourcePdfUpload(ValidatedSourcePdf):
+    """UploadFile adapter for the shared validated source-PDF byte contract."""
 
     @classmethod
     async def from_upload(
@@ -34,23 +67,12 @@ class ValidatedSourcePdfUpload(ValidatedPdfUpload):
         title: str,
         max_size_bytes: int,
     ) -> "ValidatedSourcePdfUpload":
-        normalized_title = title.strip()
-        if not normalized_title:
-            raise InvalidPdfUploadError(
-                "Source PDF upload title is required.",
-                reason="missing_pdf_upload_title",
-                status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
-            )
-        validated_upload = await _validated_upload(
-            upload,
+        payload = await upload.read()
+        return cls.from_bytes(
+            payload,
+            filename=_normalized_filename(upload.filename),
+            title=title,
             max_size_bytes=max_size_bytes,
-            purpose="Source",
-        )
-        return cls(
-            filename=validated_upload.filename,
-            payload=validated_upload.payload,
-            page_count=validated_upload.page_count,
-            title=normalized_title,
         )
 
 
