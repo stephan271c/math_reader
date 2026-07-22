@@ -71,14 +71,16 @@ class ChatRunPreparationAuthority(Protocol):
 
 
 class RetainedChatRunOutcome(StrEnum):
+    """Terminal retained-delivery result, independent of canonical SQL commit."""
+
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
 
 @dataclass(frozen=True, slots=True)
-class RetainedChatRunTerminal:
-    """First selected terminal classification shared by stream and manager."""
+class RetainedChatRunDeliveryTerminal:
+    """First selected retained-delivery classification shared by both owners."""
 
     outcome: RetainedChatRunOutcome
     error_type: str | None = None
@@ -86,34 +88,34 @@ class RetainedChatRunTerminal:
 
 @dataclass(slots=True)
 class RetainedChatRunExecution:
-    """Narrow run-owned handoff for durable commit and terminal selection."""
+    """Run-owned handoff separating canonical commit from retained delivery."""
 
     _durable_commit_won: bool = False
-    _terminal: RetainedChatRunTerminal | None = None
+    _delivery_terminal: RetainedChatRunDeliveryTerminal | None = None
 
     @property
     def durable_commit_won(self) -> bool:
         return self._durable_commit_won
 
     @property
-    def terminal(self) -> RetainedChatRunTerminal | None:
-        return self._terminal
+    def delivery_terminal(self) -> RetainedChatRunDeliveryTerminal | None:
+        return self._delivery_terminal
 
     def mark_durable_commit_won(self) -> None:
         self._durable_commit_won = True
 
-    def select_terminal(
+    def select_delivery_terminal(
         self,
         outcome: RetainedChatRunOutcome,
         *,
         error_type: str | None = None,
-    ) -> RetainedChatRunTerminal:
-        if self._terminal is None:
-            self._terminal = RetainedChatRunTerminal(
+    ) -> RetainedChatRunDeliveryTerminal:
+        if self._delivery_terminal is None:
+            self._delivery_terminal = RetainedChatRunDeliveryTerminal(
                 outcome=outcome,
                 error_type=error_type,
             )
-        return self._terminal
+        return self._delivery_terminal
 
 
 class RetainedChatRunSettlementReason(StrEnum):
@@ -178,7 +180,7 @@ class _RetainedChatRun:
     task: asyncio.Task[None] | None = None
     producer_started: bool = False
     cancellation_reason: RetainedChatRunSettlementReason | None = None
-    outcome: RetainedChatRunOutcome | None = None
+    delivery_outcome: RetainedChatRunOutcome | None = None
     settled_at: float | None = None
     indexed: bool = True
 
@@ -257,6 +259,10 @@ class RetainedChatRunReader(AsyncIterator[bytes]):
 
 class _RetainedBufferLimitError(RuntimeError):
     pass
+
+
+class RetainedChatRunInvariantError(RuntimeError):
+    """Trusted process-local retained-run state violated its ownership contract."""
 
 
 class RetainedChatRunManager:
@@ -380,14 +386,19 @@ class RetainedChatRunManager:
             elif run.thread_id != thread_id:
                 miss_reason = "thread_mismatch"
                 run = None
-            elif run.outcome is not None:
+            elif run.delivery_outcome is not None:
                 miss_reason = "terminal"
                 missed_run = run
                 run = None
+            elif run.settled.done():
+                run.settled.result()
+                raise RetainedChatRunInvariantError(
+                    "Nonterminal retained chat run has a successful settlement."
+                )
             elif self._active_by_thread.get(thread_id) is not run:
-                miss_reason = "inactive"
-                missed_run = run
-                run = None
+                raise RetainedChatRunInvariantError(
+                    "Known nonterminal retained chat run is not active for its thread."
+                )
             else:
                 miss_reason = None
                 run.reader_count += 1
@@ -430,7 +441,7 @@ class RetainedChatRunManager:
         stream_id: UUID,
         request_id: str | None = None,
     ) -> RetainedChatRunOutcome | None:
-        """Cancel and settle the exact producer without targeting a later run."""
+        """Cancel the exact producer and return its retained-delivery outcome."""
 
         async with self._changed:
             run = self._runs_by_stream.get(stream_id)
@@ -438,8 +449,8 @@ class RetainedChatRunManager:
                 run = None
                 outcome = None
                 task = None
-            elif run.outcome is not None:
-                outcome = run.outcome
+            elif run.delivery_outcome is not None:
+                outcome = run.delivery_outcome
                 task = None
             else:
                 outcome = None
@@ -485,7 +496,7 @@ class RetainedChatRunManager:
             thread_id=thread_id,
             stream_id=stream_id,
             lifecycle_metrics=lifecycle_metrics,
-            outcome=outcome.value if outcome is not None else "absent",
+            delivery_outcome=outcome.value if outcome is not None else "absent",
         )
         return outcome
 
@@ -516,7 +527,8 @@ class RetainedChatRunManager:
                 )
             )
             self._thread_fences[thread_id] = (token, project_id)
-            runs = self._active_runs_for_threads_locked((thread_id,))
+            run = self._active_by_thread.get(thread_id)
+            runs = (run,) if run is not None else ()
             self._cancel_runs_locked(
                 runs,
                 reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
@@ -605,7 +617,7 @@ class RetainedChatRunManager:
                 raise RuntimeError("Cannot remove active retained chat lifecycle.")
             for run in tuple(self._runs_by_stream.values()):
                 if run.thread_id in unique_ids:
-                    if run.outcome is None:
+                    if run.delivery_outcome is None:
                         raise RuntimeError(
                             "Cannot remove unsettled retained chat lifecycle."
                         )
@@ -628,7 +640,7 @@ class RetainedChatRunManager:
                 runs,
                 reason=RetainedChatRunSettlementReason.SHUTDOWN_CANCELLED,
             )
-            settlements = {run.settled for run in runs if not run.settled.done()}
+            settlements = {run.settled for run in runs}
 
         if not settlements:
             return
@@ -649,6 +661,7 @@ class RetainedChatRunManager:
             raise RuntimeError(
                 "Retained chat producers did not settle before shutdown timeout."
             )
+        await asyncio.gather(*settlements)
 
     async def _produce(
         self,
@@ -672,7 +685,7 @@ class RetainedChatRunManager:
                         if run.execution.durable_commit_won
                         else RetainedChatRunOutcome.CANCELLED
                     )
-                    run.execution.select_terminal(
+                    run.execution.select_delivery_terminal(
                         outcome,
                         error_type=(
                             None
@@ -682,15 +695,17 @@ class RetainedChatRunManager:
                     )
                     raise
                 except Exception as exc:
-                    run.execution.select_terminal(
+                    run.execution.select_delivery_terminal(
                         RetainedChatRunOutcome.FAILED,
                         error_type=type(exc).__name__,
                     )
                     raise
                 else:
-                    run.execution.select_terminal(RetainedChatRunOutcome.COMPLETED)
+                    run.execution.select_delivery_terminal(
+                        RetainedChatRunOutcome.COMPLETED
+                    )
         except (asyncio.CancelledError, GeneratorExit) as exc:
-            run.execution.select_terminal(
+            run.execution.select_delivery_terminal(
                 (
                     RetainedChatRunOutcome.COMPLETED
                     if run.execution.durable_commit_won
@@ -720,9 +735,12 @@ class RetainedChatRunManager:
                 type(exc).__name__,
             )
         finally:
-            terminal = run.execution.terminal or run.execution.select_terminal(
-                RetainedChatRunOutcome.FAILED,
-                error_type="RuntimeError",
+            terminal = (
+                run.execution.delivery_terminal
+                or run.execution.select_delivery_terminal(
+                    RetainedChatRunOutcome.FAILED,
+                    error_type="RuntimeError",
+                )
             )
             if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
                 terminal_bytes = _DONE_BYTES
@@ -736,7 +754,7 @@ class RetainedChatRunManager:
                 terminal_bytes = _FAILURE_BYTES
                 settlement_reason = RetainedChatRunSettlementReason.FAILED
             settlement = asyncio.create_task(
-                self._settle(
+                self._settle_or_fail(
                     run,
                     terminal.outcome,
                     terminal_bytes,
@@ -748,21 +766,13 @@ class RetainedChatRunManager:
                 await asyncio.shield(settlement)
             except asyncio.CancelledError:
                 await settlement
-            except Exception:
-                logger.exception(
-                    "Retained chat producer settlement failed. "
-                    "thread_id=%s project_id=%s stream_id=%s "
-                    "producer_request_id=%s",
-                    run.thread_id,
-                    run.project_id,
-                    run.stream_id,
-                    run.request_id,
-                )
 
     async def _append(self, run: _RetainedChatRun, chunk: bytes) -> None:
         async with self._changed:
-            if run.outcome is not None:
-                return
+            if run.delivery_outcome is not None or run.settled.done():
+                raise RetainedChatRunInvariantError(
+                    "Cannot append to a settled retained chat run."
+                )
             if (
                 run.byte_count + len(chunk) + len(_FAILURE_BYTES)
                 > self._limits.max_stream_bytes
@@ -770,7 +780,7 @@ class RetainedChatRunManager:
                 > self._limits.max_total_bytes
             ):
                 failure = _RetainedBufferLimitError()
-                run.execution.select_terminal(
+                run.execution.select_delivery_terminal(
                     RetainedChatRunOutcome.FAILED,
                     error_type=type(failure).__name__,
                 )
@@ -786,7 +796,29 @@ class RetainedChatRunManager:
         task: asyncio.Task[None],
     ) -> None:
         _consume_task_exception(task)
-        if run.producer_started or run.settled.done():
+        if run.settled.done():
+            return
+        if run.producer_started:
+            if task.cancelled():
+                exc: Exception = RetainedChatRunInvariantError(
+                    "Retained chat producer exited without resolving settlement."
+                )
+            else:
+                task_exception = task.exception()
+                exc = (
+                    task_exception
+                    if isinstance(task_exception, Exception)
+                    else RetainedChatRunInvariantError(
+                        "Retained chat producer exited without resolving settlement."
+                    )
+                )
+            fatal = asyncio.create_task(
+                self._fail_settlement(run, exc),
+                name=(
+                    f"retained-chat-fatal-settlement:{run.thread_id}:{run.stream_id}"
+                ),
+            )
+            fatal.add_done_callback(_consume_task_exception)
             return
         outcome = (
             RetainedChatRunOutcome.CANCELLED
@@ -801,10 +833,23 @@ class RetainedChatRunManager:
             settlement_reason = RetainedChatRunSettlementReason.FAILED
         terminal_bytes = b"" if task.cancelled() else _FAILURE_BYTES
         settlement = asyncio.create_task(
-            self._settle(run, outcome, terminal_bytes, settlement_reason),
+            self._settle_or_fail(run, outcome, terminal_bytes, settlement_reason),
             name=f"retained-chat-prestart-settlement:{run.thread_id}:{run.stream_id}",
         )
         settlement.add_done_callback(_consume_task_exception)
+
+    async def _settle_or_fail(
+        self,
+        run: _RetainedChatRun,
+        outcome: RetainedChatRunOutcome,
+        terminal_bytes: bytes,
+        settlement_reason: RetainedChatRunSettlementReason,
+    ) -> None:
+        try:
+            await self._settle(run, outcome, terminal_bytes, settlement_reason)
+        except Exception as exc:
+            await self._fail_settlement(run, exc)
+            raise
 
     async def _settle(
         self,
@@ -814,8 +859,10 @@ class RetainedChatRunManager:
         settlement_reason: RetainedChatRunSettlementReason,
     ) -> None:
         async with self._changed:
-            if run.outcome is not None:
-                return
+            if run.delivery_outcome is not None or run.settled.done():
+                raise RetainedChatRunInvariantError(
+                    "Cannot settle a retained chat run more than once."
+                )
             if len(terminal_bytes) > len(_FAILURE_BYTES):
                 raise RuntimeError("Terminal chat stream contract exceeds its reserve.")
             if run.byte_count + len(terminal_bytes) > self._limits.max_stream_bytes:
@@ -827,7 +874,7 @@ class RetainedChatRunManager:
                 run.chunks.append(terminal_bytes)
                 run.byte_count += len(terminal_bytes)
                 self._retained_bytes += len(terminal_bytes)
-            run.outcome = outcome
+            run.delivery_outcome = outcome
             run.settled_at = monotonic()
             run.task = None
             if self._active_by_thread.get(run.thread_id) is run:
@@ -845,9 +892,26 @@ class RetainedChatRunManager:
             run=run,
             request_id=run.request_id,
             lifecycle_metrics=lifecycle_metrics,
-            outcome=outcome.value,
+            delivery_outcome=outcome.value,
+            durable_commit_won=run.execution.durable_commit_won,
             settlement_reason=settlement_reason.value,
         )
+
+    async def _fail_settlement(
+        self,
+        run: _RetainedChatRun,
+        exc: Exception,
+    ) -> None:
+        """Wake every local waiter exceptionally and keep the thread failed closed."""
+
+        async with self._changed:
+            if not run.settled.done():
+                run.settled.set_exception(exc)
+                # Manager-owned waiters may never attach after an invariant break.
+                # Retrieve now to prevent a detached-future warning; later awaits
+                # still raise the original exception.
+                run.settled.exception()
+            self._changed.notify_all()
 
     async def _next_chunk(
         self,
@@ -856,10 +920,16 @@ class RetainedChatRunManager:
     ) -> bytes | None:
         async with self._changed:
             await self._changed.wait_for(
-                lambda: offset < len(run.chunks) or run.outcome is not None
+                lambda: (
+                    offset < len(run.chunks)
+                    or run.delivery_outcome is not None
+                    or run.settled.done()
+                )
             )
             if offset < len(run.chunks):
                 return run.chunks[offset]
+            if run.delivery_outcome is None:
+                run.settled.result()
             return None
 
     async def _close_reader(
@@ -872,7 +942,7 @@ class RetainedChatRunManager:
             if run.reader_count <= 0:
                 raise RuntimeError("Retained chat reader count underflow.")
             run.reader_count -= 1
-            if run.outcome is not None and run.reader_count == 0:
+            if run.settled.done() and run.reader_count == 0:
                 self._release_buffer_locked(run)
             self._prune_locked(monotonic())
             lifecycle_metrics = self._lifecycle_metrics_locked()
@@ -888,15 +958,6 @@ class RetainedChatRunManager:
             lifecycle_metrics=lifecycle_metrics,
             consumer_kind=kind.value,
             reader_count=reader_count,
-        )
-
-    def _active_runs_for_threads_locked(
-        self, thread_ids: tuple[UUID, ...]
-    ) -> tuple[_RetainedChatRun, ...]:
-        return tuple(
-            run
-            for thread_id in dict.fromkeys(thread_ids)
-            if (run := self._active_by_thread.get(thread_id)) is not None
         )
 
     def _cancel_runs_locked(
@@ -923,7 +984,7 @@ class RetainedChatRunManager:
         project_id: UUID,
         thread_id: UUID | None = None,
     ) -> None:
-        settlements = {run.settled for run in runs if not run.settled.done()}
+        settlements = {run.settled for run in runs}
         if not settlements:
             return
         # An unsettled manager-owned task is a known in-process writer, so this
@@ -946,6 +1007,7 @@ class RetainedChatRunManager:
                 pending_count=len(pending),
             )
             raise ChatRunQuiescenceError()
+        await asyncio.gather(*settlements)
 
     def _reserve_locked(self, run: _RetainedChatRun) -> None:
         if not self._accepting:
@@ -968,27 +1030,24 @@ class RetainedChatRunManager:
         self._active_by_thread[run.thread_id] = run
         self._reserved_terminal_bytes += len(_FAILURE_BYTES)
 
-    def _release_rejected_reservation_locked(self, run: _RetainedChatRun) -> None:
-        if self._active_by_thread.get(run.thread_id) is run:
-            del self._active_by_thread[run.thread_id]
-            self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
-        if self._runs_by_stream.get(run.stream_id) is run:
-            del self._runs_by_stream[run.stream_id]
-        run.indexed = False
-        run.admission_task = None
-        if not run.settled.done():
-            run.settled.set_result(RetainedChatRunOutcome.CANCELLED)
-        self._changed.notify_all()
-
     async def _release_rejected_reservation(self, run: _RetainedChatRun) -> None:
         async with self._changed:
-            self._release_rejected_reservation_locked(run)
+            if self._active_by_thread.get(run.thread_id) is run:
+                del self._active_by_thread[run.thread_id]
+                self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
+            if self._runs_by_stream.get(run.stream_id) is run:
+                del self._runs_by_stream[run.stream_id]
+            run.indexed = False
+            run.admission_task = None
+            if not run.settled.done():
+                run.settled.set_result(RetainedChatRunOutcome.CANCELLED)
+            self._changed.notify_all()
 
     def _prune_locked(self, now: float) -> None:
         terminal = [
             run
             for run in self._runs_by_stream.values()
-            if run.outcome is not None and run.settled_at is not None
+            if run.delivery_outcome is not None and run.settled_at is not None
         ]
         terminal.sort(key=lambda run: run.settled_at or 0.0)
         expired = {
@@ -1038,7 +1097,9 @@ class RetainedChatRunManager:
         return {
             "active_run_count": len(self._active_by_thread),
             "active_producer_count": sum(
-                run.task is not None and run.outcome is None
+                run.task is not None
+                and not run.task.done()
+                and run.delivery_outcome is None
                 for run in self._active_by_thread.values()
             ),
             "retained_stream_count": len(self._runs_by_stream),
@@ -1119,6 +1180,8 @@ __all__ = [
     "RetainedChatRunLimits",
     "RetainedChatRunManager",
     "RetainedChatRunExecution",
+    "RetainedChatRunDeliveryTerminal",
+    "RetainedChatRunInvariantError",
     "RetainedChatRunOutcome",
     "RetainedChatRunSettlementReason",
     "RetainedChatReaderKind",

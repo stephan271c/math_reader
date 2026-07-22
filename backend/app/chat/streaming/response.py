@@ -20,12 +20,12 @@ from app.chat.context.types import (
 )
 from app.chat.observability import (
     ChatStreamTimingRecorder,
-    ChatStreamTimingStatus,
+    ChatStreamDeliveryStatus,
     record_chat_stream_timing,
 )
 from app.chat.runs.retained import (
+    RetainedChatRunExecution,
     RetainedChatRunOutcome,
-    RetainedChatRunTerminal,
 )
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
@@ -86,23 +86,6 @@ class _AsyncClosable(Protocol):
 
 class _ReaderAsyncBody(AsyncIterator[str | bytes], Protocol):
     def aclose(self) -> Awaitable[object]: ...
-
-
-class _RetainedExecutionNotification(Protocol):
-    @property
-    def durable_commit_won(self) -> bool: ...
-
-    @property
-    def terminal(self) -> RetainedChatRunTerminal | None: ...
-
-    def mark_durable_commit_won(self) -> None: ...
-
-    def select_terminal(
-        self,
-        outcome: RetainedChatRunOutcome,
-        *,
-        error_type: str | None = None,
-    ) -> RetainedChatRunTerminal: ...
 
 
 class _CompletedAssistantCheckpointHistory(Protocol):
@@ -205,16 +188,14 @@ async def stream_chat_run(
     request_id: str,
     prepared: PreparedChatRun,
     checkpoint_history: _CompletedAssistantCheckpointHistory,
-    execution: _RetainedExecutionNotification | None = None,
+    execution: RetainedChatRunExecution,
 ) -> AsyncGenerator[StreamChunk, None]:
     """Execute one run for its process-owned retained producer."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
-    local_terminal: RetainedChatRunTerminal | None = None
     agent_stream: AsyncIterator[object] | None = None
-    durable_committed = False
     try:
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
@@ -298,7 +279,6 @@ async def stream_chat_run(
         )
 
         async def persist_canonical_assistant() -> None:
-            nonlocal durable_committed
             await persist_assistant_message(
                 thread_id=thread_id,
                 assistant_message_id=state.assistant_message_id,
@@ -309,31 +289,24 @@ async def stream_chat_run(
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
             )
-            durable_committed = True
-            if execution is not None:
-                execution.mark_durable_commit_won()
+            execution.mark_durable_commit_won()
 
         # Stop intent is ordered against this shielded SQL commit. Once it returns,
         # the committed assistant wins even if browser-visible metadata and finish
-        # bytes are still pending; the narrow notification lets the retained manager
+        # bytes are still pending; the run-owned execution lets the retained manager
         # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
         yield MessageMetadataChunk(messageMetadata=message_metadata)
         yield FinishChunk(finishReason="stop")
-        local_terminal = _select_terminal(
-            execution,
-            RetainedChatRunOutcome.COMPLETED,
-        )
+        execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        existing = execution.terminal if execution is not None else local_terminal
         outcome = (
             RetainedChatRunOutcome.COMPLETED
-            if durable_committed
+            if execution.durable_commit_won
             else RetainedChatRunOutcome.CANCELLED
         )
-        local_terminal = existing or _select_terminal(
-            execution,
+        terminal = execution.delivery_terminal or execution.select_delivery_terminal(
             outcome,
             error_type=(
                 None
@@ -341,14 +314,13 @@ async def stream_chat_run(
                 else type(exc).__name__
             ),
         )
-        if local_terminal.outcome is RetainedChatRunOutcome.FAILED:
+        if terminal.outcome is RetainedChatRunOutcome.FAILED:
             return
-        if local_terminal.outcome is RetainedChatRunOutcome.COMPLETED:
+        if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
             return
         raise
     except Exception as exc:
-        local_terminal = _select_terminal(
-            execution,
+        execution.select_delivery_terminal(
             RetainedChatRunOutcome.FAILED,
             error_type=type(exc).__name__,
         )
@@ -362,11 +334,11 @@ async def stream_chat_run(
             # cleanup and must still be attempted if close propagates cancellation.
             if correlation is not None:
                 terminal = (
-                    execution.terminal if execution is not None else local_terminal
-                ) or _select_terminal(
-                    execution,
-                    RetainedChatRunOutcome.FAILED,
-                    error_type="RuntimeError",
+                    execution.delivery_terminal
+                    or execution.select_delivery_terminal(
+                        RetainedChatRunOutcome.FAILED,
+                        error_type="RuntimeError",
+                    )
                 )
                 await _record_timing_bounded(
                     record_chat_stream_timing(
@@ -379,18 +351,7 @@ async def stream_chat_run(
                 )
 
 
-def _select_terminal(
-    execution: _RetainedExecutionNotification | None,
-    outcome: RetainedChatRunOutcome,
-    *,
-    error_type: str | None = None,
-) -> RetainedChatRunTerminal:
-    if execution is not None:
-        return execution.select_terminal(outcome, error_type=error_type)
-    return RetainedChatRunTerminal(outcome=outcome, error_type=error_type)
-
-
-def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamTimingStatus:
+def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:
     if outcome is RetainedChatRunOutcome.COMPLETED:
         return "completed"
     if outcome is RetainedChatRunOutcome.CANCELLED:

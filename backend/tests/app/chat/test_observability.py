@@ -158,6 +158,7 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert len(service.records) == 1
     record = service.records[0]
     assert record.event_type == "chat.stream"
+    assert record.message == "PDF chat stream delivery failed."
     assert record.correlation == correlation
     assert record.status == "failed"
     assert record.level == "error"

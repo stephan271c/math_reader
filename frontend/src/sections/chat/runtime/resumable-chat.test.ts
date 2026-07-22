@@ -41,7 +41,9 @@ test("thread storage scopes IDs by API origin and canonical thread", () => {
   const storageA = createThreadResumableStorage(() => scopeA);
   const storageB = createThreadResumableStorage(() => scopeB);
 
+  storageA.beginStreamIdCapture(scopeA);
   storageA.setStreamId("stream-a");
+  storageB.beginStreamIdCapture(scopeB);
   storageB.setStreamId("stream-b");
 
   assert.notEqual(
@@ -61,12 +63,16 @@ test("an unresolved draft cannot read or overwrite a canonical stream ID", () =>
   window.sessionStorage.clear();
   const canonicalScope = { apiUrl, threadId: threadA };
   const canonicalStorage = createThreadResumableStorage(() => canonicalScope);
+  canonicalStorage.beginStreamIdCapture(canonicalScope);
   canonicalStorage.setStreamId("canonical-stream");
 
   let draftScope: ResumableChatScope | null = null;
   const draftStorage = createThreadResumableStorage(() => draftScope);
   assert.equal(draftStorage.getStreamId(), null);
-  draftStorage.setStreamId("draft-stream");
+  assert.throws(
+    () => draftStorage.setStreamId("draft-stream"),
+    /without a submission scope/,
+  );
   draftStorage.clear();
   assert.equal(canonicalStorage.getStreamId(), "canonical-stream");
 
@@ -84,10 +90,12 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
     },
   });
   try {
-    const storage = createThreadResumableStorage(() => ({
+    const memoryScope = {
       apiUrl,
       threadId: threadA,
-    }));
+    };
+    const storage = createThreadResumableStorage(() => memoryScope);
+    storage.beginStreamIdCapture(memoryScope);
     storage.setStreamId("memory-stream");
     assert.equal(storage.getStreamId(), "memory-stream");
     storage.clear();
@@ -131,11 +139,36 @@ test("Stop can wait for the current POST to publish its stream ID", async () => 
     threadId: threadA,
   }));
   const signal = new AbortController().signal;
-  storage.beginStreamIdCapture();
-  const pendingId = storage.waitForActiveStreamId(signal);
+  const scope = { apiUrl, threadId: threadA };
+  storage.beginStreamIdCapture(scope);
+  const pendingIdentity = storage.waitForActiveStream(signal);
   storage.setStreamId("delayed-header-stream");
 
-  assert.equal(await pendingId, "delayed-header-stream");
+  assert.deepEqual(await pendingIdentity, {
+    scope,
+    streamId: "delayed-header-stream",
+  });
+  storage.clear();
+});
+
+test("overlapping stream ID capture fails with a fixed invariant", () => {
+  const scopeA = { apiUrl, threadId: threadA };
+  const scopeB = { apiUrl, threadId: threadB };
+  const storage = createThreadResumableStorage(() => scopeA);
+  storage.beginStreamIdCapture(scopeA);
+
+  assert.throws(
+    () => storage.beginStreamIdCapture(scopeB),
+    /stream ID capture is already active/,
+  );
+  storage.settleStreamIdCapture();
+  assert.throws(
+    () => storage.beginStreamIdCapture(scopeB),
+    /stream ID capture is already active/,
+  );
+  storage.clear();
+  storage.beginStreamIdCapture(scopeB);
+  storage.settleStreamIdCapture();
   storage.clear();
 });
 
@@ -151,12 +184,14 @@ test("automatic recovery sees only the ID captured at mount", () => {
   const scope = { apiUrl, threadId: threadA };
   const storage = createThreadResumableStorage(() => scope);
   storage.armRefreshRecovery();
+  storage.beginStreamIdCapture(scope);
   storage.setStreamId("new-run-after-mount");
 
   assert.equal(storage.getStreamId(), null);
   assert.equal(storage.getActiveStreamId(), "new-run-after-mount");
   storage.clear();
 
+  storage.beginStreamIdCapture(scope);
   storage.setStreamId("refresh-candidate");
   storage.armRefreshRecovery();
   assert.equal(storage.getStreamId(), "refresh-candidate");
@@ -186,6 +221,7 @@ for (const fixture of ["success", "error"] as const) {
       },
     });
 
+    storage.beginStreamIdCapture(scope);
     const stream = await transport.sendMessages({
       abortSignal: new AbortController().signal,
       chatId: threadA,

@@ -33,7 +33,7 @@ from doc_processing.llm_io.usage import (
 
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
-type ChatStreamTimingStatus = Literal["completed", "failed", "cancelled"]
+type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
 
 class ChatStreamTimingRecorder(Protocol):
@@ -127,17 +127,17 @@ async def record_chat_stream_timing(
     *,
     service: ChatStreamTimingRecorder,
     correlation: CorrelationSnapshot,
-    status: ChatStreamTimingStatus,
+    status: ChatStreamDeliveryStatus,
     duration_ms: int,
     error_type: str | None = None,
 ) -> None:
-    """Record one minimal stream lifecycle event for chat observability."""
+    """Record one minimal retained-delivery event, not canonical commit state."""
 
     level = "error" if status == "failed" else "info"
     await service.record_event_record(
         ObservabilityEventRecord(
             event_type=CHAT_STREAM_EVENT_TYPE,
-            message=f"PDF chat stream {status}.",
+            message=f"PDF chat stream delivery {status}.",
             level=level,
             logger_name=__name__,
             correlation=correlation,

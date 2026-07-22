@@ -16,11 +16,13 @@ from app.chat.exceptions import (
     ChatRunQuiescenceError,
 )
 from app.chat.runs.retained import (
+    RetainedChatRunInvariantError,
     RetainedChatRunExecution,
     RetainedChatRunLimits,
     RetainedChatRunManager,
     RetainedChatRunOutcome,
     RetainedChatRunReader,
+    RetainedChatRunSettlementReason,
 )
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
@@ -215,7 +217,8 @@ async def test_lifecycle_logs_report_bounded_counts_and_request_correlation(
     assert attached_record.reader_count == 1
 
     settled_record = records["settled"]
-    assert settled_record.outcome == "completed"
+    assert settled_record.delivery_outcome == "completed"
+    assert not settled_record.durable_commit_won
     assert settled_record.settlement_reason == "completed"
     assert settled_record.active_run_count == 0
     assert settled_record.active_producer_count == 0
@@ -275,7 +278,7 @@ async def test_cancelled_lifecycle_logs_identify_the_owner_action(
         if getattr(record, "chat_lifecycle_event", None) == "settled"
     ]
     assert settled
-    assert {record.outcome for record in settled} == {"cancelled"}
+    assert {record.delivery_outcome for record in settled} == {"cancelled"}
     assert {record.settlement_reason for record in settled} == {expected_reason}
     assert {record.active_producer_count for record in settled} == {0}
     await _bytes(admitted.reader)
@@ -408,6 +411,227 @@ async def test_completion_failure_and_cancellation_wake_readers() -> None:
     assert (
         await _bytes(attached)
         == encode_ui_sse_chunk(TextDeltaChunk(id="text", delta="partial")).encode()
+    )
+    await manager.shutdown()
+
+
+async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    retained_caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    settlement_error = RuntimeError("settlement invariant")
+    settlement_entered = asyncio.Event()
+    release_settlement = asyncio.Event()
+
+    async def fail_settlement(*_args: object, **_kwargs: object) -> None:
+        settlement_entered.set()
+        await release_settlement.wait()
+        raise settlement_error
+
+    monkeypatch.setattr(manager, "_settle", fail_settlement)
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield TextDeltaChunk(id="text", delta="complete before settlement")
+
+    admitted = await _start(manager, prepared, completed)
+    run = manager._runs_by_stream[admitted.stream_id]
+    producer_task = run.task
+    assert producer_task is not None
+    reader_task = asyncio.create_task(_bytes(admitted.reader))
+    await asyncio.wait_for(settlement_entered.wait(), timeout=1)
+    stop_task = asyncio.create_task(
+        manager.cancel(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+    )
+
+    with pytest.raises(ChatRunActiveError):
+        await _start(manager, _prepared(prepared.thread_id), completed)
+    assert not reader_task.done()
+    assert not stop_task.done()
+    release_settlement.set()
+
+    with pytest.raises(RuntimeError, match="settlement invariant") as reader_failure:
+        await asyncio.wait_for(reader_task, timeout=1)
+    assert reader_failure.value is settlement_error
+    await admitted.reader.aclose()
+    with pytest.raises(RuntimeError, match="settlement invariant") as stop_failure:
+        await asyncio.wait_for(stop_task, timeout=1)
+    assert stop_failure.value is settlement_error
+
+    done, pending = await asyncio.wait((producer_task,), timeout=1)
+    assert done == {producer_task}
+    assert not pending
+    assert producer_task.exception() is settlement_error
+    assert run.settled.done()
+    assert run.settled.exception() is settlement_error
+    assert run.delivery_outcome is None
+    assert manager._active_by_thread[prepared.thread_id] is run
+
+    with pytest.raises(ChatRunActiveError):
+        await _start(manager, _prepared(prepared.thread_id), completed)
+    with pytest.raises(RuntimeError, match="settlement invariant"):
+        await asyncio.wait_for(
+            manager.cancel(
+                thread_id=prepared.thread_id,
+                stream_id=admitted.stream_id,
+            ),
+            timeout=1,
+        )
+    with pytest.raises(RuntimeError, match="settlement invariant"):
+        async with manager.quiesce_thread(
+            thread_id=prepared.thread_id,
+            project_id=prepared.context.project_id,
+        ):
+            pytest.fail("fatal settlement must prevent destructive mutation")
+    with pytest.raises(RuntimeError, match="settlement invariant"):
+        await asyncio.wait_for(manager.shutdown(), timeout=1)
+
+    assert not [
+        record
+        for record in retained_caplog.records
+        if "Task exception was never retrieved" in record.getMessage()
+    ]
+
+
+async def test_resume_fails_fast_for_nonterminal_inactive_index() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    release = asyncio.Event()
+
+    async def blocked(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
+        yield StartChunk(messageId=str(uuid4()))
+        await release.wait()
+
+    admitted = await _start(manager, prepared, blocked)
+    assert await anext(admitted.reader)
+    assert (
+        await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=uuid4(),
+        )
+        is None
+    )
+    assert (
+        await manager.resume(
+            thread_id=uuid4(),
+            stream_id=admitted.stream_id,
+        )
+        is None
+    )
+
+    run = manager._runs_by_stream[admitted.stream_id]
+    async with manager._changed:
+        del manager._active_by_thread[prepared.thread_id]
+    try:
+        with pytest.raises(
+            RetainedChatRunInvariantError,
+            match="Known nonterminal retained chat run is not active",
+        ):
+            await manager.resume(
+                thread_id=prepared.thread_id,
+                stream_id=admitted.stream_id,
+            )
+    finally:
+        async with manager._changed:
+            manager._active_by_thread[prepared.thread_id] = run
+            manager._changed.notify_all()
+
+    release.set()
+    await _bytes(admitted.reader)
+    assert (
+        await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+        is None
+    )
+    await manager.shutdown()
+
+
+async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
+    retained_caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    chunk = TextDeltaChunk(id="text", delta="complete")
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield chunk
+
+    admitted = await _start(manager, prepared, completed)
+    run = manager._runs_by_stream[admitted.stream_id]
+    assert (
+        await asyncio.wait_for(run.settled, timeout=1)
+        is RetainedChatRunOutcome.COMPLETED
+    )
+    settled_records = {
+        id(record): record
+        for record in retained_caplog.records
+        if getattr(record, "chat_lifecycle_event", None) == "settled"
+        and getattr(record, "stream_id", None) == admitted.stream_id
+    }
+    assert len(settled_records) == 1
+    settled_record = next(iter(settled_records.values()))
+    assert settled_record.delivery_outcome == "completed"
+    assert settled_record.settlement_reason == "completed"
+    snapshot = (
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        tuple(run.chunks),
+        run.byte_count,
+        run.delivery_outcome,
+        run.settled_at,
+        run.indexed,
+        manager._runs_by_stream.get(run.stream_id),
+        manager._active_by_thread.get(run.thread_id),
+        run.settled.result(),
+    )
+
+    with pytest.raises(
+        RetainedChatRunInvariantError,
+        match="Cannot append to a settled retained chat run",
+    ):
+        await manager._append(run, b"late")
+    with pytest.raises(
+        RetainedChatRunInvariantError,
+        match="Cannot settle a retained chat run more than once",
+    ):
+        await manager._settle(
+            run,
+            RetainedChatRunOutcome.FAILED,
+            b"",
+            RetainedChatRunSettlementReason.FAILED,
+        )
+
+    assert (
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        tuple(run.chunks),
+        run.byte_count,
+        run.delivery_outcome,
+        run.settled_at,
+        run.indexed,
+        manager._runs_by_stream.get(run.stream_id),
+        manager._active_by_thread.get(run.thread_id),
+        run.settled.result(),
+    ) == snapshot
+    assert {
+        id(record): record
+        for record in retained_caplog.records
+        if getattr(record, "chat_lifecycle_event", None) == "settled"
+        and getattr(record, "stream_id", None) == admitted.stream_id
+    } == settled_records
+    assert (
+        await _bytes(admitted.reader)
+        == (encode_ui_sse_chunk(chunk) + encode_ui_done()).encode()
     )
     await manager.shutdown()
 

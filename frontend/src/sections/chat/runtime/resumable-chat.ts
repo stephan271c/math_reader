@@ -10,6 +10,11 @@ export type ResumableChatScope = Readonly<{
   threadId: CanonicalThreadId;
 }>;
 
+export type ResumableChatStreamIdentity = Readonly<{
+  scope: ResumableChatScope;
+  streamId: string;
+}>;
+
 export type CanonicalHydrationOutcome = "ready" | "failed";
 
 export type CanonicalHydrationBarrier = Readonly<{
@@ -20,12 +25,21 @@ export type CanonicalHydrationBarrier = Readonly<{
 export type ThreadResumableStorage = ResumableClientStorage &
   Readonly<{
     armRefreshRecovery: () => void;
-    beginStreamIdCapture: () => void;
+    beginStreamIdCapture: (scope: ResumableChatScope) => void;
+    getActiveStream: () => ResumableChatStreamIdentity | null;
     getActiveStreamId: () => string | null;
+    getSubmissionScope: () => ResumableChatScope | null;
     hasRefreshRecoveryCandidate: () => boolean;
     settleStreamIdCapture: () => void;
-    waitForActiveStreamId: (signal: AbortSignal) => Promise<string | null>;
+    waitForActiveStream: (
+      signal: AbortSignal,
+    ) => Promise<ResumableChatStreamIdentity | null>;
   }>;
+
+type StreamStorageOwner = Readonly<{
+  key: string;
+  scope: ResumableChatScope;
+}>;
 
 function sessionStorageOrNull(): Storage | null {
   if (typeof window === "undefined") return null;
@@ -45,34 +59,52 @@ export function createThreadResumableStorage(
   getScope: () => ResumableChatScope | null,
 ): ThreadResumableStorage {
   const memoryByKey = new Map<string, string>();
-  let refreshCandidate: string | null = null;
+  let activeStream: ResumableChatStreamIdentity | null = null;
+  let captureOwner: StreamStorageOwner | null = null;
+  let refreshCandidate: ResumableChatStreamIdentity | null = null;
   let refreshRecoveryArmed = false;
   let streamIdCapturePending = false;
-  const streamIdWaiters = new Set<(streamId: string | null) => void>();
+  const streamWaiters = new Set<
+    (identity: ResumableChatStreamIdentity | null) => void
+  >();
 
-  const settleStreamIdWaiters = (streamId: string | null) => {
+  const ownerForScope = (scope: ResumableChatScope): StreamStorageOwner => ({
+    key: resumableChatStorageKey(scope),
+    scope,
+  });
+
+  const settleStreamWaiters = (
+    identity: ResumableChatStreamIdentity | null,
+  ) => {
     streamIdCapturePending = false;
-    for (const resolve of streamIdWaiters) resolve(streamId);
-    streamIdWaiters.clear();
+    for (const resolve of streamWaiters) resolve(identity);
+    streamWaiters.clear();
   };
 
-  const readCurrent = (): string | null => {
-    const scope = getScope();
-    if (!scope) return null;
-    const key = resumableChatStorageKey(scope);
+  const readOwner = (
+    owner: StreamStorageOwner,
+  ): ResumableChatStreamIdentity | null => {
+    let streamId: string | null = null;
     const storage = sessionStorageOrNull();
     if (storage) {
       try {
-        const stored = storage.getItem(key);
-        if (stored !== null) {
-          memoryByKey.set(key, stored);
-          return stored;
-        }
+        streamId = storage.getItem(owner.key);
+        if (streamId !== null) memoryByKey.set(owner.key, streamId);
       } catch {
-        // The mounted runtime still has its in-memory identity.
+        // The mounted runtime may still have this identity in memory.
       }
     }
-    return memoryByKey.get(key) ?? null;
+    streamId ??= memoryByKey.get(owner.key) ?? null;
+    return streamId ? { scope: owner.scope, streamId } : null;
+  };
+
+  const readCurrent = (): ResumableChatStreamIdentity | null => {
+    if (activeStream) return activeStream;
+    if (captureOwner) return null;
+    const scope = getScope();
+    if (!scope) return null;
+    activeStream = readOwner(ownerForScope(scope));
+    return activeStream;
   };
 
   return {
@@ -80,66 +112,83 @@ export function createThreadResumableStorage(
       refreshCandidate = readCurrent();
       refreshRecoveryArmed = true;
     },
-    beginStreamIdCapture() {
+    beginStreamIdCapture(scope) {
+      if (captureOwner || activeStream) {
+        throw new Error("A resumable stream ID capture is already active.");
+      }
+      captureOwner = ownerForScope(scope);
       streamIdCapturePending = true;
     },
-    getActiveStreamId() {
+    getActiveStream() {
       return readCurrent();
+    },
+    getActiveStreamId() {
+      return readCurrent()?.streamId ?? null;
+    },
+    getSubmissionScope() {
+      return captureOwner?.scope ?? activeStream?.scope ?? null;
     },
     hasRefreshRecoveryCandidate() {
       return refreshCandidate !== null;
     },
     getStreamId() {
-      return refreshRecoveryArmed ? refreshCandidate : readCurrent();
+      return (
+        (refreshRecoveryArmed ? refreshCandidate : readCurrent())?.streamId ??
+        null
+      );
     },
     setStreamId(streamId) {
-      const scope = getScope();
-      if (!scope) {
-        settleStreamIdWaiters(null);
-        return;
+      if (!streamIdCapturePending || !captureOwner) {
+        throw new Error(
+          "Resumable stream ID arrived without a submission scope.",
+        );
       }
-      const key = resumableChatStorageKey(scope);
-      memoryByKey.set(key, streamId);
-      settleStreamIdWaiters(streamId);
+      const owner = captureOwner;
+      activeStream = { scope: owner.scope, streamId };
+      memoryByKey.set(owner.key, streamId);
+      settleStreamWaiters(activeStream);
       const storage = sessionStorageOrNull();
       if (!storage) return;
       try {
-        storage.setItem(key, streamId);
+        storage.setItem(owner.key, streamId);
       } catch {
         // Refresh recovery is unavailable, but explicit Stop still uses memory.
       }
     },
     clear() {
-      const scope = getScope();
+      const owner = activeStream
+        ? ownerForScope(activeStream.scope)
+        : captureOwner;
       refreshCandidate = null;
-      settleStreamIdWaiters(null);
-      if (!scope) return;
-      const key = resumableChatStorageKey(scope);
-      memoryByKey.delete(key);
+      settleStreamWaiters(null);
+      activeStream = null;
+      captureOwner = null;
+      if (!owner) return;
+      memoryByKey.delete(owner.key);
       const storage = sessionStorageOrNull();
       if (!storage) return;
       try {
-        storage.removeItem(key);
+        storage.removeItem(owner.key);
       } catch {
         // The mounted runtime's in-memory identity is already cleared.
       }
     },
     settleStreamIdCapture() {
-      settleStreamIdWaiters(null);
+      settleStreamWaiters(null);
     },
-    waitForActiveStreamId(signal) {
+    waitForActiveStream(signal) {
       const current = readCurrent();
       if (current || !streamIdCapturePending || signal.aborted) {
         return Promise.resolve(current);
       }
       return new Promise((resolve) => {
-        const settle = (streamId: string | null) => {
+        const settle = (identity: ResumableChatStreamIdentity | null) => {
           signal.removeEventListener("abort", handleAbort);
-          streamIdWaiters.delete(settle);
-          resolve(streamId);
+          streamWaiters.delete(settle);
+          resolve(identity);
         };
         const handleAbort = () => settle(null);
-        streamIdWaiters.add(settle);
+        streamWaiters.add(settle);
         signal.addEventListener("abort", handleAbort, { once: true });
       });
     },

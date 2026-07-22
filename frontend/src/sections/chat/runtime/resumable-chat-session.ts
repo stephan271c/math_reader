@@ -54,6 +54,7 @@ export class ResumableChatSession {
   readonly #stopTimeoutMs: number;
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
+  #settlementScope: ResumableChatScope | null = null;
   // Stream persistence follows the backend's canonical identity. An
   // assistant-ui local draft ID is temporary and must never address storage.
   readonly #storage = createThreadResumableStorage(() => this.#scope);
@@ -68,20 +69,33 @@ export class ResumableChatSession {
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
     this.transport = new AssistantChatTransport<PdfChatMessage>({
       fetch: (input, init) => this.#transportFetch(input, init),
-      prepareSendMessagesRequest: (requestOptions) => {
+      prepareSendMessagesRequest: async (requestOptions) => {
         const scope = this.#ports.resolveSubmissionScope();
-        this.assignScope(scope);
-        this.#storage.beginStreamIdCapture();
-        return this.#ports.prepareSendMessagesRequest(requestOptions, scope);
+        this.#storage.beginStreamIdCapture(scope);
+        try {
+          this.assignScope(scope);
+          this.#settlementScope = scope;
+          return await this.#ports.prepareSendMessagesRequest(
+            requestOptions,
+            scope,
+          );
+        } catch (error) {
+          this.#storage.clear();
+          this.#settlementScope = null;
+          throw error;
+        }
       },
       resumable: {
         isFinishEvent: isTerminalUiMessageStreamEvent,
         resumeApi: (streamId) => {
-          const scope = this.#scope;
-          if (!scope) {
-            throw new Error("Canonical chat thread is unavailable for resume.");
+          const active = this.#storage.getActiveStream();
+          if (!active || active.streamId !== streamId) {
+            throw new Error(
+              "Resumable stream identity is unavailable for resume.",
+            );
           }
-          return this.#streamUrl(scope, streamId);
+          this.#settlementScope = active.scope;
+          return this.#streamUrl(active.scope, streamId);
         },
         storage: this.#storage,
       },
@@ -111,12 +125,18 @@ export class ResumableChatSession {
   }
 
   handleSettlement = (): void => {
-    const scope = this.#scope;
+    const scope = this.#settlementScope;
     if (scope) this.#ports.settleCanonicalHistory(scope.threadId);
+    this.#settlementScope = null;
   };
 
   async stop(detachLocalReader: () => void): Promise<ChatStopOutcome> {
-    const scope = this.#scope;
+    const initialIdentity = this.#storage.getActiveStream();
+    const scope =
+      this.#storage.getSubmissionScope() ??
+      initialIdentity?.scope ??
+      this.#settlementScope;
+    let stoppedIdentity = initialIdentity;
     let outcome: ChatStopOutcome = "unconfirmed";
     if (scope) {
       const timeoutController = new AbortController();
@@ -125,14 +145,17 @@ export class ResumableChatSession {
         this.#stopTimeoutMs,
       );
       try {
-        const streamId = await this.#storage.waitForActiveStreamId(
+        stoppedIdentity = await this.#storage.waitForActiveStream(
           timeoutController.signal,
         );
-        if (streamId && !timeoutController.signal.aborted) {
-          const response = await this.#fetch(this.#streamUrl(scope, streamId), {
-            method: "DELETE",
-            signal: timeoutController.signal,
-          });
+        if (stoppedIdentity && !timeoutController.signal.aborted) {
+          const response = await this.#fetch(
+            this.#streamUrl(stoppedIdentity.scope, stoppedIdentity.streamId),
+            {
+              method: "DELETE",
+              signal: timeoutController.signal,
+            },
+          );
           if (response.ok) {
             outcome = "stopped";
           } else {
@@ -156,7 +179,7 @@ export class ResumableChatSession {
     } finally {
       // Cancellation and durable completion race, so Stop always reloads the
       // canonical SQL history regardless of which outcome won.
-      this.#settleScope(scope);
+      this.#settleScope(stoppedIdentity?.scope ?? scope);
     }
     return outcome;
   }
@@ -165,7 +188,9 @@ export class ResumableChatSession {
     try {
       detachLocalReader();
     } finally {
+      this.#storage.getActiveStream();
       this.#storage.clear();
+      this.#settlementScope = null;
     }
   }
 
@@ -179,17 +204,23 @@ export class ResumableChatSession {
       return this.#resume(input, init);
     }
 
+    const scope = this.#requireSubmissionScope();
     const request = this.#fetch(input, init);
-    const scope = this.#requireScope();
     this.#ports.onSubmissionStarted(scope);
     try {
       const response = await sanitizeChatTransportResponse(await request);
       const streamId = response.headers.get(RESUMABLE_STREAM_ID_HEADER);
-      if (streamId) this.#storage.setStreamId(streamId);
-      else this.#storage.settleStreamIdCapture();
+      if (!streamId) {
+        if (response.ok) {
+          this.#storage.settleStreamIdCapture();
+        } else {
+          // Rejected admission has no retained producer to own this capture.
+          this.#storage.clear();
+        }
+      }
       return response;
     } catch (error) {
-      this.#storage.settleStreamIdCapture();
+      this.#storage.clear();
       throw error;
     }
   }
@@ -198,7 +229,7 @@ export class ResumableChatSession {
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
-    const scope = this.#scope;
+    const scope = this.#settlementScope;
     const hydration = await this.#hydration.wait();
     if (!scope || hydration === "failed") {
       this.#settleScope(scope);
@@ -243,20 +274,23 @@ export class ResumableChatSession {
     }
   }
 
-  #requireScope(): ResumableChatScope {
-    if (!this.#scope) {
-      throw new Error("Canonical chat thread is unavailable for streaming.");
+  #requireSubmissionScope(): ResumableChatScope {
+    const scope = this.#storage.getSubmissionScope();
+    if (!scope) {
+      throw new Error(
+        "Canonical submission scope is unavailable for streaming.",
+      );
     }
-    return this.#scope;
+    return scope;
   }
 
   #settleScope(scope: ResumableChatScope | null): void {
-    // In the pinned AI SDK, ordinary active-response failures reach onFinish
-    // after the SDK surfaces the error. Reconnect preparation rejection returns
-    // before onFinish, so transport settlement is authoritative here. Stop may
-    // harmlessly repeat this scoped invalidation; callback-count state is needless.
+    // Stop and reconnect rejection are explicit scoped invalidation boundaries.
+    // Reader abort reaches onFinish too, so handleSettlement must not clear the
+    // active identity that refresh recovery still needs.
     this.#storage.clear();
     if (scope) this.#ports.settleCanonicalHistory(scope.threadId);
+    this.#settlementScope = null;
   }
 
   #streamUrl(scope: ResumableChatScope, streamId: string): string {
