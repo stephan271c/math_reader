@@ -251,6 +251,10 @@ export class ResumableChatSession {
   }
 
   #settleScope(scope: ResumableChatScope | null): void {
+    // In the pinned AI SDK, ordinary active-response failures reach onFinish
+    // after the SDK surfaces the error. Reconnect preparation rejection returns
+    // before onFinish, so transport settlement is authoritative here. Stop may
+    // harmlessly repeat this scoped invalidation; callback-count state is needless.
     this.#storage.clear();
     if (scope) this.#ports.settleCanonicalHistory(scope.threadId);
   }

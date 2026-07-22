@@ -365,7 +365,7 @@ async def stream_chat_response(
             request_id=request_id,
             prepared=prepared,
             checkpoint_history=checkpoint_history,
-            durable_commit=execution,
+            execution=execution,
         )
 
     admitted = await manager.start(

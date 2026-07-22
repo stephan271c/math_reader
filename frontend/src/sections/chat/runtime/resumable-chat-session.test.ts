@@ -198,17 +198,21 @@ test("unconfirmed Stop still detaches, clears, and settles", async (t) => {
   window.sessionStorage.clear();
   window.sessionStorage.setItem(storageKey(), "rejected-stream");
   const events: string[] = [];
-  const session = createSession(
-    async () =>
-      new Response(
-        JSON.stringify({ error: { message: "Stop was not accepted." } }),
-        { headers: { "content-type": "application/json" }, status: 503 },
-      ),
-    events,
-  );
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    events.push(`${request.method} ${request.url}`);
+    return new Response(
+      JSON.stringify({ error: { message: "Stop was not accepted." } }),
+      { headers: { "content-type": "application/json" }, status: 503 },
+    );
+  }, events);
 
   assert.equal(await session.stop(() => events.push("detach")), "unconfirmed");
-  assert.deepEqual(events, ["detach", threadId]);
+  assert.deepEqual(events, [
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/rejected-stream`,
+    "detach",
+    threadId,
+  ]);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
 });
 

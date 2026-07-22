@@ -330,12 +330,16 @@ Thread create, Fork, title/workspace updates, and human/context admission use
 one process-local mutation authority. Thread/project deletion and Fork first
 acquire the appropriate retained-run fence, then take that short authority.
 Deletion awaits manager-owned producer settlement before SQL commit and then
-attempts namespaced checkpoint cleanup. Nested provider close and checkpoint
-cleanup remain bounded best-effort operations: failure or process death can
-leave orphan rows, but canonical SQL deletion makes them unreachable absent
-unsupported exact UUID reuse. No cleanup failure rolls back committed SQL. A
-successful cleanup leaves no permanent tombstone, while exact reuse after a
-failed cleanup is outside the supported contract.
+attempts checkpoint cleanup for each affected thread namespace after commit.
+Thread deletion has one affected namespace; project deletion captures its
+thread IDs before SQL deletion and isolates an ordinary cleanup failure per
+thread so later attempts continue. SQL remains canonical and cleanup cannot
+roll it back. Checkpoint calls are directly awaited without an application
+timeout or retry, so a call that never returns prevents lifecycle release and
+the 204 response. Failed cleanup can leave orphan rows that remain unreachable
+absent unsupported exact UUID reuse. ADR-008 owns the complete ordering and the
+distinct bounds for producer settlement, nested provider close, and checkpoint
+cleanup.
 
 These guarantees require one trusted local user and exactly one chat-serving
 backend process. Celery workers do not mutate `ChatThread.metadata_json`, and
@@ -679,14 +683,13 @@ frontend keeps no last-sent map or workspace delta ledger.
 
 6. Mutation and deployment boundary:
 - Thread and project deletion fence matching retained runs before taking the
-  local chat mutation authority. They cancel and settle those producers before
-  SQL deletion, then attempt checkpoint cleanup after commit. Fork uses a
-  non-cancelling source fence and rejects an active source.
-- Nested provider close and checkpoint cleanup are best effort. Close failure
-  or process death can leave orphan checkpoints, but SQL deletion remains
-  canonical; exact UUID reuse after failed cleanup is unsupported.
-- Successful cleanup leaves no permanent in-memory tombstone, so a later
-  caller-addressed PUT can reuse the UUID.
+  local chat mutation authority. They boundedly cancel and settle those
+  producers before SQL deletion. Fork uses a non-cancelling source fence and
+  rejects an active source.
+- After canonical SQL deletion, thread deletion attempts its one thread
+  checkpoint namespace and project deletion attempts each captured thread
+  namespace. Cleanup is non-transactional and cannot roll back SQL; see ADR-008
+  for ordering, failure isolation, lifecycle release, and timeout details.
 - Chat task and metadata ownership is correct only for one trusted local user
   and one chat-serving backend process. Celery does not write chat-thread
   metadata. There is no distributed fence or automatic active-run recovery

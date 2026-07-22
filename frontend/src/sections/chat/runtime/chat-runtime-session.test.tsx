@@ -392,6 +392,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     window.sessionStorage.setItem(resumableKey(threadA), "failed-stream");
+    window.sessionStorage.setItem(resumableKey(threadB), "unrelated-stream");
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(threadA, "human-unanswered", "human", "Retry me"),
@@ -416,12 +417,32 @@ test(
       () => assert.equal(harness.resumeRequests.length, 1),
       boundedWait,
     );
-    await within(document.body).findByText(
-      "Resume is temporarily unavailable.",
-    );
+    await waitFor(() => {
+      const notifications = document.querySelectorAll("[data-sonner-toast]");
+      assert.equal(notifications.length, 1);
+      assert.equal(
+        notifications[0]?.querySelector("[data-title]")?.textContent,
+        "Unable to resume the assistant response.",
+      );
+      assert.equal(
+        notifications[0]?.querySelector("[data-description]")?.textContent,
+        "Resume is temporarily unavailable.",
+      );
+    }, boundedWait);
+    await waitFor(() => {
+      assertCanonicalHistoryEventuallyRefreshed(
+        [...harness.invalidatedQueryKeys],
+        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+      );
+    }, boundedWait);
     await new Promise((resolve) => window.setTimeout(resolve, 50));
     assert.equal(harness.resumeRequests.length, 1);
+    assert.equal(document.querySelectorAll("[data-sonner-toast]").length, 1);
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadB)),
+      "unrelated-stream",
+    );
     assert.doesNotMatch(document.body.textContent ?? "", /private|provider/);
   },
 );
@@ -604,6 +625,7 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
     await submitComposer(harness, "Try to stop this run");
     await waitForStream(harness, threadA);
+    const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
     fireEvent.click(
       within(harness.container).getByRole("button", { name: "Stop" }),
@@ -619,6 +641,16 @@ test(
     ]);
     assert.ok(harness.aborted.has(threadA));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.ok(
+      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+        harness.events.indexOf(`abort:${threadA}`),
+    );
+    await waitFor(() => {
+      assertCanonicalHistoryEventuallyRefreshed(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+      );
+    }, boundedWait);
   },
 );
 
@@ -1565,7 +1597,6 @@ for (const failure of [
           projectA,
           threadA,
         );
-        // The pinned AI SDK reaches onFinish after surfacing the request error.
         assertCanonicalHistoryEventuallyRefreshed(
           harness.invalidatedQueryKeys.slice(invalidationsBeforeError),
           expected,

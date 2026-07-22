@@ -70,24 +70,50 @@ class ChatRunPreparationAuthority(Protocol):
     ) -> PreparedChatRun: ...
 
 
+class RetainedChatRunOutcome(StrEnum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedChatRunTerminal:
+    """First selected terminal classification shared by stream and manager."""
+
+    outcome: RetainedChatRunOutcome
+    error_type: str | None = None
+
+
 @dataclass(slots=True)
 class RetainedChatRunExecution:
-    """Narrow producer-to-manager notification that durable commit won."""
+    """Narrow run-owned handoff for durable commit and terminal selection."""
 
     _durable_commit_won: bool = False
+    _terminal: RetainedChatRunTerminal | None = None
 
     @property
     def durable_commit_won(self) -> bool:
         return self._durable_commit_won
 
+    @property
+    def terminal(self) -> RetainedChatRunTerminal | None:
+        return self._terminal
+
     def mark_durable_commit_won(self) -> None:
         self._durable_commit_won = True
 
-
-class RetainedChatRunOutcome(StrEnum):
-    COMPLETED = "completed"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
+    def select_terminal(
+        self,
+        outcome: RetainedChatRunOutcome,
+        *,
+        error_type: str | None = None,
+    ) -> RetainedChatRunTerminal:
+        if self._terminal is None:
+            self._terminal = RetainedChatRunTerminal(
+                outcome=outcome,
+                error_type=error_type,
+            )
+        return self._terminal
 
 
 class RetainedChatRunSettlementReason(StrEnum):
@@ -631,28 +657,49 @@ class RetainedChatRunManager:
         stream_factory: ChatRunStreamFactory,
     ) -> None:
         run.producer_started = True
-        outcome = RetainedChatRunOutcome.FAILED
-        settlement_reason = RetainedChatRunSettlementReason.FAILED
-        terminal_bytes = _FAILURE_BYTES
         try:
             stream = stream_factory(prepared, run.execution)
             async with aclosing(stream):
-                async for chunk in stream:
-                    await self._append(run, encode_ui_sse_chunk(chunk).encode("utf-8"))
-            outcome = RetainedChatRunOutcome.COMPLETED
-            settlement_reason = RetainedChatRunSettlementReason.COMPLETED
-            terminal_bytes = _DONE_BYTES
-        except (asyncio.CancelledError, GeneratorExit):
-            if run.execution.durable_commit_won:
-                outcome = RetainedChatRunOutcome.COMPLETED
-                settlement_reason = RetainedChatRunSettlementReason.COMPLETED
-                terminal_bytes = _DONE_BYTES
-            else:
-                outcome = RetainedChatRunOutcome.CANCELLED
-                settlement_reason = (
-                    run.cancellation_reason or RetainedChatRunSettlementReason.CANCELLED
-                )
-                terminal_bytes = b""
+                try:
+                    async for chunk in stream:
+                        await self._append(
+                            run,
+                            encode_ui_sse_chunk(chunk).encode("utf-8"),
+                        )
+                except (asyncio.CancelledError, GeneratorExit) as exc:
+                    outcome = (
+                        RetainedChatRunOutcome.COMPLETED
+                        if run.execution.durable_commit_won
+                        else RetainedChatRunOutcome.CANCELLED
+                    )
+                    run.execution.select_terminal(
+                        outcome,
+                        error_type=(
+                            None
+                            if outcome is RetainedChatRunOutcome.COMPLETED
+                            else type(exc).__name__
+                        ),
+                    )
+                    raise
+                except Exception as exc:
+                    run.execution.select_terminal(
+                        RetainedChatRunOutcome.FAILED,
+                        error_type=type(exc).__name__,
+                    )
+                    raise
+                else:
+                    run.execution.select_terminal(RetainedChatRunOutcome.COMPLETED)
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            run.execution.select_terminal(
+                (
+                    RetainedChatRunOutcome.COMPLETED
+                    if run.execution.durable_commit_won
+                    else RetainedChatRunOutcome.CANCELLED
+                ),
+                error_type=(
+                    None if run.execution.durable_commit_won else type(exc).__name__
+                ),
+            )
         except _RetainedBufferLimitError:
             logger.warning(
                 "Retained chat stream exceeded its replay limit. "
@@ -673,8 +720,28 @@ class RetainedChatRunManager:
                 type(exc).__name__,
             )
         finally:
+            terminal = run.execution.terminal or run.execution.select_terminal(
+                RetainedChatRunOutcome.FAILED,
+                error_type="RuntimeError",
+            )
+            if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
+                terminal_bytes = _DONE_BYTES
+                settlement_reason = RetainedChatRunSettlementReason.COMPLETED
+            elif terminal.outcome is RetainedChatRunOutcome.CANCELLED:
+                terminal_bytes = b""
+                settlement_reason = (
+                    run.cancellation_reason or RetainedChatRunSettlementReason.CANCELLED
+                )
+            else:
+                terminal_bytes = _FAILURE_BYTES
+                settlement_reason = RetainedChatRunSettlementReason.FAILED
             settlement = asyncio.create_task(
-                self._settle(run, outcome, terminal_bytes, settlement_reason),
+                self._settle(
+                    run,
+                    terminal.outcome,
+                    terminal_bytes,
+                    settlement_reason,
+                ),
                 name=f"retained-chat-settlement:{run.thread_id}:{run.stream_id}",
             )
             try:
@@ -702,7 +769,12 @@ class RetainedChatRunManager:
                 or self._retained_bytes + self._reserved_terminal_bytes + len(chunk)
                 > self._limits.max_total_bytes
             ):
-                raise _RetainedBufferLimitError
+                failure = _RetainedBufferLimitError()
+                run.execution.select_terminal(
+                    RetainedChatRunOutcome.FAILED,
+                    error_type=type(failure).__name__,
+                )
+                raise failure
             run.chunks.append(chunk)
             run.byte_count += len(chunk)
             self._retained_bytes += len(chunk)

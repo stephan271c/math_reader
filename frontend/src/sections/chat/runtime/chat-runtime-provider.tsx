@@ -815,9 +815,6 @@ function useMathReaderThreadRuntime(
     transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
-    // The pinned AI SDK's error and finish notifications overlap for ordinary
-    // failures. Resume may also settle in the transport; repeated scoped
-    // invalidation is harmless, so no callback-count bookkeeping is needed.
     onFinish: resumableSession.handleSettlement,
   });
   const hydratedAtRef = useRef(0);
