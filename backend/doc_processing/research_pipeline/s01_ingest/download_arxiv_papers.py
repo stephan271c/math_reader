@@ -8,18 +8,28 @@ import asyncio
 import csv
 import json
 from pathlib import Path
+import time
 
 import requests
 
 from doc_processing.arxiv import (
-    AcquisitionPolicy,
     ArtifactKind,
-    ArxivAcquisitionClient,
-    ArxivRequestGate,
+    ArxivDownloadLimitError,
+    ArxivReference,
+    ArxivSourceFetch,
     ArxivSourceStatus,
+    ArxivTransportError,
+    ResolvedArxivMetadata,
     normalize_arxiv_reference,
 )
-from doc_processing.arxiv.requests_transport import RequestsArxivTransport
+from doc_processing.arxiv.acquisition import (
+    artifact_url,
+    collect_bounded,
+    parse_metadata,
+    validate_artifact_url,
+)
+from doc_processing.arxiv.contracts import HttpResult
+from doc_processing.arxiv.source_inspection import inspect_source_payload
 from project_paths import DATA_ROOT
 
 
@@ -27,6 +37,100 @@ BUCKET_SIZE = 100
 PROGRESS_FILE = "download_progress.json"
 REQUEST_INTERVAL_SECONDS = 3.0
 REQUEST_TIMEOUT_SECONDS = 60.0
+METADATA_MAX_BYTES = 2 * 1024 * 1024
+PDF_MAX_BYTES = 50 * 1024 * 1024
+SOURCE_MAX_BYTES = 25 * 1024 * 1024
+SOURCE_EXPANDED_MAX_BYTES = 100 * 1024 * 1024
+
+
+class ResearchArxivClient:
+    """Own the historical downloader's synchronous pacing and HTTP behavior."""
+
+    def __init__(self, session: requests.Session) -> None:
+        self.session = session
+        self._last_started_at: float | None = None
+
+    async def resolve_metadata(
+        self, requested: ArxivReference
+    ) -> ResolvedArxivMetadata:
+        result = await self.request(
+            requested,
+            ArtifactKind.metadata,
+            max_bytes=METADATA_MAX_BYTES,
+        )
+        if result.status_code != 200 or result.payload is None:
+            raise ArxivTransportError(f"metadata_http_{result.status_code}")
+        return parse_metadata(result.payload, requested=requested)
+
+    async def fetch_source(self, exact: ArxivReference) -> ArxivSourceFetch:
+        try:
+            result = await self.request(
+                exact,
+                ArtifactKind.source,
+                max_bytes=SOURCE_MAX_BYTES,
+            )
+        except ArxivDownloadLimitError:
+            return ArxivSourceFetch.unavailable("source_download_too_large")
+        if result.status_code in {403, 404}:
+            return ArxivSourceFetch.unavailable(f"source_http_{result.status_code}")
+        if result.status_code != 200 or result.payload is None:
+            return ArxivSourceFetch.transient(f"source_http_{result.status_code}")
+        try:
+            inspection = inspect_source_payload(
+                result.payload,
+                max_expanded_bytes=SOURCE_EXPANDED_MAX_BYTES,
+            )
+        except ValueError:
+            return ArxivSourceFetch.unavailable("source_archive_invalid_or_oversized")
+        if not inspection.contains_tex:
+            return ArxivSourceFetch.unavailable("source_contains_no_tex")
+        return ArxivSourceFetch.downloaded(
+            result.payload,
+            magic_type=inspection.magic_type,
+        )
+
+    async def request(
+        self,
+        reference: ArxivReference,
+        kind: ArtifactKind,
+        *,
+        max_bytes: int,
+    ) -> HttpResult:
+        url = validate_artifact_url(
+            artifact_url(reference, kind),
+            reference=reference,
+            kind=kind,
+        )
+        return await asyncio.to_thread(self._request, url, max_bytes)
+
+    def _request(self, url: str, max_bytes: int) -> HttpResult:
+        now = time.monotonic()
+        if self._last_started_at is not None:
+            remaining = REQUEST_INTERVAL_SECONDS - (now - self._last_started_at)
+            if remaining > 0:
+                time.sleep(remaining)
+        self._last_started_at = time.monotonic()
+        with self.session.get(
+            url,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            stream=True,
+            allow_redirects=False,
+        ) as response:
+            headers = {name.lower(): value for name, value in response.headers.items()}
+            if response.status_code != 200:
+                return HttpResult(response.status_code, None, headers)
+            content_length = response.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    if int(content_length) > max_bytes:
+                        raise ArxivDownloadLimitError()
+                except ValueError:
+                    pass
+            payload = collect_bounded(
+                response.iter_content(chunk_size=64 * 1024),
+                max_bytes=max_bytes,
+            )
+            return HttpResult(200, payload, headers)
 
 
 def load_papers_from_csv(csv_path: str) -> list[dict]:
@@ -65,7 +169,7 @@ async def download_paper(
     paper_id: str,
     paper_index: int,
     data_dir: str,
-    client: ArxivAcquisitionClient,
+    client: ResearchArxivClient,
     *,
     src_only: bool = False,
 ) -> tuple[bool, dict, bool]:
@@ -91,9 +195,7 @@ async def download_paper(
         metadata = await client.resolve_metadata(requested)
         exact = metadata.reference
         if not src_only and not pdf_path.exists():
-            pdf = await client.request(
-                exact, ArtifactKind.pdf, max_bytes=client.policy.pdf_max_bytes
-            )
+            pdf = await client.request(exact, ArtifactKind.pdf, max_bytes=PDF_MAX_BYTES)
             if pdf.status_code != 200 or pdf.payload is None:
                 result["pdf"] = {"success": False, "message": f"HTTP {pdf.status_code}"}
             else:
@@ -144,11 +246,7 @@ async def _run(args: argparse.Namespace) -> None:
                 "Accept-Encoding": "identity",
             }
         )
-        client = ArxivAcquisitionClient(
-            RequestsArxivTransport(session, timeout_seconds=REQUEST_TIMEOUT_SECONDS),
-            AcquisitionPolicy(),
-            gate=ArxivRequestGate(REQUEST_INTERVAL_SECONDS),
-        )
+        client = ResearchArxivClient(session)
         try:
             for index, paper in enumerate(pending, start=1):
                 success, result, permanent = await download_paper(

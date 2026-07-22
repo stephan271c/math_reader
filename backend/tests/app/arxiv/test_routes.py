@@ -177,6 +177,7 @@ async def test_arxiv_import_succeeds_when_source_is_unavailable(
     app,
     client,
     session_factory,
+    captured_document_tasks,
     pdf_bytes: bytes,
 ) -> None:
     project_id = await _create_project(client)
@@ -192,6 +193,8 @@ async def test_arxiv_import_succeeds_when_source_is_unavailable(
     )
 
     assert response.status_code == 201
+    assert len(captured_document_tasks.ocr_calls) == 1
+    assert captured_document_tasks.ocr_calls[0].document_id == response.json()["id"]
     async with session_factory() as session:
         provenance = await session.get(
             ArxivDocumentSource,

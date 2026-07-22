@@ -1,6 +1,5 @@
-"""Canonical production-neutral arXiv acquisition package."""
+"""Canonical production-neutral arXiv identity and source contracts."""
 
-from .acquisition import AcquisitionPolicy, ArxivAcquisitionClient, ArxivRequestGate
 from .contracts import (
     AcquiredArxivDocument,
     ArtifactKind,
@@ -21,13 +20,10 @@ from .source_inspection import inspect_source_payload
 
 __all__ = [
     "AcquiredArxivDocument",
-    "AcquisitionPolicy",
     "ArtifactKind",
-    "ArxivAcquisitionClient",
     "ArxivDownloadLimitError",
     "ArxivRedirectError",
     "ArxivReference",
-    "ArxivRequestGate",
     "ArxivSourceFetch",
     "ArxivSourceMagicType",
     "ArxivSourceStatus",

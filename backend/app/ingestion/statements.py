@@ -144,7 +144,8 @@ class StatementExtractionService:
                 self.session_factory,
                 document_id=document_id,
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
-                aux_compiler_identity=self.settings.tex_aux_compiler_identity,
+                aux_engine=self.settings.tex_aux_engine,
+                aux_timeout_seconds=self.settings.tex_aux_timeout_seconds,
             )
         except OptionalTexSourceFailure as exc:
             await record_tex_pipeline_failure(
@@ -303,7 +304,7 @@ class StatementExtractionService:
                     aux_compilation_json=aux_payload,
                     aux_compilation_sha256=canonical_json_sha256(aux_payload),
                     aux_compiler_version=str(
-                        tex_result.aux.metadata.get("compiler_identity")
+                        tex_result.aux.metadata.get("runner_policy_version")
                         or "disabled-or-unavailable"
                     ),
                     reconciliation_json=reconciliation,

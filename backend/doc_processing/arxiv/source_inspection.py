@@ -48,15 +48,20 @@ def inspect_source_payload(
 
 
 def _bounded_gzip(payload: bytes, limit: int) -> bytes:
-    decoder = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-    expanded = decoder.decompress(payload, limit + 1)
-    if len(expanded) > limit or decoder.unconsumed_tail:
-        raise ValueError("source payload exceeds expanded inspection limit")
-    expanded += decoder.flush(limit + 1 - len(expanded))
+    try:
+        decoder = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        expanded = decoder.decompress(payload, limit + 1)
+        if len(expanded) > limit or decoder.unconsumed_tail:
+            raise ValueError("source payload exceeds expanded inspection limit")
+        expanded += decoder.flush(limit + 1 - len(expanded))
+    except zlib.error as exc:
+        raise ValueError("source gzip payload is malformed") from exc
     if len(expanded) > limit:
         raise ValueError("source payload exceeds expanded inspection limit")
     if not decoder.eof:
         raise ValueError("source gzip payload is truncated")
+    if decoder.unused_data:
+        raise ValueError("source gzip payload contains trailing members")
     return expanded
 
 

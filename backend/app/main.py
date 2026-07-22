@@ -43,8 +43,6 @@ from app.settings.ocr import (
     OcrConfigRepository,
     OcrSettingsService,
 )
-from doc_processing.arxiv import ArxivRequestGate
-
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +91,6 @@ async def _lifespan(app: FastAPI):
     app.state.arxiv_client = ArxivClient(
         arxiv_http_client,
         app.state.settings,
-        limiter=ArxivRequestGate(app.state.settings.arxiv_request_interval_seconds),
     )
     # Retention cleanup is best effort; serving should not wait on daily
     # maintenance once required chat startup checks have completed.

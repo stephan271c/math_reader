@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Historical corpus layout and source-archive adapters.
+"""Source-archive helpers for the research statement-extraction layout.
 
 The extractor treats Kaggle/arXiv source submissions as either tarballs or a
 single gzipped payload named with a ``_source.tar.gz`` suffix. Decompressed
-single-file payloads are written as TeX inputs for later filtering. Canonical
-AUX compilation lives in :mod:`doc_processing.tex_source`.
+single-file payloads are written as TeX inputs for later filtering.
 """
 
 from __future__ import annotations

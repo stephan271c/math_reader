@@ -32,28 +32,6 @@ def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
     assert not hasattr(app.state, "ocr_provider")
 
 
-async def test_lifespan_passes_configured_interval_to_process_arxiv_gate(
-    monkeypatch,
-) -> None:
-    async def no_op(*args, **kwargs) -> None:
-        return None
-
-    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
-    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
-    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
-
-    app = FastAPI()
-    app.state.settings = Settings(
-        _env_file=None,
-        ocr_enabled=False,
-        arxiv_request_interval_seconds=7.25,
-    )
-    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
-
-    async with main_module._lifespan(app):
-        assert app.state.arxiv_client.core.gate.interval_seconds == 7.25
-
-
 async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe(
     monkeypatch,
 ) -> None:

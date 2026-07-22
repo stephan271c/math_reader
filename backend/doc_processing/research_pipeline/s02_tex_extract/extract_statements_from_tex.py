@@ -9,6 +9,7 @@ private extraction metadata is stripped before persistence.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import json
 import shutil
 from pathlib import Path
@@ -17,13 +18,13 @@ from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
     build_reference_policy,
 )
-from doc_processing.tex_source import extract_tex_directory, legacy_payload_from_result
-from doc_processing.tex_source.aux_compiler import RestrictedAuxCompiler
+from doc_processing.tex_source import (
+    compile_aux as compile_aux_source,
+    extract_tex_directory,
+    legacy_payload_from_result,
+)
 from project_paths import DATA_ROOT
 from .source_archive_utils import extract_source, get_paper_directory
-
-
-RESEARCH_AUX_COMPILER_IDENTITY = "texlive-research-runtime-2026.1"
 
 
 def process_paper(
@@ -32,7 +33,8 @@ def process_paper(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
-    aux_compiler_identity: str = RESEARCH_AUX_COMPILER_IDENTITY,
+    aux_engine: str = "pdflatex",
+    aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
 ) -> dict | None:
     """Adapt one historical paper directory to the promoted typed extractor."""
@@ -48,7 +50,11 @@ def process_paper(
     typed_result = extract_tex_directory(
         source_dir,
         aux_compiler=(
-            RestrictedAuxCompiler(compiler_identity=aux_compiler_identity)
+            partial(
+                compile_aux_source,
+                engine=aux_engine,
+                timeout_seconds=aux_timeout_seconds,
+            )
             if compile_aux
             else None
         ),
@@ -81,7 +87,8 @@ def process_all_papers(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
-    aux_compiler_identity: str = RESEARCH_AUX_COMPILER_IDENTITY,
+    aux_engine: str = "pdflatex",
+    aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
 ) -> list[dict]:
     results = []
@@ -109,7 +116,8 @@ def process_all_papers(
                 data_dir,
                 cleanup=cleanup,
                 compile_aux=compile_aux,
-                aux_compiler_identity=aux_compiler_identity,
+                aux_engine=aux_engine,
+                aux_timeout_seconds=aux_timeout_seconds,
                 reference_policy=reference_policy,
             )
             if result:
@@ -148,9 +156,15 @@ def main() -> int:
         help="Disable best-effort pdflatex aux extraction",
     )
     parser.add_argument(
-        "--aux-compiler-identity",
-        default=RESEARCH_AUX_COMPILER_IDENTITY,
-        help="Immutable TeX Live/runtime identity used for AUX cache provenance",
+        "--aux-engine",
+        default="pdflatex",
+        help="TeX engine used for the one AUX compilation attempt",
+    )
+    parser.add_argument(
+        "--aux-timeout-seconds",
+        type=float,
+        default=45.0,
+        help="Overall timeout shared by at most two TeX passes",
     )
     parser.add_argument(
         "--reference-profile",
@@ -201,7 +215,8 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_compiler_identity=args.aux_compiler_identity,
+            aux_engine=args.aux_engine,
+            aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )
         if result:
@@ -214,7 +229,8 @@ def main() -> int:
             subdir=args.subdir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_compiler_identity=args.aux_compiler_identity,
+            aux_engine=args.aux_engine,
+            aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)
@@ -228,7 +244,8 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_compiler_identity=args.aux_compiler_identity,
+            aux_engine=args.aux_engine,
+            aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)

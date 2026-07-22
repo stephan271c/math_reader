@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, replace
 import hashlib
 import json
+from threading import Event
 
 import pytest
 from sqlalchemy import select
@@ -13,16 +15,16 @@ from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.ingestion.tex_observability import tex_aux_payload
 from app.observability.models import ObservabilityEvent
-from core.digests import canonical_json_sha256
-from doc_processing.tex_source import TRUSTED_ARXIV_LOCAL_PROFILE
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.tex_source import AuxCompilationResult, TexExtractionResult
+from doc_processing.tex_source import (
+    AuxCompilationResult,
+    TRUSTED_ARXIV_LOCAL_PROFILE,
+    TexExtractionResult,
+)
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
-def _tex_result(
-    *, compiler_identity: str = "texlive-test-runtime-2026.1"
-) -> TexExtractionResult:
+def _tex_result() -> TexExtractionResult:
     return TexExtractionResult(
         schema_version=1,
         status="available",
@@ -37,11 +39,9 @@ def _tex_result(
         aux=AuxCompilationResult(
             status="available",
             metadata={
-                "compiler_identity": compiler_identity,
                 "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-                "runner_policy_version": "trusted-arxiv-local-v1",
-                "aux_parser_version": "aux-parser-v1",
-                "cache_key": "a" * 64,
+                "runner_policy_version": "trusted-arxiv-local-v3",
+                "aux_parser_version": "aux-parser-v3",
             },
         ),
     )
@@ -82,11 +82,11 @@ async def test_ordinary_pdf_document_never_constructs_aux_runner(
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
 
-    def forbidden_compiler(**kwargs):
+    def forbidden_compiler(*args, **kwargs):
         raise AssertionError("ordinary PDF reached the AUX runner")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.build_aux_compiler",
+        "app.ingestion.tex_source.compile_aux",
         forbidden_compiler,
     )
 
@@ -111,11 +111,11 @@ async def test_noncanonical_downloaded_source_never_constructs_aux_runner(
         source.source_url = "https://arxiv.org/e-print/2012.40012v2"
         await session.commit()
 
-    def forbidden_compiler(**kwargs):
+    def forbidden_compiler(*args, **kwargs):
         raise AssertionError("noncanonical provenance reached the AUX runner")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.build_aux_compiler",
+        "app.ingestion.tex_source.compile_aux",
         forbidden_compiler,
     )
 
@@ -140,34 +140,28 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
         ocr_blocks_json=canonical_ocr_payload("True.", index=1),
     )
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
-    compiler_constructions = 0
 
-    class StubTrustedCompiler:
-        pass
+    def stub_compile_aux(*args, **kwargs):
+        raise AssertionError("fake extractor should not invoke the compiler")
 
-    def build_stub_compiler(**kwargs):
-        nonlocal compiler_constructions
-        assert kwargs["compiler_identity"] == "fixture-texlive-identity"
-        compiler_constructions += 1
-        return StubTrustedCompiler()
+    expected = _tex_result()
 
-    expected = _tex_result(compiler_identity="fixture-texlive-identity")
-
-    def fake_extract(
-        archive_path,
-        workspace,
-        *,
-        aux_compiler,
-        source_artifact_hash,
-    ):
+    def fake_extract(archive_path, workspace, *, aux_compiler):
         assert archive_path.read_bytes() == source_payload
-        assert source_artifact_hash == hashlib.sha256(source_payload).hexdigest()
-        assert isinstance(aux_compiler, StubTrustedCompiler)
+        assert aux_compiler.func is stub_compile_aux
+        assert set(aux_compiler.keywords) == {
+            "engine",
+            "timeout_seconds",
+            "cancellation_event",
+        }
+        assert aux_compiler.keywords["engine"] == "xelatex"
+        assert aux_compiler.keywords["timeout_seconds"] == 12.5
+        assert isinstance(aux_compiler.keywords["cancellation_event"], Event)
         return expected
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.build_aux_compiler",
-        build_stub_compiler,
+        "app.ingestion.tex_source.compile_aux",
+        stub_compile_aux,
     )
     monkeypatch.setattr(
         "app.ingestion.tex_source.extract_tex_source",
@@ -177,11 +171,11 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     result = await load_document_tex_result(
         session_factory,
         document_id=document_id,
-        aux_compiler_identity="fixture-texlive-identity",
+        aux_engine="xelatex",
+        aux_timeout_seconds=12.5,
     )
 
     assert result is expected
-    assert compiler_constructions == 1
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
 
 
@@ -226,24 +220,17 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
 
-    def forbidden_compiler(**kwargs):
+    def forbidden_compiler(*args, **kwargs):
         raise AssertionError("disabled AUX execution constructed the runner")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.build_aux_compiler",
+        "app.ingestion.tex_source.compile_aux",
         forbidden_compiler,
     )
     expected = replace(_tex_result(), aux=AuxCompilationResult())
 
-    def fake_extract(
-        archive_path,
-        workspace,
-        *,
-        aux_compiler,
-        source_artifact_hash,
-    ):
+    def fake_extract(archive_path, workspace, *, aux_compiler):
         assert archive_path.read_bytes() == source_payload
-        assert source_artifact_hash == hashlib.sha256(source_payload).hexdigest()
         assert aux_compiler is None
         return expected
 
@@ -279,7 +266,7 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
         "aux_label_mapping_count": 0,
         "aux_bibliography_mapping_count": 0,
         "aux_runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-        "aux_runner_policy_version": "trusted-arxiv-local-v1",
+        "aux_runner_policy_version": "trusted-arxiv-local-v3",
     }
     metadata["runner_profile"] = "/private/runner"
     metadata["runner_policy_version"] = "/private/policy"
@@ -300,25 +287,22 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
-    expected = _tex_result(compiler_identity="texlive-local-runtime-2026.1")
+    expected = _tex_result()
     received: list[bytes] = []
     aux_modes: list[bool] = []
-    persisted_payloads: list[dict[str, object] | None] = []
-    persisted_hashes: list[str | None] = []
+    aux_settings: list[tuple[str, float]] = []
 
     def fake_extract(
         payload: bytes,
         *,
         aux_compilation_enabled: bool,
-        aux_compiler_identity: str,
-        persisted_aux_payload: dict[str, object] | None,
-        persisted_aux_sha256: str | None,
+        aux_engine: str,
+        aux_timeout_seconds: float,
+        cancellation_event: Event | None,
     ) -> TexExtractionResult:
         received.append(payload)
         aux_modes.append(aux_compilation_enabled)
-        persisted_payloads.append(persisted_aux_payload)
-        persisted_hashes.append(persisted_aux_sha256)
-        assert aux_compiler_identity == "texlive-local-runtime-2026.1"
+        aux_settings.append((aux_engine, aux_timeout_seconds))
         return expected
 
     monkeypatch.setattr(
@@ -335,17 +319,17 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
+            aux_engine="xelatex",
+            aux_timeout_seconds=8.0,
         )
         is expected
     )
     assert received == [b"archive-bytes", b"archive-bytes"]
     assert aux_modes == [True, False]
-    expected_aux_payload = json.loads(json.dumps(asdict(expected.aux)))
-    assert persisted_payloads == [None, expected_aux_payload]
-    assert persisted_hashes == [None, canonical_json_sha256(expected_aux_payload)]
+    assert aux_settings == [("pdflatex", 45.0), ("xelatex", 8.0)]
 
 
-async def test_reconciliation_failure_keeps_immediately_committed_aux_cache(
+async def test_load_document_tex_result_cancellation_reaches_worker(
     session_factory,
     app_factory,
     monkeypatch,
@@ -355,109 +339,37 @@ async def test_reconciliation_failure_keeps_immediately_committed_aux_cache(
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
-    expected = _tex_result()
-    received_cache_payloads: list[dict[str, object] | None] = []
+    started = Event()
+    stopped = Event()
 
-    def fake_extract(
+    def blocking_extract(
         payload: bytes,
         *,
         aux_compilation_enabled: bool,
-        aux_compiler_identity: str,
-        persisted_aux_payload: dict[str, object] | None,
-        persisted_aux_sha256: str | None,
+        aux_engine: str,
+        aux_timeout_seconds: float,
+        cancellation_event: Event | None,
     ) -> TexExtractionResult:
-        assert payload == b"archive-bytes"
-        assert aux_compilation_enabled
-        assert aux_compiler_identity == "texlive-test-runtime-2026.1"
-        received_cache_payloads.append(persisted_aux_payload)
-        if persisted_aux_payload is None:
-            assert persisted_aux_sha256 is None
-        else:
-            assert persisted_aux_sha256 == canonical_json_sha256(persisted_aux_payload)
-        return expected
-
-    async def fail_reconciliation(**kwargs):
-        assert kwargs["tex_result"] is expected
-        raise RuntimeError("simulated reconciliation failure")
+        assert cancellation_event is not None
+        started.set()
+        assert cancellation_event.wait(timeout=2)
+        stopped.set()
+        return _tex_result()
 
     monkeypatch.setattr(
         "app.ingestion.tex_source._extract_source_archive",
-        fake_extract,
+        blocking_extract,
     )
-    monkeypatch.setattr(
-        "app.ingestion.statements.run_statement_pipeline_async",
-        fail_reconciliation,
+    task = asyncio.create_task(
+        load_document_tex_result(session_factory, document_id=document_id)
     )
+    assert await asyncio.to_thread(started.wait, 1)
 
-    with pytest.raises(RuntimeError, match="reconciliation failure"):
-        await StatementExtractionService(
-            session_factory,
-            settings=Settings(
-                _env_file=None,
-                tex_aux_compilation_enabled=True,
-                tex_aux_compiler_identity="texlive-test-runtime-2026.1",
-            ),
-        ).run_statement_extraction(
-            document_id=document_id,
-            config=StatementPipelineConfig(),
-        )
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
-    expected_aux_payload = json.loads(json.dumps(asdict(expected.aux)))
-    async with session_factory() as session:
-        stored = await session.get(ArxivDocumentSource, document_id)
-        assert stored is not None
-        assert stored.aux_compilation_json == expected_aux_payload
-        assert stored.aux_compilation_sha256 == canonical_json_sha256(
-            expected_aux_payload
-        )
-        assert stored.aux_compiler_version == "texlive-test-runtime-2026.1"
-        assert stored.tex_extraction_json is None
-        assert stored.reconciliation_json is None
-
-    assert (
-        await load_document_tex_result(
-            session_factory,
-            document_id=document_id,
-            aux_compiler_identity="texlive-test-runtime-2026.1",
-        )
-        is expected
-    )
-    assert received_cache_payloads == [None, expected_aux_payload]
-
-
-@pytest.mark.parametrize("status", ["failed", "timed_out"])
-async def test_retryable_aux_result_is_not_committed_to_durable_cache(
-    session_factory,
-    app_factory,
-    monkeypatch,
-    status: str,
-) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="Statement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
-    )
-    await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
-    base = _tex_result()
-    expected = replace(
-        base,
-        aux=replace(base.aux, status=status),  # type: ignore[arg-type]
-    )
-
-    monkeypatch.setattr(
-        "app.ingestion.tex_source._extract_source_archive",
-        lambda *args, **kwargs: expected,
-    )
-
-    assert (
-        await load_document_tex_result(session_factory, document_id=document_id)
-        is expected
-    )
-    async with session_factory() as session:
-        stored = await session.get(ArxivDocumentSource, document_id)
-        assert stored is not None
-        assert stored.aux_compilation_json is None
-        assert stored.aux_compilation_sha256 is None
-        assert stored.aux_compiler_version is None
+    assert stopped.is_set()
 
 
 async def test_statement_service_passes_tex_result_and_atomically_stores_provenance(
@@ -505,7 +417,8 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
 
     async def fake_load(*args, **kwargs):
         assert kwargs["aux_compilation_enabled"] is False
-        assert kwargs["aux_compiler_identity"] == "texlive-test-runtime-2026.1"
+        assert kwargs["aux_engine"] == "pdflatex"
+        assert kwargs["aux_timeout_seconds"] == 45.0
         return tex_result
 
     async def fake_pipeline(**kwargs):
@@ -536,11 +449,7 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
 
     await StatementExtractionService(
         session_factory,
-        settings=Settings(
-            _env_file=None,
-            tex_aux_compilation_enabled=False,
-            tex_aux_compiler_identity="texlive-test-runtime-2026.1",
-        ),
+        settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
@@ -555,7 +464,7 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         )
         assert stored.reconciliation_json == reconciliation
         assert stored.tex_extractor_version == "schema-1"
-        assert stored.aux_compiler_version == "texlive-test-runtime-2026.1"
+        assert stored.aux_compiler_version == "trusted-arxiv-local-v3"
         assert stored.matcher_version == "policy-v1"
 
         events = list(
@@ -594,7 +503,6 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         persisted_payloads = " ".join(str(event.payload_json) for event in events)
         assert "raw-tex-secret" not in persisted_payloads
         assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
-        assert "texlive-test-runtime-2026.1" not in persisted_payloads
         assert "pdflatex" not in persisted_payloads
 
 

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from dataclasses import asdict
+from contextlib import suppress
+from functools import partial
 import hashlib
 from pathlib import Path
 import tempfile
+from threading import Event
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
-from app.core.config import TEX_AUX_COMPILER_IDENTITY_DEFAULT
-from app.tex_aux.compiler import build_aux_compiler
-from core.digests import canonical_json_sha256
-from doc_processing.tex_source import TexExtractionResult, extract_tex_source
+from doc_processing.tex_source import (
+    TexExtractionResult,
+    compile_aux,
+    extract_tex_source,
+)
 from doc_processing.arxiv import normalize_arxiv_reference
 
 
@@ -76,9 +78,9 @@ def _extract_source_archive(
     source_archive: bytes,
     *,
     aux_compilation_enabled: bool,
-    aux_compiler_identity: str,
-    persisted_aux_payload: dict[str, object] | None,
-    persisted_aux_sha256: str | None,
+    aux_engine: str,
+    aux_timeout_seconds: float,
+    cancellation_event: Event | None = None,
 ) -> TexExtractionResult:
     try:
         with tempfile.TemporaryDirectory(prefix="math-reader-tex-") as raw_workspace:
@@ -88,14 +90,12 @@ def _extract_source_archive(
             return extract_tex_source(
                 archive_path,
                 workspace,
-                source_artifact_hash=hashlib.sha256(source_archive).hexdigest(),
-                # Only validated canonical arXiv source may reach this trusted local
-                # runner. It is a reliability boundary, not a hostile-input sandbox.
                 aux_compiler=(
-                    build_aux_compiler(
-                        compiler_identity=aux_compiler_identity,
-                        persisted_payload=persisted_aux_payload,
-                        persisted_sha256=persisted_aux_sha256,
+                    partial(
+                        compile_aux,
+                        engine=aux_engine,
+                        timeout_seconds=aux_timeout_seconds,
+                        cancellation_event=cancellation_event,
                     )
                     if aux_compilation_enabled
                     else None
@@ -112,7 +112,8 @@ async def load_document_tex_result(
     *,
     document_id: UUID,
     aux_compilation_enabled: bool = True,
-    aux_compiler_identity: str = TEX_AUX_COMPILER_IDENTITY_DEFAULT,
+    aux_engine: str = "pdflatex",
+    aux_timeout_seconds: float = 45.0,
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
@@ -123,50 +124,32 @@ async def load_document_tex_result(
         source_archive = _canonical_downloaded_source_archive(source)
         if source_archive is None:
             return None
-        persisted_aux_payload = (
-            dict(source.aux_compilation_json)
-            if source.aux_compilation_json is not None
-            else None
-        )
-        persisted_aux_sha256 = source.aux_compilation_sha256
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
-    result = await asyncio.to_thread(
-        _extract_source_archive,
-        source_archive,
-        aux_compilation_enabled=aux_compilation_enabled,
-        aux_compiler_identity=aux_compiler_identity,
-        persisted_aux_payload=persisted_aux_payload,
-        persisted_aux_sha256=persisted_aux_sha256,
+    # A shielded worker plus an explicit event lets task cancellation reach the
+    # subprocess group before this coroutine propagates CancelledError.
+    cancellation_event = Event()
+    worker = asyncio.create_task(
+        asyncio.to_thread(
+            _extract_source_archive,
+            source_archive,
+            aux_compilation_enabled=aux_compilation_enabled,
+            aux_engine=aux_engine,
+            aux_timeout_seconds=aux_timeout_seconds,
+            cancellation_event=cancellation_event,
+        )
     )
-    metadata = result.aux.metadata
-    cache_key = metadata.get("cache_key") if isinstance(metadata, Mapping) else None
-    compiler_identity = (
-        metadata.get("compiler_identity") if isinstance(metadata, Mapping) else None
-    )
-    if (
-        aux_compilation_enabled
-        and result.aux.status in {"available", "unavailable"}
-        and isinstance(cache_key, str)
-        and cache_key
-        and isinstance(compiler_identity, str)
-        and compiler_identity
-        and compiler_identity == aux_compiler_identity
-    ):
-        # Commit the reusable compiler result in its own transaction. Later
-        # reconciliation or statement-storage failures must not discard it.
-        aux_payload = asdict(result.aux)
-        async with session_factory() as aux_session:
-            await ArxivDocumentSourceRepository(
-                aux_session
-            ).store_aux_compilation_cache(
-                document_id=document_id,
-                aux_compilation_json=aux_payload,
-                aux_compilation_sha256=canonical_json_sha256(aux_payload),
-                aux_compiler_version=compiler_identity,
-            )
-            await aux_session.commit()
-    return result
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancellation_event.set()
+        while not worker.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(worker)
+        if not worker.cancelled():
+            with suppress(Exception):
+                worker.result()
+        raise
 
 
 __all__ = [

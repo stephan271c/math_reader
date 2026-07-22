@@ -1,44 +1,39 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator
+import gzip
 
 import pytest
 
 from doc_processing.arxiv import (
-    AcquisitionPolicy,
     ArtifactKind,
-    ArxivAcquisitionClient,
+    ArxivDownloadLimitError,
     ArxivRedirectError,
-    ArxivRequestGate,
+    ArxivTransportError,
     normalize_arxiv_reference,
 )
-from doc_processing.arxiv.contracts import HttpResult
+from doc_processing.arxiv.acquisition import (
+    collect_bounded,
+    collect_bounded_async,
+    parse_metadata,
+    validate_artifact_url,
+)
+from doc_processing.arxiv.source_inspection import inspect_source_payload
 
 
-class _SequenceTransport:
-    def __init__(self, responses: list[HttpResult]) -> None:
-        self.responses = responses
-        self.urls: list[str] = []
-
-    async def request(self, url: str, *, max_bytes: int) -> HttpResult:
-        del max_bytes
-        self.urls.append(url)
-        return self.responses.pop(0)
+def _feed(*entries: str) -> bytes:
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom">' + "".join(entries) + "</feed>"
+    ).encode()
 
 
-class _CountingGate(ArxivRequestGate):
-    def __init__(self) -> None:
-        super().__init__(0)
-        self.calls = 0
-
-    async def run(self, operation: Callable[[], Awaitable[object]]) -> object:
-        self.calls += 1
-        return await super().run(operation)
+def _entry(entry_id: str, *links: str) -> str:
+    rendered_links = "".join(f'<link href="{link}"/>' for link in links)
+    return f"<entry><id>{entry_id}</id>{rendered_links}</entry>"
 
 
 @pytest.mark.parametrize(
-    ("kind", "location"),
+    ("kind", "url"),
     [
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013v1.pdf"),
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40014v2.pdf"),
@@ -49,97 +44,102 @@ class _CountingGate(ArxivRequestGate):
         (ArtifactKind.metadata, "https://arxiv.org/abs/2012.40013v2"),
     ],
 )
-async def test_redirects_cannot_change_exact_artifact_identity(
+def test_artifact_urls_cannot_change_identity_or_kind(
     kind: ArtifactKind,
-    location: str,
+    url: str,
 ) -> None:
-    transport = _SequenceTransport([HttpResult(302, None, {"location": location})])
-    client = ArxivAcquisitionClient(
-        transport,
-        AcquisitionPolicy(max_retries=0),
-        gate=ArxivRequestGate(0),
-    )
-
     with pytest.raises(ArxivRedirectError):
-        await client.request(
-            normalize_arxiv_reference("2012.40013v2"),
-            kind,
-            max_bytes=1024,
+        validate_artifact_url(
+            url,
+            reference=normalize_arxiv_reference("2012.40013v2"),
+            kind=kind,
         )
 
-    assert len(transport.urls) == 1
 
-
-async def test_redirects_and_retries_use_the_same_request_gate() -> None:
-    transport = _SequenceTransport(
-        [
-            HttpResult(503, None, {}),
-            HttpResult(
-                302,
-                None,
-                {"location": "https://www.arxiv.org/pdf/2012.40013v2.pdf"},
-            ),
-            HttpResult(200, b"%PDF-1.7", {}),
-        ]
-    )
-    gate = _CountingGate()
-
-    async def no_sleep(_: float) -> None:
-        return None
-
-    client = ArxivAcquisitionClient(
-        transport,
-        AcquisitionPolicy(max_retries=1, retry_backoff_seconds=0),
-        gate=gate,
-        sleep=no_sleep,
-        jitter=lambda _: 0,
+def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
+    payload = _feed(
+        _entry(
+            "https://arxiv.org/abs/2012.40014",
+            "https://arxiv.org/abs/2012.40013v2",
+        )
     )
 
-    response = await client.request(
-        normalize_arxiv_reference("2012.40013v2"),
-        ArtifactKind.pdf,
-        max_bytes=1024,
+    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+        parse_metadata(
+            payload,
+            requested=normalize_arxiv_reference("2012.40013"),
+        )
+
+
+@pytest.mark.parametrize(
+    "contradictory_link",
+    [
+        "https://arxiv.org/pdf/2012.40014v2.pdf",
+        "https://arxiv.org/abs/2012.40013v3",
+        "https://arxiv.org/pdf/2012.40014v2.pdf?also=2012.40013v2",
+    ],
+)
+def test_metadata_rejects_contradictory_same_entry_identity(
+    contradictory_link: str,
+) -> None:
+    payload = _feed(
+        _entry(
+            "https://arxiv.org/abs/2012.40013",
+            "https://arxiv.org/abs/2012.40013v2",
+            contradictory_link,
+        )
     )
 
-    assert response.payload == b"%PDF-1.7"
-    assert gate.calls == 3
+    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+        parse_metadata(
+            payload,
+            requested=normalize_arxiv_reference("2012.40013"),
+        )
 
 
-async def test_request_gate_serializes_concurrent_operations_at_configured_delay() -> (
-    None
-):
-    now = 0.0
-    delays: list[float] = []
-    starts: list[str] = []
-    first_started = asyncio.Event()
-    release_first = asyncio.Event()
+def test_metadata_accepts_exactly_one_matching_entry() -> None:
+    payload = _feed(
+        _entry(
+            "https://arxiv.org/abs/2012.40014",
+            "https://arxiv.org/abs/2012.40014v1",
+        ),
+        _entry(
+            "https://arxiv.org/abs/2012.40013",
+            "https://arxiv.org/pdf/2012.40013v2.pdf",
+        ),
+    )
 
-    def clock() -> float:
-        return now
+    metadata = parse_metadata(
+        payload,
+        requested=normalize_arxiv_reference("2012.40013"),
+    )
 
-    async def advance(delay: float) -> None:
-        nonlocal now
-        delays.append(delay)
-        now += delay
+    assert metadata.reference.requested_id == "2012.40013v2"
 
-    gate = ArxivRequestGate(2.5, clock=clock, sleep=advance)
 
-    async def first() -> None:
-        starts.append("first")
-        first_started.set()
-        await release_first.wait()
+def test_bounded_sync_collection_rejects_streamed_overflow() -> None:
+    with pytest.raises(ArxivDownloadLimitError):
+        collect_bounded([b"123", b"456"], max_bytes=5)
 
-    async def second() -> None:
-        starts.append("second")
 
-    first_task = asyncio.create_task(gate.run(first))
-    await first_started.wait()
-    second_task = asyncio.create_task(gate.run(second))
-    await asyncio.sleep(0)
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"\x1f\x8bnotgzip",
+        gzip.compress(b"\\documentclass{article}") + gzip.compress(b"x" * 10_000),
+    ],
+)
+def test_source_inspection_rejects_malformed_or_concatenated_gzip(
+    payload: bytes,
+) -> None:
+    with pytest.raises(ValueError):
+        inspect_source_payload(payload, max_expanded_bytes=100)
 
-    assert starts == ["first"]
-    release_first.set()
-    await asyncio.gather(first_task, second_task)
 
-    assert starts == ["first", "second"]
-    assert delays == [2.5]
+async def test_bounded_async_collection_rejects_streamed_overflow() -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"123"
+        yield b"456"
+
+    with pytest.raises(ArxivDownloadLimitError):
+        await collect_bounded_async(chunks(), max_bytes=5)

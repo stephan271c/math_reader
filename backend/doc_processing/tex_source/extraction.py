@@ -17,7 +17,6 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from .archive import materialize_source_archive
 from .contracts import (
     ArchiveLimits,
-    AuxCompilationInput,
     AuxCompilationResult,
     AuxCompiler,
     ProofOwnershipEvidence,
@@ -825,7 +824,6 @@ def extract_tex_directory(
     *,
     aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
-    source_artifact_hash: str | None = None,
 ) -> TexExtractionResult:
     """Extract typed statements and reference evidence from one explicit tree."""
 
@@ -891,18 +889,23 @@ def extract_tex_directory(
         row["index"] = index
 
     aux = AuxCompilationResult()
-    if aux_compiler is not None:
+    root_fallback = any(item.code == "root_fallback" for item in graph.diagnostics)
+    if aux_compiler is not None and root_fallback:
+        aux = AuxCompilationResult(
+            status="unavailable",
+            diagnostics=(
+                TexSourceDiagnostic(
+                    code="aux_compilation_skipped_root_fallback",
+                    message=(
+                        "AUX compilation was skipped because no document root "
+                        "could be identified"
+                    ),
+                ),
+            ),
+        )
+    elif aux_compiler is not None:
         try:
-            aux = aux_compiler.compile(
-                AuxCompilationInput(
-                    source_root=source_root,
-                    selected_root=graph.selected_root,
-                    reachable_files=graph.reachable_files,
-                    source_tree_hash=graph.source_tree_hash,
-                    source_artifact_hash=source_artifact_hash,
-                    candidate_roots=graph.aux_root_candidates,
-                )
-            )
+            aux = aux_compiler(source_root, graph.selected_root)
         except Exception as exc:
             aux = AuxCompilationResult(
                 status="failed",
@@ -1003,7 +1006,6 @@ def extract_tex_source(
     limits: ArchiveLimits | None = None,
     aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
-    source_artifact_hash: str | None = None,
 ) -> TexExtractionResult:
     """Materialize one source payload and extract a typed result."""
 
@@ -1022,7 +1024,6 @@ def extract_tex_source(
         materialized.source_root,
         aux_compiler=aux_compiler,
         reference_policy=reference_policy,
-        source_artifact_hash=source_artifact_hash,
     )
 
 

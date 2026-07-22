@@ -6,25 +6,11 @@ directory and receive immutable, typed source facts.
 """
 
 from .archive import materialize_source_archive
-from .aux_compiler import (
-    AuxAttemptRecord,
-    AuxOutputLimitError,
-    AuxProcessOutcome,
-    AuxResourceLimits,
-    RestrictedAuxCompiler,
-    RestrictedAuxCompilerPolicy,
-    TRUSTED_ARXIV_LOCAL_PROFILE,
-    aux_cache_key,
-    default_aux_process_runner,
-    parse_aux_outputs,
-)
 from .contracts import (
     ArchiveLimits,
     ArchiveMaterializationResult,
-    AuxCompilationInput,
     AuxCompilationResult,
     AuxCompiler,
-    AuxRootCandidate,
     ProofAssociationStatus,
     ProofOwnershipEvidence,
     SourceGraph,
@@ -38,6 +24,13 @@ from .contracts import (
     TexSourceSpan,
     TexStatement,
 )
+from .aux_compiler import (
+    AuxCompilationLimits,
+    AuxOutputError,
+    AuxProcessOutcome,
+    TRUSTED_ARXIV_LOCAL_PROFILE,
+    compile_aux,
+)
 from .extraction import (
     TEX_EXTRACTION_SCHEMA_VERSION,
     extract_tex_directory,
@@ -49,20 +42,15 @@ from .source_graph import select_source_graph
 __all__ = [
     "ArchiveLimits",
     "ArchiveMaterializationResult",
-    "AuxAttemptRecord",
-    "AuxCompilationInput",
+    "AuxCompilationLimits",
     "AuxCompilationResult",
     "AuxCompiler",
-    "AuxOutputLimitError",
+    "AuxOutputError",
     "AuxProcessOutcome",
-    "AuxResourceLimits",
-    "AuxRootCandidate",
     "ProofAssociationStatus",
     "ProofOwnershipEvidence",
     "SourceGraph",
     "SourceSegment",
-    "RestrictedAuxCompiler",
-    "RestrictedAuxCompilerPolicy",
     "TEX_EXTRACTION_SCHEMA_VERSION",
     "TexExtractionResult",
     "TexDocumentPosition",
@@ -73,12 +61,10 @@ __all__ = [
     "TexSourceSpan",
     "TexStatement",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
-    "aux_cache_key",
-    "default_aux_process_runner",
+    "compile_aux",
     "extract_tex_directory",
     "extract_tex_source",
     "legacy_payload_from_result",
     "materialize_source_archive",
-    "parse_aux_outputs",
     "select_source_graph",
 ]

@@ -11,7 +11,6 @@ from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
-TEX_AUX_COMPILER_IDENTITY_DEFAULT = "texlive-local-runtime-2026.1"
 
 
 class Settings(BaseSettings):
@@ -50,31 +49,18 @@ class Settings(BaseSettings):
     app_extraction_delay_after_request: float = Field(default=0.0, ge=0.0)
     pdf_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
     arxiv_user_agent: str = "MathReader/0.1 (arXiv document import)"
-    arxiv_request_interval_seconds: float = Field(default=3.0, ge=0.0)
     arxiv_connect_timeout_seconds: float = Field(default=10.0, gt=0.0)
     arxiv_read_timeout_seconds: float = Field(default=60.0, gt=0.0)
-    arxiv_total_timeout_seconds: float = Field(default=180.0, gt=0.0)
-    arxiv_max_redirects: int = Field(default=2, ge=0, le=5)
-    arxiv_max_retries: int = Field(default=2, ge=0, le=5)
-    arxiv_retry_backoff_seconds: float = Field(default=1.0, ge=0.0)
-    arxiv_max_retry_after_seconds: float = Field(default=30.0, ge=0.0)
     arxiv_metadata_max_bytes: int = Field(default=2 * 1024 * 1024, ge=1)
     arxiv_source_max_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
     arxiv_source_expanded_inspection_max_bytes: int = Field(
         default=100 * 1024 * 1024,
         ge=1,
     )
-    arxiv_artifact_cache_entries: int = Field(default=32, ge=1, le=256)
-    arxiv_artifact_cache_max_bytes: int = Field(default=64 * 1024 * 1024, ge=1)
-    arxiv_max_in_flight_acquisitions: int = Field(default=4, ge=1, le=32)
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
-    # Immutable deployment identity; operators must change it with TeX Live.
-    tex_aux_compiler_identity: str = Field(
-        default=TEX_AUX_COMPILER_IDENTITY_DEFAULT,
-        min_length=1,
-        max_length=128,
-    )
+    tex_aux_engine: str = Field(default="pdflatex", min_length=1)
+    tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)
     tex_automatic_recovery_enabled: bool = False
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
@@ -166,14 +152,6 @@ class Settings(BaseSettings):
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None
         return value
-
-    @field_validator("tex_aux_compiler_identity")
-    @classmethod
-    def _validate_tex_aux_compiler_identity(cls, value: str) -> str:
-        identity = value.strip()
-        if not identity or identity == "texlive-unpinned":
-            raise ValueError("an immutable TeX Live/runtime identity is required")
-        return identity
 
     @model_validator(mode="after")
     def _validate_ocr_task_time_limits(self) -> Self:
