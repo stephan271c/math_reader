@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 
 ReferenceMentionKind = Literal["absolute", "semantic", "unknown"]
@@ -61,7 +61,7 @@ class ReferenceMention:
         raw_kind = _string_or_none(payload.get("kind"))
         kind: ReferenceMentionKind
         if raw_kind in {"absolute", "semantic"}:
-            kind = raw_kind
+            kind = cast(ReferenceMentionKind, raw_kind)
         else:
             kind = "unknown"
 
@@ -154,11 +154,12 @@ class ReferenceMention:
         if self.command is not None:
             payload["_command"] = self.command
         if self.citation_items:
+            first_citation_item = next(iter(self.citation_items))
             if "citation_items" in self.metadata:
                 payload["citation_items"] = list(self.citation_items)
             elif len(self.citation_items) > 1:
                 payload["_citation_items"] = list(self.citation_items)
-            payload["_citation_item"] = self.citation_items[0]
+            payload["_citation_item"] = first_citation_item
         if self.equation_labels:
             payload["_equation_labels"] = list(self.equation_labels)
         if self.confidence_tier is not None:

@@ -14,7 +14,6 @@ import gzip
 import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from typing import Any
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
+from doc_processing.tex_source import materialize_source_archive
 
 NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
 BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")
@@ -64,7 +64,7 @@ def get_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
 
 
 def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
-    """Materialize a source directory for the paper when TeX source is available."""
+    """Adapt the historical paper layout to bounded source materialization."""
     source_file = paper_dir / f"{paper_id}_source.tar.gz"
     source_dir = paper_dir / f"{paper_id}_source"
 
@@ -75,40 +75,12 @@ def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
     if source_dir.exists() and any(source_dir.iterdir()):
         return source_dir
 
-    file_type = detect_file_type(source_file)
-
-    source_dir.mkdir(exist_ok=True)
-
-    if file_type == "pdf":
-        print(f"  Skipping PDF-only submission: {source_file.name}")
-        source_dir.rmdir()
-        return None
-
-    if file_type == "tar.gz":
-        try:
-            with tarfile.open(source_file, "r:gz") as tar:
-                tar.extractall(source_dir, filter="data")
-            print(f"  Extracted tar.gz: {source_file.name}")
-        except tarfile.TarError as exc:
-            print(f"  Error extracting tar.gz {source_file}: {exc}")
-            return None
-        return source_dir
-
-    if file_type in ("gzipped_tex", "gzipped_file"):
-        try:
-            with gzip.open(source_file, "rb") as gz:
-                content = gz.read()
-            output_name = f"{paper_id}.tex"
-            output_path = source_dir / output_name
-            output_path.write_bytes(content)
-            print(f"  Decompressed gzipped file: {source_file.name} -> {output_name}")
-        except Exception as exc:
-            print(f"  Error decompressing {source_file}: {exc}")
-            return None
-        return source_dir
-
-    print(f"  Unknown source format: {source_file.name} (type: {file_type})")
-    source_dir.rmdir()
+    result = materialize_source_archive(source_file, source_dir)
+    if result.available:
+        print(f"  Materialized {result.format}: {source_file.name}")
+        return result.source_root
+    diagnostic = result.diagnostics[0].message if result.diagnostics else result.format
+    print(f"  Source unavailable: {diagnostic}")
     return None
 
 

@@ -195,6 +195,7 @@ def parse_statements(
         statements.append(
             {
                 "type": statement_type,
+                "_environment_name": env_name,
                 "label": label,
                 "statement": statement_text,
                 "proof": proof_text,

@@ -491,7 +491,7 @@ def _object_target(
     label: str | None,
     scope_reason: str | None = None,
 ) -> ReferenceTarget:
-    payload = {"candidate": dict(candidate)}
+    payload: dict[str, Any] = {"candidate": dict(candidate)}
     if scope_reason:
         payload["scope_reason"] = scope_reason
     return ReferenceTarget(

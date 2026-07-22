@@ -18,23 +18,48 @@ from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
     build_reference_policy,
 )
-from project_paths import DATA_ROOT
-from .latex_utils.references.bibliography import extract_bibliography_registry
-from .latex_utils.statements.aliases import normalize_latex_structure_aliases
-from .latex_utils.statements.discovery import discover_statement_environments
-from .latex_parser.equation_candidates import extract_equation_candidates
-from .latex_parser.label_index import build_global_label_index
-from .latex_parser.non_math_labels import (
-    collect_non_math_label_objects,
-    collect_non_math_label_scopes,
+from doc_processing.tex_source import (
+    AuxCompilationInput,
+    AuxCompilationResult,
+    extract_tex_directory,
+    legacy_payload_from_result,
 )
-from .latex_parser.reference_linking import link_references
-from .latex_parser.statement_extraction import _collect_blocked_spans, parse_statements
+from project_paths import DATA_ROOT
 from .source_archive_utils import (
     compile_aux_mappings,
     extract_source,
     get_paper_directory,
 )
+
+
+class _ResearchAuxCompiler:
+    """Adapt the historical compiler helper to the production-neutral protocol."""
+
+    def compile(self, compilation_input: AuxCompilationInput) -> AuxCompilationResult:
+        tex_files = [
+            compilation_input.source_root / relative
+            for relative in compilation_input.reachable_files
+            if relative.casefold().endswith(".tex")
+        ]
+        labels, bibliography, available, metadata = compile_aux_mappings(
+            compilation_input.source_root,
+            tex_files,
+        )
+        had_errors = bool(metadata.get("had_errors"))
+        status = (
+            "available"
+            if available or labels or bibliography
+            else "failed"
+            if had_errors
+            else "unavailable"
+        )
+        return AuxCompilationResult(
+            status=status,
+            label_to_display_number=labels,
+            bibliography_key_to_marker=bibliography,
+            had_errors=had_errors,
+            metadata=metadata,
+        )
 
 
 def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
@@ -103,10 +128,8 @@ def process_paper(
     compile_aux: bool = True,
     reference_policy: ReferencePolicy | None = None,
 ) -> dict | None:
-    """Extract statements and reference objects for one paper directory."""
+    """Adapt one historical paper directory to the promoted typed extractor."""
     print(f"Processing paper: {paper_id}")
-    effective_policy = reference_policy or ReferencePolicy()
-
     paper_dir = get_paper_directory(paper_id, data_dir)
     if not paper_dir:
         print(f"  Paper directory not found: {paper_id}")
@@ -115,139 +138,14 @@ def process_paper(
     source_dir = extract_source(paper_dir, paper_id)
     if not source_dir:
         return None
-
-    tex_files = list(source_dir.rglob("*.tex"))
-    if not tex_files:
-        print(f"  No .tex files found in {source_dir}")
+    typed_result = extract_tex_directory(
+        source_dir,
+        aux_compiler=_ResearchAuxCompiler() if compile_aux else None,
+        reference_policy=reference_policy or ReferencePolicy(),
+    )
+    if typed_result.status in {"unavailable", "invalid"}:
         return None
-
-    print(f"  Found {len(tex_files)} .tex file(s)")
-
-    all_statements: list[dict[str, Any]] = []
-    source_file_names: list[str] = []
-    source_file_rel_names: list[str] = []
-    raw_tex_contents: dict[Path, str] = {}
-    normalized_tex_contents: dict[Path, str] = {}
-    tex_contents: dict[str, str] = {}
-
-    for tex_file in tex_files:
-        try:
-            source_file_rel = tex_file.relative_to(source_dir).as_posix()
-            raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
-            raw_tex_contents[tex_file] = raw_content
-            source_file_names.append(tex_file.name)
-            source_file_rel_names.append(source_file_rel)
-            tex_contents[source_file_rel] = raw_content
-            print(f"    Loaded {source_file_rel}")
-        except Exception as exc:
-            print(f"    Error reading {tex_file}: {exc}")
-
-    statement_env_names, statement_env_to_type = discover_statement_environments(
-        tex_contents
-    )
-
-    tex_contents = {}
-    for tex_file in tex_files:
-        raw_content = raw_tex_contents.get(tex_file)
-        if raw_content is None:
-            continue
-        normalized_content = normalize_latex_structure_aliases(
-            raw_content,
-            statement_env_names,
-        )
-        normalized_tex_contents[tex_file] = normalized_content
-        source_file_rel = tex_file.relative_to(source_dir).as_posix()
-        tex_contents[source_file_rel] = normalized_content
-        statements = parse_statements(
-            raw_content,
-            tex_file,
-            normalized_content=normalized_content,
-            source_file_rel=source_file_rel,
-            statement_env_names=statement_env_names,
-            statement_env_to_type=statement_env_to_type,
-        )
-        all_statements.extend(statements)
-        print(f"    {tex_file.name}: {len(statements)} statements")
-
-    if len(source_file_names) > 1:
-        unique, duplicate_rows = _dedupe_statement_rows(all_statements)
-        if duplicate_rows:
-            print(f"  Removed {duplicate_rows} duplicate statement row(s)")
-        all_statements = unique
-
-    for idx, stmt in enumerate(all_statements):
-        stmt["index"] = idx
-
-    # Aux data enriches display numbers and citation markers, but it is not part
-    # of the extraction boundary: missing or failed compilation must leave a
-    # usable statements.json with unresolved references where needed.
-    aux_label_to_number: dict[str, str] = {}
-    aux_bib_key_to_marker: dict[str, str] = {}
-    aux_compile_available = False
-    aux_compile_info: dict[str, Any] = {
-        "available": False,
-        "engine": None,
-        "attempts": 0,
-        "had_errors": False,
-    }
-    if compile_aux:
-        (
-            aux_label_to_number,
-            aux_bib_key_to_marker,
-            aux_compile_available,
-            aux_compile_info,
-        ) = compile_aux_mappings(source_dir, tex_files)
-
-    blocked_spans = _collect_blocked_spans(all_statements)
-    equation_candidates: list[dict[str, Any]] = []
-    for source_file_rel, content in tex_contents.items():
-        # Standalone equations are indexed only outside statement/proof spans so
-        # references inside theorems continue to target the statement row first.
-        equation_candidates.extend(
-            extract_equation_candidates(
-                content,
-                source_file=Path(source_file_rel).name,
-                source_file_rel=source_file_rel,
-                blocked_spans=blocked_spans.get(source_file_rel, []),
-                aux_label_to_number=aux_label_to_number,
-            )
-        )
-
-    bibliography_registry = extract_bibliography_registry(
-        source_dir, tex_contents, aux_bib_key_to_marker
-    )
-    # Non-math labels are collected separately from the raw global label index.
-    # The reference policy decides whether those objects can be linked.
-    non_math_label_scopes = collect_non_math_label_scopes(tex_contents)
-    non_math_label_objects = collect_non_math_label_objects(tex_contents)
-    global_label_index = build_global_label_index(tex_contents)
-
-    ref_objects = link_references(
-        all_statements,
-        equation_candidates=equation_candidates,
-        bibliography_registry=bibliography_registry,
-        non_math_label_scopes=non_math_label_scopes,
-        non_math_label_objects=non_math_label_objects,
-        global_label_index=global_label_index,
-        aux_label_to_number=aux_label_to_number,
-        aux_bib_key_to_marker=aux_bib_key_to_marker,
-        aux_compile_available=aux_compile_available,
-        reference_policy=effective_policy,
-    )
-
-    for statement in all_statements:
-        for key in list(statement.keys()):
-            if key.startswith("_"):
-                del statement[key]
-
-    result = {
-        "paper_id": paper_id,
-        "source_files": source_file_names,
-        "source_files_rel": source_file_rel_names,
-        "statements": all_statements,
-        "ref_objects": ref_objects,
-        "aux_compile": aux_compile_info,
-    }
+    result = legacy_payload_from_result(typed_result, paper_id=paper_id)
 
     output_file = paper_dir / "statements.json"
     with open(output_file, "w", encoding="utf-8") as f:
