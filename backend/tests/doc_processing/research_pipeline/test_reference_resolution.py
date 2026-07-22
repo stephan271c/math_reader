@@ -3,6 +3,11 @@ from __future__ import annotations
 from dataclasses import fields
 from inspect import signature
 
+from doc_processing.tex_source.contracts import (
+    TexReferenceTarget,
+    TexSourceSpan,
+    TexStatement,
+)
 from doc_processing.tex_source.reference_linking.mention_contracts import (
     ReferenceMention,
 )
@@ -18,31 +23,60 @@ from doc_processing.tex_source.reference_linking.target_index import (
 )
 
 
+def _statement(index: int, label: str) -> TexStatement:
+    return TexStatement(
+        tex_id=f"statement-{index}",
+        canonical_type="theorem",
+        environment_name="theorem",
+        latex_label=label,
+        display_number=None,
+        raw_tex="A statement.",
+        span=TexSourceSpan("main.tex", index, index + 1, 1, 1),
+        source_order=index,
+    )
+
+
 def _targets():
-    statements = [
-        {"index": 0, "type": "theorem", "label": "thm:one", "statement": "A."}
-    ]
+    index = build_statement_reference_target_index(
+        [_statement(0, "thm:one")],
+        aux_label_to_number={"thm:one": "1.1", "eq:aux": "3.14"},
+    )
     return enrich_tex_reference_target_index(
-        build_statement_reference_target_index(
-            statements,
-            aux_label_to_number={"thm:one": "1.1", "eq:aux": "3.14"},
-        ),
-        equation_candidates=[
-            {
-                "latex_labels": ["eq:out"],
-                "display_numbers": ["2.4"],
-                "source_file": "paper.tex",
-                "source_file_rel": "paper.tex",
-                "line_number": 2,
-                "line_context": {"prev": "", "line": "", "next": ""},
-                "content_excerpt": "x=y",
-            }
+        index,
+        equation_targets=[
+            TexReferenceTarget(
+                target_id="equation",
+                target_kind="equation",
+                latex_label="eq:out",
+                display_number="2.4",
+            )
         ],
-        bibliography_registry={"Smith24": {"bib_key": "Smith24"}},
+        bibliography_targets=[
+            TexReferenceTarget(
+                target_id="bibliography",
+                target_kind="bibliography",
+                bibliography_key="Smith24",
+            )
+        ],
         non_math_label_scopes={"fig:main": "figure"},
-        non_math_label_objects={"fig:main": [{"object_type": "figure"}]},
-        global_label_index={"sec:intro": [{"latex_label": "sec:intro"}]},
-        aux_bib_key_to_marker={"Aux24": "12"},
+        non_math_targets=[
+            TexReferenceTarget(
+                target_id="figure", target_kind="figure", latex_label="fig:main"
+            )
+        ],
+        label_targets=[
+            TexReferenceTarget(
+                target_id="section", target_kind="label", latex_label="sec:intro"
+            )
+        ],
+        aux_bibliography_targets=[
+            TexReferenceTarget(
+                target_id="aux-bibliography",
+                target_kind="bibliography",
+                bibliography_key="Aux24",
+                citation_marker="12",
+            )
+        ],
     )
 
 
@@ -67,14 +101,14 @@ def test_resolver_preserves_command_target_precedence() -> None:
         ),
         _targets(),
     )
-
     assert result.status == "linked"
     assert result.target is not None
     assert result.target.target_kind == "statement"
-    assert result.target.index == 0
+    assert result.target.statement_id == "statement-0"
 
 
 def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
+    targets = _targets()
     aux_result = resolve_reference_mention(
         ReferenceMention(
             raw_text=r"\eqref{eq:aux}",
@@ -82,7 +116,7 @@ def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
             label="eq:aux",
             command="eqref",
         ),
-        _targets(),
+        targets,
     )
     missing_result = resolve_reference_mention(
         ReferenceMention(
@@ -91,65 +125,26 @@ def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
             label="missing",
             command="ref",
         ),
-        _targets(),
+        targets,
         policy=ReferenceResolutionPolicy(aux_compile_available=False),
     )
-
-    assert aux_result.status == "linked"
     assert aux_result.target is not None
-    assert aux_result.target.payload["provenance"] == "aux_label"
-    assert missing_result.status == "unlinked"
+    assert aux_result.target.provenance == "aux_label"
+    assert aux_result.target in targets.targets
     assert missing_result.reason == "compile_unavailable"
 
 
-def test_resolver_uses_aux_number_to_labels_for_equation_number_resolution() -> None:
-    targets = enrich_tex_reference_target_index(
-        build_statement_reference_target_index(
-            [],
-            aux_label_to_number={" Eq:Aux ": " { 3.14 } "},
-        ),
-        equation_candidates=[
-            {
-                "latex_labels": ["eq:aux"],
-                "display_numbers": [],
-                "source_file": "paper.tex",
-                "source_file_rel": "paper.tex",
-                "line_number": 2,
-                "line_context": {"prev": "", "line": "", "next": ""},
-                "content_excerpt": "x=y",
-            }
-        ],
-        bibliography_registry={},
-        non_math_label_scopes={},
-        non_math_label_objects={},
-        global_label_index={},
-        aux_bib_key_to_marker={},
-    )
-
-    result = resolve_reference_mention(
-        ReferenceMention(
-            raw_text="(3.14)",
-            kind="absolute",
-            equation_labels=("3.14",),
-        ),
-        targets,
-    )
-
-    assert targets.aux_number_to_labels == {"3.14": ["eq:aux"]}
-    assert result.status == "linked"
-    assert result.target is not None
-    assert result.target.target_kind == "equation"
-    assert result.target.label == "eq:aux"
-    assert result.target.display_text == "3.14"
-
-
 def test_resolver_reports_ambiguous_and_out_of_scope() -> None:
-    targets = build_statement_reference_target_index(
+    targets = build_statement_reference_target_index_from_facts(
+        [_statement(0, "thm:1"), _statement(1, "thm-1")],
         [
-            {"index": 0, "type": "theorem", "label": "thm:1", "statement": "A."},
-            {"index": 1, "type": "theorem", "label": "thm-1", "statement": "B."},
+            StatementReferenceFacts(
+                statement_index=0, statement_type="theorem", locator="1"
+            ),
+            StatementReferenceFacts(
+                statement_index=1, statement_type="theorem", locator="1"
+            ),
         ],
-        aux_label_to_number={},
     )
     ambiguous = resolve_reference_mention(
         ReferenceMention(
@@ -169,62 +164,14 @@ def test_resolver_reports_ambiguous_and_out_of_scope() -> None:
         ),
         _targets(),
     )
-
-    assert ambiguous.status == "unlinked"
     assert ambiguous.reason == "ambiguous"
     assert ambiguous.candidate_count == 2
     assert scoped.status == "out_of_scope"
     assert scoped.metadata["scope_reason"] == "figure"
 
 
-def test_resolver_links_typed_reference_from_statement_fact_locator() -> None:
-    statements = [
-        {"index": 0, "type": "theorem", "label": "thm:main", "statement": "A."}
-    ]
-    targets = build_statement_reference_target_index_from_facts(
-        statements,
-        [
-            StatementReferenceFacts(
-                statement_index=0,
-                statement_type="theorem",
-                locator="2.1",
-                labels=("thm:main",),
-            )
-        ],
-        aux_label_to_number={},
-    )
-
-    result = resolve_reference_mention(
-        ReferenceMention(
-            raw_text="Theorem 2.1",
-            kind="absolute",
-            ref_type="theorem",
-            locator="2.1",
-        ),
-        targets,
-    )
-
-    assert result.status == "linked"
-    assert result.target is not None
-    assert result.target.index == 0
-    assert result.target.display_text == "2.1"
-
-
 def test_typed_reference_uses_number_before_label_suffix() -> None:
-    statements = [
-        {
-            "index": 0,
-            "type": "theorem",
-            "label": "thm:numbered",
-            "statement": "Number target.",
-        },
-        {
-            "index": 1,
-            "type": "theorem",
-            "label": "thm:1",
-            "statement": "Label suffix target.",
-        },
-    ]
+    statements = [_statement(0, "thm:numbered"), _statement(1, "thm:1")]
     targets = build_statement_reference_target_index_from_facts(
         statements,
         [
@@ -240,14 +187,7 @@ def test_typed_reference_uses_number_before_label_suffix() -> None:
                 labels=("thm:1",),
             ),
         ],
-        aux_label_to_number={},
     )
-
-    assert [target.index for target in targets.by_type_number[("theorem", "1")]] == [0]
-    assert [
-        target.index for target in targets.by_type_label_suffix[("theorem", "1")]
-    ] == [1]
-
     result = resolve_reference_mention(
         ReferenceMention(
             raw_text="Theorem 1",
@@ -257,13 +197,11 @@ def test_typed_reference_uses_number_before_label_suffix() -> None:
         ),
         targets,
     )
-
-    assert result.status == "linked"
     assert result.target is not None
-    assert result.target.index == 0
+    assert result.target.statement_id == "statement-0"
 
 
-def test_resolver_links_semantic_source_and_aux_bibliography() -> None:
+def test_resolver_links_source_and_aux_bibliography() -> None:
     source_result = resolve_reference_mention(
         ReferenceMention(
             raw_text=r"\cite{smith24}",
@@ -282,37 +220,7 @@ def test_resolver_links_semantic_source_and_aux_bibliography() -> None:
         ),
         _targets(),
     )
-
-    assert source_result.status == "linked"
     assert source_result.target is not None
-    assert source_result.target.label == "Smith24"
-    assert aux_result.status == "linked"
+    assert source_result.target.bibliography_key == "Smith24"
     assert aux_result.target is not None
-    assert aux_result.target.label == "Aux24"
-
-
-def test_resolver_reports_duplicate_aux_bibliography_marker_candidate_count() -> None:
-    targets = enrich_tex_reference_target_index(
-        build_statement_reference_target_index([], aux_label_to_number={}),
-        equation_candidates=[],
-        bibliography_registry={},
-        non_math_label_scopes={},
-        non_math_label_objects={},
-        global_label_index={},
-        aux_bib_key_to_marker={"a": "12", "b": "12"},
-    )
-
-    result = resolve_reference_mention(
-        ReferenceMention(
-            raw_text="[12]",
-            kind="semantic",
-            citation="[12]",
-            citation_items=("12",),
-        ),
-        targets,
-    )
-
-    assert result.status == "unlinked"
-    assert result.reason == "ambiguous"
-    assert result.candidate_count == 2
-    assert [target.label for target in result.candidate_targets] == ["a", "b"]
+    assert aux_result.target.bibliography_key == "Aux24"

@@ -75,11 +75,9 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
         if not isinstance(raw_row, Mapping):
             raise ValueError("historical TeX statement row must be an object")
         tex_id = f"tex-statement-{index}"
-        proof_ids: tuple[str, ...] = ()
         proof_text = raw_row.get("proof")
         if isinstance(proof_text, str) and proof_text.strip():
             proof_id = f"tex-proof-{index}"
-            proof_ids = (proof_id,)
             proofs.append(
                 TexProofCandidate(
                     proof_id=proof_id,
@@ -154,8 +152,6 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
                 raw_tex=str(raw_row.get("statement") or ""),
                 span=_source_span(raw_row, index),
                 source_order=index,
-                proof_candidate_ids=proof_ids,
-                reference_mention_ids=tuple(mention_ids),
             )
         )
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
@@ -11,11 +10,12 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE
 
+from ..contracts import TexReferenceTarget, TexStatement
 from ..latex_utils.syntax.environments import scan_latex_document
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from ..reference_linking.target_index import (
     ReferenceTargetIndex,
-    build_statement_reference_target_index_from_payloads,
+    build_statement_reference_target_index,
     enrich_tex_reference_target_index,
 )
 
@@ -62,28 +62,32 @@ def _statement_equation_facts(
 
 
 def build_tex_reference_target_index(
-    statements: list[dict[str, Any]],
+    statements: tuple[TexStatement, ...],
     *,
-    equation_candidates: list[dict[str, Any]],
-    bibliography_registry: dict[str, dict[str, Any]],
-    non_math_label_scopes: dict[str, str],
-    non_math_label_objects: dict[str, list[dict[str, Any]]],
-    aux_label_to_number: dict[str, str],
-    aux_bib_key_to_marker: dict[str, str],
-    global_label_index: dict[str, list[dict[str, Any]]] | None = None,
+    equation_targets: tuple[TexReferenceTarget, ...],
+    bibliography_targets: tuple[TexReferenceTarget, ...],
+    non_math_label_scopes: Mapping[str, str],
+    non_math_targets: tuple[TexReferenceTarget, ...],
+    label_targets: tuple[TexReferenceTarget, ...],
+    aux_label_to_number: Mapping[str, str],
+    aux_bibliography_targets: tuple[TexReferenceTarget, ...],
+    statement_label_aliases: Mapping[int, tuple[str, ...]],
+    statement_scan_texts: Mapping[int, str],
 ) -> ReferenceTargetIndex:
     return enrich_tex_reference_target_index(
-        build_statement_reference_target_index_from_payloads(
+        build_statement_reference_target_index(
             statements,
             aux_label_to_number=aux_label_to_number,
             equation_fact_provider=_statement_equation_facts,
+            statement_label_aliases=statement_label_aliases,
+            statement_scan_texts=statement_scan_texts,
         ),
-        equation_candidates=equation_candidates,
-        bibliography_registry=bibliography_registry,
+        equation_targets=equation_targets,
+        bibliography_targets=bibliography_targets,
         non_math_label_scopes=non_math_label_scopes,
-        non_math_label_objects=non_math_label_objects,
-        aux_bib_key_to_marker=aux_bib_key_to_marker,
-        global_label_index=global_label_index or {},
+        non_math_targets=non_math_targets,
+        label_targets=label_targets,
+        aux_bibliography_targets=aux_bibliography_targets,
     )
 
 

@@ -164,108 +164,6 @@ def _validated_llm_rows(
     return rows, diagnostics
 
 
-def _validate_tex_graph(tex_result: TexExtractionResult) -> None:
-    statement_ids = [statement.tex_id for statement in tex_result.statements]
-    proof_ids = [proof.proof_id for proof in tex_result.proof_candidates]
-    mention_ids = [mention.mention_id for mention in tex_result.reference_mentions]
-    target_ids = [target.target_id for target in tex_result.reference_targets]
-    if len(statement_ids) != len(set(statement_ids)):
-        raise ValueError("TeX statement identities must be unique")
-    if len(proof_ids) != len(set(proof_ids)):
-        raise ValueError("TeX proof identities must be unique")
-    if len(mention_ids) != len(set(mention_ids)):
-        raise ValueError("TeX reference mention identities must be unique")
-    if len(target_ids) != len(set(target_ids)):
-        raise ValueError("TeX reference target identities must be unique")
-    known_statements = set(statement_ids)
-    known_proofs = set(proof_ids)
-    mentions = {
-        mention.mention_id: mention for mention in tex_result.reference_mentions
-    }
-    known_targets = set(target_ids)
-    listed_proofs: dict[str, str] = {}
-    for statement in tex_result.statements:
-        for proof_id in statement.proof_candidate_ids:
-            if proof_id not in known_proofs:
-                raise ValueError(
-                    f"TeX statement {statement.tex_id!r} references unknown proof {proof_id!r}"
-                )
-            previous = listed_proofs.setdefault(proof_id, statement.tex_id)
-            if previous != statement.tex_id:
-                raise ValueError(
-                    f"TeX proof {proof_id!r} is listed by multiple statements"
-                )
-        for mention_id in statement.reference_mention_ids:
-            mention = mentions.get(mention_id)
-            if mention is None:
-                raise ValueError(
-                    f"TeX statement {statement.tex_id!r} references an unknown mention"
-                )
-            if mention.owner_kind == "statement":
-                consistent = mention.owner_id == statement.tex_id
-            else:
-                proof = next(
-                    (
-                        item
-                        for item in tex_result.proof_candidates
-                        if item.proof_id == mention.owner_id
-                    ),
-                    None,
-                )
-                consistent = (
-                    proof is not None
-                    and proof.ownership.owner_statement_id == statement.tex_id
-                )
-            if not consistent:
-                raise ValueError(
-                    f"TeX mention {mention_id!r} has inconsistent ownership"
-                )
-    for proof in tex_result.proof_candidates:
-        ownership = proof.ownership
-        if (
-            ownership.owner_statement_id is not None
-            and ownership.owner_statement_id not in known_statements
-        ):
-            raise ValueError(f"TeX proof {proof.proof_id!r} names an unknown owner")
-        if set(ownership.candidate_owner_ids) - known_statements:
-            raise ValueError(
-                f"TeX proof {proof.proof_id!r} has unknown owner candidates"
-            )
-        listed_owner = listed_proofs.get(proof.proof_id)
-        if (
-            listed_owner is not None
-            and ownership.owner_statement_id is not None
-            and listed_owner != ownership.owner_statement_id
-        ):
-            raise ValueError(f"TeX proof {proof.proof_id!r} has inconsistent ownership")
-    for target in tex_result.reference_targets:
-        if (
-            target.statement_id is not None
-            and target.statement_id not in known_statements
-        ):
-            raise ValueError(
-                f"TeX target {target.target_id!r} names an unknown statement"
-            )
-        if target.target_kind == "statement" and target.statement_id is None:
-            raise ValueError(
-                f"TeX statement target {target.target_id!r} has no statement"
-            )
-    for mention in tex_result.reference_mentions:
-        known_owner = (
-            mention.owner_id in known_statements
-            if mention.owner_kind == "statement"
-            else mention.owner_id in known_proofs
-        )
-        if not known_owner:
-            raise ValueError(f"TeX mention {mention.mention_id!r} has an unknown owner")
-        if set(mention.target_ids) - known_targets:
-            raise ValueError(f"TeX mention {mention.mention_id!r} has unknown targets")
-        if mention.resolution_status == "linked" and len(mention.target_ids) != 1:
-            raise ValueError(
-                f"linked TeX mention {mention.mention_id!r} requires one target"
-            )
-
-
 def _base_statement_decision(index: int, statement: TexStatement) -> StatementDecision:
     normalized = NormalizedContent.from_text(statement.raw_tex)
     return StatementDecision(
@@ -699,11 +597,10 @@ def _proof_owner(
     proof: TexProofCandidate,
     statements: Sequence[TexStatement],
     tex_rows: Sequence[_TexRow],
-    mapping: Mapping[int, int],
 ) -> tuple[int | None, str | None, str | None]:
     by_id = {statement.tex_id: index for index, statement in enumerate(statements)}
     ownership = proof.ownership
-    explicit = bool(proof.title and proof.title.strip())
+    explicit = ownership.raw_owner_reference is not None
     if explicit:
         if (
             ownership.association_status == "ambiguous"
@@ -714,64 +611,43 @@ def _proof_owner(
                 ownership.association_method,
                 "explicit proof owner is ambiguous",
             )
-        typed_index = (
-            by_id.get(ownership.owner_statement_id)
-            if ownership.association_status == "associated"
-            and ownership.owner_statement_id is not None
-            else None
-        )
-        if typed_index is not None:
-            typed_owner = statements[typed_index]
-            resolved_label = normalize_label_canonical(ownership.resolved_owner_label)
-            owner_label = normalize_label_canonical(typed_owner.latex_label)
-            label_valid = resolved_label is not None and resolved_label == owner_label
-            number_valid = (
-                ownership.resolved_visible_number is not None
-                and ownership.resolved_visible_number == typed_owner.display_number
+        candidate_ids = ownership.candidate_owner_ids
+        owner_id = ownership.owner_statement_id
+        if owner_id is not None and candidate_ids and owner_id not in candidate_ids:
+            return (
+                None,
+                ownership.association_method,
+                "typed explicit proof evidence conflicts with its owner",
             )
-            if label_valid or number_valid:
-                return typed_index, ownership.association_method, None
-            if (
-                ownership.resolved_owner_label is not None
-                or ownership.resolved_visible_number is not None
-            ):
-                return (
-                    None,
-                    ownership.association_method,
-                    "typed explicit proof evidence conflicts with its owner",
-                )
+        if owner_id is None and len(candidate_ids) == 1:
+            owner_id = candidate_ids[0]
+        typed_index = by_id.get(owner_id) if owner_id is not None else None
+        if typed_index is None:
+            return (
+                None,
+                ownership.association_method,
+                "explicit proof owner is unresolved or ambiguous",
+            )
 
-        title = proof.title or ""
-        title_words = re.sub(r"[^a-z0-9.]+", " ", title.casefold()).split()
-        referenced_labels = {
-            normalize_label_canonical(label)
-            for group in re.findall(r"\\(?:auto|c|C)?ref\s*\{([^{}]+)\}", title)
-            for label in group.split(",")
-        }
-        label_matches = [
-            index
-            for index, statement in enumerate(statements)
-            if statement.latex_label
-            and normalize_label_canonical(statement.latex_label) in referenced_labels
-        ]
-        if len(label_matches) == 1:
-            return label_matches[0], "explicit_title_label", None
-        number_matches = [
-            index
-            for index, statement in enumerate(statements)
-            if statement.display_number
-            and statement.display_number.casefold() in title_words
-            and statement.canonical_type.casefold() in title_words
-        ]
-        matches = sorted(set(label_matches or number_matches))
-        if len(matches) == 1:
-            return matches[0], "explicit_aux_number", None
-        return None, "explicit_title", "explicit proof owner is unresolved or ambiguous"
+        typed_owner = statements[typed_index]
+        resolved_label = normalize_label_canonical(ownership.resolved_owner_label)
+        owner_label = normalize_label_canonical(typed_owner.latex_label)
+        resolved_number = normalize_label_canonical(ownership.resolved_visible_number)
+        owner_number = normalize_label_canonical(typed_owner.display_number)
+        if (resolved_label is not None and resolved_label != owner_label) or (
+            resolved_number is not None and resolved_number != owner_number
+        ):
+            return (
+                None,
+                ownership.association_method,
+                "typed explicit proof evidence conflicts with its owner",
+            )
+        return typed_index, ownership.association_method, None
+
     preceding = [
         (index, statement)
         for index, statement in enumerate(statements)
         if _source_precedes(statement, proof)
-        and index in mapping
         and tex_rows[index].decision.markdown_start_offset is not None
         and tex_rows[index].decision.markdown_end_offset is not None
     ]
@@ -805,16 +681,14 @@ def _proof_decisions(
     decisions: list[ProofDecision] = []
     finalized_spans = [row.span for row in llm_rows if row.span is not None]
     finalized_spans.extend(
-        row.recovery_span
-        for row in tex_rows
-        if row.position in mapping and row.recovery_span is not None
+        row.recovery_span for row in tex_rows if row.recovery_span is not None
     )
     occupied_proof_owners: set[int] = set()
     for proof in sorted(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
         owner_index, ownership_method, owner_error = _proof_owner(
-            proof, tex_result.statements, tex_rows, mapping
+            proof, tex_result.statements, tex_rows
         )
         if owner_error is not None or owner_index is None:
             decisions.append(
@@ -822,7 +696,9 @@ def _proof_decisions(
                     proof.proof_id,
                     None,
                     None,
-                    "ambiguous" if proof.title else "unmatched",
+                    "ambiguous"
+                    if proof.ownership.raw_owner_reference is not None
+                    else "unmatched",
                     None,
                     ownership_method,
                     None,
@@ -856,7 +732,7 @@ def _proof_decisions(
                 )
             )
             continue
-        if final_index is None or owner_span is None:
+        if owner_span is None:
             decisions.append(
                 ProofDecision(
                     proof.proof_id,
@@ -908,6 +784,9 @@ def _proof_decisions(
         elif any(_overlaps(span, other) for other in finalized_spans):
             decision_kind = "statement_overlap"
             reason = "proof OCR span overlaps finalized statement content"
+        elif final_index is None:
+            decision_kind = "owner_not_represented"
+            reason = "owner has a safe OCR span but is not admitted to the union"
         elif owner_index in occupied_proof_owners:
             decision_kind = "attachment_conflict"
             reason = "owner already has an accepted TeX proof"
@@ -978,7 +857,6 @@ def reconcile_statements(
         union, _ = _build_union([], llm_rows, markdown_text, False)
         return ReconciliationResult(tuple(union), (), (), (), tuple(diagnostics))
 
-    _validate_tex_graph(tex_result)
     tex_rows = [
         _TexRow(
             position=index,

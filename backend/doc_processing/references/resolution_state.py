@@ -7,7 +7,7 @@ is present only when a reference resolves to multiple statement indices.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -149,3 +149,19 @@ class ReferenceResolutionState:
             ref["resolved_system_number"] = self.system_number
         else:
             ref.pop("resolved_system_number", None)
+
+    def retaining_indices(self, indices: tuple[int, ...]) -> "ReferenceResolutionState":
+        """Return this state restricted to deterministic remaining targets."""
+
+        retained = _dedupe_indices(indices)
+        primary = self.primary_index if self.primary_index in retained else None
+        if primary is None and retained:
+            primary = retained[0]
+        primary_changed = primary != self.primary_index
+        return replace(
+            self,
+            indices=retained,
+            primary_index=primary,
+            author_label=None if primary_changed else self.author_label,
+            system_number=None if primary_changed else self.system_number,
+        )

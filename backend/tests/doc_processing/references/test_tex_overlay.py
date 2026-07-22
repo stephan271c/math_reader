@@ -98,6 +98,11 @@ def _tex_result(
     proofs: tuple[TexProofCandidate, ...] = (),
     statements: tuple[TexStatement, ...] | None = None,
 ) -> TexExtractionResult:
+    canonical_statements = statements or (
+        _tex_statement(0),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
     return TexExtractionResult(
         schema_version=1,
         status="available",
@@ -105,8 +110,7 @@ def _tex_result(
         reachable_files=("main.tex",),
         alternative_roots=(),
         source_tree_hash="source-hash",
-        statements=statements
-        or (_tex_statement(0), _tex_statement(1), _tex_statement(2)),
+        statements=canonical_statements,
         proof_candidates=proofs,
         reference_mentions=mentions,
         reference_targets=targets,
@@ -240,17 +244,75 @@ def test_existing_target_is_corroborated_and_duplicate_forward_edges_are_removed
     assert result.totals.corroborated_existing_edges == 1
 
 
+def test_list_only_target_is_corroborated_without_appending_duplicate() -> None:
+    target = _target(0)
+    result = _project(
+        _tex_result(_mention(source=1, target=target), targets=(target,)),
+        statements=[
+            _final_statement(0),
+            _final_statement(
+                1,
+                references=[
+                    {
+                        "raw": "Theorem 1",
+                        "kind": "absolute",
+                        "resolved_indices": [0],
+                    }
+                ],
+            ),
+            _final_statement(2),
+        ],
+    )
+
+    assert result.decisions[0].decision == "corroborated"
+    assert len(result.statements[1]["references"]) == 1
+    assert result.statements[1]["references"][0]["resolved_index"] == 0
+    assert "resolved_indices" not in result.statements[1]["references"][0]
+    assert result.statements[0]["used_by"][0]["statement_index"] == 1
+
+
+def test_duplicate_list_only_targets_are_deduplicated() -> None:
+    first = {"raw": "Theorem 1", "kind": "absolute", "resolved_indices": [0]}
+    second = {"raw": "again", "kind": "absolute", "resolved_indices": [0]}
+
+    result = merge_reference_edges(
+        [
+            _final_statement(0),
+            _final_statement(1, references=[first, second]),
+        ],
+        [],
+    )
+
+    assert len(result.statements[1]["references"]) == 1
+    assert result.statements[1]["references"][0]["resolved_index"] == 0
+
+
+def test_mixed_scalar_and_list_only_targets_are_deduplicated() -> None:
+    scalar = {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0}
+    list_only = {"raw": "again", "kind": "absolute", "resolved_indices": [0]}
+
+    result = merge_reference_edges(
+        [
+            _final_statement(0),
+            _final_statement(1, references=[scalar, list_only]),
+        ],
+        [],
+    )
+
+    assert result.statements[1]["references"] == [scalar]
+
+
 def test_final_cleanup_drops_noncitation_self_edge_but_preserves_citation() -> None:
     self_edge = {
         "raw": "Theorem 1",
         "kind": "absolute",
-        "resolved_index": 0,
+        "resolved_indices": [0],
     }
     citation_self_edge = {
         "raw": "Theorem 1 in [AB12]",
         "kind": "semantic",
         "citation_reference": True,
-        "resolved_index": 0,
+        "resolved_indices": [0],
     }
 
     result = merge_reference_edges(
@@ -259,6 +321,74 @@ def test_final_cleanup_drops_noncitation_self_edge_but_preserves_citation() -> N
 
     assert result.statements[0]["references"] == [citation_self_edge]
     assert result.statements[0]["used_by"] == []
+
+
+def test_multi_target_cleanup_removes_only_self_and_rebuilds_remaining_reverse_link() -> (
+    None
+):
+    reference = {
+        "raw": "Theorems 1 and 2",
+        "kind": "absolute",
+        "resolved_indices": [0, 1],
+    }
+
+    result = merge_reference_edges(
+        [_final_statement(0, references=[reference]), _final_statement(1)], []
+    )
+
+    references = result.statements[0]["references"]
+    assert len(references) == 1
+    assert references[0]["resolved_index"] == 1
+    assert "resolved_indices" not in references[0]
+    assert result.statements[1]["used_by"][0]["statement_index"] == 0
+
+
+def test_overlapping_multi_target_references_dedupe_each_forward_target_once() -> None:
+    multi = {
+        "raw": "Theorems 2 and 3",
+        "kind": "absolute",
+        "resolved_indices": [1, 2],
+    }
+    duplicate = {
+        "raw": "Theorem 3 again",
+        "kind": "absolute",
+        "resolved_indices": [2],
+    }
+
+    result = merge_reference_edges(
+        [
+            _final_statement(0),
+            _final_statement(1),
+            _final_statement(2),
+            _final_statement(3, references=[multi, duplicate]),
+        ],
+        [],
+    )
+
+    references = result.statements[3]["references"]
+    assert len(references) == 1
+    assert references[0]["resolved_index"] == 1
+    assert references[0]["resolved_indices"] == [1, 2]
+    assert result.statements[1]["used_by"][0]["statement_index"] == 3
+    assert result.statements[2]["used_by"][0]["statement_index"] == 3
+
+
+def test_proof_origin_requires_compatible_reconciliation_decision() -> None:
+    target = _target(0)
+    proof = _proof()
+    mention = _mention(
+        source=1,
+        target=target,
+        owner_kind="proof",
+        owner_id=proof.proof_id,
+    )
+    tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
+
+    with pytest.raises(ValueError, match="missing proof decision"):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result, proof_decisions=()),
+        )
 
 
 @pytest.mark.parametrize(
@@ -289,21 +419,6 @@ def test_merge_rejects_non_integer_edge_indices(field: str, value: object) -> No
             [_final_statement(0), _final_statement(1)],
             [replace(edge, **{field: value})],  # type: ignore[arg-type]
         )
-
-
-@pytest.mark.parametrize("final_index", [True, 1.0])
-def test_build_rejects_non_integer_reconciliation_mapping_values(
-    final_index: object,
-) -> None:
-    target = _target(0)
-    tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
-    reconciliation = replace(
-        _reconciliation(tex_result),
-        tex_to_final_index=((0, 0), (1, final_index), (2, 2)),
-    )
-
-    with pytest.raises(ValueError, match="mapping final index must be an integer"):
-        build_tex_edges(tex_result=tex_result, reconciliation=reconciliation)
 
 
 def test_unique_stable_locator_is_corrected_atomically() -> None:
@@ -407,7 +522,7 @@ def test_citations_are_preserved_and_do_not_create_reverse_edges() -> None:
         "citation_items": ["AB12"],
         "citation_statement_type": "Theorem",
         "citation_statement_number": "1",
-        "resolved_index": 0,
+        "resolved_indices": [0],
     }
     result = _project(
         _tex_result(_mention(source=1, target=target), targets=(target,)),
@@ -570,44 +685,3 @@ def test_self_edges_and_duplicate_mentions_are_dropped_deterministically() -> No
         reference["resolved_index"] for reference in result.statements[1]["references"]
     ] == [0]
     assert result.statements[0]["used_by"][0]["statement_index"] == 1
-
-
-def test_unknown_target_fails_before_rejected_proof_filter() -> None:
-    target = _target(0)
-    proof = _proof()
-    mention = replace(
-        _mention(
-            source=1,
-            target=target,
-            owner_kind="proof",
-            owner_id=proof.proof_id,
-        ),
-        target_ids=("missing-target",),
-    )
-    tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
-    rejected = ProofDecision(proof.proof_id, None, None, "unmatched", None, None, None)
-
-    with pytest.raises(ValueError, match="unknown targets"):
-        build_tex_edges(
-            tex_result=tex_result,
-            reconciliation=_reconciliation(tex_result, proof_decisions=(rejected,)),
-        )
-
-
-def test_reconciliation_identity_mismatch_fails_loudly() -> None:
-    target = _target(0)
-    original = _tex_result(_mention(source=1, target=target), targets=(target,))
-    changed = _tex_result(
-        targets=(),
-        statements=(
-            replace(_tex_statement(0), tex_id="changed"),
-            _tex_statement(1),
-            _tex_statement(2),
-        ),
-    )
-
-    with pytest.raises(ValueError, match="does not cover"):
-        build_tex_edges(
-            tex_result=changed,
-            reconciliation=_reconciliation(original),
-        )

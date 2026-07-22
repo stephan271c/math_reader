@@ -17,8 +17,8 @@ from doc_processing.latex_utils.references.normalization import (
 from .mention_contracts import ReferenceMention
 from .contracts import (
     ReferenceResolutionResult,
-    ReferenceTarget,
 )
+from ..contracts import TexReferenceTarget
 from .target_index import ReferenceTargetIndex
 
 
@@ -31,20 +31,17 @@ class ReferenceResolutionPolicy:
     allow_non_math_targets: bool = False
 
 
-def _dedupe_targets(candidates: list[ReferenceTarget]) -> list[ReferenceTarget]:
+def _dedupe_targets(
+    candidates: list[TexReferenceTarget],
+) -> list[TexReferenceTarget]:
     """Collapse equivalent lookup hits before applying singleton resolution."""
-    seen: set[tuple[str, int, str | None, str | None]] = set()
-    deduped: list[ReferenceTarget] = []
+    seen: set[str] = set()
+    deduped: list[TexReferenceTarget] = []
     for candidate in candidates:
-        key = (
-            candidate.target_kind,
-            candidate.index,
-            candidate.label,
-            candidate.display_text,
-        )
-        if key in seen:
+        semantic_id = candidate.semantic_id or candidate.target_id
+        if semantic_id in seen:
             continue
-        seen.add(key)
+        seen.add(semantic_id)
         deduped.append(candidate)
     return deduped
 
@@ -82,25 +79,24 @@ def _resolve_non_math_label(
     )
 
 
-def _aux_equation_target(label_key: str, display_number: str) -> ReferenceTarget:
+def _aux_equation_target(
+    targets: ReferenceTargetIndex,
+    label_key: str,
+    display_number: str,
+) -> TexReferenceTarget:
     """Create an equation target backed only by aux label-number data."""
-    candidate = {
-        "display_numbers": [display_number],
-        "latex_labels": [label_key],
-        "source_file": "_aux",
-        "source_file_rel": "_aux",
-        "line_number": 0,
-        "line_context": {"prev": "", "line": "", "next": ""},
-        "content_excerpt": "",
-    }
-    return ReferenceTarget(
+    target = TexReferenceTarget(
+        target_id=f"tex-target-aux-equation-{label_key}",
         target_kind="equation",
-        index=-1,
-        label=label_key,
-        locator=display_number,
-        display_text=display_number,
-        payload={"candidate": candidate, "provenance": "aux_label"},
+        semantic_id=f"tex-target-aux-equation-{label_key}",
+        latex_label=label_key,
+        display_number=display_number,
+        provenance="aux_label",
+        source_file_rel="_aux",
     )
+    if all(existing.target_id != target.target_id for existing in targets.targets):
+        targets.targets.append(target)
+    return target
 
 
 def _bib_candidate_keys(
@@ -184,7 +180,7 @@ def _resolve_aux_number_labels(
     aux_label_keys: list[str],
     targets: ReferenceTargetIndex,
 ) -> ReferenceResolutionResult | None:
-    statement_candidates: list[ReferenceTarget] = []
+    statement_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         statement_candidates.extend(targets.by_label.get(label_key, []))
     result = ReferenceResolutionResult.choose(
@@ -193,7 +189,7 @@ def _resolve_aux_number_labels(
     if result is not None:
         return result
 
-    statement_equation_candidates: list[ReferenceTarget] = []
+    statement_equation_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         statement_equation_candidates.extend(
             targets.by_equation_label.get(label_key, [])
@@ -204,27 +200,17 @@ def _resolve_aux_number_labels(
     if result is not None:
         return result
 
-    equation_candidates: list[ReferenceTarget] = []
+    equation_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         for target in targets.equation_by_label.get(label_key, []):
-            equation_candidates.append(
-                ReferenceTarget(
-                    target_kind=target.target_kind,
-                    index=target.index,
-                    statement_index=target.statement_index,
-                    label=label_key,
-                    locator=eq_label,
-                    display_text=eq_label,
-                    payload=target.payload,
-                )
-            )
+            equation_candidates.append(target)
     result = ReferenceResolutionResult.choose(
         mention, _dedupe_targets(equation_candidates)
     )
     if result is not None:
         return result
 
-    label_candidates: list[ReferenceTarget] = []
+    label_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         label_candidates.extend(targets.label_objects_by_label.get(label_key, []))
     return ReferenceResolutionResult.choose(mention, _dedupe_targets(label_candidates))
@@ -275,7 +261,9 @@ def resolve_reference_mention(
             if aux_display_number:
                 return ReferenceResolutionResult.linked(
                     mention,
-                    _aux_equation_target(command_label_key, aux_display_number),
+                    _aux_equation_target(
+                        targets, command_label_key, aux_display_number
+                    ),
                     reason="resolved",
                 )
 

@@ -109,9 +109,10 @@ def legacy_payload_from_result(
     *,
     paper_id: str,
 ) -> dict[str, Any]:
-    proof_by_id = {proof.proof_id: proof for proof in result.proof_candidates}
-    mention_by_id = {
-        mention.mention_id: mention for mention in result.reference_mentions
+    proof_owner = {
+        proof.proof_id: proof.ownership.owner_statement_id
+        for proof in result.proof_candidates
+        if proof.ownership.association_status == "associated"
     }
     statement_position = {
         statement.tex_id: index for index, statement in enumerate(result.statements)
@@ -132,8 +133,14 @@ def legacy_payload_from_result(
     statements: list[dict[str, Any]] = []
     for index, statement in enumerate(result.statements):
         references: list[dict[str, Any]] = []
-        for mention_id in statement.reference_mention_ids:
-            mention = mention_by_id[mention_id]
+        for mention in result.reference_mentions:
+            owner_statement_id = (
+                proof_owner.get(mention.owner_id)
+                if mention.owner_kind == "proof"
+                else mention.owner_id
+            )
+            if owner_statement_id != statement.tex_id:
+                continue
             payload = _legacy_mention_payload(mention)
             if mention.target_ids and mention.resolution_status == "linked":
                 target = target_by_id[mention.target_ids[0]]
@@ -153,9 +160,9 @@ def legacy_payload_from_result(
             references.append(payload)
         proof = next(
             (
-                proof_by_id[proof_id].raw_tex
-                for proof_id in statement.proof_candidate_ids
-                if proof_id in proof_by_id
+                candidate.raw_tex
+                for candidate in result.proof_candidates
+                if proof_owner.get(candidate.proof_id) == statement.tex_id
             ),
             None,
         )

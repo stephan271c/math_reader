@@ -140,7 +140,7 @@ Apply Lemma~\ref{helper} and conclude.
     assert delayed.ownership.association_method == "explicit_title_reference"
     assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
     assert delayed.ownership.resolved_visible_number == "4.2"
-    assert delayed.proof_id in result.statements[0].proof_candidate_ids
+    assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
     unowned = next(
         proof for proof in result.proof_candidates if "no named owner" in proof.raw_tex
     )
@@ -173,7 +173,10 @@ def test_explicit_proof_before_owner_is_ineligible(tmp_path: Path) -> None:
     assert proof.ownership.association_status == "ineligible"
     assert proof.ownership.owner_statement_id is None
     assert proof.ownership.eligible_by_source_order is False
-    assert result.statements[0].proof_candidate_ids == ()
+    assert not any(
+        candidate.ownership.owner_statement_id == result.statements[0].tex_id
+        for candidate in result.proof_candidates
+    )
 
 
 @pytest.mark.parametrize("aux_status", ["unavailable", "failed", "timed_out"])
@@ -349,6 +352,33 @@ def test_statement_local_equation_retains_equation_kind_and_owner_metadata(
         row.target_kind == "label" and row.latex_label == "eq:inside"
         for row in result.reference_targets
     )
+
+
+def test_secondary_statement_label_resolves_to_canonical_statement_target(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\begin{theorem}\\label{primary}\\label{secondary}Owner.\\end{theorem}"
+        "\\begin{remark}Use \\ref{secondary}.\\end{remark}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex == r"\ref{secondary}"
+    )
+    target = next(
+        target
+        for target in result.reference_targets
+        if target.target_id == mention.target_ids[0]
+    )
+
+    assert mention.resolution_status == "linked"
+    assert target.target_kind == "statement"
+    assert target.statement_id == result.statements[0].tex_id
 
 
 def test_distinct_labels_and_byte_identical_source_copies_are_retained(
@@ -771,3 +801,120 @@ def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
     for target in result.reference_targets:
         if target.span is not None:
             assert raw[target.span.char_start : target.span.char_end] == target.raw_tex
+
+
+def test_1606_fixture_retains_historical_research_adapter_shape() -> None:
+    source_root = (
+        Path(__file__).resolve().parents[4]
+        / "data"
+        / "201-300"
+        / "2012.40009"
+        / "2012.40009_source"
+    )
+
+    payload = legacy_payload_from_result(
+        extract_tex_directory(source_root), paper_id="2012.40009"
+    )
+
+    assert payload["paper_id"] == "2012.40009"
+    assert len(payload["statements"]) == 20
+    assert [row["index"] for row in payload["statements"]] == list(range(20))
+    assert all(
+        {
+            "index",
+            "type",
+            "label",
+            "display_number",
+            "statement",
+            "proof",
+            "source_file",
+            "source_file_rel",
+            "line_number",
+            "references",
+        }
+        == set(row)
+        for row in payload["statements"]
+    )
+    assert all(
+        not any(key.startswith("_") for key in row) for row in payload["statements"]
+    )
+    assert {"source_files", "source_files_rel", "ref_objects", "aux_compile"} <= set(
+        payload
+    )
+
+
+def test_multi_number_equation_targets_keep_label_number_pairs(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"""
+\documentclass{article}\begin{document}
+\begin{align}
+x &= 1 \tag{1.1}\label{eq:a}\\
+y &= 2 \tag{1.2}\label{eq:b}
+\end{align}
+\begin{remark}Equation (1.2) agrees with \eqref{eq:b}.\end{remark}
+\end{document}
+""",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            label_to_display_number={"eq:a": "1.1", "eq:b": "1.2"},
+        )
+    )
+
+    result = extract_tex_directory(
+        tmp_path,
+        aux_compiler=compiler,
+        reference_policy=ReferencePolicy(profile="gold"),
+    )
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex in {"Equation (1.2)", r"\eqref{eq:b}"}
+    ]
+    targets = {target.target_id: target for target in result.reference_targets}
+
+    assert len(mentions) == 2
+    assert all(mention.resolution_status == "linked" for mention in mentions)
+    assert all(
+        targets[mention.target_ids[0]].display_number == "1.2" for mention in mentions
+    )
+
+
+def test_aux_labels_containing_occurrence_text_keep_distinct_identity(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"""
+\documentclass{article}\begin{document}
+\begin{remark}Compare \eqref{x-occurrence-a} and \eqref{x-occurrence-b}.\end{remark}
+\end{document}
+""",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            label_to_display_number={
+                "x-occurrence-a": "1",
+                "x-occurrence-b": "2",
+            },
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex.startswith(r"\eqref{x-occurrence-")
+    ]
+    targets = {target.target_id: target for target in result.reference_targets}
+
+    assert [mention.resolution_status for mention in mentions] == ["linked", "linked"]
+    assert [targets[mention.target_ids[0]].latex_label for mention in mentions] == [
+        "x-occurrence-a",
+        "x-occurrence-b",
+    ]

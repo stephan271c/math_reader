@@ -8,14 +8,15 @@ pipeline removes those fields before writing statements.json.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_verbatim,
 )
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
+from ..contracts import TexDocumentPosition
 from ..latex_utils.syntax.comments import is_position_commented
 
 from ..latex_utils.statements.aliases import (
@@ -41,7 +42,55 @@ from ..latex_utils.syntax.spans import (
 )
 
 
-def parse_statements(
+@dataclass(frozen=True, slots=True)
+class ParsedStatementFact:
+    """Parser-local statement syntax facts before canonical graph assembly."""
+
+    canonical_type: str
+    environment_name: str
+    latex_label: str | None
+    statement: str
+    proof: str | None
+    source_file: str
+    source_file_rel: str
+    line_number: int
+    statement_span: tuple[int, int]
+    environment_span: tuple[int, int]
+    normalized_statement_span: tuple[int, int]
+    normalized_environment_span: tuple[int, int]
+    statement_line_span: tuple[int, int]
+    proof_span: tuple[int, int] | None
+    normalized_proof_span: tuple[int, int] | None
+    all_labels: tuple[str, ...]
+    source_file_path: str
+    document_position: TexDocumentPosition | None = None
+
+    def legacy_payload(self) -> dict[str, object]:
+        """Project the parser fact for the research-only parser API."""
+
+        return {
+            "type": self.canonical_type,
+            "_environment_name": self.environment_name,
+            "label": self.latex_label,
+            "statement": self.statement,
+            "proof": self.proof,
+            "source_file": self.source_file,
+            "source_file_rel": self.source_file_rel,
+            "line_number": self.line_number,
+            "_statement_span": self.statement_span,
+            "_environment_span": self.environment_span,
+            "_normalized_statement_span": self.normalized_statement_span,
+            "_normalized_environment_span": self.normalized_environment_span,
+            "_statement_line_span": self.statement_line_span,
+            "_proof_span": self.proof_span,
+            "_normalized_proof_span": self.normalized_proof_span,
+            "_all_labels": list(self.all_labels),
+            "_source_file_path": self.source_file_path,
+            "_source_file_rel": self.source_file_rel,
+        }
+
+
+def parse_statement_facts(
     tex_content: str,
     tex_file: Path,
     *,
@@ -50,9 +99,9 @@ def parse_statements(
     source_file_rel: str | None = None,
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
-) -> list[dict]:
+) -> list[ParsedStatementFact]:
     """Parse statement environments from raw TeX and normalized TeX aliases."""
-    statements: list[dict[str, Any]] = []
+    statements: list[ParsedStatementFact] = []
     active_env_names = (
         statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
     )
@@ -239,51 +288,73 @@ def parse_statements(
         )
 
         statements.append(
-            {
-                "type": statement_type,
-                "_environment_name": env_name,
-                "label": label,
-                "statement": raw_statement_text,
-                "proof": raw_proof_text,
-                "source_file": tex_file.name,
-                "source_file_rel": canonical_source_file_rel,
-                "line_number": line_num,
-                "_statement_span": statement_span,
-                "_environment_span": (raw_environment_start, raw_environment_end),
-                "_normalized_statement_span": statement_normalized_span,
-                "_normalized_environment_span": (match.start, match.end),
-                "_statement_line_span": (line_num, line_end),
-                "_proof_span": proof_span,
-                "_normalized_proof_span": normalized_proof_span,
-                "_all_labels": all_labels,
-                "_source_file_path": str(tex_file),
-                "_source_file_rel": canonical_source_file_rel,
-            }
+            ParsedStatementFact(
+                canonical_type=statement_type,
+                environment_name=env_name,
+                latex_label=label,
+                statement=raw_statement_text,
+                proof=raw_proof_text,
+                source_file=tex_file.name,
+                source_file_rel=canonical_source_file_rel,
+                line_number=line_num,
+                statement_span=statement_span,
+                environment_span=(raw_environment_start, raw_environment_end),
+                normalized_statement_span=statement_normalized_span,
+                normalized_environment_span=(match.start, match.end),
+                statement_line_span=(line_num, line_end),
+                proof_span=proof_span,
+                normalized_proof_span=normalized_proof_span,
+                all_labels=tuple(all_labels),
+                source_file_path=str(tex_file),
+            )
         )
 
     return statements
 
 
 def _collect_blocked_spans(
-    statements: list[dict[str, Any]],
+    statements: list[ParsedStatementFact],
 ) -> dict[str, list[tuple[int, int]]]:
     """Group statement/proof spans that standalone equation extraction must skip."""
     blocked: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    for stmt in statements:
-        source_file = (
-            stmt.get("_source_file_rel")
-            or stmt.get("source_file_rel")
-            or stmt.get("source_file")
-        )
-        if not isinstance(source_file, str):
-            continue
-        span = stmt.get("_normalized_environment_span") or stmt.get("_statement_span")
-        if isinstance(span, tuple) and len(span) == 2:
-            blocked[source_file].append((int(span[0]), int(span[1])))
-        proof_span = stmt.get("_normalized_proof_span") or stmt.get("_proof_span")
-        if isinstance(proof_span, tuple) and len(proof_span) == 2:
-            blocked[source_file].append((int(proof_span[0]), int(proof_span[1])))
+    for statement in statements:
+        blocked[statement.source_file_rel].append(statement.normalized_environment_span)
+        if statement.normalized_proof_span is not None:
+            blocked[statement.source_file_rel].append(statement.normalized_proof_span)
 
     for spans in blocked.values():
         spans.sort(key=lambda item: (item[0], item[1]))
     return blocked
+
+
+def parse_statements(
+    tex_content: str,
+    tex_file: Path,
+    *,
+    normalized_content: str | None = None,
+    normalized_to_raw: tuple[int, ...] | None = None,
+    source_file_rel: str | None = None,
+    statement_env_names: list[str] | None = None,
+    statement_env_to_type: dict[str, str] | None = None,
+) -> list[dict[str, object]]:
+    """Compatibility projection for research parser callers.
+
+    Shared extraction consumes :class:`ParsedStatementFact` directly; legacy
+    dictionaries are confined to this terminal parser compatibility surface.
+    """
+
+    return [
+        fact.legacy_payload()
+        for fact in parse_statement_facts(
+            tex_content,
+            tex_file,
+            normalized_content=normalized_content,
+            normalized_to_raw=normalized_to_raw,
+            source_file_rel=source_file_rel,
+            statement_env_names=statement_env_names,
+            statement_env_to_type=statement_env_to_type,
+        )
+    ]
+
+
+__all__ = ["ParsedStatementFact", "parse_statement_facts", "parse_statements"]

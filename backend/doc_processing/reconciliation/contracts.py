@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -59,7 +60,65 @@ class ReconciliationPolicy:
     edge_ngram_sizes: tuple[int, ...] = (12, 8, 6, 4)
 
     def __post_init__(self) -> None:
-        if not self.edge_ngram_sizes or any(size < 3 for size in self.edge_ngram_sizes):
+        bounded_thresholds = (
+            self.duplicate_min_composite,
+            self.duplicate_min_recall,
+            self.duplicate_min_precision,
+            self.duplicate_min_order,
+            self.duplicate_min_char,
+            self.duplicate_ambiguity_margin,
+            self.location_min_composite,
+            self.location_min_recall,
+            self.location_min_precision,
+            self.location_min_order,
+            self.location_min_char,
+            self.location_ambiguity_margin,
+            self.proof_min_composite,
+            self.proof_min_recall,
+            self.proof_min_precision,
+            self.proof_min_order,
+            self.proof_min_char,
+            self.proof_ambiguity_margin,
+        )
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 <= value <= 1
+            for value in bounded_thresholds
+        ):
+            raise ValueError("matching thresholds and margins must be within [0, 1]")
+
+        ratio_bounds = (
+            (
+                self.duplicate_min_length_ratio,
+                self.duplicate_max_length_ratio,
+            ),
+            (
+                self.location_min_length_ratio,
+                self.location_max_length_ratio,
+            ),
+            (
+                self.proof_min_length_ratio,
+                self.proof_max_length_ratio,
+            ),
+        )
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+            for bounds in ratio_bounds
+            for value in bounds
+        ):
+            raise ValueError("matching length ratios must be finite and positive")
+        if any(minimum > maximum for minimum, maximum in ratio_bounds):
+            raise ValueError("minimum length ratios cannot exceed maximum ratios")
+
+        if not self.edge_ngram_sizes or any(
+            isinstance(size, bool) or not isinstance(size, int) or size < 3
+            for size in self.edge_ngram_sizes
+        ):
             raise ValueError("edge n-gram sizes must contain values of at least three")
 
 
@@ -93,14 +152,32 @@ class StatementDecision:
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        if self.tex_index < 0:
+        if (
+            isinstance(self.tex_index, bool)
+            or not isinstance(self.tex_index, int)
+            or self.tex_index < 0
+        ):
             raise ValueError("TeX statement index must be non-negative")
+        for field_name, value in (
+            ("final", self.final_index),
+            ("LLM", self.llm_index),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"statement {field_name} index must be non-negative")
         if (self.markdown_start_offset is None) != (self.markdown_end_offset is None):
             raise ValueError("statement span offsets must be present together")
         start = self.markdown_start_offset
         end = self.markdown_end_offset
-        if start is not None and end is not None and start >= end:
-            raise ValueError("statement span must be ordered")
+        if start is not None and end is not None:
+            if any(
+                isinstance(value, bool) or not isinstance(value, int)
+                for value in (start, end)
+            ):
+                raise ValueError("statement span offsets must be integers")
+            if start < 0 or start >= end:
+                raise ValueError("statement span must be ordered")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,12 +200,26 @@ class ProofDecision:
         return self.decision in {"attached", "already_complete"}
 
     def __post_init__(self) -> None:
+        for field_name, value in (
+            ("owner TeX", self.owner_tex_index),
+            ("owner final", self.owner_final_index),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"proof {field_name} index must be non-negative")
         if (self.markdown_start_offset is None) != (self.markdown_end_offset is None):
             raise ValueError("proof span offsets must be present together")
         start = self.markdown_start_offset
         end = self.markdown_end_offset
-        if start is not None and end is not None and start >= end:
-            raise ValueError("proof span must be ordered")
+        if start is not None and end is not None:
+            if any(
+                isinstance(value, bool) or not isinstance(value, int)
+                for value in (start, end)
+            ):
+                raise ValueError("proof span offsets must be integers")
+            if start < 0 or start >= end:
+                raise ValueError("proof span must be ordered")
         if self.decision == "attached" and (
             self.owner_tex_id is None
             or self.owner_tex_index is None
@@ -186,6 +277,12 @@ class ReconciliationResult:
                 raise ValueError("abstained statement cannot have LLM or final indices")
         if len(matched_llm_indices) != len(set(matched_llm_indices)):
             raise ValueError("matched statement decisions must be one-to-one")
+        if any(
+            isinstance(index, bool) or not isinstance(index, int) or index < 0
+            for pair in self.tex_to_final_index
+            for index in pair
+        ):
+            raise ValueError("TeX mapping indices must be non-negative integers")
         mapping = dict(self.tex_to_final_index)
         if len(mapping) != len(self.tex_to_final_index):
             raise ValueError("TeX mapping keys must be unique")

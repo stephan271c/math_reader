@@ -6,50 +6,33 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ..contracts import TexReferenceTarget
+
 from .mention_contracts import ReferenceMention
 
 
-ReferenceTargetKind = Literal[
-    "statement", "equation", "bibliography", "label", "non_math"
-]
 ReferenceResolutionStatus = Literal["linked", "unlinked", "out_of_scope"]
-REFERENCE_TARGET_KINDS = {"statement", "equation", "bibliography", "label", "non_math"}
 REFERENCE_RESOLUTION_STATUSES = {"linked", "unlinked", "out_of_scope"}
-
-
-@dataclass(frozen=True, slots=True)
-class ReferenceTarget:
-    target_kind: ReferenceTargetKind
-    index: int
-    statement_index: int | None = None
-    label: str | None = None
-    locator: str | None = None
-    display_text: str | None = None
-    payload: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if self.target_kind not in REFERENCE_TARGET_KINDS:
-            raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
 
 
 @dataclass(frozen=True, slots=True)
 class ReferenceResolutionResult:
     mention: ReferenceMention
     status: ReferenceResolutionStatus
-    target: ReferenceTarget | None = None
+    target: TexReferenceTarget | None = None
     reason: str | None = None
     candidate_count: int = 0
-    candidate_targets: tuple[ReferenceTarget, ...] = ()
+    candidate_targets: tuple[TexReferenceTarget, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def linked(
         cls,
         mention: ReferenceMention,
-        target: ReferenceTarget,
+        target: TexReferenceTarget,
         *,
         reason: str = "resolved",
-        candidates: Sequence[ReferenceTarget] | None = None,
+        candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
         candidate_targets = (target,) if candidates is None else tuple(candidates)
@@ -69,7 +52,7 @@ class ReferenceResolutionResult:
         mention: ReferenceMention,
         *,
         reason: str,
-        candidates: Sequence[ReferenceTarget] | None = None,
+        candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
         candidate_targets = tuple(candidates or ())
@@ -88,7 +71,7 @@ class ReferenceResolutionResult:
         mention: ReferenceMention,
         *,
         reason: str = "out_of_scope",
-        candidates: Sequence[ReferenceTarget] | None = None,
+        candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
         candidate_targets = tuple(candidates or ())
@@ -105,7 +88,7 @@ class ReferenceResolutionResult:
     def ambiguous(
         cls,
         mention: ReferenceMention,
-        candidates: Sequence[ReferenceTarget],
+        candidates: Sequence[TexReferenceTarget],
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
@@ -124,10 +107,20 @@ class ReferenceResolutionResult:
     def choose(
         cls,
         mention: ReferenceMention,
-        candidates: Sequence[ReferenceTarget],
+        candidates: Sequence[TexReferenceTarget],
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult | None:
+        semantic_groups: dict[str, TexReferenceTarget] = {}
+        grouped: list[TexReferenceTarget] = []
+        for candidate in candidates:
+            if candidate.semantic_id is None:
+                grouped.append(candidate)
+                continue
+            if candidate.semantic_id not in semantic_groups:
+                semantic_groups[candidate.semantic_id] = candidate
+                grouped.append(candidate)
+        candidates = tuple(grouped)
         if len(candidates) == 1:
             return cls.linked(mention, candidates[0], metadata=metadata)
         if len(candidates) > 1:
@@ -152,9 +145,6 @@ class ReferenceResolutionResult:
 
 __all__ = [
     "REFERENCE_RESOLUTION_STATUSES",
-    "REFERENCE_TARGET_KINDS",
     "ReferenceResolutionResult",
     "ReferenceResolutionStatus",
-    "ReferenceTarget",
-    "ReferenceTargetKind",
 ]

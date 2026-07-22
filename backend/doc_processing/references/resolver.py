@@ -223,33 +223,28 @@ def attach_used_by_links(
         )
 
         for ref in references:
-            target_index = ref.get("resolved_index")
             if is_citation_reference(ref):
                 continue
-            if isinstance(target_index, bool):
-                raise ValueError(
-                    "resolved reference from statement "
-                    f"{source_index} has boolean resolved_index {target_index}"
-                )
-            if not isinstance(target_index, int):
-                continue
-            if target_index == source_index:
-                continue
-            if target_index not in statement_by_index:
-                raise ValueError(
-                    "resolved reference from statement "
-                    f"{source_index} points to unknown statement index {target_index}"
-                )
+            state = ReferenceResolutionState.from_payload(ref)
+            for target_index in state.indices:
+                if target_index == source_index:
+                    continue
+                if target_index not in statement_by_index:
+                    raise ValueError(
+                        "resolved reference from statement "
+                        f"{source_index} points to unknown statement index "
+                        f"{target_index}"
+                    )
 
-            target_links = pending_by_target[target_index]
-            source_entry = target_links.get(source_index)
-            if source_entry is None:
-                source_entry = UsedByStatementPayload(
-                    statement_index=source_index,
-                    references=[],
-                )
-                target_links[source_index] = source_entry
-            source_entry["references"].append(_compact_used_by_reference(ref))
+                target_links = pending_by_target[target_index]
+                source_entry = target_links.get(source_index)
+                if source_entry is None:
+                    source_entry = UsedByStatementPayload(
+                        statement_index=source_index,
+                        references=[],
+                    )
+                    target_links[source_index] = source_entry
+                source_entry["references"].append(_compact_used_by_reference(ref))
 
     for statement in statements:
         statement["used_by"] = []

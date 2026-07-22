@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
@@ -135,13 +135,6 @@ def _mention_order_key(mention: TexReferenceMention) -> tuple[int, int, int, str
     return (10**9, mention.span.char_start, 0, mention.mention_id)
 
 
-def _validated_id_index(values: Sequence[Any], field: str) -> dict[str, int]:
-    ids = [getattr(value, field) for value in values]
-    if len(ids) != len(set(ids)):
-        raise ValueError(f"TeX {field.replace('_id', '')} identities must be unique")
-    return {identity: index for index, identity in enumerate(ids)}
-
-
 def _require_index(
     value: object,
     *,
@@ -155,17 +148,6 @@ def _require_index(
     return value
 
 
-def _require_optional_index(
-    value: object,
-    *,
-    field: str,
-    upper_bound: int | None = None,
-) -> int | None:
-    if value is None:
-        return None
-    return _require_index(value, field=field, upper_bound=upper_bound)
-
-
 def build_tex_edges(
     *,
     tex_result: TexExtractionResult,
@@ -173,125 +155,24 @@ def build_tex_edges(
 ) -> tuple[TexEdgeBuildItem, ...]:
     """Map typed TeX mentions through the authoritative reconciliation result."""
 
-    statement_index_by_id = _validated_id_index(tex_result.statements, "tex_id")
-    proof_index_by_id = _validated_id_index(tex_result.proof_candidates, "proof_id")
-    target_index_by_id = _validated_id_index(tex_result.reference_targets, "target_id")
-    mention_ids = [mention.mention_id for mention in tex_result.reference_mentions]
-    if len(mention_ids) != len(set(mention_ids)):
-        raise ValueError("TeX reference mention identities must be unique")
-    for target in tex_result.reference_targets:
-        if target.target_kind == "statement" and not target.statement_id:
-            raise ValueError(
-                f"statement target {target.target_id!r} has no statement identity"
-            )
-        if (
-            target.statement_id is not None
-            and target.statement_id not in statement_index_by_id
-        ):
-            raise ValueError(
-                f"TeX target {target.target_id!r} names an unknown statement"
-            )
-    for mention in tex_result.reference_mentions:
-        if mention.owner_kind == "statement":
-            if mention.owner_id not in statement_index_by_id:
-                raise ValueError(
-                    f"statement reference {mention.mention_id!r} has unknown owner"
-                )
-        elif mention.owner_id not in proof_index_by_id:
-            raise ValueError(
-                f"proof reference {mention.mention_id!r} has unknown owner"
-            )
-        unknown_targets = set(mention.target_ids) - set(target_index_by_id)
-        if unknown_targets:
-            raise ValueError(
-                f"TeX reference {mention.mention_id!r} has unknown targets: "
-                f"{sorted(unknown_targets)}"
-            )
-        if mention.resolution_status == "linked" and len(mention.target_ids) != 1:
-            raise ValueError(
-                f"linked TeX reference {mention.mention_id!r} requires one target"
-            )
-
-    statement_decisions = {
-        decision.tex_id: decision for decision in reconciliation.statement_decisions
+    statement_index_by_id = {
+        statement.tex_id: index for index, statement in enumerate(tex_result.statements)
     }
-    if set(statement_decisions) != set(statement_index_by_id):
-        raise ValueError("reconciliation does not cover every TeX statement identity")
-    for tex_id, tex_index in statement_index_by_id.items():
-        decision = statement_decisions[tex_id]
-        _require_index(
-            decision.tex_index,
-            field="reconciliation statement TeX index",
-            upper_bound=len(tex_result.statements),
-        )
-        _require_optional_index(
-            decision.final_index,
-            field="reconciliation statement final index",
-            upper_bound=len(reconciliation.statements),
-        )
-        if decision.tex_index != tex_index:
-            raise ValueError(
-                "reconciliation TeX statement index disagrees with identity"
-            )
-
     proof_decisions = {
         decision.proof_id: decision for decision in reconciliation.proof_decisions
     }
-    if set(proof_decisions) != set(proof_index_by_id):
-        raise ValueError("reconciliation does not cover every TeX proof identity")
-    mapping: dict[int, int] = {}
-    for tex_index, final_index in reconciliation.tex_to_final_index:
-        validated_tex_index = _require_index(
-            tex_index,
-            field="reconciliation mapping TeX index",
-            upper_bound=len(tex_result.statements),
-        )
-        validated_final_index = _require_index(
-            final_index,
-            field="reconciliation mapping final index",
-            upper_bound=len(reconciliation.statements),
-        )
-        if validated_tex_index in mapping:
-            raise ValueError("reconciliation mapping contains a duplicate TeX index")
-        mapping[validated_tex_index] = validated_final_index
-    for proof_id, decision in proof_decisions.items():
-        owner_final_index = _require_optional_index(
-            decision.owner_final_index,
-            field="proof decision final owner index",
-            upper_bound=len(reconciliation.statements),
-        )
-        if decision.owner_tex_index is None:
-            if decision.accepted:
-                raise ValueError("accepted proof decision has no TeX owner index")
-            continue
-        owner_tex_index = _require_index(
-            decision.owner_tex_index,
-            field="proof decision TeX owner index",
-            upper_bound=len(tex_result.statements),
-        )
-        owner = tex_result.statements[owner_tex_index]
-        if decision.owner_tex_id != owner.tex_id:
-            raise ValueError("proof decision owner identity disagrees with owner index")
-        if decision.accepted and owner_final_index != mapping.get(owner_tex_index):
-            raise ValueError(
-                "accepted proof owner disagrees with reconciliation mapping"
-            )
-
+    mapping = dict(reconciliation.tex_to_final_index)
     target_by_id = {target.target_id: target for target in tex_result.reference_targets}
     items: list[TexEdgeBuildItem] = []
     for mention in sorted(tex_result.reference_mentions, key=_mention_order_key):
         if mention.owner_kind == "statement":
-            source_tex_index = statement_index_by_id.get(mention.owner_id)
-            if source_tex_index is None:
-                raise ValueError(
-                    f"statement reference {mention.mention_id!r} has unknown owner"
-                )
+            source_tex_index = statement_index_by_id[mention.owner_id]
         else:
-            if mention.owner_id not in proof_index_by_id:
+            proof_decision = proof_decisions.get(mention.owner_id)
+            if proof_decision is None:
                 raise ValueError(
-                    f"proof reference {mention.mention_id!r} has unknown owner"
+                    f"reconciliation is missing proof decision {mention.owner_id!r}"
                 )
-            proof_decision = proof_decisions[mention.owner_id]
             source_tex_index = proof_decision.owner_tex_index
             if not proof_decision.accepted or source_tex_index is None:
                 items.append(
@@ -359,15 +240,7 @@ def build_tex_edges(
                 )
             )
             continue
-        if not target.statement_id:
-            raise ValueError(
-                f"statement target {target.target_id!r} has no statement identity"
-            )
-        target_tex_index = statement_index_by_id.get(target.statement_id)
-        if target_tex_index is None:
-            raise ValueError(
-                f"TeX target {target.target_id!r} names an unknown statement"
-            )
+        target_tex_index = statement_index_by_id[cast(str, target.statement_id)]
         target_final_index = mapping.get(target_tex_index)
         if target_final_index is None:
             items.append(
@@ -456,15 +329,17 @@ def _apply_target(
     edge: TexReferenceEdge,
     target_statement: InternalReferenceResolverStatementPayload,
     method: str,
-) -> None:
-    ReferenceResolutionState.for_statement_target(
+) -> ReferenceResolutionState:
+    state = ReferenceResolutionState.for_statement_target(
         index=edge.target_final_index,
         statement=target_statement,
         method=method,
         confidence="high",
-    ).apply_to_payload(reference)
+    )
+    state.apply_to_payload(reference)
     reference["tex_mention_id"] = edge.mention_id
     assign_analysis_status(reference)
+    return state
 
 
 def _appended_reference(
@@ -526,6 +401,7 @@ def merge_reference_edges(
         raise ValueError("final statement indices must be contiguous and zero-based")
 
     decisions: list[TexEdgeDecision] = []
+    resolution_states: dict[int, ReferenceResolutionState] = {}
     for item in built:
         if isinstance(item, TexEdgeDecision):
             decisions.append(item)
@@ -548,14 +424,20 @@ def merge_reference_edges(
         references = required_resolver_reference_list(
             source, position=edge.source_final_index
         )
-        noncitations = [
-            reference
-            for reference in references
-            if not is_citation_reference(reference)
-            and reference.get("equation_reference") is not True
-        ]
+        noncitations: list[ResolverReferencePayload] = []
+        for reference in references:
+            if is_citation_reference(reference) or (
+                reference.get("equation_reference") is True
+            ):
+                continue
+            noncitations.append(reference)
+            key = id(reference)
+            if key not in resolution_states:
+                resolution_states[key] = ReferenceResolutionState.from_payload(
+                    reference
+                )
         if any(
-            reference.get("resolved_index") == edge.target_final_index
+            edge.target_final_index in resolution_states[id(reference)].indices
             for reference in noncitations
         ):
             decisions.append(_edge_decision(edge, "corroborated"))
@@ -594,7 +476,7 @@ def merge_reference_edges(
         )
         matches = mention_matches or strong_matches or fallback_matches
         if len(matches) == 1:
-            _apply_target(
+            resolution_states[id(matches[0])] = _apply_target(
                 matches[0],
                 edge=edge,
                 target_statement=target,
@@ -604,7 +486,11 @@ def merge_reference_edges(
             decisions.append(_edge_decision(edge, "corrected"))
             continue
 
-        references.append(_appended_reference(edge=edge, target_statement=target))
+        appended = _appended_reference(edge=edge, target_statement=target)
+        references.append(appended)
+        resolution_states[id(appended)] = ReferenceResolutionState.from_payload(
+            appended
+        )
         source["references"] = references
         if len(matches) > 1:
             decisions.append(
@@ -628,15 +514,26 @@ def merge_reference_edges(
             if is_citation_reference(reference):
                 deduplicated.append(reference)
                 continue
-            target_index = reference.get("resolved_index")
-            if isinstance(target_index, bool) or not isinstance(target_index, int):
-                target_index = None
-            if target_index == position:
-                continue
-            if target_index is None or target_index not in seen_targets:
+            state = ReferenceResolutionState.from_payload(reference)
+            if not state.is_resolved:
                 deduplicated.append(reference)
-            if target_index is not None:
-                seen_targets.add(target_index)
+                continue
+            retained = tuple(
+                index
+                for index in state.indices
+                if index != position and index not in seen_targets
+            )
+            if not retained:
+                continue
+            # Multi-target non-citations remain one atomic resolver payload.
+            # Self and duplicate forward targets are removed from its full list.
+            original_indices = state.indices
+            needs_primary = "resolved_index" not in reference
+            state = state.retaining_indices(retained)
+            if state.indices != original_indices or needs_primary:
+                state.apply_to_payload(reference)
+            seen_targets.update(state.indices)
+            deduplicated.append(reference)
         statement["references"] = deduplicated
 
     attach_used_by_links(projected)

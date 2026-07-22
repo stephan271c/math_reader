@@ -202,8 +202,6 @@ class TexStatement:
     raw_tex: str
     span: TexSourceSpan
     source_order: int
-    proof_candidate_ids: tuple[str, ...] = ()
-    reference_mention_ids: tuple[str, ...] = ()
     document_position: TexDocumentPosition | None = None
     environment_span: TexSourceSpan | None = None
 
@@ -212,6 +210,7 @@ class TexStatement:
 class TexReferenceTarget:
     target_id: str
     target_kind: ReferenceTargetKind
+    semantic_id: str | None = None
     latex_label: str | None = None
     display_number: str | None = None
     statement_id: str | None = None
@@ -225,6 +224,20 @@ class TexReferenceTarget:
     line_number: int | None = None
     line_context: Mapping[str, object] | None = None
     content_excerpt: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.target_kind not in {
+            "statement",
+            "equation",
+            "bibliography",
+            "label",
+            "non_math",
+            "figure",
+            "table",
+            "section",
+            "item",
+        }:
+            raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +279,89 @@ class TexExtractionResult:
     reference_targets: tuple[TexReferenceTarget, ...]
     aux: AuxCompilationResult
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate the canonical semantic graph at its construction boundary."""
+
+        statement_ids = [statement.tex_id for statement in self.statements]
+        proof_ids = [proof.proof_id for proof in self.proof_candidates]
+        mention_ids = [mention.mention_id for mention in self.reference_mentions]
+        target_ids = [target.target_id for target in self.reference_targets]
+        for name, identities in (
+            ("statement", statement_ids),
+            ("proof", proof_ids),
+            ("reference mention", mention_ids),
+            ("reference target", target_ids),
+        ):
+            if len(identities) != len(set(identities)):
+                raise ValueError(f"TeX {name} identities must be unique")
+
+        known_statements = set(statement_ids)
+        known_proofs = set(proof_ids)
+        known_targets = set(target_ids)
+        for proof in self.proof_candidates:
+            ownership = proof.ownership
+            if (
+                ownership.owner_statement_id is not None
+                and ownership.owner_statement_id not in known_statements
+            ):
+                raise ValueError(f"TeX proof {proof.proof_id!r} names an unknown owner")
+            if set(ownership.candidate_owner_ids) - known_statements:
+                raise ValueError(
+                    f"TeX proof {proof.proof_id!r} has unknown owner candidates"
+                )
+            if (
+                ownership.association_status == "associated"
+                and ownership.owner_statement_id is None
+            ):
+                raise ValueError(
+                    f"associated TeX proof {proof.proof_id!r} requires an owner"
+                )
+
+        for target in self.reference_targets:
+            if (
+                target.statement_id is not None
+                and target.statement_id not in known_statements
+            ):
+                raise ValueError(
+                    f"TeX target {target.target_id!r} names an unknown statement"
+                )
+            if target.target_kind == "statement" and target.statement_id is None:
+                raise ValueError(
+                    f"TeX statement target {target.target_id!r} has no statement"
+                )
+
+        for mention in self.reference_mentions:
+            if mention.owner_kind not in {"statement", "proof"}:
+                raise ValueError(
+                    f"TeX mention {mention.mention_id!r} has an unknown owner kind"
+                )
+            if mention.resolution_status not in {
+                "linked",
+                "unlinked",
+                "ambiguous",
+                "out_of_scope",
+            }:
+                raise ValueError(
+                    f"TeX mention {mention.mention_id!r} has an unknown resolution status"
+                )
+            known_owner = (
+                mention.owner_id in known_statements
+                if mention.owner_kind == "statement"
+                else mention.owner_id in known_proofs
+            )
+            if not known_owner:
+                raise ValueError(
+                    f"TeX mention {mention.mention_id!r} has an unknown owner"
+                )
+            if set(mention.target_ids) - known_targets:
+                raise ValueError(
+                    f"TeX mention {mention.mention_id!r} has unknown targets"
+                )
+            if mention.resolution_status == "linked" and len(mention.target_ids) != 1:
+                raise ValueError(
+                    f"linked TeX mention {mention.mention_id!r} requires one target"
+                )
 
     @property
     def partial_failure(self) -> bool:
