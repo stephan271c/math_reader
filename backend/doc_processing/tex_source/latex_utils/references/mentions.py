@@ -9,6 +9,7 @@ look like ordinary prose.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any, Callable
 
 from doc_processing.latex_utils.references.commands import (
@@ -137,7 +138,7 @@ def _find_absolute_references(
     mode: str = "legacy",
     normalize_type_fn: NormalizeTypeFn,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | int]]:
     """Find prose references under the configured textual-reference policy."""
     if not isinstance(raw_text, str):
         return []
@@ -149,14 +150,19 @@ def _find_absolute_references(
     scan_text = (
         raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
     )
-    matches: list[dict[str, str]] = []
+    matches: list[dict[str, str | int]] = []
     for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
         parsed_type = normalize_type_fn(match.group("type"))
         parsed_label = normalize_reference_label_fn(match.group("label"))
         if not parsed_type or not parsed_label:
             continue
 
-        raw_match = raw_text[match.start() : match.end()].strip()
+        matched_text = raw_text[match.start() : match.end()]
+        leading = len(matched_text) - len(matched_text.lstrip())
+        trailing = len(matched_text) - len(matched_text.rstrip())
+        start = match.start() + leading
+        end = match.end() - trailing
+        raw_match = raw_text[start:end]
         if not raw_match:
             continue
 
@@ -184,6 +190,8 @@ def _find_absolute_references(
                 "raw": raw_match,
                 "parsed_type": parsed_type,
                 "parsed_label": parsed_label,
+                "char_start": start,
+                "char_end": end,
             }
         )
     return matches
@@ -198,7 +206,12 @@ def _find_grouped_textual_reference_mentions(
     scan_text = _mask_textual_commands(text) if mode == "guarded" else text
     refs: list[ReferenceMention] = []
     for match in GROUPED_TEXTUAL_REFERENCE_RE.finditer(scan_text):
-        raw = text[match.start() : match.end()].strip()
+        matched_text = text[match.start() : match.end()]
+        leading = len(matched_text) - len(matched_text.lstrip())
+        trailing = len(matched_text) - len(matched_text.rstrip())
+        start = match.start() + leading
+        end = match.end() - trailing
+        raw = text[start:end]
         if not raw:
             continue
 
@@ -218,6 +231,8 @@ def _find_grouped_textual_reference_mentions(
                 ref_type=parsed_type,
                 locator=parsed_label,
                 confidence_tier=_textual_confidence_tier(raw, parsed_label),
+                char_start=start,
+                char_end=end,
                 metadata={
                     "target": None,
                     "_textual_absolute": True,
@@ -327,13 +342,34 @@ def _semantic_citation_group_mentions_from_text(text: str) -> list[ReferenceMent
         if prefix_match is not None:
             raw_start = prefix_match.start()
 
-        raw = text[raw_start : match.end()].strip()
+        matched_text = text[raw_start : match.end()]
+        leading = len(matched_text) - len(matched_text.lstrip())
+        trailing = len(matched_text) - len(matched_text.rstrip())
+        start = raw_start + leading
+        end = match.end() - trailing
+        raw = text[start:end]
         mention = _parse_semantic_citation_mention(raw)
         if mention is None:
             continue
         if not mention.ref_type or not mention.locator:
             continue
-        mentions.append(mention)
+        mentions.append(
+            ReferenceMention(
+                raw_text=mention.raw_text,
+                kind=mention.kind,
+                ref_type=mention.ref_type,
+                locator=mention.locator,
+                label=mention.label,
+                command=mention.command,
+                citation=mention.citation,
+                citation_items=mention.citation_items,
+                equation_labels=mention.equation_labels,
+                confidence_tier=mention.confidence_tier,
+                char_start=start,
+                char_end=end,
+                metadata=mention.metadata,
+            )
+        )
     return mentions
 
 
@@ -405,10 +441,12 @@ def parse_reference_mention(
         raw_command = ref_match.group("cmd")
         command = raw_command.lower()
         return ReferenceMention(
-            raw_text=f"\\{raw_command}{{{label}}}",
+            raw_text=text,
             kind="absolute",
             label=normalize_reference_label_canonical(label),
             command=command,
+            char_start=0,
+            char_end=len(text),
             metadata={"target": None},
         )
 
@@ -419,16 +457,32 @@ def parse_reference_mention(
             return None
         key = keys[0]
         return ReferenceMention(
-            raw_text=f"\\cite{{{key}}}",
+            raw_text=text,
             kind="semantic",
             citation=f"[{key}]",
             citation_items=(key,),
+            char_start=0,
+            char_end=len(text),
             metadata={"target": None},
         )
 
     semantic_mention = _parse_semantic_citation_mention(text, citation=citation)
     if semantic_mention is not None:
-        return semantic_mention
+        return ReferenceMention(
+            raw_text=semantic_mention.raw_text,
+            kind=semantic_mention.kind,
+            ref_type=semantic_mention.ref_type,
+            locator=semantic_mention.locator,
+            label=semantic_mention.label,
+            command=semantic_mention.command,
+            citation=semantic_mention.citation,
+            citation_items=semantic_mention.citation_items,
+            equation_labels=semantic_mention.equation_labels,
+            confidence_tier=semantic_mention.confidence_tier,
+            char_start=0,
+            char_end=len(text),
+            metadata=semantic_mention.metadata,
+        )
 
     equation_labels = parse_equation_labels(
         text,
@@ -439,6 +493,8 @@ def parse_reference_mention(
             raw_text=text,
             kind="absolute",
             equation_labels=tuple(equation_labels),
+            char_start=0,
+            char_end=len(text),
             metadata={"target": None},
         )
 
@@ -455,6 +511,8 @@ def parse_reference_mention(
                 ref_type=parsed_type,
                 locator=parsed_label,
                 confidence_tier=_textual_confidence_tier(text, parsed_label),
+                char_start=0,
+                char_end=len(text),
                 metadata={"target": parsed_label, "_textual_absolute": True},
             )
 
@@ -468,18 +526,36 @@ def extract_reference_mentions_from_text(
 ) -> list[ReferenceMention]:
     """Extract mentions from free text and deduplicate by visible mention key."""
     mentions: list[ReferenceMention] = []
-    semantic_group_mentions = _semantic_citation_group_mentions_from_text(text)
+    semantic_group_mentions: list[ReferenceMention] = []
+    for group_mention in _semantic_citation_group_mentions_from_text(text):
+        for citation_item in group_mention.citation_items:
+            semantic_group_mentions.append(
+                replace(
+                    group_mention,
+                    citation_items=(citation_item,),
+                    metadata={
+                        key: value
+                        for key, value in group_mention.metadata.items()
+                        if key != "citation_items"
+                    },
+                )
+            )
     mentions.extend(semantic_group_mentions)
 
     for match in REF_COMMAND_RE.finditer(text):
         cmd = match.group("cmd")
+        raw_command = match.group(0)
         for label in _split_label_list(match.group("labels")):
-            mention = parse_reference_mention(
-                f"\\{cmd}{{{label}}}",
-                reference_policy=reference_policy,
+            mention = ReferenceMention(
+                raw_text=raw_command,
+                kind="absolute",
+                label=normalize_reference_label_canonical(label),
+                command=cmd.lower(),
+                char_start=match.start(),
+                char_end=match.end(),
+                metadata={"target": None},
             )
-            if mention is not None:
-                mentions.append(mention)
+            mentions.append(mention)
 
     mentions.extend(
         _find_grouped_textual_reference_mentions(
@@ -495,14 +571,16 @@ def extract_reference_mentions_from_text(
         normalize_reference_label_fn=normalize_reference_label_verbatim,
     ):
         confidence_tier = _textual_confidence_tier(
-            parsed["raw"], parsed["parsed_label"]
+            str(parsed["raw"]), str(parsed["parsed_label"])
         )
         mention = ReferenceMention(
-            raw_text=parsed["raw"],
+            raw_text=str(parsed["raw"]),
             kind="absolute",
-            ref_type=parsed["parsed_type"],
-            locator=parsed["parsed_label"],
+            ref_type=str(parsed["parsed_type"]),
+            locator=str(parsed["parsed_label"]),
             confidence_tier=confidence_tier,
+            char_start=int(parsed["char_start"]),
+            char_end=int(parsed["char_end"]),
             metadata={"target": parsed["parsed_label"], "_textual_absolute": True},
         )
         if _is_semantic_locator_duplicate(mention, semantic_group_mentions):
@@ -512,7 +590,12 @@ def extract_reference_mentions_from_text(
     mentions = _drop_truncated_group_members(mentions)
 
     for match in EQUATION_MENTION_RE.finditer(text):
-        raw = match.group(0).strip()
+        matched_text = match.group(0)
+        leading = len(matched_text) - len(matched_text.lstrip())
+        trailing = len(matched_text) - len(matched_text.rstrip())
+        start = match.start() + leading
+        end = match.end() - trailing
+        raw = text[start:end]
         labels = parse_equation_labels(
             raw,
             normalize_reference_label_fn=normalize_reference_label_verbatim,
@@ -524,27 +607,36 @@ def extract_reference_mentions_from_text(
                 raw_text=raw,
                 kind="absolute",
                 equation_labels=tuple(labels),
+                char_start=start,
+                char_end=end,
                 metadata={"target": None},
             )
         )
 
     for match in CITE_COMMAND_RE.finditer(text):
+        raw_command = match.group(0)
         for key in _split_label_list(match.group("keys")):
             mentions.append(
                 ReferenceMention(
-                    raw_text=f"\\cite{{{key}}}",
+                    raw_text=raw_command,
                     kind="semantic",
                     citation=f"[{key}]",
                     citation_items=(key,),
+                    char_start=match.start(),
+                    char_end=match.end(),
                     metadata={"target": None},
                 )
             )
 
     if reference_policy.enable_bracket_citations:
-        seen_items: set[str] = set()
-        for group in parse_citation_groups(text):
+        for bracket_match in BRACKET_GROUP_RE.finditer(text):
+            parsed_groups = parse_citation_groups(bracket_match.group(0))
+            if not parsed_groups:
+                continue
+            group = parsed_groups[0]
             if group.get("locator_text"):
                 continue
+            seen_items: set[str] = set()
             for item in group.get("citation_items", []):
                 normalized_item = str(item).strip()
                 if not normalized_item or normalized_item in seen_items:
@@ -552,53 +644,39 @@ def extract_reference_mentions_from_text(
                 seen_items.add(normalized_item)
                 mentions.append(
                     ReferenceMention(
-                        raw_text=f"[{normalized_item}]",
+                        raw_text=bracket_match.group(0),
                         kind="semantic",
                         citation=f"[{normalized_item}]",
                         citation_items=(normalized_item,),
+                        char_start=bracket_match.start(),
+                        char_end=bracket_match.end(),
                         metadata={"target": None},
                     )
                 )
 
     deduped: list[ReferenceMention] = []
-    seen: set[tuple[str, str, str | None]] = set()
+    seen: set[tuple[object, ...]] = set()
     for mention in mentions:
-        key = (mention.kind, mention.raw_text, mention.citation)
+        key = (
+            mention.kind,
+            mention.char_start,
+            mention.char_end,
+            mention.label,
+            mention.citation_items,
+            mention.ref_type,
+            mention.locator,
+            mention.equation_labels,
+        )
         if key in seen:
             continue
         seen.add(key)
         deduped.append(mention)
 
+    deduped.sort(
+        key=lambda item: (
+            item.char_start is None,
+            item.char_start if item.char_start is not None else 0,
+            item.char_end if item.char_end is not None else 0,
+        )
+    )
     return deduped
-
-
-def extract_references_from_text(
-    text: str, *, reference_policy: ReferencePolicy
-) -> list[dict[str, Any]]:
-    refs: list[dict[str, Any]] = []
-    for mention in extract_reference_mentions_from_text(
-        text,
-        reference_policy=reference_policy,
-    ):
-        refs.extend(_payloads_from_mention(mention))
-    return refs
-
-
-def _payloads_from_mention(mention: ReferenceMention) -> list[dict[str, Any]]:
-    """Expand multi-item semantic citations for the legacy reference payload."""
-    payload = mention.to_legacy_payload()
-    if (
-        mention.kind != "semantic"
-        or len(mention.citation_items) <= 1
-        or "citation_items" in mention.metadata
-    ):
-        return [payload]
-
-    payload.pop("_citation_items", None)
-    return [
-        {
-            **payload,
-            "_citation_item": citation_item,
-        }
-        for citation_item in mention.citation_items
-    ]

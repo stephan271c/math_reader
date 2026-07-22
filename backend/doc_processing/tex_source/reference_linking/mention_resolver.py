@@ -140,18 +140,18 @@ def _resolve_semantic(
         {},
     )
     if len(source_keys) == 1 and source_keys[0] in targets.bibliography_by_key:
-        return ReferenceResolutionResult.linked(
-            mention,
-            targets.bibliography_by_key[source_keys[0]],
-            reason="resolved",
+        result = ReferenceResolutionResult.choose(
+            mention, targets.bibliography_by_key[source_keys[0]]
         )
+        if result is not None:
+            return result
     if len(source_keys) > 1:
         return ReferenceResolutionResult.ambiguous(
             mention,
             candidates=[
-                targets.bibliography_by_key[key]
+                target
                 for key in source_keys
-                if key in targets.bibliography_by_key
+                for target in targets.bibliography_by_key.get(key, [])
             ],
         )
 

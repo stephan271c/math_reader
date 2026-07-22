@@ -30,10 +30,10 @@ from ..llm_artifacts.model_paths import (
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
-from ..s02_tex_extract.latex_utils.references.mentions import (
+from doc_processing.tex_source.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
-    extract_references_from_text,
 )
+from .reference_mentions import extract_references_from_text
 from ..s04_llm_inference.runner_helpers import (
     collect_source_part_files,
 )

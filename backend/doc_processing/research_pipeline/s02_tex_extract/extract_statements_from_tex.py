@@ -21,10 +21,10 @@ from doc_processing.latex_utils.references.policy import (
 from doc_processing.tex_source import (
     compile_aux as compile_aux_source,
     extract_tex_directory,
-    legacy_payload_from_result,
 )
 from project_paths import DATA_ROOT
 from .source_archive_utils import extract_source, get_paper_directory
+from .legacy_serialization import legacy_payload_from_result
 
 
 def process_paper(

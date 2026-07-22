@@ -89,10 +89,10 @@ def test_evaluation_is_versioned_diagnostics_only_and_non_mutating(
     paper = report["papers"][0]
     assert report["policy_version"] == EVALUATION_POLICY_VERSION
     assert report["automatic_recovery_enabled"] is False
-    assert paper["proposed_recovered_count"] == 1
+    assert paper["classifications"]["recovered"] == 1
     assert paper["accepted_recovered_count"] == 0
     assert paper["ocr_span_valid_count"] == 1
-    assert review["rows"][0]["categories"] == ["proposed_recovery"]
+    assert review["rows"][0]["categories"] == ["recovery"]
     paths = (
         next(data_root.rglob("statements.json")),
         next(processed_data_root.rglob("*.md")),

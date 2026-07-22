@@ -8,7 +8,7 @@ for callers.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import logging
 from typing import Any, Mapping
 from uuid import UUID
@@ -16,7 +16,6 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.document_pipeline.state import (
     DocumentPipelineStateService,
     statement_extraction_progress,
@@ -43,8 +42,6 @@ from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.reconciliation import ReconciliationPolicy
-from doc_processing.tex_source import TEX_EXTRACTION_SCHEMA_VERSION, TexExtractionResult
-from core.digests import canonical_json_sha256
 
 
 logger = logging.getLogger(__name__)
@@ -259,7 +256,6 @@ class StatementExtractionService:
                 document_id=document_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
-                tex_result=tex_result,
             ),
             completed_payload=lambda value: {"statement_count": value.statement_count},
             failed_message="Statement extraction resolved statement storage failed.",
@@ -272,7 +268,6 @@ class StatementExtractionService:
         document_id: UUID,
         result: dict[str, Any],
         ocr_markdown: str,
-        tex_result: TexExtractionResult | None,
     ) -> StoredStatementExtractionResult:
         async with self.session_factory() as session:
             stored_result = StoredStatementExtractionResult.from_pipeline_payload(
@@ -283,37 +278,6 @@ class StatementExtractionService:
                 app_resolved_statements=stored_result.app_resolved_statements,
                 ocr_markdown=ocr_markdown,
             )
-            if tex_result is not None:
-                summary = result["resolved_statements"].get("summary")
-                reconciliation = (
-                    summary.get("reconciliation")
-                    if isinstance(summary, Mapping)
-                    else None
-                )
-                if not isinstance(reconciliation, Mapping):
-                    raise ValueError(
-                        "TeX statement enrichment requires reconciliation provenance."
-                    )
-                tex_payload = asdict(tex_result)
-                aux_payload = asdict(tex_result.aux)
-                await ArxivDocumentSourceRepository(session).store_statement_enrichment(
-                    document_id=document_id,
-                    tex_extraction_json=tex_payload,
-                    tex_extraction_sha256=canonical_json_sha256(tex_payload),
-                    tex_extractor_version=f"schema-{TEX_EXTRACTION_SCHEMA_VERSION}",
-                    aux_compilation_json=aux_payload,
-                    aux_compilation_sha256=canonical_json_sha256(aux_payload),
-                    aux_compiler_version=str(
-                        tex_result.aux.metadata.get("runner_policy_version")
-                        or "disabled-or-unavailable"
-                    ),
-                    reconciliation_json=reconciliation,
-                    reconciliation_sha256=canonical_json_sha256(reconciliation),
-                    matcher_version=str(
-                        reconciliation.get("policy_version")
-                        or ReconciliationPolicy().version
-                    ),
-                )
             await session.commit()
             return stored_result
 

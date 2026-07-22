@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
@@ -14,14 +17,18 @@ def _is_success_reference(ref_copy: dict[str, object]) -> bool:
     return equation_link_is_success(ref_copy.get("equation_link"))
 
 
-def _is_citation_reference(ref_copy: dict[str, object]) -> bool:
-    if ref_copy.get("citation_reference"):
+def is_citation_reference(reference: Mapping[str, Any]) -> bool:
+    """Return whether a reference is citation evidence, not a theorem edge."""
+
+    if reference.get("citation_reference"):
         return True
-    citation_items = ref_copy.get("citation_items")
+    if isinstance(reference.get("citation"), str) and reference["citation"].strip():
+        return True
+    citation_items = reference.get("citation_items")
     if isinstance(citation_items, list) and citation_items:
         return True
-    if isinstance(ref_copy.get("citation_statement_type"), str) and isinstance(
-        ref_copy.get("citation_statement_number"), str
+    if isinstance(reference.get("citation_statement_type"), str) and isinstance(
+        reference.get("citation_statement_number"), str
     ):
         return True
     return False
@@ -30,7 +37,7 @@ def _is_citation_reference(ref_copy: dict[str, object]) -> bool:
 def assign_analysis_status(ref_copy: dict[str, object]) -> str:
     if _is_success_reference(ref_copy):
         status = "success"
-    elif _is_citation_reference(ref_copy):
+    elif is_citation_reference(ref_copy):
         status = "citation"
     else:
         status = "failure"
@@ -42,4 +49,5 @@ __all__ = [
     "assign_analysis_status",
     "enrich_reference_classification",
     "expand_reference_variants",
+    "is_citation_reference",
 ]

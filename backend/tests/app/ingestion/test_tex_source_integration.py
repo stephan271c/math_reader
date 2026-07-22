@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
-import json
 from threading import Event
 
 import pytest
@@ -177,6 +176,33 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
 
     assert result is expected
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
+
+
+async def test_explicit_tex_rerun_reextracts_from_persisted_source(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"source")
+    calls = 0
+
+    def fake_extract(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return _tex_result()
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive", fake_extract
+    )
+
+    await load_document_tex_result(session_factory, document_id=document_id)
+    await load_document_tex_result(session_factory, document_id=document_id)
+
+    assert calls == 2
 
 
 async def test_internal_tex_contract_value_error_remains_fatal(
@@ -372,7 +398,7 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
     assert stopped.is_set()
 
 
-async def test_statement_service_passes_tex_result_and_atomically_stores_provenance(
+async def test_statement_service_keeps_tex_intermediates_transient(
     session_factory,
     app_factory,
     monkeypatch,
@@ -385,33 +411,33 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
     await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
     tex_result = _tex_result()
     reconciliation = {
-        "schema_version": 1,
         "policy_version": "policy-v1",
-        "identity": "reconciliation-id",
-        "tex_results": [],
-        "tex_index_to_final_index": [],
-        "unowned_proofs": [],
-        "totals": {
-            "tex_total": 0,
-            "llm_total": 1,
-            "final_total": 1,
-            "proposed_recovered": 0,
+        "statement_counts": {
+            "matched": 0,
+            "recovered": 0,
+            "ambiguous": 0,
+            "unmatched": 0,
+            "invalid": 0,
         },
-        "diagnostics": [],
-        "reference_projection": {
-            "schema_version": 1,
-            "decisions": [],
-            "totals": {
-                "mentions_considered": 0,
-                "eligible_statement_edges": 0,
-                "corroborated_existing_edges": 0,
-                "newly_projected_edges": 0,
-                "conflicts": 0,
-                "self_targets_dropped": 0,
-                "non_statement_targets_dropped": 0,
-                "missing_or_excluded_targets": 0,
-                "invalid_mappings": 0,
-            },
+        "proof_counts": {
+            "owned": 0,
+            "located": 0,
+            "attached": 0,
+            "already_complete": 0,
+            "abstained": 0,
+            "ambiguous": 0,
+            "unowned": 0,
+            "before_owner": 0,
+        },
+        "reference_projection_totals": {
+            "mentions_considered": 0,
+            "eligible_statement_edges": 0,
+            "corroborated_existing_edges": 0,
+            "newly_projected_edges": 0,
+            "conflicts": 0,
+            "self_targets_dropped": 0,
+            "non_statement_targets_dropped": 0,
+            "missing_or_excluded_targets": 0,
         },
     }
 
@@ -447,7 +473,7 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         fake_pipeline,
     )
 
-    await StatementExtractionService(
+    response = await StatementExtractionService(
         session_factory,
         settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
     ).run_statement_extraction(
@@ -458,14 +484,19 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
     async with session_factory() as session:
         stored = await session.get(ArxivDocumentSource, document_id)
         assert stored is not None
-        assert stored.tex_extraction_json == json.loads(json.dumps(asdict(tex_result)))
-        assert stored.aux_compilation_json == json.loads(
-            json.dumps(asdict(tex_result.aux))
-        )
-        assert stored.reconciliation_json == reconciliation
-        assert stored.tex_extractor_version == "schema-1"
-        assert stored.aux_compiler_version == "trusted-arxiv-local-v3"
-        assert stored.matcher_version == "policy-v1"
+        for legacy_field in (
+            "tex_extraction_json",
+            "tex_extraction_sha256",
+            "tex_extractor_version",
+            "aux_compilation_json",
+            "aux_compilation_sha256",
+            "aux_compiler_version",
+            "reconciliation_json",
+            "reconciliation_sha256",
+            "matcher_version",
+        ):
+            assert not hasattr(stored, legacy_field)
+        assert response["resolved_statements"]["statements"][0]["statement"] == markdown
 
         events = list(
             await session.scalars(

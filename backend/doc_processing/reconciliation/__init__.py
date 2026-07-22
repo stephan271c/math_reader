@@ -1,26 +1,23 @@
 """Public TeX/LLM/OCR reconciliation API."""
 
 from .contracts import (
-    ProofReconciliation,
+    ProofDecision,
     RECONCILIATION_SCHEMA_VERSION,
     ReconciliationPolicy,
     ReconciliationResult,
     ReconciliationScores,
-    ReconciliationTotals,
-    TexStatementReconciliation,
+    StatementDecision,
 )
 from .location import locate_ocr_content
-from .reconciler import build_reconciliation_identity, reconcile_statements
+from .reconciler import reconcile_statements
 
 __all__ = [
-    "ProofReconciliation",
+    "ProofDecision",
     "RECONCILIATION_SCHEMA_VERSION",
     "ReconciliationPolicy",
     "ReconciliationResult",
     "ReconciliationScores",
-    "ReconciliationTotals",
-    "TexStatementReconciliation",
-    "build_reconciliation_identity",
+    "StatementDecision",
     "locate_ocr_content",
     "reconcile_statements",
 ]

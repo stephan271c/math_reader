@@ -18,7 +18,7 @@ DiagnosticSeverity = Literal["warning", "error"]
 ProofAssociationStatus = Literal[
     "associated", "unassociated", "ambiguous", "ineligible"
 ]
-ReferenceResolutionStatus = Literal["linked", "unlinked", "ambiguous"]
+ReferenceResolutionStatus = Literal["linked", "unlinked", "ambiguous", "out_of_scope"]
 ReferenceOwnerKind = Literal["statement", "proof"]
 ReferenceTargetKind = Literal[
     "statement",
@@ -225,7 +225,6 @@ class TexReferenceTarget:
     line_number: int | None = None
     line_context: Mapping[str, object] | None = None
     content_excerpt: str | None = None
-    legacy_payload: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +239,17 @@ class TexReferenceMention:
     resolution_status: ReferenceResolutionStatus
     target_ids: tuple[str, ...] = ()
     document_position: TexDocumentPosition | None = None
-    legacy_payload: Mapping[str, object] = field(default_factory=dict)
+    kind: str = "unknown"
+    ref_type: str | None = None
+    locator: str | None = None
+    citation: str | None = None
+    citation_items: tuple[str, ...] = ()
+    equation_labels: tuple[str, ...] = ()
+    confidence_tier: str | None = None
+    candidate_count: int = 0
+    resolution_reason: str | None = None
+    scope_reason: str | None = None
+    citation_statement_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

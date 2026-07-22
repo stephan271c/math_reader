@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -275,21 +275,21 @@ def _evaluate_paper(
     except ValueError as exc:
         projection_error = type(exc).__name__
 
-    proof_rows = [
-        proof for decision in reconciliation.tex_results for proof in decision.proofs
-    ] + list(reconciliation.unowned_proofs)
+    proof_rows = list(reconciliation.proof_decisions)
     classifications = Counter(
-        decision.classification for decision in reconciliation.tex_results
+        decision.decision for decision in reconciliation.statement_decisions
     )
     reason_counts = Counter(
-        reason for decision in reconciliation.tex_results for reason in decision.reasons
+        decision.reason
+        for decision in reconciliation.statement_decisions
+        if decision.reason is not None
     )
     statement_offsets = {
         decision.tex_id: (
             decision.markdown_start_offset,
             decision.markdown_end_offset,
         )
-        for decision in reconciliation.tex_results
+        for decision in reconciliation.statement_decisions
     }
     proof_distances = [
         proof.markdown_start_offset - owner_end
@@ -304,7 +304,7 @@ def _evaluate_paper(
         and decision.markdown_end_offset is not None
         and markdown[decision.markdown_start_offset : decision.markdown_end_offset]
         != ""
-        for decision in reconciliation.tex_results
+        for decision in reconciliation.statement_decisions
     )
     verifier = _load_object(verifier_path) if verifier_path is not None else None
     report = {
@@ -315,16 +315,18 @@ def _evaluate_paper(
         "tex_statement_count": len(tex_result.statements),
         "llm_statement_count": len(llm),
         "final_statement_count": len(reconciliation.statements),
-        "llm_matched_count": reconciliation.totals.matched,
+        "llm_matched_count": classifications["matched"],
         "classifications": dict(sorted(classifications.items())),
-        "ambiguous_count": reconciliation.totals.ambiguous,
-        "unmatched_count": reconciliation.totals.unmatched,
+        "ambiguous_count": classifications["ambiguous"],
+        "unmatched_count": classifications["unmatched"],
         "type_conflict_count": sum(
-            decision.type_conflict is not None
-            for decision in reconciliation.tex_results
+            "incompatible statement type" in (decision.reason or "")
+            for decision in reconciliation.statement_decisions
         ),
-        "proposed_recovered_count": reconciliation.totals.proposed_recovered,
-        "accepted_recovered_count": reconciliation.totals.recovered,
+        "accepted_recovered_count": sum(
+            decision.decision == "recovered" and decision.final_index is not None
+            for decision in reconciliation.statement_decisions
+        ),
         "truncation_or_completeness_rejections": sum(
             count
             for reason, count in reason_counts.items()
@@ -336,13 +338,11 @@ def _evaluate_paper(
         ),
         "proofs": {
             "owned": sum(proof.owner_tex_id is not None for proof in proof_rows),
-            "attached": sum(proof.accepted_for_attachment for proof in proof_rows),
-            "ambiguous": sum(
-                proof.classification == "ambiguous" for proof in proof_rows
-            ),
+            "attached": sum(proof.decision == "attached" for proof in proof_rows),
+            "ambiguous": sum(proof.decision == "ambiguous" for proof in proof_rows),
             "unowned": sum(proof.owner_tex_id is None for proof in proof_rows),
             "before_owner": sum(
-                proof.classification == "before_owner" for proof in proof_rows
+                proof.decision == "before_owner" for proof in proof_rows
             ),
             "location_methods": dict(
                 sorted(
@@ -368,7 +368,6 @@ def _evaluate_paper(
         ),
         "aux_status": tex_result.aux.status,
         "matcher_policy": asdict(policy),
-        "reconciliation_identity": reconciliation.identity,
         "input_hashes": {
             "tex": sha256_hex(tex_path.read_bytes()),
             "markdown": sha256_hex(markdown),
@@ -385,21 +384,19 @@ def _evaluate_paper(
     }
 
     review: list[dict[str, Any]] = []
-    for decision in reconciliation.tex_results:
+    for decision in reconciliation.statement_decisions:
         tex_statement = tex_result.statements[decision.tex_index]
         categories: list[str] = []
-        if decision.type_conflict is not None:
+        if "incompatible statement type" in (decision.reason or ""):
             categories.append("type_conflict")
-        if decision.classification == "ambiguous":
+        if decision.decision == "ambiguous":
             categories.append("ambiguous")
-        if decision.classification == "recovered" or (
-            "automatic recovery disabled by rollout policy" in decision.reasons
-        ):
-            categories.append("proposed_recovery")
-        if (decision.matching_method or "").startswith("fuzzy"):
+        if decision.decision == "recovered":
+            categories.append("recovery")
+        if (decision.method or "").startswith("fuzzy"):
             categories.append("fuzzy_threshold")
-        if decision.matched_llm_index is not None and (
-            decision.matched_llm_index != decision.tex_index
+        if decision.llm_index is not None and (
+            decision.llm_index != decision.tex_index
         ):
             categories.append("reordered")
         if len(tex_statement.raw_tex) >= 500 or any(
@@ -407,12 +404,12 @@ def _evaluate_paper(
             for marker in (r"\begin{enumerate}", r"\begin{equation}", r"\[")
         ):
             categories.append("long_or_structured")
-        if decision.classification in {"invalid", "excluded"} and any(
-            "truncat" in reason or "completeness" in reason
-            for reason in decision.reasons
+        if decision.decision == "invalid" and (
+            "truncat" in (decision.reason or "")
+            or "completeness" in (decision.reason or "")
         ):
             categories.append("truncated_or_repeated_candidate")
-        if decision.tex_index == 0 and decision.classification == "matched":
+        if decision.tex_index == 0 and decision.decision == "matched":
             categories.extend(("exact_match_baseline", f"aux_{tex_result.aux.status}"))
         if not categories:
             continue
@@ -422,12 +419,12 @@ def _evaluate_paper(
                 "paper_id": paper_id,
                 "tex_index": decision.tex_index,
                 "tex_id": decision.tex_id,
-                "classification": decision.classification,
-                "matching_method": decision.matching_method,
-                "type_conflict": decision.type_conflict,
-                "best_score": decision.best_score,
+                "classification": decision.decision,
+                "matching_method": decision.method,
+                "type_conflict": "incompatible statement type"
+                in (decision.reason or ""),
+                "best_score": decision.score,
                 "runner_up_score": decision.runner_up_score,
-                "ambiguity_margin": decision.ambiguity_margin,
                 "categories": sorted(set(categories)),
                 "ocr_offsets": [
                     decision.markdown_start_offset,
@@ -453,11 +450,7 @@ def evaluate_corpus(
     paper_ids: Sequence[str] = (),
     limit: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    policy = replace(
-        ReconciliationPolicy(),
-        version=EVALUATION_POLICY_VERSION,
-        automatic_recovery_enabled=False,
-    )
+    policy = ReconciliationPolicy(automatic_recovery_enabled=False)
     resolved_paths = sorted(
         processed_output_root.glob(f"**/llm_output/{model}/resolved_statements.json")
     )
@@ -532,7 +525,7 @@ def reviewed_recovery_gate(review_payload: Mapping[str, Any]) -> dict[str, Any]:
         for row in rows
         if isinstance(row, Mapping)
         and isinstance(row.get("categories"), list)
-        and "proposed_recovery" in row["categories"]
+        and "recovery" in row["categories"]
         and isinstance(row.get("review"), Mapping)
     ]
     reviewed = [row for row in proposed if row["review"].get("correct") is not None]

@@ -28,10 +28,10 @@ from doc_processing.latex_utils.references.semantics import (
     parse_citation_statement_details,
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
-from ...s02_tex_extract.latex_utils.references.mentions import (
+from doc_processing.tex_source.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
-    extract_references_from_text,
 )
+from ..reference_mentions import extract_references_from_text
 from .comparable_entries import (
     PROGRAMMATIC_REFERENCE_KINDS,
     ProgrammaticReferencePayload,

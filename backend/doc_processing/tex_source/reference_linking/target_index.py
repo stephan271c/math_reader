@@ -1,9 +1,8 @@
 """Build resolver lookup indexes from statement and TeX reference artifacts.
 
-Statement lookups use the extracted statement index that current downstream
-analysis also treats as the zero-based statement-list position, so those values
-must stay aligned. Enriched TeX objects keep local candidate indices here; only
-the reference object registry assigns serialized ``ref_objects`` indices.
+Statement lookups use the extracted statement index that downstream analysis
+treats as the zero-based statement-list position. Other targets keep local
+candidate indices; the terminal research serializer owns historical JSON indices.
 """
 
 from __future__ import annotations
@@ -216,7 +215,7 @@ class ReferenceTargetIndex:
         default_factory=dict
     )
     non_math_label_scopes: dict[str, str] = field(default_factory=dict)
-    bibliography_by_key: dict[str, ReferenceTarget] = field(default_factory=dict)
+    bibliography_by_key: dict[str, list[ReferenceTarget]] = field(default_factory=dict)
     aux_bibliography_by_key: dict[str, ReferenceTarget] = field(default_factory=dict)
     marker_to_bib_keys: dict[str, list[str]] = field(default_factory=dict)
     aux_label_to_number: dict[str, str] = field(default_factory=dict)
@@ -552,7 +551,7 @@ def enrich_tex_reference_target_index(
     index: ReferenceTargetIndex,
     *,
     equation_candidates: Sequence[Mapping[str, Any]],
-    bibliography_registry: Mapping[str, Mapping[str, str]],
+    bibliography_registry: Mapping[str, Mapping[str, Any]],
     non_math_label_scopes: Mapping[str, str],
     non_math_label_objects: Mapping[str, Sequence[Mapping[str, Any]]],
     global_label_index: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -608,16 +607,26 @@ def enrich_tex_reference_target_index(
                 )
             )
 
-    bibliography_by_key = {
-        key: ReferenceTarget(
-            target_kind="bibliography",
-            index=idx,
-            label=key,
-            display_text=entry.get("citation_marker") or key,
-            payload={"entry": dict(entry), "provenance": "source_registry"},
-        )
-        for idx, (key, entry) in enumerate(bibliography_registry.items())
-    }
+    candidate_registry = getattr(bibliography_registry, "candidates_by_key", None)
+    if not isinstance(candidate_registry, Mapping):
+        candidate_registry = {
+            key: [entry] for key, entry in bibliography_registry.items()
+        }
+    bibliography_by_key: dict[str, list[ReferenceTarget]] = {}
+    bib_index = 0
+    for key, entries in candidate_registry.items():
+        bibliography_by_key[str(key)] = []
+        for entry in entries:
+            bibliography_by_key[str(key)].append(
+                ReferenceTarget(
+                    target_kind="bibliography",
+                    index=bib_index,
+                    label=str(key),
+                    display_text=entry.get("citation_marker") or str(key),
+                    payload={"entry": dict(entry), "provenance": "source_registry"},
+                )
+            )
+            bib_index += 1
 
     aux_bibliography_by_key: dict[str, ReferenceTarget] = {}
     marker_to_bib_keys: dict[str, list[str]] = defaultdict(list)

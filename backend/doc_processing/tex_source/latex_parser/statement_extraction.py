@@ -33,6 +33,7 @@ from ..latex_utils.syntax.environments import (
     LatexEnvironmentSpan,
     scan_latex_document,
 )
+from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from ..latex_utils.syntax.spans import (
     is_position_in_spans,
     mask_spans,
@@ -157,9 +158,17 @@ def parse_statements(
                 ),
             )
         )
+        statement_label_text = list(statement_text)
+        for nested in scan_latex_document(
+            statement_text, EQUATION_ENV_NAMES
+        ).environments:
+            if nested.base_name not in EQUATION_ENV_NAMES:
+                continue
+            for position in range(nested.start, nested.end):
+                statement_label_text[position] = " "
         statement_labels = [
             label
-            for raw_label in LABEL_RE.findall(statement_text)
+            for raw_label in LABEL_RE.findall("".join(statement_label_text))
             if (label := normalize_reference_label_verbatim(raw_label)) is not None
         ]
         # The public label follows the statement text itself; labels discovered

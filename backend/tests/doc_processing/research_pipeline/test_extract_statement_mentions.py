@@ -1,7 +1,7 @@
 import pytest
 
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.tex_source.latex_utils.references.mentions import (
+from doc_processing.research_pipeline.s05_postprocess.reference_mentions import (
     extract_references_from_text,
 )
 

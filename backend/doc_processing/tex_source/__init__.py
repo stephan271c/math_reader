@@ -35,7 +35,6 @@ from .extraction import (
     TEX_EXTRACTION_SCHEMA_VERSION,
     extract_tex_directory,
     extract_tex_source,
-    legacy_payload_from_result,
 )
 from .source_graph import select_source_graph
 
@@ -64,7 +63,6 @@ __all__ = [
     "compile_aux",
     "extract_tex_directory",
     "extract_tex_source",
-    "legacy_payload_from_result",
     "materialize_source_archive",
     "select_source_graph",
 ]

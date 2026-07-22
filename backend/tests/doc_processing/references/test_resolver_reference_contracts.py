@@ -733,6 +733,30 @@ def test_attach_used_by_links_skips_unresolved_structured_reference() -> None:
     assert statements[1]["used_by"] == []
 
 
+def test_attach_used_by_links_skips_resolved_citation_without_citation_text() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Theorem 1 in the cited work",
+                    "kind": "semantic",
+                    "citation": None,
+                    "citation_reference": True,
+                    "citation_items": ["AB12"],
+                    "resolved_index": 10,
+                }
+            ],
+        ),
+    ]
+
+    attach_used_by_links(statements)
+
+    assert statements[0]["used_by"] == []
+    assert statements[1]["used_by"] == []
+
+
 def test_attach_used_by_links_accepts_mapping_like_reference_items() -> None:
     statements = [
         _resolver_statement(index=10),

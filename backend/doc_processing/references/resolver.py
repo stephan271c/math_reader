@@ -25,7 +25,7 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from doc_processing.layout.bbox_index import DocumentBboxIndex
 
 from .absolute import resolve_single_absolute_reference
-from .classification import assign_analysis_status
+from .classification import assign_analysis_status, is_citation_reference
 from .context import ResolutionContext
 from .contracts import (
     InternalReferenceResolverStatementPayload,
@@ -224,7 +224,7 @@ def attach_used_by_links(
 
         for ref in references:
             target_index = ref.get("resolved_index")
-            if ref.get("citation") is not None:
+            if is_citation_reference(ref):
                 continue
             if isinstance(target_index, bool):
                 raise ValueError(

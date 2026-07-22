@@ -22,6 +22,7 @@ from doc_processing.extraction.extraction_runner import (
 from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
+    _pre_reconciliation_spans,
 )
 from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline,
@@ -29,6 +30,7 @@ from doc_processing.extraction.statement_pipeline import (
 )
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
+    LocatedSpan,
     _NextStatementBoundary,
     _exact_suffix_anchor_candidates,
     _partial_statement_recovery_window,
@@ -75,6 +77,39 @@ def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
         "raw_response_chars": 0,
         "response": response,
     }
+
+
+def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
+    monkeypatch,
+) -> None:
+    statement_text = (
+        "Every bounded sequence in this complete metric space has a convergent "
+        "subsequence with the stated limiting property."
+    )
+    prefix_span = (0, len(statement_text) - 1)
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.region_enrichment.locate_statement_span",
+        lambda **_kwargs: LocatedSpan(
+            source_span=prefix_span,
+            document_span=prefix_span,
+            is_prefix_fallback=True,
+        ),
+    )
+    statement = {
+        **_statement_payload(statement=statement_text),
+        "index": 0,
+        "part_file": "part.json",
+        "part_statement_index": 0,
+    }
+
+    spans = _pre_reconciliation_spans(
+        [statement],
+        statement_part_contexts={},
+        document_markdown=statement_text,
+    )
+
+    assert spans == {0: None}
 
 
 def _build_pdf(lines: list[str]) -> bytes:
@@ -504,7 +539,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
 ) -> None:
     markdown = "A cached theorem is reconciled under each matcher policy."
     cache_run_keys: list[object] = []
-    enrichment_versions: list[str] = []
+    enrichment_recovery_settings: list[bool] = []
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
@@ -524,8 +559,11 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
 
     def fake_run_enrichment(**kwargs):
         policy = kwargs["reconciliation_policy"]
-        enrichment_versions.append(policy.version)
-        return ({"statements": [], "summary": {}}, {"matcher": policy.version})
+        enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
+        return (
+            {"statements": [], "summary": {}},
+            {"automatic_recovery_enabled": policy.automatic_recovery_enabled},
+        )
 
     monkeypatch.setattr(
         "doc_processing.extraction.statement_pipeline.run_enrichment",
@@ -536,7 +574,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
         markdown_text=markdown,
         ocr_blocks=[[_ocr_block(1, markdown)]],
     )
-    for version in ("matcher-v1", "matcher-v2"):
+    for recovery_enabled in (False, True):
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
@@ -545,12 +583,14 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
                 extraction=ExtractionConfig(api_key="test-api-key")
             ),
             extraction_cache=_FakeCache(),
-            reconciliation_policy=ReconciliationPolicy(version=version),
+            reconciliation_policy=ReconciliationPolicy(
+                automatic_recovery_enabled=recovery_enabled
+            ),
         )
 
     assert len(cache_run_keys) == 2
     assert cache_run_keys[0] == cache_run_keys[1]
-    assert enrichment_versions == ["matcher-v1", "matcher-v2"]
+    assert enrichment_recovery_settings == [False, True]
 
 
 async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:
@@ -758,9 +798,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     lemma_one, theorem, duplicate_lemma_one, lemma_three = statements
 
     assert lemma_one["used_by"] == []
-    assert duplicate_lemma_one["used_by"] == []
-    assert theorem["used_by"] == []
-    assert lemma_three["used_by"] == [
+    assert duplicate_lemma_one["used_by"] == [
         {
             "statement_index": 1,
             "references": [
@@ -769,11 +807,13 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
                     "kind": "absolute",
                     "resolved_type": "Lemma",
                     "resolution_method": "absolute_target_registry",
-                    "resolution_confidence": "high",
+                    "resolution_confidence": "medium",
                 }
             ],
         }
     ]
+    assert theorem["used_by"] == []
+    assert lemma_three["used_by"] == []
     assert [ref["raw"] for ref in theorem["references"]] == [
         "Lemma 1",
         "Lemma 3",

@@ -9,8 +9,10 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source import (
     AuxCompilationResult,
     extract_tex_directory,
-    legacy_payload_from_result,
     select_source_graph,
+)
+from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
+    legacy_payload_from_result,
 )
 
 
@@ -302,9 +304,14 @@ def test_statement_local_equation_retains_equation_kind_and_owner_metadata(
 
     assert target.target_kind == "equation"
     assert target.statement_id == result.statements[0].tex_id
+    assert result.statements[0].latex_label is None
+    assert not any(
+        row.target_kind == "label" and row.latex_label == "eq:inside"
+        for row in result.reference_targets
+    )
 
 
-def test_distinct_labels_survive_but_byte_identical_source_copy_is_removed(
+def test_distinct_labels_and_byte_identical_source_copies_are_retained(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "main.tex").write_text(
@@ -314,14 +321,345 @@ def test_distinct_labels_survive_but_byte_identical_source_copy_is_removed(
         "\\input{copy-a}\\input{copy-b}",
         encoding="utf-8",
     )
-    copied = "\\begin{lemma}Copied.\\end{lemma}"
+    copied = (
+        "\\begin{lemma}Copied."
+        "\\begin{equation}\\label{eq:copy}x=y\\end{equation}"
+        "\\end{lemma}"
+        "\\begin{proof}Use \\eqref{eq:copy}.\\end{proof}"
+    )
     (tmp_path / "copy-a.tex").write_text(copied, encoding="utf-8")
     (tmp_path / "copy-b.tex").write_text(copied, encoding="utf-8")
 
     result = extract_tex_directory(tmp_path)
 
     assert [item.latex_label for item in result.statements[:2]] == ["one", "two"]
-    assert [item.raw_tex for item in result.statements].count("Copied.") == 1
+    assert sum("Copied." in item.raw_tex for item in result.statements) == 2
+    assert {item.span.source_file for item in result.statements[2:]} == {
+        "copy-a.tex",
+        "copy-b.tex",
+    }
+    assert len(result.proof_candidates) == 2
+    assert (
+        len(
+            [
+                mention
+                for mention in result.reference_mentions
+                if mention.raw_tex == r"\eqref{eq:copy}"
+            ]
+        )
+        == 2
+    )
+    assert (
+        len(
+            [
+                target
+                for target in result.reference_targets
+                if target.target_kind == "equation" and target.latex_label == "eq:copy"
+            ]
+        )
+        == 2
+    )
+
+
+def test_multi_item_commands_retain_full_raw_spans_and_source_order(
+    tmp_path: Path,
+) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{a}A.\\end{theorem}\n"
+        "\\begin{lemma}\\label{b}B.\\end{lemma}\n"
+        "\\begin{remark}\\cite{x,y} then \\ref{a,b}.\\end{remark}\n"
+        "\\begin{thebibliography}{9}\\bibitem{x}X\\bibitem{y}Y"
+        "\\end{thebibliography}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.owner_id == result.statements[2].tex_id
+    ]
+
+    assert [mention.raw_tex for mention in mentions] == [
+        r"\cite{x,y}",
+        r"\cite{x,y}",
+        r"\ref{a,b}",
+        r"\ref{a,b}",
+    ]
+    assert [mention.labels for mention in mentions] == [
+        ("x",),
+        ("y",),
+        ("a",),
+        ("b",),
+    ]
+    assert [mention.span.char_start for mention in mentions] == sorted(
+        mention.span.char_start for mention in mentions
+    )
+    assert all(
+        raw[mention.span.char_start : mention.span.char_end] == mention.raw_tex
+        for mention in mentions
+    )
+
+
+def test_delayed_proof_uses_canonical_resolver_for_all_target_kinds(
+    tmp_path: Path,
+) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{owner}Owner.\\end{theorem}\n"
+        "\\begin{equation}\\label{eq:one}x=y\\end{equation}\n"
+        "Separating prose.\n"
+        "\\begin{proof}[Proof of Theorem~\\ref{owner}]"
+        "Use \\eqref{eq:one} and \\cite{key}.\\end{proof}\n"
+        "\\begin{thebibliography}{9}\\bibitem{key}Reference"
+        "\\end{thebibliography}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    proof = result.proof_candidates[0]
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.owner_id == proof.proof_id
+    ]
+    target_kinds = {
+        target.target_kind
+        for mention in mentions
+        for target in result.reference_targets
+        if target.target_id in mention.target_ids
+    }
+
+    assert proof.ownership.association_status == "associated"
+    assert {mention.raw_tex for mention in mentions} == {
+        r"\ref{owner}",
+        r"\eqref{eq:one}",
+        r"\cite{key}",
+    }
+    assert target_kinds == {"statement", "equation", "bibliography"}
+
+
+def test_repeated_include_expands_mentions_and_equation_targets_by_occurrence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\input{sub}\\input{sub}", encoding="utf-8"
+    )
+    (tmp_path / "sub.tex").write_text(
+        "\\begin{equation}\\label{eq:repeat}x=y\\end{equation}"
+        "\\begin{remark}Use \\eqref{eq:repeat}.\\end{remark}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex == r"\eqref{eq:repeat}"
+    ]
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "equation" and target.latex_label == "eq:repeat"
+    ]
+
+    assert len(mentions) == 2
+    assert len(targets) == 2
+    assert [target.document_position for target in targets] == sorted(
+        target.document_position for target in targets
+    )
+    assert {mention.target_ids[0] for mention in mentions} == {
+        target.target_id for target in targets
+    }
+    for mention in mentions:
+        target = next(
+            target for target in targets if target.target_id == mention.target_ids[0]
+        )
+        assert (
+            mention.document_position.source_occurrence
+            == target.document_position.source_occurrence
+        )
+
+
+def test_research_serializer_strips_private_fields_and_interns_in_mention_order(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{equation}\\label{eq:one}x=y\\end{equation}\n"
+        "\\begin{remark}Use \\cite{key} before \\eqref{eq:one}.\\end{remark}\n"
+        "\\begin{thebibliography}{9}\\bibitem{key}Reference"
+        "\\end{thebibliography}\n",
+        encoding="utf-8",
+    )
+
+    payload = legacy_payload_from_result(
+        extract_tex_directory(tmp_path), paper_id="test"
+    )
+    references = payload["statements"][0]["references"]
+
+    assert references == [
+        {
+            "raw": r"\cite{key}",
+            "kind": "semantic",
+            "citation": "[key]",
+            "target": None,
+            "candidate_count": 1,
+            "resolution_status": "linked",
+            "orphaned": False,
+            "orphan_reason": None,
+            "ref_scope": "math",
+            "out_of_scope_reason": None,
+            "target_collection": "ref_objects",
+            "target_index": 0,
+        },
+        {
+            "raw": r"\eqref{eq:one}",
+            "kind": "absolute",
+            "citation": None,
+            "target": None,
+            "candidate_count": 1,
+            "resolution_status": "linked",
+            "orphaned": False,
+            "orphan_reason": None,
+            "ref_scope": "math",
+            "out_of_scope_reason": None,
+            "target_collection": "ref_objects",
+            "target_index": 1,
+        },
+    ]
+    assert [item["object_type"] for item in payload["ref_objects"]] == [
+        "bibliography",
+        "equation",
+    ]
+
+
+def test_repeated_include_expands_bibliography_spans_by_occurrence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\input{sub}\\input{sub}", encoding="utf-8"
+    )
+    sub_source = (
+        "\\begin{remark}Use \\cite{key}.\\end{remark}"
+        "\\begin{thebibliography}{9}\\bibitem{key}Reference"
+        "\\end{thebibliography}"
+    )
+    (tmp_path / "sub.tex").write_text(sub_source, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex == r"\cite{key}"
+    ]
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "key"
+    ]
+
+    assert len(mentions) == 2
+    assert len(targets) == 2
+    assert all(target.span is not None for target in targets)
+    assert all(
+        sub_source[target.span.char_start : target.span.char_end] == target.raw_tex
+        for target in targets
+        if target.span is not None
+    )
+    assert {mention.target_ids[0] for mention in mentions} == {
+        target.target_id for target in targets
+    }
+
+
+def test_copied_bibliography_entries_remain_distinct_and_safely_ambiguous(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\input{copy-a}\\input{copy-b}", encoding="utf-8"
+    )
+    copied = (
+        "\\begin{remark}Use \\cite{key}.\\end{remark}"
+        "\\begin{thebibliography}{9}\\bibitem{key}Reference"
+        "\\end{thebibliography}"
+    )
+    (tmp_path / "copy-a.tex").write_text(copied, encoding="utf-8")
+    (tmp_path / "copy-b.tex").write_text(copied, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex == r"\cite{key}"
+    ]
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "key"
+    ]
+
+    assert [mention.resolution_status for mention in mentions] == [
+        "ambiguous",
+        "ambiguous",
+    ]
+    assert {
+        target.span.source_file for target in targets if target.span is not None
+    } == {
+        "copy-a.tex",
+        "copy-b.tex",
+    }
+
+
+def test_semantic_group_items_resolve_and_serialize_independently(
+    tmp_path: Path,
+) -> None:
+    group = "[AB16, CD17, Theorem 2.1]"
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        f"\\begin{{remark}}By {group}.\\end{{remark}}"
+        "\\begin{thebibliography}{9}"
+        "\\bibitem{AB16}First\\bibitem{CD17}Second"
+        "\\end{thebibliography}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention for mention in result.reference_mentions if mention.raw_tex == group
+    ]
+    payload = legacy_payload_from_result(result, paper_id="test")
+    references = payload["statements"][0]["references"]
+
+    assert [mention.citation_items for mention in mentions] == [
+        ("AB16",),
+        ("CD17",),
+    ]
+    assert [mention.resolution_status for mention in mentions] == ["linked", "linked"]
+    assert (
+        len({(mention.span.char_start, mention.span.char_end) for mention in mentions})
+        == 1
+    )
+    reference_payload = {
+        "raw": group,
+        "kind": "semantic",
+        "citation": group,
+        "target": None,
+        "citation_statement_type": "theorem",
+        "citation_statement_number": "2.1",
+        "citation_locator": "2.1",
+        "candidate_count": 1,
+        "resolution_status": "linked",
+        "orphaned": False,
+        "orphan_reason": None,
+        "ref_scope": "math",
+        "out_of_scope_reason": None,
+        "target_collection": "ref_objects",
+    }
+    assert references == [
+        {**reference_payload, "target_index": 0},
+        {**reference_payload, "target_index": 1},
+    ]
 
 
 def test_concrete_non_math_target_and_legacy_provenance_round_trip(
@@ -356,7 +694,10 @@ def test_concrete_non_math_target_and_legacy_provenance_round_trip(
             target.span.char_start : target.span.char_end
         ]
     )
-    assert projected == target.legacy_payload
+    assert projected["object_type"] == "figure"
+    assert projected["latex_label"] == target.latex_label
+    assert projected["source_file_rel"] == target.source_file_rel
+    assert projected["line_number"] == target.line_number
 
 
 def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:

@@ -1,29 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, cast
 
-import pymupdf
 import pytest
-from doc_processing.extraction.contracts import EnrichmentConfig
+
 from doc_processing.extraction.contracts import FlattenedStatementPayload
-from doc_processing.extraction.extraction_runner import ExtractionPart
-from doc_processing.extraction.region_enrichment import run_enrichment
-from doc_processing.layout.document_layout import (
-    PdfBackedDocumentLayoutContext,
-    build_pdf_backed_document_layout_context,
+from doc_processing.references.tex_overlay import (
+    project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.reconciliation import (
-    ReconciliationPolicy,
-    build_reconciliation_identity,
-    locate_ocr_content,
-    reconcile_statements,
-)
-from doc_processing.reconciliation.scoring import NormalizedContent, score_content
+from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     ProofOwnershipEvidence,
+    TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
     TexReferenceMention,
@@ -34,16 +24,11 @@ from doc_processing.tex_source.contracts import (
 
 
 def _llm(
-    text: str,
-    *,
-    index: int,
-    statement_type: str = "Theorem",
-    proof: str | None = None,
-    author_label: str | None = None,
+    text: str, index: int, *, statement_type: str = "Theorem", proof: str | None = None
 ) -> FlattenedStatementPayload:
     return {
         "type": statement_type,
-        "author_label": author_label,
+        "author_label": None,
         "system_number": str(index + 1),
         "inferred": False,
         "statement": text,
@@ -51,14 +36,14 @@ def _llm(
         "equations": [],
         "references": [],
         "index": index,
-        "part_file": "part-0001.json",
+        "part_file": "part.json",
         "part_statement_index": index,
     }
 
 
-def _span(index: int) -> TexSourceSpan:
+def _span(index: int, *, source_file: str = "paper.tex") -> TexSourceSpan:
     return TexSourceSpan(
-        "paper.tex", index * 100, index * 100 + 50, index + 1, index + 2
+        source_file, index * 100, index * 100 + 50, index + 1, index + 2
     )
 
 
@@ -68,18 +53,18 @@ def _statement(
     *,
     statement_type: str = "theorem",
     display_number: str | None = None,
-    proof_ids: tuple[str, ...] = (),
+    source_file: str = "paper.tex",
 ) -> TexStatement:
     return TexStatement(
-        tex_id=f"tex-statement-{index}",
+        tex_id=f"s{index}",
         canonical_type=statement_type,
         environment_name=statement_type,
-        latex_label=f"raw:{index}",
+        latex_label=f"thm:{index}",
         display_number=display_number,
         raw_tex=text,
-        span=_span(index),
-        source_order=index,
-        proof_candidate_ids=proof_ids,
+        span=_span(index, source_file=source_file),
+        source_order=index * 2,
+        document_position=TexDocumentPosition(index, 0),
     )
 
 
@@ -88,29 +73,27 @@ def _proof(
     text: str,
     *,
     owner_id: str | None,
-    associated: bool = True,
+    title: str | None = None,
+    status: str = "associated",
 ) -> TexProofCandidate:
     return TexProofCandidate(
-        proof_id=f"tex-proof-{index}",
+        proof_id=f"p{index}",
         raw_tex=text,
         span=_span(index + 20),
-        source_order=index,
-        title=None,
+        source_order=index * 2 + 1,
+        title=title,
+        document_position=TexDocumentPosition(index, 50),
         ownership=ProofOwnershipEvidence(
-            association_status="associated" if associated else "unassociated",
-            association_method="structural_adjacency" if associated else None,
-            owner_statement_id=owner_id if associated else None,
-            structural_adjacency=associated,
+            association_status=status,  # type: ignore[arg-type]
+            association_method="title_label" if title else "structural_adjacency",
+            owner_statement_id=owner_id,
+            structural_adjacency=title is None,
         ),
     )
 
 
-def _tex_result(
-    statements: tuple[TexStatement, ...],
-    *,
-    proofs: tuple[TexProofCandidate, ...] = (),
-    reference_mentions: tuple[TexReferenceMention, ...] = (),
-    reference_targets: tuple[TexReferenceTarget, ...] = (),
+def _tex(
+    statements: tuple[TexStatement, ...], proofs: tuple[TexProofCandidate, ...] = ()
 ) -> TexExtractionResult:
     return TexExtractionResult(
         schema_version=1,
@@ -118,752 +101,607 @@ def _tex_result(
         selected_root="paper.tex",
         reachable_files=("paper.tex",),
         alternative_roots=(),
-        source_tree_hash="source-hash",
+        source_tree_hash="hash",
         statements=statements,
         proof_candidates=proofs,
-        reference_mentions=reference_mentions,
-        reference_targets=reference_targets,
+        reference_mentions=(),
+        reference_targets=(),
         aux=AuxCompilationResult(),
     )
 
 
-def _enabled_policy() -> ReconciliationPolicy:
-    return ReconciliationPolicy(automatic_recovery_enabled=True)
-
-
-def _layout(markdown: str) -> PdfBackedDocumentLayoutContext:
-    document = pymupdf.open()
-    page = document.new_page(width=500, height=700)
-    y = 60.0
-    for line in markdown.splitlines():
-        if line:
-            page.insert_text((40, y), line.lstrip("# "), fontsize=10)
-        y += 16.0
-    source_pdf = document.tobytes()
-    document.close()
-    return build_pdf_backed_document_layout_context(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=None,
-        source_pdf=source_pdf,
-    )
-
-
-def test_exact_duplicate_is_global_one_to_one_and_tex_type_wins() -> None:
+def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     text = "Every compact metric space has a finite epsilon net."
-    llm = [_llm(text, index=0, statement_type="Lemma")]
     result = reconcile_statements(
-        llm,
+        [_llm(text, 0)],
         markdown_text=text,
-        tex_result=_tex_result((_statement(0, text),)),
+        tex_result=_tex((_statement(0, text),)),
         llm_spans={0: (0, len(text))},
     )
 
-    assert result.totals.matched == 1
-    assert result.tex_index_to_final_index == ((0, 0),)
-    assert result.statements[0]["type"] == "Theorem"
-    assert result.tex_results[0].type_conflict == "lemma->theorem"
-    assert result.tex_results[0].matching_method == "normalized_exact"
-    assert result.tex_results[0].visible_label_source == "system_number"
+    assert result.tex_to_final_index == ((0, 0),)
+    assert result.statement_decisions[0].decision == "matched"
+    assert result.statement_decisions[0].method == "exact"
+    assert result.statements[0]["statement"] == text
 
 
-def test_normalized_duplicate_matches_latex_and_ocr_formula_spelling() -> None:
-    tex = r"For every $x \in X$, there is a unique $y\leq 4$."
-    ocr = "For every x in X, there is a unique y le 4."
+def test_exact_match_with_type_conflict_abstains() -> None:
+    text = "Every compact metric space has a finite epsilon net."
     result = reconcile_statements(
-        [_llm(ocr, index=0)],
-        markdown_text=ocr,
-        tex_result=_tex_result((_statement(0, tex),)),
-        llm_spans={0: (0, len(ocr))},
+        [_llm(text, 0, statement_type="Lemma")],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        llm_spans={0: (0, len(text))},
     )
 
-    assert result.tex_results[0].classification == "matched"
+    assert result.tex_to_final_index == ()
+    assert result.statement_decisions[0].decision == "unmatched"
+    assert "incompatible" in (result.statement_decisions[0].reason or "")
 
 
-def test_repeated_token_and_missing_list_item_fail_completeness() -> None:
-    full = "alpha alpha beta gamma first condition second condition final conclusion"
-    truncated = "alpha beta gamma first condition final conclusion"
-    scores = score_content(
-        NormalizedContent.from_text(full), NormalizedContent.from_text(truncated)
-    )
-    assert scores.multiset_recall < 0.92
-
-    markdown = f"**Theorem 1.** {truncated}"
+def test_repeated_exact_content_is_ambiguous() -> None:
+    text = "A repeated theorem statement with enough words for matching."
     result = reconcile_statements(
-        [],
-        markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, full, display_number="1"),)),
+        [_llm(text, 0), _llm(text, 1)],
+        markdown_text=f"{text}\n{text}",
+        tex_result=_tex((_statement(0, text),)),
     )
-    assert result.tex_results[0].classification == "unmatched"
-    assert result.statements == ()
+    assert result.statement_decisions[0].decision == "ambiguous"
+    assert result.tex_to_final_index == ()
 
 
-def test_long_candidates_skip_expensive_partial_character_alignment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from doc_processing.reconciliation import scoring
-
-    text = "alpha beta gamma " * 1_500
-    normalized = NormalizedContent.from_text(text)
-    monkeypatch.setattr(
-        scoring.fuzz,
-        "WRatio",
-        lambda *_args: pytest.fail("long inputs must not use weighted partial ratio"),
-    )
-
-    scores = score_content(normalized, normalized)
-
-    assert scores.character_similarity == 1.0
-    assert scores.composite == pytest.approx(1.0)
-
-
-def test_reconciliation_indexes_ocr_document_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from doc_processing.reconciliation import reconciler
-
-    first = "Every compact metric space has a finite epsilon net."
-    second = "Every finite metric space is compact."
-    markdown = f"# Theorem 1\n\n{first}\n\n# Theorem 2\n\n{second}"
-    calls = 0
-    original = reconciler.build_ocr_location_index
-
-    def counted(text: str):
-        nonlocal calls
-        calls += 1
-        return original(text)
-
-    monkeypatch.setattr(reconciler, "build_ocr_location_index", counted)
-
+def test_repeated_exact_content_is_claimed_by_unique_compatible_type() -> None:
+    text = "A shared body can occur under two distinct statement environments."
     result = reconcile_statements(
-        [],
-        markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, first), _statement(1, second))),
-        policy=_enabled_policy(),
-    )
-
-    assert result.totals.recovered == 2
-    assert calls == 1
-
-
-def test_runner_up_ambiguity_abstains_deterministically() -> None:
-    text = "The same complete theorem appears twice with identical wording."
-    llm = [_llm(text, index=0), _llm(text, index=1)]
-    result = reconcile_statements(
-        llm,
-        markdown_text=f"{text}\n\n{text}",
-        tex_result=_tex_result((_statement(0, text),)),
-        llm_spans={0: (0, len(text)), 1: (len(text) + 2, len(text) * 2 + 2)},
-        policy=replace(ReconciliationPolicy(), duplicate_ambiguity_margin=0.2),
-    )
-
-    assert result.tex_results[0].classification == "ambiguous"
-    assert result.tex_results[0].ambiguity_margin is not None
-    assert result.tex_index_to_final_index == ()
-
-
-def test_bounded_reorder_pass_recovers_crossed_unique_duplicates() -> None:
-    first = "The first unique theorem has enough words to identify it exactly."
-    second = "The second unique lemma has entirely different identifying words."
-    llm = [_llm(second, index=0, statement_type="Lemma"), _llm(first, index=1)]
-    markdown = f"{second}\n\n{first}"
-    result = reconcile_statements(
-        llm,
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, first),
-                _statement(1, second, statement_type="lemma"),
-            )
-        ),
-        llm_spans={0: (0, len(second)), 1: (len(second) + 2, len(markdown))},
-    )
-
-    assert result.totals.matched == 2
-    assert result.tex_index_to_final_index == ((0, 1), (1, 0))
-    assert any("reordered" in item.matching_method for item in result.tex_results)
-
-
-def test_heading_first_recovery_uses_exact_ocr_slice_and_aux_number() -> None:
-    body = "A multiline statement holds.\n\n- first item\n- second item\n\n$$x+y=z$$"
-    markdown = f"# Theorem 2.3\n\n{body}\n\n# Proof\n\nLater text."
-    result = reconcile_statements(
-        [],
-        markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, body, display_number="2.3"),)),
-        policy=_enabled_policy(),
-    )
-
-    recovered = result.statements[0]
-    decision = result.tex_results[0]
-    assert decision.classification == "recovered"
-    assert decision.visible_label_source == "ocr_heading"
-    assert recovered["author_label"] == "2.3"
-    assert (
-        recovered["statement"]
-        == markdown[decision.markdown_start_offset : decision.markdown_end_offset]
-    )
-    assert recovered["statement"] == body
-
-
-def test_reversible_missing_heading_location_and_bounded_neighbor_search() -> None:
-    body = "Rare prefix words establish the middle argument and rare suffix conclusion"
-    markdown = f"Anchor before.\n\n{body}\n\nAnchor after."
-    decision = locate_ocr_content(
-        markdown,
-        body,
-        start=markdown.index(body) - 2,
-        end=markdown.index("Anchor after"),
-    )
-
-    assert decision.accepted is not None
-    span = decision.accepted.candidate
-    assert markdown[span.start : span.end] == body
-    assert span.method == "exact_tokens"
-
-
-def test_overlap_based_duplicate_suppression_retains_llm_row() -> None:
-    body = "A complete source statement with enough distinctive words for recovery."
-    markdown = f"# Theorem 1\n\n{body}"
-    # Deliberately distort LLM text enough to miss content matching while its
-    # independently known span still substantially overlaps the source recovery.
-    llm_text = "OCR output row retained despite a failed source content comparison."
-    body_start = markdown.index(body)
-    result = reconcile_statements(
-        [_llm(llm_text, index=0)],
-        markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, body, display_number="1"),)),
-        llm_spans={0: (body_start, body_start + len(body))},
-    )
-
-    assert len(result.statements) == 1
-    assert result.statements[0]["statement"] == llm_text
-    assert result.tex_results[0].matching_method == "ocr_span_overlap"
-
-
-def test_delayed_headingless_proof_backfills_matched_statement() -> None:
-    theorem = "Every bounded monotone sequence converges to its supremum."
-    lemma = "An intervening lemma has its own exact statement interval."
-    proof = "Let s be the supremum and choose terms within epsilon of s. This proves convergence."
-    markdown = f"{theorem}\n\n# Lemma 2\n\n{lemma}\n\n# Appendix\n\n{proof}"
-    proof_candidate = _proof(0, proof, owner_id="tex-statement-0")
-    result = reconcile_statements(
-        [_llm(theorem, index=0), _llm(lemma, index=1, statement_type="Lemma")],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, theorem, proof_ids=(proof_candidate.proof_id,)),
-                _statement(1, lemma, statement_type="lemma"),
-            ),
-            proofs=(proof_candidate,),
-        ),
-        llm_spans={
-            0: (0, len(theorem)),
-            1: (markdown.index(lemma), markdown.index(lemma) + len(lemma)),
-        },
-    )
-
-    outcome = result.tex_results[0].proofs[0]
-    assert outcome.classification == "attached"
-    assert outcome.accepted_for_attachment
-    assert outcome.strictly_after_owner
-    assert result.statements[0]["proof"] == proof
-
-
-def test_exact_proof_before_owner_is_never_attached() -> None:
-    theorem = "The owning theorem occurs after the alleged proof."
-    proof = "This complete proof text unfortunately occurs before its owner."
-    markdown = f"{proof}\n\n{theorem}"
-    proof_candidate = _proof(0, proof, owner_id="tex-statement-0")
-    theorem_start = markdown.index(theorem)
-    result = reconcile_statements(
-        [_llm(theorem, index=0)],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (_statement(0, theorem, proof_ids=(proof_candidate.proof_id,)),),
-            proofs=(proof_candidate,),
-        ),
-        llm_spans={0: (theorem_start, theorem_start + len(theorem))},
-    )
-
-    outcome = result.tex_results[0].proofs[0]
-    assert outcome.classification == "before_owner"
-    assert not outcome.accepted_for_attachment
-    assert result.statements[0]["proof"] is None
-
-
-def test_located_proof_with_unknown_owner_stays_diagnostic_only() -> None:
-    proof = "A complete but unowned proof appears in the OCR document."
-    candidate = _proof(0, proof, owner_id=None, associated=False)
-    result = reconcile_statements(
-        [],
-        markdown_text=proof,
-        tex_result=_tex_result((), proofs=(candidate,)),
-    )
-
-    assert len(result.unowned_proofs) == 1
-    outcome = result.unowned_proofs[0]
-    assert outcome.classification == "owner_unreliable"
-    assert outcome.markdown_start_offset == 0
-    assert not outcome.accepted_for_attachment
-
-
-def test_run_enrichment_recovers_before_resolution_and_passes_app_validation() -> None:
-    existing = "Every finite discrete space is compact."
-    missing = "Every closed subset of a compact space is compact."
-    markdown = f"{existing}\n\n# Lemma 2\n\n{missing}"
-    payload = {
-        "source_file": "chunk.md",
-        "model": "fixture",
-        "usage": {},
-        "finish_reason": None,
-        "reasoning": [],
-        "raw_response_chars": 0,
-        "response": [
-            {
-                "type": "Theorem",
-                "author_label": None,
-                "system_number": "1",
-                "inferred": False,
-                "statement": existing,
-                "proof": None,
-                "equations": [],
-                "references": [],
-            }
+        [
+            _llm(text, 0, statement_type="Theorem"),
+            _llm(text, 1, statement_type="Lemma"),
         ],
-    }
-    part = ExtractionPart(
-        part_name="part-0001.json",
-        source_chunk_id="chunk-1",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=cast(Any, payload),
-    )
-    layout = _layout(markdown)
-    resolved, details = run_enrichment(
-        document_id="doc",
-        markdown_text=markdown,
-        layout_context=layout,
-        parts=[part],
-        config=EnrichmentConfig(),
-        tex_result=_tex_result(
+        markdown_text=f"{text}\n{text}",
+        tex_result=_tex(
             (
-                _statement(0, existing),
-                _statement(1, missing, statement_type="lemma", display_number="2"),
+                _statement(0, text, statement_type="theorem"),
+                _statement(1, text, statement_type="lemma"),
             )
         ),
-        reconciliation_policy=_enabled_policy(),
     )
-
-    assert [row["statement"] for row in resolved["statements"]] == [existing, missing]
-    assert details["reconciliation_totals"]["recovered"] == 1
-    recovered = resolved["statements"][1]
-    assert recovered["markdown_start_offset"] == markdown.index(missing)
-    assert recovered["markdown_end_offset"] == len(markdown)
-    assert (
-        markdown[recovered["markdown_start_offset"] : recovered["markdown_end_offset"]]
-        == recovered["statement"]
-    )
-    validation = classify_statement_span_offsets(
-        document_markdown=markdown,
-        statement_text=recovered["statement"],
-        start=recovered["markdown_start_offset"],
-        end=recovered["markdown_end_offset"],
-    )
-    assert validation.accepted
+    assert [row.decision for row in result.statement_decisions] == [
+        "matched",
+        "matched",
+    ]
+    assert result.tex_to_final_index == ((0, 0), (1, 1))
 
 
-def test_changed_policy_changes_reconciliation_identity_without_llm_inputs() -> None:
-    statement = _llm("Stable LLM statement text.", index=0)
-    tex = _tex_result((_statement(0, statement["statement"]),))
-    first = build_reconciliation_identity(
-        markdown_text=statement["statement"],
-        llm_statements=[statement],
-        tex_result=tex,
-        policy=ReconciliationPolicy(),
+def test_fuzzy_match_obeys_threshold_and_order_evidence() -> None:
+    tex_text = "Every bounded sequence of real numbers has a convergent subsequence."
+    llm_text = (
+        "Every bounded sequence in the real numbers has a convergent subsequence."
     )
-    second = build_reconciliation_identity(
-        markdown_text=statement["statement"],
-        llm_statements=[statement],
-        tex_result=tex,
-        policy=replace(ReconciliationPolicy(), version="policy-v2"),
-    )
-    assert first != second
-
-
-def test_final_union_reassigns_system_numbers_after_inserting_recovery() -> None:
-    recovered = "A source-only theorem appears before the extracted theorem."
-    existing = "The extracted theorem remains second in document order."
-    markdown = f"# Theorem 1\n\n{recovered}\n\n# Theorem 2\n\n{existing}"
-    existing_start = markdown.index(existing)
     result = reconcile_statements(
-        [_llm(existing, index=0)],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, recovered, display_number="1"),
-                _statement(1, existing, display_number="2"),
-            )
+        [_llm(llm_text, 0)],
+        markdown_text=llm_text,
+        tex_result=_tex((_statement(0, tex_text),)),
+        llm_spans={0: (0, len(llm_text))},
+        policy=replace(
+            ReconciliationPolicy(),
+            duplicate_min_composite=0.75,
+            duplicate_min_recall=0.75,
+            duplicate_min_precision=0.75,
+            duplicate_min_order=0.75,
+            duplicate_min_char=0.75,
         ),
-        llm_spans={0: (existing_start, existing_start + len(existing))},
-        policy=_enabled_policy(),
     )
-
-    assert [row["system_number"] for row in result.statements] == ["1", "2"]
-    assert [row["statement"] for row in result.statements] == [recovered, existing]
-
-
-def test_two_tex_rows_cannot_recover_the_same_ocr_span() -> None:
-    body = "Only one complete theorem body exists in the OCR document."
-    markdown = f"# Theorem 1\n\n{body}"
-    result = reconcile_statements(
-        [],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, body, display_number="1"),
-                _statement(1, body, display_number="1"),
-            )
-        ),
-        policy=_enabled_policy(),
-    )
-
-    assert len(result.statements) == 1
-    assert result.tex_results[0].classification == "recovered"
-    assert result.tex_results[1].classification in {"excluded", "unmatched"}
+    assert result.statement_decisions[0].decision == "matched"
+    assert result.statement_decisions[0].method == "fuzzy"
 
 
-def test_complete_existing_llm_proof_is_not_overwritten() -> None:
-    theorem = "A theorem with a proof already extracted by the model."
-    proof = "The complete proof follows from the stated hypotheses directly."
-    markdown = f"{theorem}\n\n# Proof\n\n{proof}"
-    proof_candidate = _proof(0, proof, owner_id="tex-statement-0")
-    result = reconcile_statements(
-        [_llm(theorem, index=0, proof=proof)],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (_statement(0, theorem, proof_ids=(proof_candidate.proof_id,)),),
-            proofs=(proof_candidate,),
-        ),
-        llm_spans={0: (0, len(theorem))},
-    )
-
-    outcome = result.tex_results[0].proofs[0]
-    assert outcome.classification == "already_complete"
-    assert outcome.strictly_after_owner
-    assert not outcome.accepted_for_attachment
-    assert result.statements[0]["proof"] == proof
-    assert result.totals.proofs_total == 1
-    assert result.totals.proofs_already_complete == 1
-    assert result.totals.proofs_abstained == 0
-
-
-def test_reconciliation_is_deterministic_for_identical_inputs() -> None:
-    body = "A deterministic source recovery has one exact OCR location."
-    markdown = f"# Lemma 3\n\n{body}"
-    tex_result = _tex_result(
-        (_statement(0, body, statement_type="lemma", display_number="3"),)
-    )
-
-    first = reconcile_statements(
-        [], markdown_text=markdown, tex_result=tex_result, policy=_enabled_policy()
-    )
-    second = reconcile_statements(
-        [], markdown_text=markdown, tex_result=tex_result, policy=_enabled_policy()
-    )
-
-    assert first == second
-
-
-def test_omitted_policy_reports_recovery_without_indexing_it() -> None:
-    body = "A complete unique source statement is proposed but not yet enabled."
-    markdown = f"# Theorem 4\n\n{body}"
-    result = reconcile_statements(
-        [],
-        markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, body, display_number="4"),)),
-    )
-
-    decision = result.tex_results[0]
-    assert result.statements == ()
-    assert decision.classification == "recovered"
-    assert not decision.admitted
-    assert decision.final_index is None
-    assert decision.proposed_final_index == 0
-    assert decision.markdown_start_offset == markdown.index(body)
-    assert decision.reasons == ("automatic recovery disabled by rollout policy",)
-    assert [row["statement"] for row in result.proposed_statements] == [body]
-    assert result.proposed_tex_index_to_final_index == ((0, 0),)
-    assert result.totals.proposed_recovered == 1
-    assert result.totals.recovered == 0
-
-
-def test_diagnostics_and_enabled_modes_share_the_same_virtual_plan() -> None:
-    body = "A complete source statement has one deterministic virtual admission."
-    markdown = f"# Theorem 5\n\n{body}"
-    tex_result = _tex_result((_statement(0, body, display_number="5"),))
-
-    diagnostics = reconcile_statements(
-        [], markdown_text=markdown, tex_result=tex_result
-    )
+def test_safe_recovery_changes_only_union_admission() -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    markdown = f"# Theorem 1\n{body}"
+    tex_result = _tex((_statement(0, body, display_number="1"),))
+    disabled = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
     enabled = reconcile_statements(
         [],
         markdown_text=markdown,
         tex_result=tex_result,
-        policy=_enabled_policy(),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
     )
-
-    assert diagnostics.plan_identity == enabled.plan_identity
-    assert diagnostics.proposed_statements == enabled.proposed_statements
+    assert disabled.statement_decisions[0].decision == "recovered"
+    assert enabled.statement_decisions[0].decision == "recovered"
     assert (
-        diagnostics.proposed_tex_index_to_final_index
-        == enabled.proposed_tex_index_to_final_index
+        disabled.statement_decisions[0].markdown_start_offset
+        == enabled.statement_decisions[0].markdown_start_offset
     )
-    assert not diagnostics.tex_results[0].admitted
-    assert enabled.tex_results[0].admitted
+    assert disabled.statements == ()
+    assert len(enabled.statements) == 1
 
 
-def test_spanless_llm_row_makes_recovery_order_ambiguous_without_moving_rows() -> None:
-    recovered = "A source-only theorem appears before all represented exact anchors."
-    spanless = "The first LLM row has no exact OCR span but keeps source order."
-    later = "The later represented lemma has one exact OCR span."
-    markdown = f"{recovered}\n\n{spanless}\n\n{later}"
-    later_start = markdown.index(later)
+def test_recovery_rejects_template_provenance() -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1\n{body}",
+        tex_result=_tex((_statement(0, body, source_file="template/paper.tex"),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert result.statement_decisions[0].decision == "unmatched"
+    assert result.statements == ()
+
+
+@pytest.mark.parametrize("source_file", ["template.tex", "sample-paper.tex"])
+def test_recovery_rejects_template_like_filenames(source_file: str) -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1\n{body}",
+        tex_result=_tex((_statement(0, body, source_file=source_file),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert result.statement_decisions[0].decision == "unmatched"
+
+
+def test_recovery_rejects_body_beneath_incompatible_heading() -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Lemma 1\n{body}",
+        tex_result=_tex((_statement(0, body, statement_type="theorem"),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert result.statement_decisions[0].decision == "unmatched"
+    assert "incompatible statement heading" in (
+        result.statement_decisions[0].reason or ""
+    )
+
+
+def test_recovery_rejects_truncated_ocr_body() -> None:
+    body = (
+        "Every continuous function on a compact metric space is uniformly continuous "
+        "with a modulus that works simultaneously for every point in the domain."
+    )
+    truncated = body[: body.index(" with a modulus")]
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1\n{truncated}",
+        tex_result=_tex((_statement(0, body),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert result.statement_decisions[0].decision == "unmatched"
+    assert result.statements == ()
+
+
+def test_recovery_rejects_repeated_and_unanchored_tex_content() -> None:
+    repeated = "Every finite-dimensional normed vector space is complete."
+    repeated_result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1\n{repeated}",
+        tex_result=_tex((_statement(0, repeated), _statement(1, repeated))),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert [row.decision for row in repeated_result.statement_decisions] == [
+        "ambiguous",
+        "ambiguous",
+    ]
+    assert repeated_result.statements == ()
+
+    absent = "Every compact Hausdorff space is normal."
+    absent_result = reconcile_statements(
+        [],
+        markdown_text="# Introduction\nNo theorem statement appears here.",
+        tex_result=_tex((_statement(0, absent),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert absent_result.statement_decisions[0].decision == "unmatched"
+    assert absent_result.statements == ()
+
+
+def test_overlapping_recovery_claims_all_abstain() -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    similar = "Each continuous function on a compact set is uniformly continuous."
+    policy = replace(
+        ReconciliationPolicy(automatic_recovery_enabled=True),
+        location_min_composite=0.70,
+        location_min_recall=0.70,
+        location_min_precision=0.70,
+        location_min_order=0.70,
+        location_min_char=0.70,
+    )
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1\n{body}",
+        tex_result=_tex((_statement(0, body), _statement(1, similar))),
+        policy=policy,
+    )
+    assert [row.decision for row in result.statement_decisions] == [
+        "ambiguous",
+        "ambiguous",
+    ]
+    assert result.statements == ()
+
+
+def test_prefix_span_is_not_used_as_canonical_safety_interval() -> None:
+    text = "Every finite group of prime order is cyclic and has no nontrivial subgroup."
+    prefix_end = text.index(" is cyclic")
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        llm_spans={0: (0, prefix_end)},
+    )
+    assert result.statement_decisions[0].decision == "matched"
+    assert result.statement_decisions[0].markdown_start_offset is None
+    assert any("not complete" in item for item in result.diagnostics)
+
+
+def test_public_reconciler_uses_canonical_statement_span_validation() -> None:
+    common = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen"
+    statement = f"{common} abcdefghijklmnopqrstuvwxyz conclusion"
+    ocr = f"{common} zyxwvutsrqponmlkjihgfedcba conclusion"
+    validation = classify_statement_span_offsets(
+        document_markdown=ocr,
+        statement_text=statement,
+        start=0,
+        end=len(ocr),
+    )
+    assert validation.accepted is False
 
     result = reconcile_statements(
-        [
-            _llm(spanless, index=0),
-            _llm(later, index=1, statement_type="Lemma"),
-        ],
-        markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, recovered),
-                _statement(1, later, statement_type="lemma"),
-            )
-        ),
-        llm_spans={0: None, 1: (later_start, later_start + len(later))},
-        policy=_enabled_policy(),
+        [_llm(statement, 0)],
+        markdown_text=ocr,
+        tex_result=_tex((_statement(0, statement),)),
+        llm_spans={0: (0, len(ocr))},
     )
-
-    assert [row["statement"] for row in result.statements] == [spanless, later]
-    assert result.tex_results[0].classification == "ambiguous"
-    assert "multiple recovery insertion slots" in result.tex_results[0].reasons[0]
+    assert result.statement_decisions[0].decision == "matched"
+    assert result.statement_decisions[0].markdown_start_offset is None
 
 
-def test_proof_candidate_cannot_contain_another_statement_interval() -> None:
-    theorem = "The owner theorem has an exact OCR statement interval."
-    lemma = "A separate lemma interrupts the apparent proof body."
-    prefix = "Choose arbitrary points and repeatedly apply compactness to the nested closed subsets."
-    suffix = "The resulting common point satisfies every condition and completes the desired argument."
-    tex_proof = f"{prefix} {suffix}"
-    markdown = f"{theorem}\n\n# Proof\n\n{prefix}\n\n{lemma}\n\n{suffix}"
-    proof = _proof(0, tex_proof, owner_id="tex-statement-0")
-    lemma_start = markdown.index(lemma)
-
+def test_explicit_unresolved_proof_does_not_fall_back() -> None:
+    statement = _statement(0, "Every compact metric space is complete.")
+    proof = _proof(
+        0,
+        "This follows from sequential compactness.",
+        owner_id=None,
+        title="Theorem 9",
+        status="unassociated",
+    )
     result = reconcile_statements(
-        [_llm(theorem, index=0), _llm(lemma, index=1, statement_type="Lemma")],
+        [_llm(statement.raw_tex, 0)],
+        markdown_text=statement.raw_tex,
+        tex_result=_tex((statement,), (proof,)),
+        llm_spans={0: (0, len(statement.raw_tex))},
+    )
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].owner_tex_index is None
+
+
+def test_headingless_proof_uses_nearest_preceding_statement() -> None:
+    first = _statement(0, "Every compact metric space is complete.")
+    second = _statement(1, "Every finite metric space is compact.")
+    proof_text = (
+        "The assertion follows immediately from the definitions and finiteness."
+    )
+    markdown = f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}\n# Proof\n{proof_text}"
+    proof = _proof(1, proof_text, owner_id=None, status="unassociated")
+    second_start = markdown.index(second.raw_tex)
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
         markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(0, theorem, proof_ids=(proof.proof_id,)),
-                _statement(1, lemma, statement_type="lemma"),
-            ),
-            proofs=(proof,),
-        ),
+        tex_result=_tex((first, second), (proof,)),
         llm_spans={
-            0: (0, len(theorem)),
-            1: (lemma_start, lemma_start + len(lemma)),
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
+            ),
+            1: (second_start, second_start + len(second.raw_tex)),
         },
     )
-
-    outcome = result.tex_results[0].proofs[0]
-    assert outcome.classification == "statement_overlap"
-    assert not outcome.accepted_for_attachment
-    assert result.statements[0]["proof"] is None
+    assert result.proof_decisions[0].owner_tex_index == 1
+    assert result.proof_decisions[0].decision == "attached"
+    assert result.statements[1]["proof"] == proof_text
 
 
-def test_multiple_accepted_proofs_claim_one_singular_statement_field() -> None:
-    theorem = "The theorem has two independently located proof candidates."
-    first_text = "The first argument applies compactness and establishes the result."
-    second_text = "The second argument applies duality and reaches the same conclusion."
-    markdown = f"{theorem}\n\n# Proof\n\n{first_text}\n\n# Proof\n\n{second_text}"
-    first = _proof(0, first_text, owner_id="tex-statement-0")
-    second = _proof(1, second_text, owner_id="tex-statement-0")
-
+def test_headingless_proof_skips_nearer_unrepresented_statement() -> None:
+    represented = _statement(0, "Every compact metric space is complete.")
+    absent = _statement(1, "This statement does not occur in OCR.")
+    proof_text = (
+        "The assertion follows from the completeness criterion and compactness."
+    )
+    markdown = f"{represented.raw_tex}\n# Proof\n{proof_text}"
+    proof = _proof(1, proof_text, owner_id=None, status="unassociated")
     result = reconcile_statements(
-        [_llm(theorem, index=0)],
+        [_llm(represented.raw_tex, 0)],
         markdown_text=markdown,
-        tex_result=_tex_result(
-            (
-                _statement(
-                    0,
-                    theorem,
-                    proof_ids=(second.proof_id, first.proof_id),
-                ),
-            ),
-            proofs=(second, first),
+        tex_result=_tex((represented, absent), (proof,)),
+        llm_spans={0: (0, len(represented.raw_tex))},
+    )
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "attached"
+
+
+def test_proof_before_typed_owner_is_rejected() -> None:
+    owner = _statement(0, "Every compact metric space is complete.", display_number="1")
+    proof_text = "The conclusion follows from sequential compactness."
+    proof = replace(
+        _proof(0, proof_text, owner_id=owner.tex_id, title="Theorem 1"),
+        source_order=-1,
+        document_position=TexDocumentPosition(0, 0),
+        ownership=ProofOwnershipEvidence(
+            association_status="associated",
+            association_method="aux_number",
+            owner_statement_id=owner.tex_id,
+            resolved_visible_number="1",
+            eligible_by_source_order=False,
         ),
-        llm_spans={0: (0, len(theorem))},
     )
-
-    assert result.statements[0]["proof"] == first_text
-    assert [row.proof_id for row in result.tex_results[0].proofs] == [
-        first.proof_id,
-        second.proof_id,
-    ]
-    assert [row.classification for row in result.tex_results[0].proofs] == [
-        "attached",
-        "attachment_conflict",
-    ]
-    assert result.totals.proofs_total == 2
-    assert result.totals.proofs_proposed_attached == 1
-    assert result.totals.proofs_attached == 1
-    assert result.totals.proofs_already_complete == 0
-    assert result.totals.proofs_abstained == 1
-
-
-def test_result_contract_rejects_mapping_row_and_total_inconsistency() -> None:
-    body = "A matched theorem produces one internally consistent result row."
+    markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
     result = reconcile_statements(
-        [_llm(body, index=0)],
-        markdown_text=body,
-        tex_result=_tex_result((_statement(0, body),)),
-        llm_spans={0: (0, len(body))},
-    )
-
-    with pytest.raises(ValueError, match="invalid TeX index"):
-        replace(result, tex_index_to_final_index=((1, 0),))
-
-    inconsistent_admission = replace(
-        result.tex_results[0],
-        admitted=False,
-    )
-    with pytest.raises(ValueError, match="admission disagrees"):
-        replace(result, tex_results=(inconsistent_admission,))
-
-    inconsistent_proposed = replace(
-        result.tex_results[0],
-        proposed_final_index=None,
-    )
-    with pytest.raises(ValueError, match="absent from proposed union"):
-        replace(result, tex_results=(inconsistent_proposed,))
-
-    with pytest.raises(ValueError, match="total matched is inconsistent"):
-        replace(result, totals=replace(result.totals, matched=0))
-
-
-def test_matched_rows_record_visible_label_provenance() -> None:
-    body = "A matched theorem retains the authoritative visible label source."
-    markdown = f"# Theorem 7\n\n{body}"
-    start = markdown.index(body)
-    result = reconcile_statements(
-        [_llm(body, index=0, author_label="7")],
+        [_llm(owner.raw_tex, 0)],
         markdown_text=markdown,
-        tex_result=_tex_result((_statement(0, body, display_number="7"),)),
-        llm_spans={0: (start, start + len(body))},
+        tex_result=_tex((owner,), (proof,)),
+        llm_spans={0: (0, len(owner.raw_tex))},
     )
+    assert result.proof_decisions[0].decision == "before_owner"
 
-    assert result.tex_results[0].visible_label_source == "ocr_heading"
+
+def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
+    owner_text = "Every compact metric space is complete."
+    embedded = "Every finite metric space is compact."
+    proof_text = f"First observe that {embedded} This completes the requested argument."
+    markdown = f"{owner_text}\n{proof_text}"
+    embedded_start = markdown.index(embedded)
+    proof = _proof(0, proof_text, owner_id="s0")
+    result = reconcile_statements(
+        [_llm(owner_text, 0), _llm(embedded, 1, statement_type="Lemma")],
+        markdown_text=markdown,
+        tex_result=_tex((_statement(0, owner_text),), (proof,)),
+        llm_spans={
+            0: (0, len(owner_text)),
+            1: (embedded_start, embedded_start + len(embedded)),
+        },
+    )
+    assert result.proof_decisions[0].decision == "statement_overlap"
 
 
-def test_unknown_proof_identity_is_a_fatal_source_graph_invariant() -> None:
-    body = "A valid statement cannot point at a missing typed proof identity."
-    with pytest.raises(ValueError, match="references unknown proof"):
-        reconcile_statements(
-            [_llm(body, index=0)],
-            markdown_text=body,
-            tex_result=_tex_result(
-                (_statement(0, body, proof_ids=("missing-proof",)),)
+def test_conflicting_existing_llm_proof_is_not_overwritten() -> None:
+    owner_text = "Every compact metric space is complete."
+    tex_proof = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+    existing = "A different short argument was emitted by the language model."
+    markdown = f"{owner_text}\n# Proof\n{tex_proof}"
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=existing)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),), (_proof(0, tex_proof, owner_id="s0"),)
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+    assert result.proof_decisions[0].decision == "attachment_conflict"
+    assert result.statements[0]["proof"] == existing
+
+
+def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
+    first = _statement(0, "Every compact metric space is complete.", display_number="1")
+    second = _statement(1, "Every finite metric space is compact.", display_number="2")
+    proof_text = "Sequential compactness supplies the required Cauchy subsequence."
+    markdown = (
+        f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
+        f"\n# Proof of Theorem 1\n{proof_text}"
+    )
+    proof = _proof(
+        2, proof_text, owner_id=None, title="Theorem 1", status="unassociated"
+    )
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
             ),
-            llm_spans={0: (0, len(body))},
-        )
+            1: (
+                markdown.index(second.raw_tex),
+                markdown.index(second.raw_tex) + len(second.raw_tex),
+            ),
+        },
+    )
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "attached"
 
 
-def test_enrichment_projects_tex_edges_after_ordinary_resolution() -> None:
-    theorem = "The primary theorem has a unique source-backed statement body."
-    proposition = "The proposition applies the primary theorem to this setting."
-    markdown = f"{theorem}\n\n{proposition}"
-    target = TexReferenceTarget(
-        target_id="target-theorem",
-        target_kind="statement",
-        latex_label="thm:primary",
-        display_number="1",
-        statement_id="tex-statement-0",
+def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
+    first = _statement(0, "Every compact metric space is complete.", display_number="1")
+    second = _statement(1, "Every finite metric space is compact.", display_number="2")
+    proof_text = "By the second theorem, the required compactness implication follows."
+    proof = replace(
+        _proof(2, proof_text, owner_id=None, title="Theorem 1", status="unassociated"),
+        proof_id="p0",
     )
     mention = TexReferenceMention(
-        mention_id="mention-primary",
-        owner_kind="statement",
-        owner_id="tex-statement-1",
-        raw_tex=r"\ref{thm:primary}",
+        mention_id="m0",
+        owner_kind="proof",
+        owner_id="p0",
+        raw_tex=r"\ref{thm:1}",
         command="ref",
-        labels=("thm:primary",),
-        span=_span(10),
+        labels=("thm:1",),
+        span=_span(40),
         resolution_status="linked",
-        target_ids=(target.target_id,),
+        target_ids=("t0",),
     )
-    tex_statements = (
-        _statement(0, theorem),
-        replace(
-            _statement(1, proposition, statement_type="proposition"),
-            reference_mention_ids=(mention.mention_id,),
-        ),
+    target = TexReferenceTarget(
+        target_id="t0",
+        target_kind="statement",
+        statement_id=second.tex_id,
     )
-    payload = {
-        "source_file": "chunk.md",
-        "model": "fixture",
-        "usage": {},
-        "finish_reason": None,
-        "reasoning": [],
-        "raw_response_chars": 0,
-        "response": [
-            {
-                "type": "Theorem",
-                "author_label": "1",
-                "system_number": "1",
-                "inferred": False,
-                "statement": theorem,
-                "proof": None,
-                "equations": [],
-                "references": [],
-            },
-            {
-                "type": "Proposition",
-                "author_label": "2",
-                "system_number": "2",
-                "inferred": False,
-                "statement": proposition,
-                "proof": None,
-                "equations": [],
-                "references": [],
-            },
-        ],
-    }
-    part = ExtractionPart(
-        part_name="part-0001.json",
-        source_chunk_id="chunk-1",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=cast(Any, payload),
+    tex_result = replace(
+        _tex((first, second), (proof,)),
+        reference_mentions=(mention,),
+        reference_targets=(target,),
     )
-
-    resolved, details = run_enrichment(
-        document_id="doc",
+    markdown = (
+        f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
+        f"\n# Proof of Theorem 1\n{proof_text}"
+    )
+    second_start = markdown.index(second.raw_tex)
+    reconciliation = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
         markdown_text=markdown,
-        layout_context=_layout(markdown),
-        parts=[part],
-        config=EnrichmentConfig(),
-        tex_result=_tex_result(
-            tex_statements,
-            reference_mentions=(mention,),
-            reference_targets=(target,),
+        tex_result=tex_result,
+        llm_spans={
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
+            ),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+    projection = project_reconciled_tex_statement_reference_edges(
+        reconciliation.statements,
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+    decision = projection.decisions[0]
+    assert reconciliation.proof_decisions[0].owner_tex_index == 0
+    assert decision.source_tex_index == 0
+    assert decision.target_tex_index == 1
+    assert decision.decision == "projected"
+
+
+def test_typed_explicit_label_avoids_prefix_collision() -> None:
+    first = replace(
+        _statement(0, "Every compact metric space is complete."),
+        latex_label="thm:1",
+    )
+    second = replace(
+        _statement(1, "Every finite metric space is compact."),
+        latex_label="thm:10",
+    )
+    proof_text = "The first theorem follows from the sequential criterion."
+    proof = replace(
+        _proof(2, proof_text, owner_id=first.tex_id, title=r"Theorem \ref{thm:1}"),
+        ownership=ProofOwnershipEvidence(
+            association_status="associated",
+            association_method="title_label",
+            owner_statement_id=first.tex_id,
+            resolved_owner_label="thm:1",
         ),
     )
+    markdown = f"{first.raw_tex}\n{second.raw_tex}\n# Proof\n{proof_text}"
+    second_start = markdown.index(second.raw_tex)
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (0, len(first.raw_tex)),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+    assert result.proof_decisions[0].owner_tex_id == first.tex_id
+    assert result.proof_decisions[0].owner_tex_index == 0
 
-    assert resolved["statements"][1]["references"][0]["resolved_index"] == 0
-    assert resolved["statements"][0]["used_by"][0]["statement_index"] == 1
-    assert details["reference_projection_totals"]["newly_projected_edges"] == 1
-    projection = resolved["summary"]["reconciliation"]["reference_projection"]
-    assert projection["decisions"][0]["decision"] == "projected"
+
+def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:
+    first = "Every compact metric space is complete."
+    middle = "Every continuous function on a compact set is uniformly continuous."
+    last = "Every finite metric space is compact."
+    markdown = f"# Theorem 1\n{first}\n# Theorem 2\n{middle}\n# Theorem 3\n{last}"
+    first_start = markdown.index(first)
+    last_start = markdown.index(last)
+    result = reconcile_statements(
+        [_llm(first, 0), _llm(last, 1)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (
+                _statement(0, first, display_number="1"),
+                _statement(1, middle, display_number="2"),
+                _statement(2, last, display_number="3"),
+            )
+        ),
+        llm_spans={
+            0: (first_start, first_start + len(first)),
+            1: (last_start, last_start + len(last)),
+        },
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert result.tex_to_final_index == ((0, 0), (1, 1), (2, 2))
+    assert [row["system_number"] for row in result.statements] == ["1", "2", "3"]
+
+
+def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
+    first = "The first extracted statement remains in its original position."
+    second = "The second extracted statement remains after the first statement."
+    recovery = "A missing theorem appears between those two extracted statements."
+    result = reconcile_statements(
+        [_llm(first, 0), _llm(second, 1)],
+        markdown_text=f"{first}\n{recovery}\n{second}",
+        tex_result=_tex((_statement(0, recovery),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+    assert [row["statement"] for row in result.statements] == [first, second]
+    assert result.statement_decisions[0].decision == "unmatched"
+    assert "unique insertion point" in (result.statement_decisions[0].reason or "")
+
+
+def test_malformed_inputs_are_fatal_but_missing_tex_is_usable() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    malformed = _llm(text, 0)
+    malformed["index"] = 2
+    with pytest.raises(ValueError, match="contiguous"):
+        reconcile_statements([malformed], markdown_text=text, tex_result=None)
+    with pytest.raises(ValueError, match="invalid LLM statement span"):
+        reconcile_statements(
+            [_llm(text, 0)],
+            markdown_text=text,
+            tex_result=None,
+            llm_spans={0: (-1, 4)},
+        )
+    result = reconcile_statements([_llm(text, 0)], markdown_text=text, tex_result=None)
+    assert result.statements[0]["statement"] == text
+
+
+def test_invalid_result_mapping_is_rejected() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        llm_spans={0: (0, len(text))},
+    )
+    with pytest.raises(ValueError, match="disagrees"):
+        replace(result, tex_to_final_index=())
+
+
+def test_result_rejects_statement_and_proof_owner_mutations() -> None:
+    owner_text = "Every compact metric space is complete."
+    proof_text = "The conclusion follows from sequential compactness."
+    markdown = f"{owner_text}\n# Proof\n{proof_text}"
+    result = reconcile_statements(
+        [_llm(owner_text, 0)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),), (_proof(0, proof_text, owner_id="s0"),)
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+    with pytest.raises(ValueError, match="matched statement"):
+        replace(
+            result,
+            statement_decisions=(
+                replace(result.statement_decisions[0], llm_index=None),
+            ),
+        )
+    with pytest.raises(ValueError, match="owner identity"):
+        replace(
+            result,
+            proof_decisions=(replace(result.proof_decisions[0], owner_tex_id="wrong"),),
+        )
+    with pytest.raises(ValueError, match="admitted owner"):
+        replace(
+            result,
+            proof_decisions=(
+                replace(result.proof_decisions[0], owner_final_index=None),
+            ),
+        )

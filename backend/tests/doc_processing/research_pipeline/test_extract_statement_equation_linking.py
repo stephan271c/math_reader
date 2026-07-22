@@ -2,236 +2,159 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
 from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
-)
-from doc_processing.tex_source.latex_utils.references.mentions import (
-    extract_references_from_text,
 )
 from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
-from tests.doc_processing.research_pipeline.extract_statement_linking_helpers import (
-    _link,
-)
 
 
-def test_equation_number_in_statement_preserves_equation_target_kind() -> None:
-    tex = (
-        "\\begin{theorem}\\label{thm:one}Assume:\n"
-        "\\begin{equation}\\tag{7.1}x=y\\end{equation}\n"
-        "\\end{theorem}\n"
-        "\\begin{remark}By (7.1), done.\\end{remark}\n"
+def test_canonical_equation_linking_preserves_equation_kind(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\begin{equation}\\label{eq:one}x=y\\end{equation}"
+        "\\begin{remark}Use \\eqref{eq:one}.\\end{remark}",
+        encoding="utf-8",
     )
-    statements, ref_objects = _link(tex)
-    remark_refs = statements[1]["references"]
 
-    assert len(remark_refs) == 1
-    assert remark_refs[0]["target_collection"] == "ref_objects"
-    assert remark_refs[0]["target_index"] == 0
-    assert not remark_refs[0]["orphaned"]
-    assert ref_objects[0]["object_type"] == "equation"
-    assert ref_objects[0]["display_number"] == "7.1"
-
-
-def test_standalone_equation_creates_ref_object_with_clipped_context() -> None:
-    tex = (
-        "\\begin{theorem}\\label{thm:one}A.\\end{theorem}\n"
-        "\\begin{equation}\\label{eq:out}\\tag{2.4} x=y\\end{equation}\n"
-        "\\begin{remark}By \\\\eqref{eq:out}.\\end{remark}\n"
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == r"\eqref{eq:one}"
     )
-    statements, ref_objects = _link(tex)
-    remark_refs = statements[1]["references"]
+    target = next(
+        item
+        for item in result.reference_targets
+        if item.target_id in mention.target_ids
+    )
 
-    assert remark_refs[0]["target_collection"] == "ref_objects"
-    assert remark_refs[0]["target_index"] == 0
-    assert ref_objects[0]["object_type"] == "equation"
-    assert ref_objects[0]["display_number"] == "2.4"
-    assert ref_objects[0]["line_context"]["prev"] == ""
+    assert target.target_kind == "equation"
+    assert target.latex_label == "eq:one"
+
+
+def test_unreferenced_equation_remains_a_typed_target(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\begin{equation}\\label{eq:unused}x=y\\end{equation}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+
+    assert any(
+        target.target_kind == "equation" and target.latex_label == "eq:unused"
+        for target in result.reference_targets
+    )
+
+
+def test_duplicate_equation_label_remains_ambiguous(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\begin{equation}\\label{eq:same}x=y\\end{equation}"
+        "\\begin{equation}\\label{eq:same}a=b\\end{equation}"
+        "\\begin{remark}Use \\eqref{eq:same}.\\end{remark}",
+        encoding="utf-8",
+    )
+
+    mention = next(
+        item
+        for item in extract_tex_directory(tmp_path).reference_mentions
+        if item.raw_tex == r"\eqref{eq:same}"
+    )
+
+    assert mention.resolution_status == "ambiguous"
+
+
+def test_eqref_can_use_aux_only_equation_but_plain_ref_cannot(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\begin{remark}Use \\eqref{eq:aux} and \\ref{eq:aux}.\\end{remark}",
+        encoding="utf-8",
+    )
+
+    def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status="available", label_to_display_number={"eq:aux": "3"}
+        )
+
+    mentions = extract_tex_directory(tmp_path, aux_compiler=compiler).reference_mentions
+    by_command = {item.command: item for item in mentions}
+
+    assert by_command["eqref"].resolution_status == "linked"
+    assert by_command["ref"].resolution_status == "unlinked"
 
 
 @pytest.mark.parametrize(
-    ("tex", "expected_display_numbers"),
+    "tex",
     [
-        pytest.param(
-            (
-                "\\newcommand{\\fakeeq}{\\begin{equation}\\tag{9.9}x=y\\end{equation}}\n"
-                "\\begin{equation}\\tag{1.1}a=b\\end{equation}\n"
-            ),
-            ["1.1"],
-            id="equation-environment-inside-definition",
+        (
+            "\\newcommand{\\fakeeq}{\\begin{equation}\\tag{9.9}x=y\\end{equation}}\n"
+            "\\begin{equation}\\tag{1.1}a=b\\end{equation}\n"
         ),
-        pytest.param(
-            (
-                "\\newcommand{\\be}{\\begin{equation}}\n"
-                "\\newcommand{\\ee}{\\end{equation}}\n"
-                "\\newcommand{\\fakeeq}{\\be\\tag{9.9}x=y\\ee}\n"
-                "\\be\\tag{1.1}a=b\\ee\n"
-            ),
-            ["1.1"],
-            id="equation-aliases-inside-definitions",
+        (
+            "\\newcommand{\\be}{\\begin{equation}}\n"
+            "\\newcommand{\\ee}{\\end{equation}}\n"
+            "\\newcommand{\\fakeeq}{\\be\\tag{9.9}x=y\\ee}\n"
+            "\\be\\tag{1.1}a=b\\ee\n"
         ),
     ],
 )
-def test_equation_candidates_ignore_equation_definitions(
-    tex: str, expected_display_numbers: list[str]
-) -> None:
-    path = Path("paper.tex")
-    normalized = normalize_latex_structure_aliases(tex)
+def test_equation_candidates_ignore_command_definitions(tex: str) -> None:
     candidates = extract_equation_candidates(
-        normalized,
-        source_file=path.name,
-        source_file_rel=path.name,
+        normalize_latex_structure_aliases(tex),
+        source_file="paper.tex",
+        source_file_rel="paper.tex",
         blocked_spans=[],
         aux_label_to_number={},
     )
 
-    assert len(candidates) == 1
-    assert candidates[0]["display_numbers"] == expected_display_numbers
+    assert [candidate["display_numbers"] for candidate in candidates] == [["1.1"]]
 
 
-def test_equation_aliases_create_equation_candidates() -> None:
-    tex = (
-        "\\newcommand{\\be}{\\begin{equation}}\n"
-        "\\newcommand{\\ee}{\\end{equation}}\n"
-        "\\be\\label{eq:alias}\\tag{3.2}x=y\\ee\n"
-    )
-    path = Path("paper.tex")
-    normalized = normalize_latex_structure_aliases(tex)
-    candidates = extract_equation_candidates(
-        normalized,
-        source_file=path.name,
-        source_file_rel=path.name,
-        blocked_spans=[],
-        aux_label_to_number={},
+def test_equation_aliases_and_alignat_are_discoverable(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\newcommand{\\be}{\\begin{equation}}"
+        "\\newcommand{\\ee}{\\end{equation}}"
+        "\\be\\label{eq:alias}x=y\\ee"
+        "\\begin{alignat}{2}\\label{eq:alignat}a&=b\\end{alignat}"
+        "\\begin{remark}Use \\eqref{eq:alias} and \\eqref{eq:alignat}.\\end{remark}",
+        encoding="utf-8",
     )
 
-    assert len(candidates) == 1
-    assert candidates[0]["latex_labels"] == ["eq:alias"]
-    assert candidates[0]["display_numbers"] == ["3.2"]
+    result = extract_tex_directory(tmp_path)
+    linked_labels = {
+        target.latex_label
+        for mention in result.reference_mentions
+        for target in result.reference_targets
+        if target.target_id in mention.target_ids
+    }
+
+    assert linked_labels == {"eq:alias", "eq:alignat"}
 
 
-def test_eqref_to_equation_inside_statement_preserves_equation_target_kind() -> None:
-    tex = (
-        "\\begin{theorem}\\label{thm:one}Statement "
-        "\\begin{equation}\\label{eq:in_stmt}x=y\\end{equation}"
-        "\\end{theorem}\n"
-        "\\begin{remark}By \\\\eqref{eq:in_stmt}.\\end{remark}\n"
+def test_equation_number_uses_aux_reverse_label_mapping(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}"
+        "\\begin{subequations}\\label{eq:sys}"
+        "\\begin{align}x=y\\end{align}\\end{subequations}"
+        "\\begin{remark}See (3.1).\\end{remark}",
+        encoding="utf-8",
     )
-    statements, ref_objects = _link(tex)
-    ref = statements[1]["references"][0]
 
-    assert ref["target_collection"] == "ref_objects"
-    assert ref["target_index"] == 0
-    assert ref_objects[0]["object_type"] == "equation"
-    assert ref_objects[0]["latex_label"] == "eq:in_stmt"
+    def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status="available", label_to_display_number={"eq:sys": "3.1"}
+        )
 
-
-def test_alignat_equation_reference_is_discoverable() -> None:
-    tex = (
-        "\\begin{alignat}{2}\\label{eq:alignat}x&=y\\end{alignat}\n"
-        "\\begin{remark}See \\\\eqref{eq:alignat}.\\end{remark}\n"
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == "(3.1)"
     )
-    statements, ref_objects = _link(tex)
-    ref = statements[0]["references"][0]
-
-    assert ref["target_collection"] == "ref_objects"
-    assert ref["target_index"] == 0
-    assert ref_objects[0]["object_type"] == "equation"
-    assert ref_objects[0]["latex_label"] == "eq:alignat"
-
-
-@pytest.mark.parametrize(
-    "assert_legacy_fields",
-    [
-        pytest.param(True, id="legacy-orphan-fields"),
-        pytest.param(False, id="resolution-status-only"),
-    ],
-)
-def test_ambiguous_equation_reference_remains_unlinked(
-    assert_legacy_fields: bool,
-) -> None:
-    tex = (
-        "\\begin{equation}\\tag{2.4}x=y\\end{equation}\n"
-        "\\begin{equation}\\tag{2.4}y=z\\end{equation}\n"
-        "\\begin{remark}As in (2.4).\\end{remark}\n"
+    target = next(
+        item
+        for item in result.reference_targets
+        if item.target_id in mention.target_ids
     )
-    statements, _ = _link(tex)
-    ref = statements[0]["references"][0]
 
-    assert ref["orphan_reason"] == "ambiguous"
-    if assert_legacy_fields:
-        assert ref["orphaned"]
-        assert ref["candidate_count"] == 2
-        assert ref["target_collection"] is None
-        assert ref["target_index"] is None
-    else:
-        assert ref["resolution_status"] == "unlinked"
-
-
-def test_eqref_command_links_to_aux_equation_object_when_missing_in_source() -> None:
-    tex = "\\begin{remark}By \\\\eqref{eq:aux}.\\end{remark}\n"
-    statements, ref_objects = _link(tex, aux_label_to_number={"eq:aux": "3.14"})
-    ref = statements[0]["references"][0]
-
-    assert ref["target_collection"] == "ref_objects"
-    assert ref["target_index"] == 0
-    assert ref_objects[0]["object_type"] == "equation"
-    assert ref_objects[0]["latex_label"] == "eq:aux"
-    assert ref_objects[0]["display_number"] == "3.14"
-    assert ref_objects[0]["source_file"] == "_aux"
-    assert ref_objects[0]["source_file_rel"] == "_aux"
-    assert ref_objects[0]["provenance"] == "aux_label"
-
-
-def test_ref_command_does_not_link_to_aux_equation_object() -> None:
-    tex = "\\begin{remark}By \\\\ref{eq:aux}.\\end{remark}\n"
-    statements, _ = _link(tex, aux_label_to_number={"eq:aux": "3.14"})
-    ref = statements[0]["references"][0]
-
-    assert ref["target_collection"] is None
-    assert ref["target_index"] is None
-    assert ref["resolution_status"] == "unlinked"
-    assert ref["orphan_reason"] == "not_found"
-
-
-def test_unresolved_label_marks_compile_unavailable_when_aux_missing() -> None:
-    tex = "\\begin{remark}By \\\\ref{missing-label}.\\end{remark}\n"
-    statements, _ = _link(tex, aux_compile_available=False)
-    ref = statements[0]["references"][0]
-
-    assert ref["orphaned"]
-    assert ref["orphan_reason"] == "compile_unavailable"
-    assert ref["candidate_count"] == 0
-    assert ref["resolution_status"] == "unlinked"
-    assert ref["ref_scope"] == "math"
-
-
-def test_equation_surface_extractor_supports_system_and_appendix_labels() -> None:
-    refs = extract_references_from_text(
-        "System (2.1) follows from (A.1) and (B.6).",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-    equation_refs = [ref for ref in refs if ref.get("_equation_labels")]
-
-    assert len(equation_refs) == 2
-    assert equation_refs[0]["raw"] == "System (2.1)"
-    assert equation_refs[0]["_equation_labels"] == ["2.1"]
-    assert equation_refs[1]["_equation_labels"] == ["A.1", "B.6"]
-
-
-def test_equation_number_uses_aux_reverse_mapping_to_label_index() -> None:
-    tex = (
-        "\\begin{subequations}\\label{eq:sys}\n"
-        "\\begin{align}x=y\\end{align}\n"
-        "\\end{subequations}\n"
-        "\\begin{remark}See (3.1).\\end{remark}\n"
-    )
-    statements, ref_objects = _link(tex, aux_label_to_number={"eq:sys": "3.1"})
-    ref = statements[0]["references"][0]
-
-    assert ref["target_collection"] == "ref_objects"
-    assert ref["target_index"] == 0
-    assert ref_objects[0]["object_type"] == "label"
-    assert ref_objects[0]["latex_label"] == "eq:sys"
+    assert target.latex_label == "eq:sys"

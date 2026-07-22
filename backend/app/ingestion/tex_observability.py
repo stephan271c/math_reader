@@ -52,36 +52,37 @@ def tex_aux_payload(result: TexExtractionResult | None) -> dict[str, object]:
 
 
 def reconciliation_payload(result: ReconciliationResult) -> dict[str, object]:
-    proofs = [
-        proof
-        for statement_result in result.tex_results
-        for proof in statement_result.proofs
-    ] + list(result.unowned_proofs)
+    proofs = result.proof_decisions
+    decisions = result.statement_decisions
     return {
         "matcher_version": result.policy_version,
-        "matched_statement_count": result.totals.matched,
-        "proposed_recovered_statement_count": result.totals.proposed_recovered,
-        "recovered_statement_count": result.totals.recovered,
-        "ambiguous_statement_count": result.totals.ambiguous,
-        "unmatched_statement_count": result.totals.unmatched,
-        "invalid_statement_count": result.totals.invalid,
-        "excluded_statement_count": result.totals.excluded,
+        "matched_statement_count": sum(row.decision == "matched" for row in decisions),
+        "recovered_statement_count": sum(
+            row.decision == "recovered" and row.final_index is not None
+            for row in decisions
+        ),
+        "ambiguous_statement_count": sum(
+            row.decision == "ambiguous" for row in decisions
+        ),
+        "unmatched_statement_count": sum(
+            row.decision == "unmatched" for row in decisions
+        ),
+        "invalid_statement_count": sum(row.decision == "invalid" for row in decisions),
         "proof_owned_count": sum(proof.owner_tex_id is not None for proof in proofs),
         "proof_located_count": sum(
             proof.markdown_start_offset is not None
             and proof.markdown_end_offset is not None
             for proof in proofs
         ),
-        "proof_proposed_attachment_count": result.totals.proofs_proposed_attached,
-        "proof_attached_count": result.totals.proofs_attached,
-        "proof_already_complete_count": result.totals.proofs_already_complete,
-        "proof_abstained_count": result.totals.proofs_abstained,
-        "proof_ambiguous_count": sum(
-            proof.classification == "ambiguous" for proof in proofs
+        "proof_attached_count": sum(proof.decision == "attached" for proof in proofs),
+        "proof_already_complete_count": sum(
+            proof.decision == "already_complete" for proof in proofs
         ),
+        "proof_abstained_count": sum(not proof.accepted for proof in proofs),
+        "proof_ambiguous_count": sum(proof.decision == "ambiguous" for proof in proofs),
         "proof_unowned_count": sum(proof.owner_tex_id is None for proof in proofs),
         "proof_before_owner_rejection_count": sum(
-            proof.classification == "before_owner" for proof in proofs
+            proof.decision == "before_owner" for proof in proofs
         ),
     }
 
@@ -99,7 +100,6 @@ def reference_projection_payload(
         "reference_self_target_count": totals.self_targets_dropped,
         "non_statement_target_count": totals.non_statement_targets_dropped,
         "missing_or_excluded_target_count": totals.missing_or_excluded_targets,
-        "invalid_mapping_count": totals.invalid_mappings,
     }
 
 
@@ -175,74 +175,42 @@ async def record_tex_resolution_outcomes(
     if reconciliation is None:
         raise ValueError("TeX pipeline result is missing reconciliation provenance")
 
-    totals = reconciliation.get("totals")
-    raw_tex_results = reconciliation.get("tex_results")
-    tex_results = raw_tex_results if isinstance(raw_tex_results, list) else []
-    unowned_proofs = reconciliation.get("unowned_proofs")
-    proof_rows = [
-        proof
-        for statement in tex_results
-        if isinstance(statement, Mapping)
-        for proof in statement.get("proofs", [])
-        if isinstance(statement.get("proofs"), list) and isinstance(proof, Mapping)
-    ]
-    if isinstance(unowned_proofs, list):
-        proof_rows.extend(
-            proof for proof in unowned_proofs if isinstance(proof, Mapping)
+    statement_counts = reconciliation.get("statement_counts")
+    proof_counts = reconciliation.get("proof_counts")
+    if not isinstance(statement_counts, Mapping) or not isinstance(
+        proof_counts, Mapping
+    ):
+        raise ValueError(
+            "TeX pipeline result has invalid bounded reconciliation counts"
         )
-    totals_mapping = totals if isinstance(totals, Mapping) else {}
+
     await recorder.record(
         stage="tex_reconcile",
         status="completed",
         message="TeX/OCR statement reconciliation completed.",
         payload_json={
             "matcher_version": reconciliation.get("policy_version"),
-            "matched_statement_count": totals_mapping.get("matched", 0),
-            "proposed_recovered_statement_count": totals_mapping.get(
-                "proposed_recovered", 0
-            ),
-            "recovered_statement_count": totals_mapping.get("recovered", 0),
-            "ambiguous_statement_count": totals_mapping.get("ambiguous", 0),
-            "unmatched_statement_count": totals_mapping.get("unmatched", 0),
-            "invalid_statement_count": totals_mapping.get("invalid", 0),
-            "excluded_statement_count": totals_mapping.get("excluded", 0),
-            "proof_owned_count": sum(
-                proof.get("owner_tex_id") is not None for proof in proof_rows
-            ),
-            "proof_located_count": sum(
-                proof.get("markdown_start_offset") is not None
-                and proof.get("markdown_end_offset") is not None
-                for proof in proof_rows
-            ),
-            "proof_proposed_attachment_count": totals_mapping.get(
-                "proofs_proposed_attached", 0
-            ),
-            "proof_attached_count": totals_mapping.get("proofs_attached", 0),
-            "proof_already_complete_count": totals_mapping.get(
-                "proofs_already_complete", 0
-            ),
-            "proof_abstained_count": totals_mapping.get("proofs_abstained", 0),
-            "proof_ambiguous_count": sum(
-                proof.get("classification") == "ambiguous" for proof in proof_rows
-            ),
-            "proof_unowned_count": sum(
-                proof.get("owner_tex_id") is None for proof in proof_rows
-            ),
-            "proof_before_owner_rejection_count": sum(
-                proof.get("classification") == "before_owner" for proof in proof_rows
-            ),
+            "matched_statement_count": statement_counts.get("matched", 0),
+            "recovered_statement_count": statement_counts.get("recovered", 0),
+            "ambiguous_statement_count": statement_counts.get("ambiguous", 0),
+            "unmatched_statement_count": statement_counts.get("unmatched", 0),
+            "invalid_statement_count": statement_counts.get("invalid", 0),
+            "proof_owned_count": proof_counts.get("owned", 0),
+            "proof_located_count": proof_counts.get("located", 0),
+            "proof_attached_count": proof_counts.get("attached", 0),
+            "proof_already_complete_count": proof_counts.get("already_complete", 0),
+            "proof_abstained_count": proof_counts.get("abstained", 0),
+            "proof_ambiguous_count": proof_counts.get("ambiguous", 0),
+            "proof_unowned_count": proof_counts.get("unowned", 0),
+            "proof_before_owner_rejection_count": proof_counts.get("before_owner", 0),
         },
     )
 
-    projection = reconciliation.get("reference_projection")
-    if not isinstance(projection, Mapping):
+    projection_totals = reconciliation.get("reference_projection_totals")
+    if not isinstance(projection_totals, Mapping):
         raise ValueError(
             "TeX pipeline result is missing reference projection provenance"
         )
-    projection_totals = projection.get("totals")
-    projection_totals = (
-        projection_totals if isinstance(projection_totals, Mapping) else {}
-    )
     await recorder.record(
         stage="tex_reference_projection",
         status="completed",
@@ -268,7 +236,6 @@ async def record_tex_resolution_outcomes(
             "missing_or_excluded_target_count": projection_totals.get(
                 "missing_or_excluded_targets", 0
             ),
-            "invalid_mapping_count": projection_totals.get("invalid_mappings", 0),
         },
     )
 

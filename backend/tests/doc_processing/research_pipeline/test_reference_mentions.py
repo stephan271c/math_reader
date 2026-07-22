@@ -5,6 +5,8 @@ import pytest
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source.latex_utils.references.mentions import (
     extract_reference_mentions_from_text,
+)
+from doc_processing.research_pipeline.s05_postprocess.reference_mentions import (
     extract_references_from_text,
 )
 
@@ -119,6 +121,30 @@ def test_extract_reference_mentions_preserves_citation_locator_payloads(
     )
 
     assert refs == expected_refs
+
+
+@pytest.mark.parametrize(
+    "citation_group",
+    [
+        "[AB16, CD17, Theorem 2.1]",
+        "[Smith, Jones, Theorem 2.1]",
+    ],
+)
+def test_semantic_group_items_are_independent_mentions_with_one_raw_span(
+    citation_group: str,
+) -> None:
+    text = f"By {citation_group}."
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy(profile="gold")
+    )
+
+    assert [mention.citation_items for mention in mentions] == [
+        (citation_group.split(",")[0].removeprefix("["),),
+        (citation_group.split(",")[1].strip(),),
+    ]
+    assert [mention.raw_text for mention in mentions] == [citation_group] * 2
+    assert len({(mention.char_start, mention.char_end) for mention in mentions}) == 1
 
 
 def test_extract_reference_mentions_rejects_prose_polluted_citation_locator() -> None:

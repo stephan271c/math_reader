@@ -1,15 +1,14 @@
-"""Persisted arXiv identity, source acquisition, and TeX-derived provenance."""
+"""Persisted arXiv identity and source-acquisition input."""
 
 from __future__ import annotations
 
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, ForeignKey, Integer, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
-from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.db.types import NulStrippingString, NulStrippingText
 
 
 class ArxivDocumentSource(TimestampMixin, Base):
@@ -58,32 +57,4 @@ class ArxivDocumentSource(TimestampMixin, Base):
     )
     source_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
-    )
-
-    tex_extraction_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    tex_extraction_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    tex_extractor_version: Mapped[str | None] = mapped_column(
-        NulStrippingString(128), nullable=True
-    )
-    aux_compilation_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    aux_compilation_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    aux_compiler_version: Mapped[str | None] = mapped_column(
-        NulStrippingString(128), nullable=True
-    )
-    reconciliation_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    reconciliation_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    matcher_version: Mapped[str | None] = mapped_column(
-        NulStrippingString(128), nullable=True
     )

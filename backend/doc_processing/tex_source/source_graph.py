@@ -24,6 +24,7 @@ _CONVENTIONAL_ROOTS = {
 }
 _ROOT_PENALTIES = ("template", "sample", "example", "response", "coverletter")
 _MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
+_MAX_DIAGNOSTICS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +313,15 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
                 )
             )
     alternatives = tuple(source.relative_path for source in ranked[1:])
+    if len(diagnostics) > _MAX_DIAGNOSTICS:
+        omitted = len(diagnostics) - (_MAX_DIAGNOSTICS - 1)
+        diagnostics = [
+            *diagnostics[: _MAX_DIAGNOSTICS - 1],
+            TexSourceDiagnostic(
+                code="diagnostics_truncated",
+                message=f"{omitted} additional source diagnostics were omitted",
+            ),
+        ]
     return SourceGraph(
         selected_root=selected,
         reachable_files=tuple(ordered),

@@ -1,14 +1,15 @@
-r"""Build a bibliography-key registry from TeX, BBL, and BibTeX sources.
+r"""Build bibliography candidates from TeX, BBL, and BibTeX sources.
 
-Inline ``\bibitem`` entries win first, generated ``.bbl`` output fills in what
-TeX did not expose, and ``.bib`` files provide key-only fallback records. The
-registry preserves source-file provenance for later reference-linking payloads.
+The mapping view retains first-source precedence for research callers while
+``candidates_by_key`` preserves every concrete occurrence for typed resolution.
 """
 
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 from doc_processing.latex_utils.references.commands import BIBITEM_RE
 
@@ -24,10 +25,18 @@ BBL_ENTRY_RE = re.compile(r"\\entry\{([^}]*)\}", re.IGNORECASE)
 # canonical arXiv trees and must not be presented as an isolation boundary.
 
 
+class BibliographyRegistry(dict[str, dict[str, Any]]):
+    """First-precedence view plus every concrete source occurrence."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.candidates_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+
 def _parse_bibitems_from_text(
     text: str, source_file: str, source_file_rel: str
-) -> list[dict[str, str]]:
-    items: list[dict[str, str]] = []
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
     matches = list(BIBITEM_RE.finditer(text))
     for idx, match in enumerate(matches):
         key = match.group(1).strip()
@@ -35,13 +44,20 @@ def _parse_bibitems_from_text(
             continue
         start = match.start()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        entry_text = text[start:end].strip()
+        raw_entry = text[start:end]
+        leading = len(raw_entry) - len(raw_entry.lstrip())
+        trailing = len(raw_entry) - len(raw_entry.rstrip())
+        char_start = start + leading
+        char_end = end - trailing
+        entry_text = text[char_start:char_end]
         items.append(
             {
                 "bib_key": key,
                 "entry_text": entry_text,
                 "source_file": source_file,
                 "source_file_rel": source_file_rel,
+                "char_start": char_start,
+                "char_end": char_end,
             }
         )
     return items
@@ -86,19 +102,17 @@ def _citation_marker_for_key(
 
 
 def _register_entry(
-    registry: dict[str, dict[str, str]],
-    item: dict[str, str],
+    registry: BibliographyRegistry,
+    item: dict[str, Any],
     aux_bib_key_to_marker: dict[str, str],
 ) -> None:
     key = item["bib_key"]
-    if key in registry:
-        return
-
     entry = dict(item)
     marker = _citation_marker_for_key(key, aux_bib_key_to_marker)
     if marker:
         entry["citation_marker"] = marker
-    registry[key] = entry
+    registry.candidates_by_key[key].append(entry)
+    registry.setdefault(key, entry)
 
 
 def _extract_referenced_bib_paths(
@@ -170,9 +184,9 @@ def extract_bibliography_registry(
     source_dir: Path,
     tex_contents: dict[str, str],
     aux_bib_key_to_marker: dict[str, str],
-) -> dict[str, dict[str, str]]:
-    """Return first-seen bibliography records keyed by citation key."""
-    registry: dict[str, dict[str, str]] = {}
+) -> BibliographyRegistry:
+    """Return first-precedence records plus all concrete key occurrences."""
+    registry = BibliographyRegistry()
 
     for source_file_rel, content in tex_contents.items():
         source_file = Path(source_file_rel).name

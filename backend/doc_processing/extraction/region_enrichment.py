@@ -9,7 +9,7 @@ accepted.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -155,7 +155,17 @@ def _pre_reconciliation_spans(
             document_markdown=document_markdown,
             statement_text=statement_text,
         )
-        spans[source_index] = located.document_span
+        validation = validate_statement_span(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            statement_span=located,
+        )
+        spans[source_index] = (
+            located.document_span
+            if not located.is_prefix_fallback
+            and statement_span_has_canonical_offsets(validation)
+            else None
+        )
     return spans
 
 
@@ -172,10 +182,9 @@ def _reconciled_part_contexts(
     }
     contexts: dict[int, ExtractionPart] = {}
     global_context_indices = {
-        result.final_index
-        for result in reconciliation_result.tex_results
-        if result.final_index is not None
-        and any(proof.accepted_for_attachment for proof in result.proofs)
+        proof.owner_final_index
+        for proof in reconciliation_result.proof_decisions
+        if proof.decision == "attached" and proof.owner_final_index is not None
     }
     for position, statement in enumerate(statements):
         source_index = _required_int_field(
@@ -199,21 +208,49 @@ def _reconciliation_sidecar(
     result: ReconciliationResult,
     *,
     projection: TexReferenceProjectionResult | None = None,
-    proposed_projection: TexReferenceProjectionResult | None = None,
 ) -> dict[str, Any]:
-    payload = asdict(result)
-    # The union is already emitted as resolved statements; the sidecar contains
-    # identity, mapping, per-TeX decisions, proof decisions, and totals only.
-    payload.pop("statements", None)
-    payload.pop("proposed_statements", None)
+    statement_counts = {
+        kind: sum(
+            decision.decision == kind
+            and (kind != "recovered" or decision.final_index is not None)
+            for decision in result.statement_decisions
+        )
+        for kind in ("matched", "recovered", "ambiguous", "unmatched", "invalid")
+    }
+    proof_counts = {
+        "owned": sum(
+            decision.owner_tex_id is not None for decision in result.proof_decisions
+        ),
+        "located": sum(
+            decision.markdown_start_offset is not None
+            and decision.markdown_end_offset is not None
+            for decision in result.proof_decisions
+        ),
+        "attached": sum(
+            decision.decision == "attached" for decision in result.proof_decisions
+        ),
+        "already_complete": sum(
+            decision.decision == "already_complete"
+            for decision in result.proof_decisions
+        ),
+        "abstained": sum(not decision.accepted for decision in result.proof_decisions),
+        "ambiguous": sum(
+            decision.decision == "ambiguous" for decision in result.proof_decisions
+        ),
+        "unowned": sum(
+            decision.owner_tex_id is None for decision in result.proof_decisions
+        ),
+        "before_owner": sum(
+            decision.decision == "before_owner" for decision in result.proof_decisions
+        ),
+    }
+    payload: dict[str, Any] = {
+        "policy_version": result.policy_version,
+        "statement_counts": statement_counts,
+        "proof_counts": proof_counts,
+    }
     if projection is not None:
-        projection_payload = asdict(projection)
-        projection_payload.pop("statements", None)
-        payload["reference_projection"] = projection_payload
-    if proposed_projection is not None:
-        proposed_projection_payload = asdict(proposed_projection)
-        proposed_projection_payload.pop("statements", None)
-        payload["proposed_reference_projection"] = proposed_projection_payload
+        payload["reference_projection_totals"] = asdict(projection.totals)
     return payload
 
 
@@ -480,7 +517,6 @@ def run_enrichment(
     )
     resolved_statements = resolution_result.statements
     projection_result: TexReferenceProjectionResult | None = None
-    proposed_projection_result: TexReferenceProjectionResult | None = None
     if tex_result is not None and tex_result.status in {"available", "partial"}:
         projection_result = project_reconciled_tex_statement_reference_edges(
             resolved_statements,
@@ -488,57 +524,27 @@ def run_enrichment(
             reconciliation=reconciliation_result,
         )
         resolved_statements = list(projection_result.statements)
-        if (
-            reconciliation_result.proposed_statements
-            == reconciliation_result.statements
-        ):
-            proposed_projection_result = projection_result
-        else:
-            proposed_resolution = resolve_references(
-                list(reconciliation_result.proposed_statements),
-                bbox_index=layout_context.bbox_index,
-                link_equation_bboxes=config.link_equation_bboxes,
-                bbox_near_window=config.bbox_near_window,
-                bbox_global_fallback=config.bbox_global_fallback,
-                bbox_anchor_topk=config.bbox_anchor_topk,
-            )
-            proposed_reconciliation = replace(
-                reconciliation_result,
-                statements=reconciliation_result.proposed_statements,
-                tex_index_to_final_index=(
-                    reconciliation_result.proposed_tex_index_to_final_index
-                ),
-            )
-            proposed_projection_result = (
-                project_reconciled_tex_statement_reference_edges(
-                    proposed_resolution.statements,
-                    tex_result=tex_result,
-                    reconciliation=proposed_reconciliation,
-                )
-            )
     trusted_statement_spans = {
-        result.final_index: (
-            result.markdown_start_offset,
-            result.markdown_end_offset,
+        decision.final_index: (
+            decision.markdown_start_offset,
+            decision.markdown_end_offset,
         )
-        for result in reconciliation_result.tex_results
-        if result.classification == "recovered"
-        and result.final_index is not None
-        and result.markdown_start_offset is not None
-        and result.markdown_end_offset is not None
+        for decision in reconciliation_result.statement_decisions
+        if decision.decision == "recovered"
+        and decision.final_index is not None
+        and decision.markdown_start_offset is not None
+        and decision.markdown_end_offset is not None
     }
     trusted_proof_spans = {
-        result.final_index: (
+        proof.owner_final_index: (
             proof.markdown_start_offset,
             proof.markdown_end_offset,
         )
-        for result in reconciliation_result.tex_results
-        if result.final_index is not None
-        for proof in result.proofs
-        if proof.strictly_after_owner
+        for proof in reconciliation_result.proof_decisions
+        if proof.owner_final_index is not None
         and proof.markdown_start_offset is not None
         and proof.markdown_end_offset is not None
-        and proof.classification in {"attached", "already_complete"}
+        and proof.decision in {"attached", "already_complete"}
     }
     highlighted_statements, statement_span_counts = _attach_statement_regions(
         resolved_statements,
@@ -563,7 +569,6 @@ def run_enrichment(
                 "reconciliation": _reconciliation_sidecar(
                     reconciliation_result,
                     projection=projection_result,
-                    proposed_projection=proposed_projection_result,
                 ),
             },
         ),
@@ -572,15 +577,16 @@ def run_enrichment(
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": highlighted_statements,
         "statement_span_counts": statement_span_counts,
-        "reconciliation_identity": reconciliation_result.identity,
-        "reconciliation_totals": asdict(reconciliation_result.totals),
+        "reconciliation_totals": {
+            kind: sum(
+                decision.decision == kind
+                and (kind != "recovered" or decision.final_index is not None)
+                for decision in reconciliation_result.statement_decisions
+            )
+            for kind in ("matched", "recovered", "ambiguous", "unmatched", "invalid")
+        },
         "reference_projection_totals": (
             asdict(projection_result.totals) if projection_result is not None else None
-        ),
-        "proposed_reference_projection_totals": (
-            asdict(proposed_projection_result.totals)
-            if proposed_projection_result is not None
-            else None
         ),
     }
     return result, details
