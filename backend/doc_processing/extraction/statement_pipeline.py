@@ -5,6 +5,8 @@ from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
+from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.tex_source.contracts import TexExtractionResult
 from app.observability.contracts import LlmUsageObserver
 
 from .chunks import build_markdown_chunks
@@ -37,6 +39,8 @@ async def run_statement_pipeline_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    tex_result: TexExtractionResult | None = None,
+    reconciliation_policy: ReconciliationPolicy | None = None,
 ) -> dict[str, Any]:
     chunk_planning_start = perf_counter()
     try:
@@ -109,6 +113,8 @@ async def run_statement_pipeline_async(
             layout_context=layout_context,
             parts=parts,
             config=config.enrichment,
+            tex_result=tex_result,
+            reconciliation_policy=reconciliation_policy,
         )
         return extraction, enrichment, resolved_statements
 
@@ -140,6 +146,8 @@ def run_statement_pipeline(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    tex_result: TexExtractionResult | None = None,
+    reconciliation_policy: ReconciliationPolicy | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -153,5 +161,7 @@ def run_statement_pipeline(
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
+            tex_result=tex_result,
+            reconciliation_policy=reconciliation_policy,
         )
     )

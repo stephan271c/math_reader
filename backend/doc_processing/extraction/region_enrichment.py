@@ -9,6 +9,7 @@ accepted.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -21,7 +22,17 @@ from doc_processing.references.contracts import (
 )
 from doc_processing.references.resolver import resolve_references
 from doc_processing.references.summary import build_reference_resolution_summary
+from doc_processing.references.tex_overlay import (
+    TexReferenceProjectionResult,
+    project_reconciled_tex_statement_reference_edges,
+)
+from doc_processing.reconciliation import (
+    ReconciliationPolicy,
+    ReconciliationResult,
+    reconcile_statements,
+)
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
+from doc_processing.tex_source.contracts import TexExtractionResult
 
 from .contracts import EnrichmentConfig, FlattenedStatementPayload
 from .extraction_runner import ExtractionPart
@@ -117,6 +128,89 @@ def _flatten_extraction_parts(
     return flattened.statements, statement_part_contexts, flattened.skipped
 
 
+def _pre_reconciliation_spans(
+    statements: list[FlattenedStatementPayload],
+    *,
+    statement_part_contexts: dict[int, ExtractionPart],
+    document_markdown: str,
+) -> dict[int, tuple[int, int] | None]:
+    """Resolve chunk-confined LLM spans before the union changes identities."""
+
+    spans: dict[int, tuple[int, int] | None] = {}
+    for position, statement in enumerate(statements):
+        source_index = _required_int_field(
+            statement,
+            position=position,
+            field_name="index",
+            context="pre-reconciliation statement",
+        )
+        statement_text = _required_str_field(
+            statement,
+            position=position,
+            field_name="statement",
+            context="pre-reconciliation statement",
+        )
+        located = locate_statement_span(
+            extraction_part=statement_part_contexts.get(source_index),
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+        )
+        spans[source_index] = located.document_span
+    return spans
+
+
+def _reconciled_part_contexts(
+    statements: list[FlattenedStatementPayload],
+    *,
+    parts: list[ExtractionPart],
+    reconciliation_result: ReconciliationResult,
+) -> dict[int, ExtractionPart]:
+    by_origin = {
+        (part.part_name, local_index): part
+        for part in parts
+        for local_index in range(len(part.payload["response"]))
+    }
+    contexts: dict[int, ExtractionPart] = {}
+    global_context_indices = {
+        result.final_index
+        for result in reconciliation_result.tex_results
+        if result.final_index is not None
+        and any(proof.accepted_for_attachment for proof in result.proofs)
+    }
+    for position, statement in enumerate(statements):
+        source_index = _required_int_field(
+            statement,
+            position=position,
+            field_name="index",
+            context="reconciled statement",
+        )
+        if source_index in global_context_indices:
+            continue
+        part_name = statement.get("part_file")
+        local_index = statement.get("part_statement_index")
+        if isinstance(part_name, str) and isinstance(local_index, int):
+            source = by_origin.get((part_name, local_index))
+            if source is not None:
+                contexts[source_index] = source
+    return contexts
+
+
+def _reconciliation_sidecar(
+    result: ReconciliationResult,
+    *,
+    projection: TexReferenceProjectionResult | None = None,
+) -> dict[str, Any]:
+    payload = asdict(result)
+    # The union is already emitted as resolved statements; the sidecar contains
+    # identity, mapping, per-TeX decisions, proof decisions, and totals only.
+    payload.pop("statements", None)
+    if projection is not None:
+        projection_payload = asdict(projection)
+        projection_payload.pop("statements", None)
+        payload["reference_projection"] = projection_payload
+    return payload
+
+
 def attach_statement_location(
     statement: RegionEnrichmentStatement,
     *,
@@ -184,6 +278,8 @@ def _attach_statement_regions(
     statement_part_contexts: dict[int, ExtractionPart],
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
+    trusted_statement_spans: Mapping[int, tuple[int, int]] | None = None,
+    trusted_proof_spans: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[int, StatementSpanCounts]:
     highlighted_count = 0
     span_counts = _empty_span_counts()
@@ -203,10 +299,15 @@ def _attach_statement_regions(
             context="region enrichment statement",
         )
 
-        statement_span = locate_statement_span(
-            extraction_part=extraction_part,
-            document_markdown=document_markdown,
-            statement_text=statement_text,
+        trusted_statement_span = (trusted_statement_spans or {}).get(source_index)
+        statement_span = (
+            LocatedSpan(source_span=None, document_span=trusted_statement_span)
+            if trusted_statement_span is not None
+            else locate_statement_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                statement_text=statement_text,
+            )
         )
         next_statement_boundary = next_statement_boundary_after(
             statements=statements,
@@ -220,8 +321,11 @@ def _attach_statement_regions(
         )
 
         proof_text = statement.get("proof")
+        trusted_proof_span = (trusted_proof_spans or {}).get(source_index)
         recovery_proof_span = (
-            locate_proof_span(
+            LocatedSpan(source_span=None, document_span=trusted_proof_span)
+            if trusted_proof_span is not None
+            else locate_proof_span(
                 extraction_part=extraction_part,
                 document_markdown=document_markdown,
                 proof_text=proof_text,
@@ -231,14 +335,18 @@ def _attach_statement_regions(
             else LocatedSpan(source_span=None, document_span=None)
         )
 
-        statement_span = recover_partial_statement_span(
-            extraction_part=extraction_part,
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            statement_span=statement_span,
-            proof_span=recovery_proof_span,
-            next_statement_boundary=next_statement_boundary,
-            layout_context=layout_context,
+        statement_span = (
+            statement_span
+            if trusted_statement_span is not None
+            else recover_partial_statement_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                statement_text=statement_text,
+                statement_span=statement_span,
+                proof_span=recovery_proof_span,
+                next_statement_boundary=next_statement_boundary,
+                layout_context=layout_context,
+            )
         )
         span_validation = validate_statement_span(
             document_markdown=document_markdown,
@@ -263,11 +371,15 @@ def _attach_statement_regions(
             and isinstance(proof_text, str)
             and proof_text.strip()
         ):
-            proof_span = locate_proof_span(
-                extraction_part=extraction_part,
-                document_markdown=document_markdown,
-                proof_text=proof_text,
-                statement_span=canonical_statement_span,
+            proof_span = (
+                LocatedSpan(source_span=None, document_span=trusted_proof_span)
+                if trusted_proof_span is not None
+                else locate_proof_span(
+                    extraction_part=extraction_part,
+                    document_markdown=document_markdown,
+                    proof_text=proof_text,
+                    statement_span=canonical_statement_span,
+                )
             )
 
         if statement_span_is_canonical:
@@ -325,11 +437,31 @@ def run_enrichment(
     layout_context: PdfBackedDocumentLayoutContext,
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
+    tex_result: TexExtractionResult | None = None,
+    reconciliation_policy: ReconciliationPolicy | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Resolve references, canonical offsets, and regions for extraction parts."""
 
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
+    )
+    llm_spans = _pre_reconciliation_spans(
+        statements,
+        statement_part_contexts=statement_part_contexts,
+        document_markdown=markdown_text,
+    )
+    reconciliation_result = reconcile_statements(
+        statements,
+        markdown_text=markdown_text,
+        tex_result=tex_result,
+        llm_spans=llm_spans,
+        policy=reconciliation_policy,
+    )
+    statements = list(reconciliation_result.statements)
+    statement_part_contexts = _reconciled_part_contexts(
+        statements,
+        parts=parts,
+        reconciliation_result=reconciliation_result,
     )
 
     resolution_result = resolve_references(
@@ -341,12 +473,46 @@ def run_enrichment(
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
     resolved_statements = resolution_result.statements
+    projection_result: TexReferenceProjectionResult | None = None
+    if tex_result is not None and tex_result.status in {"available", "partial"}:
+        projection_result = project_reconciled_tex_statement_reference_edges(
+            resolved_statements,
+            tex_result=tex_result,
+            reconciliation=reconciliation_result,
+        )
+        resolved_statements = list(projection_result.statements)
+    trusted_statement_spans = {
+        result.final_index: (
+            result.markdown_start_offset,
+            result.markdown_end_offset,
+        )
+        for result in reconciliation_result.tex_results
+        if result.classification == "recovered"
+        and result.final_index is not None
+        and result.markdown_start_offset is not None
+        and result.markdown_end_offset is not None
+    }
+    trusted_proof_spans = {
+        result.final_index: (
+            proof.markdown_start_offset,
+            proof.markdown_end_offset,
+        )
+        for result in reconciliation_result.tex_results
+        if result.final_index is not None
+        for proof in result.proofs
+        if proof.strictly_after_owner
+        and proof.markdown_start_offset is not None
+        and proof.markdown_end_offset is not None
+        and proof.classification in {"attached", "already_complete"}
+    }
     highlighted_statements, statement_span_counts = _attach_statement_regions(
         resolved_statements,
         document_markdown=markdown_text,
         statement_part_contexts=statement_part_contexts,
         layout_context=layout_context,
         config=config,
+        trusted_statement_spans=trusted_statement_spans,
+        trusted_proof_spans=trusted_proof_spans,
     )
     result = {
         "statements": resolved_statements,
@@ -359,6 +525,10 @@ def run_enrichment(
                 "parts_processed": len(parts) - parts_skipped,
                 "parts_skipped": parts_skipped,
                 "statement_span_counts": statement_span_counts,
+                "reconciliation": _reconciliation_sidecar(
+                    reconciliation_result,
+                    projection=projection_result,
+                ),
             },
         ),
     }
@@ -366,5 +536,10 @@ def run_enrichment(
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": highlighted_statements,
         "statement_span_counts": statement_span_counts,
+        "reconciliation_identity": reconciliation_result.identity,
+        "reconciliation_totals": asdict(reconciliation_result.totals),
+        "reference_projection_totals": (
+            asdict(projection_result.totals) if projection_result is not None else None
+        ),
     }
     return result, details

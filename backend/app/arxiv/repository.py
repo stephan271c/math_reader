@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,3 +54,33 @@ class ArxivDocumentSourceRepository:
 
     async def get(self, document_id: UUID) -> ArxivDocumentSource | None:
         return await self.session.get(ArxivDocumentSource, document_id)
+
+    async def store_statement_enrichment(
+        self,
+        *,
+        document_id: UUID,
+        tex_extraction_json: Mapping[str, object],
+        tex_extraction_sha256: str,
+        tex_extractor_version: str,
+        aux_compilation_json: Mapping[str, object],
+        aux_compilation_sha256: str,
+        aux_compiler_version: str,
+        reconciliation_json: Mapping[str, object],
+        reconciliation_sha256: str,
+        matcher_version: str,
+    ) -> None:
+        """Persist detailed TeX provenance beside the atomic statement result."""
+
+        record = await self.get(document_id)
+        if record is None:
+            return
+        record.tex_extraction_json = dict(tex_extraction_json)
+        record.tex_extraction_sha256 = tex_extraction_sha256
+        record.tex_extractor_version = tex_extractor_version
+        record.aux_compilation_json = dict(aux_compilation_json)
+        record.aux_compilation_sha256 = aux_compilation_sha256
+        record.aux_compiler_version = aux_compiler_version
+        record.reconciliation_json = dict(reconciliation_json)
+        record.reconciliation_sha256 = reconciliation_sha256
+        record.matcher_version = matcher_version
+        await self.session.flush()
