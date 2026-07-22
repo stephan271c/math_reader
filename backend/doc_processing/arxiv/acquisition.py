@@ -51,8 +51,13 @@ def artifact_url(reference: ArxivReference, kind: ArtifactKind) -> str:
 
 def validate_artifact_url(
     url: str, *, reference: ArxivReference, kind: ArtifactKind
-) -> str:
-    """Require one canonical artifact URL for the expected identity and kind."""
+) -> ArxivReference:
+    """Validate an artifact boundary and return its identity.
+
+    An unversioned metadata request may be pinned to one exact version. All
+    other requests, and metadata requests that are already exact, must retain
+    their complete identity.
+    """
 
     try:
         parsed = urlsplit(url)
@@ -70,20 +75,51 @@ def validate_artifact_url(
         or "\\" in parsed.path
     ):
         raise ArxivRedirectError("unsafe_redirect")
-    expected_id = reference.requested_id
     if kind is ArtifactKind.metadata:
         query = parse_qs(parsed.query, keep_blank_values=True)
-        valid = parsed.path == "/api/query" and query == {"id_list": [expected_id]}
+        if parsed.path != "/api/query" or set(query) != {"id_list"}:
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        identities = query["id_list"]
+        if len(identities) != 1:
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        identity_text = identities[0]
     elif kind is ArtifactKind.pdf:
-        valid = not parsed.query and parsed.path == f"/pdf/{expected_id}.pdf"
+        if (
+            parsed.query
+            or not parsed.path.startswith("/pdf/")
+            or not parsed.path.endswith(".pdf")
+        ):
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        identity_text = parsed.path.removeprefix("/pdf/").removesuffix(".pdf")
     else:
-        valid = not parsed.query and parsed.path in {
-            f"/e-print/{expected_id}",
-            f"/src/{expected_id}",
-        }
-    if not valid:
+        if parsed.query:
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        prefix = next(
+            (
+                prefix
+                for prefix in ("/e-print/", "/src/")
+                if parsed.path.startswith(prefix)
+            ),
+            None,
+        )
+        if prefix is None:
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        identity_text = parsed.path.removeprefix(prefix)
+    try:
+        actual = normalize_arxiv_reference(identity_text)
+    except ValueError as exc:
+        raise ArxivRedirectError("redirect_identity_mismatch") from exc
+    if identity_text != actual.requested_id:
         raise ArxivRedirectError("redirect_identity_mismatch")
-    return url
+    if actual.base_id != reference.base_id:
+        raise ArxivRedirectError("redirect_identity_mismatch")
+    if reference.requested_version is not None:
+        valid_version = actual.requested_version == reference.requested_version
+    else:
+        valid_version = kind is ArtifactKind.metadata
+    if not valid_version:
+        raise ArxivRedirectError("redirect_identity_mismatch")
+    return actual
 
 
 def parse_metadata(

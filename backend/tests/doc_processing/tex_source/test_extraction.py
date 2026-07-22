@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -20,9 +20,11 @@ from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization impor
 class FakeAuxCompiler:
     result: AuxCompilationResult
     received: tuple[Path, str] | None = None
+    calls: list[tuple[Path, str]] = field(default_factory=list)
 
     def __call__(self, source_root: Path, selected_root: str) -> AuxCompilationResult:
         self.received = (source_root, selected_root)
+        self.calls.append(self.received)
         return self.result
 
 
@@ -56,6 +58,40 @@ def test_source_graph_follows_includes_and_excludes_unrelated_template(
     )
     assert "aos_sample.tex" not in graph.reachable_files
     assert any(item.code == "include_cycle" for item in graph.diagnostics)
+
+
+def test_source_graph_only_expands_exact_include_control_words(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\input first\n"
+        "\\include{second}\n"
+        "\\subfile third\n"
+        "\\includegraphics{figure}\n"
+        "\\includepdf{appendix}\n"
+        "\\includesvg{diagram}\n"
+        "\\inputwrapper{wrapper}\n"
+        "\\subfilecustom{custom}\n",
+        encoding="utf-8",
+    )
+    for name in ("first", "second", "third"):
+        (tmp_path / f"{name}.tex").write_text(name, encoding="utf-8")
+    for name in ("graphics", "pdf", "svg", "wrapper", "custom"):
+        (tmp_path / f"{name}.tex").write_text("not included", encoding="utf-8")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == (
+        "main.tex",
+        "first.tex",
+        "second.tex",
+        "third.tex",
+    )
+    assert not any(
+        item.code == "include_missing_or_unsafe" for item in graph.diagnostics
+    )
 
 
 def test_typed_extraction_retains_display_numbers_and_delayed_proof_ownership(
@@ -95,6 +131,7 @@ Apply Lemma~\ref{helper} and conclude.
     assert result.statements[0].display_number == "4.2"
     assert compiler.received is not None
     assert compiler.received == (tmp_path, "main.tex")
+    assert compiler.calls == [(tmp_path, "main.tex")]
 
     delayed = next(
         proof for proof in result.proof_candidates if proof.title is not None
@@ -157,26 +194,29 @@ def test_aux_failure_preserves_structural_statements(
     assert first.statements[0].display_number is None
 
 
-def test_root_fallback_preserves_structure_and_declines_aux_compilation(
+def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "fragment.tex").write_text(
-        r"\begin{theorem}Fragment theorem.\end{theorem}", encoding="utf-8"
+        r"\begin{theorem}\label{fragment}Fragment theorem.\end{theorem}",
+        encoding="utf-8",
     )
-    compiler = FakeAuxCompiler(AuxCompilationResult(status="available"))
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            label_to_display_number={"fragment": "7"},
+            had_errors=True,
+        )
+    )
 
     result = extract_tex_directory(tmp_path, aux_compiler=compiler)
 
     assert len(result.statements) == 1
-    assert compiler.received is None
-    assert result.aux.status == "unavailable"
-    assert {item.code for item in result.aux.diagnostics} == {
-        "aux_compilation_skipped_root_fallback"
-    }
-    assert {item.code for item in result.diagnostics} >= {
-        "root_fallback",
-        "aux_compilation_skipped_root_fallback",
-    }
+    assert result.statements[0].display_number == "7"
+    assert compiler.calls == [(tmp_path, "fragment.tex")]
+    assert result.aux.status == "available"
+    assert result.aux.had_errors is True
+    assert {item.code for item in result.diagnostics} >= {"root_fallback"}
 
 
 def test_statements_follow_nested_and_repeated_include_expansion(

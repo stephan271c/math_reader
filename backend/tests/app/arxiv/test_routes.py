@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 from uuid import UUID, uuid4
 
+import httpx
 from sqlalchemy import func, select
 
+from app.arxiv.client import ArxivClient
 from doc_processing.arxiv import (
     AcquiredArxivDocument,
     ArxivReference,
@@ -171,6 +173,59 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert all(event.request_id == "req_arxiv_import" for event in events)
         assert all(event.project_id == UUID(project_id) for event in events)
         assert all(event.pipeline_phase == "arxiv_import" for event in events)
+
+
+async def test_arxiv_import_network_retries_persist_and_dispatch_once(
+    app,
+    client,
+    session_factory,
+    captured_document_tasks,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project_id = await _create_project(client)
+    requests_by_kind = {"metadata": 0, "pdf": 0, "source": 0}
+    atom = b"""<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>https://arxiv.org/abs/2012.40013</id>
+        <link href="https://arxiv.org/pdf/2012.40013v2.pdf"/>
+      </entry>
+    </feed>"""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            kind = "metadata"
+            payload = atom
+        elif request.url.path.startswith("/pdf/"):
+            kind = "pdf"
+            payload = pdf_bytes
+        else:
+            kind = "source"
+            payload = b"\\documentclass{article}"
+        requests_by_kind[kind] += 1
+        if requests_by_kind[kind] == 1:
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, content=payload, request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app.state.arxiv_client = ArxivClient(http_client, app.state.settings)
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/documents/arxiv",
+            json={"arxiv_reference": "2012.40013"},
+        )
+    finally:
+        await http_client.aclose()
+
+    assert response.status_code == 201
+    assert requests_by_kind == {"metadata": 2, "pdf": 2, "source": 2}
+    assert len(captured_document_tasks.ocr_calls) == 1
+    async with session_factory() as session:
+        assert await _count(session, Document) == 1
+        assert await _count(session, DocumentArtifact) == 1
+        assert await _count(session, ArxivDocumentSource) == 1
+        assert await _count(session, ProjectDocument) == 1
 
 
 async def test_arxiv_import_succeeds_when_source_is_unavailable(

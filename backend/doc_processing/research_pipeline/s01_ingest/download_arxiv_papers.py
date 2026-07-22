@@ -9,12 +9,14 @@ import csv
 import json
 from pathlib import Path
 import time
+from urllib.parse import urljoin
 
 import requests
 
 from doc_processing.arxiv import (
     ArtifactKind,
     ArxivDownloadLimitError,
+    ArxivRedirectError,
     ArxivReference,
     ArxivSourceFetch,
     ArxivSourceStatus,
@@ -41,6 +43,16 @@ METADATA_MAX_BYTES = 2 * 1024 * 1024
 PDF_MAX_BYTES = 50 * 1024 * 1024
 SOURCE_MAX_BYTES = 25 * 1024 * 1024
 SOURCE_EXPANDED_MAX_BYTES = 100 * 1024 * 1024
+RETRY_DELAY_SECONDS = 0.25
+MAX_ATTEMPTS = 3
+MAX_REDIRECTS = 2
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRYABLE_EXCEPTIONS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
 
 
 class ResearchArxivClient:
@@ -60,7 +72,10 @@ class ResearchArxivClient:
         )
         if result.status_code != 200 or result.payload is None:
             raise ArxivTransportError(f"metadata_http_{result.status_code}")
-        return parse_metadata(result.payload, requested=requested)
+        return parse_metadata(
+            result.payload,
+            requested=result.request_reference or requested,
+        )
 
     async def fetch_source(self, exact: ArxivReference) -> ArxivSourceFetch:
         try:
@@ -71,6 +86,10 @@ class ResearchArxivClient:
             )
         except ArxivDownloadLimitError:
             return ArxivSourceFetch.unavailable("source_download_too_large")
+        except ArxivRedirectError:
+            return ArxivSourceFetch.unavailable("source_redirect_rejected")
+        except ArxivTransportError:
+            return ArxivSourceFetch.transient("source_request_failed")
         if result.status_code in {403, 404}:
             return ArxivSourceFetch.unavailable(f"source_http_{result.status_code}")
         if result.status_code != 200 or result.payload is None:
@@ -96,41 +115,113 @@ class ResearchArxivClient:
         *,
         max_bytes: int,
     ) -> HttpResult:
-        url = validate_artifact_url(
-            artifact_url(reference, kind),
-            reference=reference,
-            kind=kind,
+        url = artifact_url(reference, kind)
+        validate_artifact_url(url, reference=reference, kind=kind)
+        return await asyncio.to_thread(
+            self._request,
+            url,
+            reference,
+            kind,
+            max_bytes,
         )
-        return await asyncio.to_thread(self._request, url, max_bytes)
 
-    def _request(self, url: str, max_bytes: int) -> HttpResult:
+    def _wait_for_request_slot(self) -> None:
         now = time.monotonic()
         if self._last_started_at is not None:
             remaining = REQUEST_INTERVAL_SECONDS - (now - self._last_started_at)
             if remaining > 0:
                 time.sleep(remaining)
         self._last_started_at = time.monotonic()
-        with self.session.get(
-            url,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            stream=True,
-            allow_redirects=False,
-        ) as response:
-            headers = {name.lower(): value for name, value in response.headers.items()}
-            if response.status_code != 200:
-                return HttpResult(response.status_code, None, headers)
-            content_length = response.headers.get("content-length")
-            if content_length is not None:
-                try:
-                    if int(content_length) > max_bytes:
-                        raise ArxivDownloadLimitError()
-                except ValueError:
-                    pass
-            payload = collect_bounded(
-                response.iter_content(chunk_size=64 * 1024),
-                max_bytes=max_bytes,
-            )
-            return HttpResult(200, payload, headers)
+
+    def _request(
+        self,
+        original_url: str,
+        reference: ArxivReference,
+        kind: ArtifactKind,
+        max_bytes: int,
+    ) -> HttpResult:
+        for attempt in range(MAX_ATTEMPTS):
+            current_url = original_url
+            current_reference = reference
+            redirects_followed = 0
+            try:
+                while True:
+                    self._wait_for_request_slot()
+                    redirect_target: tuple[str, ArxivReference] | None = None
+                    with self.session.get(
+                        current_url,
+                        timeout=REQUEST_TIMEOUT_SECONDS,
+                        stream=True,
+                        allow_redirects=False,
+                    ) as response:
+                        headers = {
+                            name.lower(): value
+                            for name, value in response.headers.items()
+                        }
+                        if response.status_code in _REDIRECT_STATUSES:
+                            location = response.headers.get("location")
+                            if not location or not location.strip():
+                                raise ArxivRedirectError("redirect_missing_location")
+                            if any(
+                                ord(character) < 0x20 or ord(character) == 0x7F
+                                for character in location
+                            ):
+                                raise ArxivRedirectError("unsafe_redirect")
+                            if redirects_followed >= MAX_REDIRECTS:
+                                raise ArxivRedirectError("too_many_redirects")
+                            try:
+                                target_url = urljoin(current_url, location)
+                            except ValueError as exc:
+                                raise ArxivRedirectError("unsafe_redirect") from exc
+                            target_reference = validate_artifact_url(
+                                target_url,
+                                reference=current_reference,
+                                kind=kind,
+                            )
+                            redirect_target = (target_url, target_reference)
+                        elif response.status_code != 200:
+                            result = HttpResult(
+                                response.status_code,
+                                None,
+                                headers,
+                                current_reference,
+                            )
+                        else:
+                            content_length = response.headers.get("content-length")
+                            if content_length is not None:
+                                try:
+                                    if int(content_length) > max_bytes:
+                                        raise ArxivDownloadLimitError()
+                                except ValueError:
+                                    pass
+                            payload = collect_bounded(
+                                response.iter_content(chunk_size=64 * 1024),
+                                max_bytes=max_bytes,
+                            )
+                            return HttpResult(
+                                200,
+                                payload,
+                                headers,
+                                current_reference,
+                            )
+                    if redirect_target is not None:
+                        current_url, current_reference = redirect_target
+                        redirects_followed += 1
+                        continue
+                    if result.status_code not in _RETRYABLE_STATUSES:
+                        return result
+                    if attempt == MAX_ATTEMPTS - 1:
+                        return result
+                    break
+            except (ArxivDownloadLimitError, ArxivRedirectError):
+                raise
+            except _RETRYABLE_EXCEPTIONS as exc:
+                if attempt == MAX_ATTEMPTS - 1:
+                    raise ArxivTransportError("request_failed") from exc
+            except requests.RequestException as exc:
+                raise ArxivTransportError("request_failed") from exc
+            time.sleep(RETRY_DELAY_SECONDS)
+        raise AssertionError("bounded arXiv request loop did not terminate")
 
 
 def load_papers_from_csv(csv_path: str) -> list[dict]:

@@ -12,7 +12,8 @@ from .contracts import SourceGraph, SourceSegment, TexSourceDiagnostic
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
 _INCLUDE_RE = re.compile(
-    r"\\(?P<command>input|include|subfile)\*?\s*(?:\{\s*(?P<braced>[^{}]+?)\s*\}|(?P<bare>[^\s%{}]+))",
+    r"\\(?P<command>input|include|subfile)(?![A-Za-z@])\*?\s*"
+    r"(?:\{\s*(?P<braced>[^{}]+?)\s*\}|(?P<bare>[^\s%{}]+))",
     re.I,
 )
 _CONVENTIONAL_ROOTS = {

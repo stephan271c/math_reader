@@ -112,6 +112,7 @@ class HttpResult:
     status_code: int
     payload: bytes | None
     headers: Mapping[str, str]
+    request_reference: ArxivReference | None = None
 
 
 class ArxivAcquisitionError(Exception):

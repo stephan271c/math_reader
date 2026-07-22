@@ -950,7 +950,13 @@ def extract_tex_directory(
     aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
 ) -> TexExtractionResult:
-    """Extract typed statements and reference evidence from one explicit tree."""
+    """Extract typed statements and reference evidence from one explicit tree.
+
+    AUX enrichment, when configured, gets the graph's one selected root exactly
+    once.  Its typed failure or partial result never prevents structural TeX
+    extraction; source-selection diagnostics are observability, not control
+    state for the compiler.
+    """
 
     graph = select_source_graph(source_root)
     if graph is None:
@@ -1013,21 +1019,7 @@ def extract_tex_directory(
         row["index"] = index
 
     aux = AuxCompilationResult()
-    root_fallback = any(item.code == "root_fallback" for item in graph.diagnostics)
-    if aux_compiler is not None and root_fallback:
-        aux = AuxCompilationResult(
-            status="unavailable",
-            diagnostics=(
-                TexSourceDiagnostic(
-                    code="aux_compilation_skipped_root_fallback",
-                    message=(
-                        "AUX compilation was skipped because no document root "
-                        "could be identified"
-                    ),
-                ),
-            ),
-        )
-    elif aux_compiler is not None:
+    if aux_compiler is not None:
         try:
             aux = aux_compiler(source_root, graph.selected_root)
         except Exception as exc:

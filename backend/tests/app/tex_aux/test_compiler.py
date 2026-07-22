@@ -249,7 +249,7 @@ def test_runtime_launch_and_timeout_statuses(
     assert result.diagnostics[0].code == code
 
 
-def test_two_passes_share_one_overall_timeout(tmp_path: Path) -> None:
+def test_two_passes_share_one_compiler_execution_timeout(tmp_path: Path) -> None:
     class SleepingRunner(FakeRunner):
         def __call__(self, **kwargs) -> AuxProcessOutcome:
             outcome = super().__call__(**kwargs)
@@ -391,35 +391,6 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
         unrelated_workspace,
         AuxCompilationLimits(max_aux_path_depth=1),
     ) == ({"x": "1"}, {})
-
-
-def test_overall_deadline_includes_aux_parsing(tmp_path: Path, monkeypatch) -> None:
-    runner = FakeRunner(
-        [
-            AuxProcessOutcome(return_code=0, timed_out=False),
-            AuxProcessOutcome(return_code=0, timed_out=False),
-        ],
-        {1: rb"\newlabel{x}{{1}{1}}"},
-    )
-    original_parser = aux_compiler_module._parse_aux_files
-
-    def slow_parser(workspace: Path, limits: AuxCompilationLimits):
-        result = original_parser(workspace, limits)
-        time.sleep(0.06)
-        return result
-
-    monkeypatch.setattr(aux_compiler_module, "_parse_aux_files", slow_parser)
-
-    result = compile_aux(
-        _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=0.04,
-        runner=runner,
-    )
-
-    assert result.status == "timed_out"
-    assert result.diagnostics[0].code == "aux_compilation_timed_out"
 
 
 def test_default_runner_bounds_output_from_fast_exiting_process(tmp_path: Path) -> None:

@@ -1,7 +1,16 @@
 """One-shot AUX compilation for a selected trusted TeX document root.
 
-The controls in this module bound a local best-effort subprocess.  They are not
-an isolation boundary for hostile TeX input.
+arXiv source is trusted-but-fallible enrichment input, not hostile untrusted
+code.  A private temporary workspace, symlink checks, ``-no-shell-escape``, a
+scrubbed environment, subprocess timeout and process-group cleanup, archive
+limits, and AUX output limits are pragmatic safeguards, not a sandbox.
+
+``timeout_seconds`` bounds compiler execution across at most two passes.  The
+bounded local copy and AUX parse are ordinary filesystem work, not a hard
+adversarial wall-clock contract.  Source extraction chooses one root and this
+module tries it with one configured engine; neither root nor engine fallback is
+performed.  Useful mappings survive a nonzero TeX exit, while every typed AUX
+failure leaves structural TeX extraction and the OCR/LLM path available.
 """
 
 from __future__ import annotations
@@ -573,7 +582,6 @@ def compile_aux(
             "failed", "aux_input_invalid", str(exc), severity="error"
         )
 
-    deadline = started + timeout_seconds
     outcomes: list[AuxProcessOutcome] = []
     diagnostics: list[str] = []
 
@@ -604,6 +612,7 @@ def compile_aux(
         )
         target = source_workspace / relative_root
         environment = _safe_environment(workspace)
+        deadline = time.monotonic() + timeout_seconds
         for pass_index in range(2):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -669,8 +678,6 @@ def compile_aux(
                 break
 
         metadata = current_metadata()
-        if time.monotonic() >= deadline:
-            return timeout_result()
         try:
             labels, bibliography = _parse_aux_files(source_workspace, selected_limits)
         except (OSError, ValueError) as exc:
@@ -681,8 +688,6 @@ def compile_aux(
                 metadata=metadata,
                 severity="error",
             )
-        if time.monotonic() >= deadline:
-            return timeout_result()
         mappings_available = bool(labels or bibliography)
         had_errors = any(outcome.return_code != 0 for outcome in outcomes)
         if mappings_available:

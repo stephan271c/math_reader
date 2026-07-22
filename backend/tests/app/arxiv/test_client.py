@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import asyncio
 
 import httpx
 import pytest
@@ -204,28 +205,34 @@ async def test_resolve_metadata_rejects_wrong_or_contradictory_entry_identity(
         await http_client.aclose()
 
 
-async def test_metadata_transient_response_is_not_retried() -> None:
+async def test_metadata_transient_response_is_retried_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     requests = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
-        return httpx.Response(503, request=request)
+        if requests == 1:
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, content=_atom(), request=request)
 
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
     client, http_client = _client(handler)
     try:
-        with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+        metadata = await client.resolve_metadata(
+            normalize_arxiv_reference("2012.40013")
+        )
     finally:
         await http_client.aclose()
 
-    assert requests == 1
+    assert metadata.reference.requested_id == "2012.40013v2"
+    assert requests == 2
 
 
 @pytest.mark.parametrize(
     "location",
     [
-        "https://www.arxiv.org/pdf/2012.40013v2.pdf",
         "https://arxiv.org/pdf/2012.40013v1.pdf",
         "https://arxiv.org/pdf/2012.40014v2.pdf",
         "https://arxiv.org/pdf/2012.40013.pdf",
@@ -233,8 +240,13 @@ async def test_metadata_transient_response_is_not_retried() -> None:
         "https://example.test/stolen.pdf",
     ],
 )
-async def test_acquire_rejects_every_pdf_redirect(location: str) -> None:
+async def test_acquire_rejects_unsafe_pdf_redirect_before_following(
+    location: str,
+) -> None:
+    requested_urls: list[str] = []
+
     async def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
         if request.url.host == "export.arxiv.org":
             return httpx.Response(200, content=_atom(), request=request)
         return httpx.Response(302, headers={"Location": location}, request=request)
@@ -247,29 +259,38 @@ async def test_acquire_rejects_every_pdf_redirect(location: str) -> None:
         await http_client.aclose()
 
     assert exc_info.value.details == {"reason": "unsafe_redirect"}
+    assert requested_urls == [
+        "https://export.arxiv.org/api/query?id_list=2012.40013",
+        "https://arxiv.org/pdf/2012.40013v2.pdf",
+    ]
 
 
-async def test_metadata_redirect_is_rejected_without_following() -> None:
+async def test_metadata_redirect_can_pin_exact_version() -> None:
     requested_urls: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
         requested_urls.append(str(request.url))
+        if request.url.params["id_list"] == "2012.40013v2":
+            return httpx.Response(200, content=_atom(), request=request)
         return httpx.Response(
             302,
-            headers={
-                "Location": "https://export.arxiv.org/api/query?id_list=2012.40013"
-            },
+            headers={"Location": "/api/query?id_list=2012.40013v2"},
             request=request,
         )
 
     client, http_client = _client(handler)
     try:
-        with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+        metadata = await client.resolve_metadata(
+            normalize_arxiv_reference("2012.40013")
+        )
     finally:
         await http_client.aclose()
 
-    assert requested_urls == ["https://export.arxiv.org/api/query?id_list=2012.40013"]
+    assert metadata.reference.requested_id == "2012.40013v2"
+    assert requested_urls == [
+        "https://export.arxiv.org/api/query?id_list=2012.40013",
+        "https://export.arxiv.org/api/query?id_list=2012.40013v2",
+    ]
 
 
 async def test_source_redirect_is_a_typed_unavailable_outcome() -> None:
@@ -386,7 +407,9 @@ async def test_source_403_is_unavailable_without_retry() -> None:
     assert acquired.source.diagnostic == "source_http_403"
 
 
-async def test_source_transient_response_is_not_retried() -> None:
+async def test_source_transient_response_stops_after_three_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source_requests = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -398,13 +421,14 @@ async def test_source_transient_response_is_not_retried() -> None:
         source_requests += 1
         return httpx.Response(503, request=request)
 
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
     client, http_client = _client(handler)
     try:
         acquired = await client.acquire(normalize_arxiv_reference("2012.40013"))
     finally:
         await http_client.aclose()
 
-    assert source_requests == 1
+    assert source_requests == 3
     assert acquired.source.status is ArxivSourceStatus.transient_failure
     assert acquired.source.diagnostic == "source_http_503"
 
@@ -435,3 +459,244 @@ async def test_repeated_imports_do_not_reuse_artifact_bytes() -> None:
 
     assert first == second
     assert requests_by_kind == {"metadata": 2, "pdf": 2, "source": 2}
+
+
+async def test_pdf_and_source_retryable_statuses_retry_independently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = {"pdf": 0, "source": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        kind = "pdf" if request.url.path.startswith("/pdf/") else "source"
+        counts[kind] += 1
+        if counts[kind] == 1:
+            return httpx.Response(429 if kind == "pdf" else 502, request=request)
+        payload = b"%PDF-1.7 exact" if kind == "pdf" else b"\\documentclass{article}"
+        return httpx.Response(200, content=payload, request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert acquired.pdf_bytes == b"%PDF-1.7 exact"
+    assert acquired.source.status is ArxivSourceStatus.downloaded
+    assert counts == {"pdf": 2, "source": 2}
+
+
+async def test_retryable_transport_exception_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            raise httpx.ConnectError("reset", request=request)
+        return httpx.Response(200, content=_atom(), request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    client, http_client = _client(handler)
+    try:
+        metadata = await client.resolve_metadata(
+            normalize_arxiv_reference("2012.40013")
+        )
+    finally:
+        await http_client.aclose()
+
+    assert metadata.reference.requested_version == 2
+    assert requests == 2
+
+
+async def test_retryable_transport_exception_stops_at_three_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(ArxivMetadataError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert requests == 3
+
+
+async def test_permanent_status_is_not_retried() -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(400, request=request)
+
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(ArxivMetadataError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert requests == 1
+
+
+async def test_byte_limit_failure_is_not_retried() -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(200, content=_atom(), request=request)
+
+    client, http_client = _client(
+        handler,
+        settings=Settings(_env_file=None, arxiv_metadata_max_bytes=4),
+    )
+    try:
+        with pytest.raises(ArxivDownloadTooLargeError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert requests == 1
+
+
+async def test_redirect_pinned_metadata_must_match_atom_entry() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["id_list"] == "2012.40013":
+            return httpx.Response(
+                302,
+                headers={"Location": "/api/query?id_list=2012.40013v2"},
+                request=request,
+            )
+        return httpx.Response(200, content=_atom(version=3), request=request)
+
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(ArxivDocumentNotFoundError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+
+async def test_exact_metadata_redirect_cannot_change_version() -> None:
+    requested_urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(
+            302,
+            headers={"Location": "/api/query?id_list=2012.40013v3"},
+            request=request,
+        )
+
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(ArxivMetadataError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013v2"))
+    finally:
+        await http_client.aclose()
+
+    assert requested_urls == ["https://export.arxiv.org/api/query?id_list=2012.40013v2"]
+
+
+async def test_exact_pdf_and_source_same_identity_redirects_succeed() -> None:
+    requested_urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.host == "arxiv.org":
+            return httpx.Response(
+                302,
+                headers={"Location": str(request.url.copy_with(host="www.arxiv.org"))},
+                request=request,
+            )
+        payload = (
+            b"%PDF-1.7 exact"
+            if request.url.path.startswith("/pdf/")
+            else b"\\documentclass{article}"
+        )
+        return httpx.Response(200, content=payload, request=request)
+
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert acquired.source.status is ArxivSourceStatus.downloaded
+    assert requested_urls[-4:] == [
+        "https://arxiv.org/pdf/2012.40013v2.pdf",
+        "https://www.arxiv.org/pdf/2012.40013v2.pdf",
+        "https://arxiv.org/e-print/2012.40013v2",
+        "https://www.arxiv.org/e-print/2012.40013v2",
+    ]
+
+
+async def test_redirect_missing_location_and_excessive_hops_are_rejected() -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(
+            302,
+            headers={"Location": "/api/query?id_list=2012.40013"},
+            request=request,
+        )
+
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(ArxivMetadataError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+    assert requests == 3
+
+    async def missing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, request=request)
+
+    client, http_client = _client(missing)
+    try:
+        with pytest.raises(ArxivMetadataError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+
+async def test_cancellation_during_retry_wait_is_not_caught(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(503, request=request)
+
+    async def cancel(_: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("app.arxiv.client.asyncio.sleep", cancel)
+    client, http_client = _client(handler)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await client.resolve_metadata(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert requests == 1

@@ -56,6 +56,27 @@ def test_artifact_urls_cannot_change_identity_or_kind(
         )
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://export.arxiv.org/api/query?id_list=arXiv:2012.40013v2",
+        "https://export.arxiv.org/api/query?id_list=https://arxiv.org/abs/2012.40013v2",
+        "https://export.arxiv.org/api/query?"
+        "id_list=https://arxiv.org/pdf/2012.40013v2.pdf",
+        "https://arxiv.org/pdf/https://arxiv.org/abs/2012.40013v2.pdf",
+    ],
+)
+def test_artifact_identity_token_must_be_canonical_bare_id(url: str) -> None:
+    kind = ArtifactKind.metadata if "/api/query" in url else ArtifactKind.pdf
+
+    with pytest.raises(ArxivRedirectError):
+        validate_artifact_url(
+            url,
+            reference=normalize_arxiv_reference("2012.40013v2"),
+            kind=kind,
+        )
+
+
 def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
     payload = _feed(
         _entry(
