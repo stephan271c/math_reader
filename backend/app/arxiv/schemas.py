@@ -6,8 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.arxiv.reference import normalize_arxiv_reference
 from app.ingestion.schemas import ExtractionPipelineConfig
+from doc_processing.arxiv import normalize_arxiv_reference
 
 
 class ArxivDocumentImportRequest(BaseModel):

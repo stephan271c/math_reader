@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Integer, LargeBinary
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -16,6 +16,17 @@ class ArxivDocumentSource(TimestampMixin, Base):
     """One-to-one exact-version arXiv provenance for a created document."""
 
     __tablename__ = "arxiv_document_sources"
+    __table_args__ = (
+        CheckConstraint(
+            "(source_fetch_status = 'downloaded' AND source_archive IS NOT NULL "
+            "AND source_size IS NOT NULL AND source_sha256 IS NOT NULL "
+            "AND source_magic_type IN ('gzip_tar', 'tar', 'gzip_tex', 'tex')) OR "
+            "(source_fetch_status IN ('unavailable', 'transient_failure') "
+            "AND source_archive IS NULL AND source_size IS NULL "
+            "AND source_sha256 IS NULL AND source_magic_type IS NULL)",
+            name="ck_arxiv_sources_complete_downloaded_payload",
+        ),
+    )
 
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),

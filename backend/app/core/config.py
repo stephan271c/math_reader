@@ -64,6 +64,8 @@ class Settings(BaseSettings):
         ge=1,
     )
     arxiv_artifact_cache_entries: int = Field(default=32, ge=1, le=256)
+    arxiv_artifact_cache_max_bytes: int = Field(default=64 * 1024 * 1024, ge=1)
+    arxiv_max_in_flight_acquisitions: int = Field(default=4, ge=1, le=32)
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
     tex_automatic_recovery_enabled: bool = False

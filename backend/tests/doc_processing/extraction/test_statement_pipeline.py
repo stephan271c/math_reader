@@ -44,6 +44,7 @@ from doc_processing.layout.document_layout import (
 )
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.reconciliation import ReconciliationPolicy
 
 
 def _statement_payload(
@@ -496,6 +497,60 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         "cached",
         "Second chunk.",
     ]
+
+
+async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
+    monkeypatch,
+) -> None:
+    markdown = "A cached theorem is reconciled under each matcher policy."
+    cache_run_keys: list[object] = []
+    enrichment_versions: list[str] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            cache_run_keys.append(run_key)
+            return {
+                chunks[0].chunk_id: _normalized_payload(
+                    source_file=f"{chunks[0].chunk_id}.md",
+                    response=[_statement_payload(statement=markdown)],
+                )
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            raise AssertionError("cache must not be cleared")
+
+        async def store_part(self, *, run_key, chunk, payload):
+            raise AssertionError("cache hit must not be rewritten")
+
+    def fake_run_enrichment(**kwargs):
+        policy = kwargs["reconciliation_policy"]
+        enrichment_versions.append(policy.version)
+        return ({"statements": [], "summary": {}}, {"matcher": policy.version})
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.run_enrichment",
+        fake_run_enrichment,
+    )
+    layout = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(1, markdown)]],
+    )
+    for version in ("matcher-v1", "matcher-v2"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            layout_context=layout,
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(api_key="test-api-key")
+            ),
+            extraction_cache=_FakeCache(),
+            reconciliation_policy=ReconciliationPolicy(version=version),
+        )
+
+    assert len(cache_run_keys) == 2
+    assert cache_run_keys[0] == cache_run_keys[1]
+    assert enrichment_versions == ["matcher-v1", "matcher-v2"]
 
 
 async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:

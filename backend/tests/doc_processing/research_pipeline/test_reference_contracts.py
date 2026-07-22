@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.mention_contracts import (
+from doc_processing.tex_source.reference_linking.mention_contracts import (
     ReferenceMention,
 )
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contracts import (
+from doc_processing.tex_source.reference_linking.contracts import (
     ReferenceResolutionResult,
     ReferenceTarget,
 )
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.ref_object_registry import (
+from doc_processing.tex_source.reference_linking.ref_object_registry import (
     ReferenceObjectRegistry,
 )
 

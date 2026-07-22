@@ -1,6 +1,6 @@
 """arXiv document acquisition domain helpers."""
 
-from app.arxiv.reference import (
+from doc_processing.arxiv import (
     ArxivReference,
     InvalidArxivReferenceError,
     normalize_arxiv_reference,

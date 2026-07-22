@@ -2,16 +2,16 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
+from doc_processing.tex_source.latex_parser.statement_extraction import (
     parse_statements,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.aliases import (
+from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.discovery import (
+from doc_processing.tex_source.latex_utils.statements.discovery import (
     discover_statement_environments,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.shorthand import (
+from doc_processing.tex_source.latex_utils.statements.shorthand import (
     normalize_shorthand_env_endings,
 )
 

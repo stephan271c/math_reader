@@ -6,8 +6,7 @@ import tarfile
 
 import pytest
 
-from app.arxiv.contracts import ArxivSourceMagicType
-from app.arxiv.source_inspection import inspect_source_payload
+from doc_processing.arxiv import ArxivSourceMagicType, inspect_source_payload
 
 
 def _tar_payload(filename: str, content: bytes) -> bytes:

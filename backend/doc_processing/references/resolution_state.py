@@ -32,6 +32,8 @@ class ReferenceResolutionState:
     confidence: str | None = None
     candidate_resolutions: tuple[dict[str, Any], ...] = ()
     sub_locator: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
 
     def __post_init__(self) -> None:
         for index in self.indices:
@@ -71,6 +73,8 @@ class ReferenceResolutionState:
         method = ref.get("resolution_method")
         confidence = ref.get("resolution_confidence")
         sub_locator = ref.get("sub_locator")
+        author_label = ref.get("resolved_author_label")
+        system_number = ref.get("resolved_system_number")
         candidate_resolutions = ref.get("candidate_resolutions")
 
         deduped = _dedupe_indices(tuple(indices))
@@ -88,6 +92,32 @@ class ReferenceResolutionState:
             if isinstance(candidate_resolutions, list)
             else (),
             sub_locator=sub_locator if isinstance(sub_locator, str) else None,
+            author_label=author_label if isinstance(author_label, str) else None,
+            system_number=system_number if isinstance(system_number, str) else None,
+        )
+
+    @classmethod
+    def for_statement_target(
+        cls,
+        *,
+        index: int,
+        statement: Mapping[str, Any],
+        method: str,
+        confidence: str,
+    ) -> "ReferenceResolutionState":
+        """Build the complete canonical state for one statement target."""
+
+        resolved_type = statement.get("type")
+        author_label = statement.get("author_label")
+        system_number = statement.get("system_number")
+        return cls(
+            indices=(index,),
+            primary_index=index,
+            resolved_type=resolved_type if isinstance(resolved_type, str) else None,
+            method=method,
+            confidence=confidence,
+            author_label=author_label if isinstance(author_label, str) else None,
+            system_number=(system_number if isinstance(system_number, str) else None),
         )
 
     def apply_to_payload(self, ref: dict[str, Any]) -> None:
@@ -111,3 +141,11 @@ class ReferenceResolutionState:
             ref["sub_locator"] = self.sub_locator
         else:
             ref.pop("sub_locator", None)
+        if self.is_resolved and self.author_label is not None:
+            ref["resolved_author_label"] = self.author_label
+        else:
+            ref.pop("resolved_author_label", None)
+        if self.is_resolved and self.system_number is not None:
+            ref["resolved_system_number"] = self.system_number
+        else:
+            ref.pop("resolved_system_number", None)

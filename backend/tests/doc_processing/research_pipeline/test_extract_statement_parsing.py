@@ -1,23 +1,17 @@
-from importlib import import_module
 from pathlib import Path
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
+from doc_processing.tex_source.latex_parser.statement_extraction import (
     parse_statements,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.context import (
+from doc_processing.tex_source.latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.syntax.math_spans import (
+from doc_processing.tex_source.latex_utils.syntax.math_spans import (
     collect_latex_math_spans,
 )
-
-
-_dedupe_statement_rows = import_module(
-    "doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_tex"
-)._dedupe_statement_rows
 
 
 def test_statement_only_environment() -> None:
@@ -357,70 +351,6 @@ def test_statement_emits_source_file_rel() -> None:
 
     assert statements[0]["source_file"] == "paper.tex"
     assert statements[0]["source_file_rel"] == "subdir/paper.tex"
-
-
-@pytest.mark.parametrize(
-    ("rows", "expected_duplicate_count", "expected_unique_count"),
-    [
-        pytest.param(
-            [
-                {
-                    "type": "theorem",
-                    "statement": "Repeated statement text.",
-                    "label": None,
-                    "source_file_rel": "main.tex",
-                    "_statement_span": (10, 50),
-                    "_statement_line_span": (2, 4),
-                    "_proof_span": None,
-                },
-                {
-                    "type": "theorem",
-                    "statement": "Repeated statement text.",
-                    "label": None,
-                    "source_file_rel": "main.tex",
-                    "_statement_span": (200, 240),
-                    "_statement_line_span": (25, 27),
-                    "_proof_span": None,
-                },
-            ],
-            0,
-            2,
-            id="same-text-different-spans",
-        ),
-        pytest.param(
-            [
-                {
-                    "type": "theorem",
-                    "statement": "Repeated statement text.",
-                    "label": "thm:1",
-                    "source_file_rel": "main.tex",
-                    "_statement_span": (10, 50),
-                    "_statement_line_span": (2, 4),
-                    "_proof_span": None,
-                },
-                {
-                    "type": "theorem",
-                    "statement": "Repeated statement text.",
-                    "label": "thm:1",
-                    "source_file_rel": "main.tex",
-                    "_statement_span": (10, 50),
-                    "_statement_line_span": (2, 4),
-                    "_proof_span": None,
-                },
-            ],
-            1,
-            1,
-            id="exact-duplicate-span",
-        ),
-    ],
-)
-def test_statement_dedupe(
-    rows: list[dict], expected_duplicate_count: int, expected_unique_count: int
-) -> None:
-    unique, duplicate_count = _dedupe_statement_rows(rows)
-
-    assert duplicate_count == expected_duplicate_count
-    assert len(unique) == expected_unique_count
 
 
 def test_line_number_lookup_matches_expected_boundaries() -> None:

@@ -1,19 +1,19 @@
 from pathlib import Path
 
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.equation_candidates import (
+from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.label_index import (
+from doc_processing.tex_source.latex_parser.label_index import (
     build_global_label_index,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking import (
+from doc_processing.tex_source.latex_parser.reference_linking import (
     link_references,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
+from doc_processing.tex_source.latex_parser.statement_extraction import (
     parse_statements,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.aliases import (
+from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
 

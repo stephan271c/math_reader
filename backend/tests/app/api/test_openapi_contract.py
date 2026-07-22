@@ -198,6 +198,10 @@ def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(
     )
     request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
     assert request_schema == {"$ref": "#/components/schemas/ArxivDocumentImportRequest"}
+    assert (
+        operation["responses"]["413"]["content"]["application/json"]["schema"]
+        == ERROR_RESPONSE_REF
+    )
 
     schemas = openapi_schema["components"]["schemas"]
     arxiv_request = schemas["ArxivDocumentImportRequest"]

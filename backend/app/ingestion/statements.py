@@ -31,7 +31,7 @@ from app.ingestion.statement_observability import (
     StatementPipelineTelemetryAdapter,
     statement_stage_recorder,
 )
-from app.ingestion.tex_source import load_document_tex_result
+from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.ingestion.tex_observability import (
     record_tex_pipeline_failure,
     record_tex_resolution_outcomes,
@@ -138,12 +138,27 @@ class StatementExtractionService:
             completed_payload=_source_ocr_loaded_payload,
             failed_message="Statement extraction source OCR load failed.",
         )
+        optional_tex_failure = False
         try:
             tex_result = await load_document_tex_result(
                 self.session_factory,
                 document_id=document_id,
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
             )
+        except OptionalTexSourceFailure as exc:
+            await record_tex_pipeline_failure(
+                stage_recorder,
+                stage="tex_extract",
+                exc=exc,
+            )
+            await stage_recorder.record(
+                stage="tex_aux",
+                status="skipped",
+                message="TeX AUX enrichment skipped after source extraction failure.",
+                level="warning",
+            )
+            tex_result = None
+            optional_tex_failure = True
         except Exception as exc:
             await record_tex_pipeline_failure(
                 stage_recorder,
@@ -157,10 +172,11 @@ class StatementExtractionService:
                 level="warning",
             )
             raise
-        await record_tex_source_outcomes(
-            stage_recorder,
-            tex_result=tex_result,
-        )
+        if not optional_tex_failure:
+            await record_tex_source_outcomes(
+                stage_recorder,
+                tex_result=tex_result,
+            )
 
         async def report_progress(completed: int, total: int) -> None:
             # Progress is committed with its own session because the extraction

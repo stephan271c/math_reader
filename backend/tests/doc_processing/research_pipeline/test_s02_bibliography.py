@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.bibliography import (
+from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
 

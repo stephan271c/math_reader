@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.arxiv.reference import (
+from doc_processing.arxiv import (
     InvalidArxivReferenceError,
     normalize_arxiv_reference,
 )

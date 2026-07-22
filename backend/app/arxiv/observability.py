@@ -10,10 +10,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.arxiv.contracts import ArxivSourceFetch
 from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import PipelineStageRecorder, StageRecorderConfig
+from doc_processing.arxiv import ArxivSourceFetch
 
 
 logger = logging.getLogger(__name__)

@@ -18,7 +18,9 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
 from ..latex_utils.syntax.comments import is_position_commented
 
-from ..latex_utils.statements.aliases import normalize_latex_structure_aliases
+from ..latex_utils.statements.aliases import (
+    normalize_latex_structure_aliases_with_map,
+)
 from ..latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
@@ -43,6 +45,7 @@ def parse_statements(
     tex_file: Path,
     *,
     normalized_content: str | None = None,
+    normalized_to_raw: tuple[int, ...] | None = None,
     source_file_rel: str | None = None,
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
@@ -55,13 +58,22 @@ def parse_statements(
     active_env_to_type = (
         statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
     )
-    normalized = (
-        normalized_content
-        if normalized_content is not None
-        else normalize_latex_structure_aliases(tex_content, active_env_names)
-    )
+    if normalized_content is None:
+        normalized_source = normalize_latex_structure_aliases_with_map(
+            tex_content, active_env_names
+        )
+        normalized = normalized_source.text
+        raw_boundaries = normalized_source.raw_boundaries
+    else:
+        normalized = normalized_content
+        raw_boundaries = normalized_to_raw or tuple(range(len(normalized) + 1))
+    if len(raw_boundaries) != len(normalized) + 1:
+        raise ValueError("normalized-to-raw boundary map has the wrong length")
 
-    _, line_positions_index = line_positions(normalized)
+    _, line_positions_index = line_positions(tex_content)
+
+    def raw_span(start: int, end: int) -> tuple[int, int]:
+        return raw_boundaries[start], raw_boundaries[end]
 
     def is_commented_out(content: str) -> bool:
         stripped = content.strip()
@@ -133,8 +145,9 @@ def parse_statements(
 
         statement_type = active_env_to_type.get(env_name, env_name)
 
-        line_num = line_number_from_pos(line_positions_index, match.start)
-        line_end = line_number_from_pos(line_positions_index, match.end)
+        raw_environment_start, raw_environment_end = raw_span(match.start, match.end)
+        line_num = line_number_from_pos(line_positions_index, raw_environment_start)
+        line_end = line_number_from_pos(line_positions_index, raw_environment_end)
 
         statement_text, proof_text, inline_proof_offset = (
             split_statement_and_proof_with_offset(
@@ -179,32 +192,60 @@ def parse_statements(
                 )
                 if trailing_proof is not None and trailing_cut is not None:
                     proof_text = trailing_proof
-                    proof_abs_start = match.end + trailing_cut
+                    proof_rel_start = trailing_segment.find(
+                        trailing_proof, trailing_cut
+                    )
+                    proof_abs_start = match.end + proof_rel_start
                     trailing_proof_span = (
                         proof_abs_start,
                         proof_abs_start + len(trailing_proof),
                     )
 
         proof_span: tuple[int, int] | None = None
+        normalized_proof_span: tuple[int, int] | None = None
         if inline_proof_offset is not None and proof_text is not None:
-            proof_abs_start = match.body_start + leading_trim + inline_proof_offset
-            proof_span = (proof_abs_start, proof_abs_start + len(proof_text))
+            proof_search_start = inline_proof_offset
+            proof_rel_start = content.find(proof_text, proof_search_start)
+            proof_abs_start = content_abs_start + proof_rel_start
+            normalized_proof_span = (
+                proof_abs_start,
+                proof_abs_start + len(proof_text),
+            )
+            proof_span = raw_span(*normalized_proof_span)
         elif trailing_proof_span is not None:
-            proof_span = trailing_proof_span
+            normalized_proof_span = trailing_proof_span
+            proof_span = raw_span(*normalized_proof_span)
+
+        statement_rel_start = content.find(statement_text)
+        statement_normalized_span = (
+            content_abs_start + statement_rel_start,
+            content_abs_start + statement_rel_start + len(statement_text),
+        )
+        statement_span = raw_span(*statement_normalized_span)
+        raw_statement_text = tex_content[statement_span[0] : statement_span[1]]
+        raw_proof_text = (
+            tex_content[proof_span[0] : proof_span[1]]
+            if proof_span is not None
+            else None
+        )
 
         statements.append(
             {
                 "type": statement_type,
                 "_environment_name": env_name,
                 "label": label,
-                "statement": statement_text,
-                "proof": proof_text,
+                "statement": raw_statement_text,
+                "proof": raw_proof_text,
                 "source_file": tex_file.name,
                 "source_file_rel": canonical_source_file_rel,
                 "line_number": line_num,
-                "_statement_span": (match.start, match.end),
+                "_statement_span": statement_span,
+                "_environment_span": (raw_environment_start, raw_environment_end),
+                "_normalized_statement_span": statement_normalized_span,
+                "_normalized_environment_span": (match.start, match.end),
                 "_statement_line_span": (line_num, line_end),
                 "_proof_span": proof_span,
+                "_normalized_proof_span": normalized_proof_span,
                 "_all_labels": all_labels,
                 "_source_file_path": str(tex_file),
                 "_source_file_rel": canonical_source_file_rel,
@@ -227,10 +268,10 @@ def _collect_blocked_spans(
         )
         if not isinstance(source_file, str):
             continue
-        span = stmt.get("_statement_span")
+        span = stmt.get("_normalized_environment_span") or stmt.get("_statement_span")
         if isinstance(span, tuple) and len(span) == 2:
             blocked[source_file].append((int(span[0]), int(span[1])))
-        proof_span = stmt.get("_proof_span")
+        proof_span = stmt.get("_normalized_proof_span") or stmt.get("_proof_span")
         if isinstance(proof_span, tuple) and len(proof_span) == 2:
             blocked[source_file].append((int(proof_span[0]), int(proof_span[1])))
 

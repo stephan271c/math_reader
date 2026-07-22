@@ -3,13 +3,13 @@ from pathlib import Path
 import pytest
 
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.equation_candidates import (
+from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
+from doc_processing.tex_source.latex_utils.references.mentions import (
     extract_references_from_text,
 )
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.aliases import (
+from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
 from tests.doc_processing.research_pipeline.extract_statement_linking_helpers import (
@@ -17,7 +17,7 @@ from tests.doc_processing.research_pipeline.extract_statement_linking_helpers im
 )
 
 
-def test_equation_number_in_statement_prefers_statement_link() -> None:
+def test_equation_number_in_statement_preserves_equation_target_kind() -> None:
     tex = (
         "\\begin{theorem}\\label{thm:one}Assume:\n"
         "\\begin{equation}\\tag{7.1}x=y\\end{equation}\n"
@@ -28,10 +28,11 @@ def test_equation_number_in_statement_prefers_statement_link() -> None:
     remark_refs = statements[1]["references"]
 
     assert len(remark_refs) == 1
-    assert remark_refs[0]["target_collection"] == "statements"
+    assert remark_refs[0]["target_collection"] == "ref_objects"
     assert remark_refs[0]["target_index"] == 0
     assert not remark_refs[0]["orphaned"]
-    assert ref_objects == []
+    assert ref_objects[0]["object_type"] == "equation"
+    assert ref_objects[0]["display_number"] == "7.1"
 
 
 def test_standalone_equation_creates_ref_object_with_clipped_context() -> None:
@@ -111,7 +112,7 @@ def test_equation_aliases_create_equation_candidates() -> None:
     assert candidates[0]["display_numbers"] == ["3.2"]
 
 
-def test_eqref_to_equation_inside_statement_links_to_statement() -> None:
+def test_eqref_to_equation_inside_statement_preserves_equation_target_kind() -> None:
     tex = (
         "\\begin{theorem}\\label{thm:one}Statement "
         "\\begin{equation}\\label{eq:in_stmt}x=y\\end{equation}"
@@ -121,9 +122,10 @@ def test_eqref_to_equation_inside_statement_links_to_statement() -> None:
     statements, ref_objects = _link(tex)
     ref = statements[1]["references"][0]
 
-    assert ref["target_collection"] == "statements"
+    assert ref["target_collection"] == "ref_objects"
     assert ref["target_index"] == 0
-    assert ref_objects == []
+    assert ref_objects[0]["object_type"] == "equation"
+    assert ref_objects[0]["latex_label"] == "eq:in_stmt"
 
 
 def test_alignat_equation_reference_is_discoverable() -> None:

@@ -4,7 +4,7 @@ from inspect import signature
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.target_index import (
+from doc_processing.tex_source.reference_linking.target_index import (
     StatementReferenceFacts,
     build_statement_reference_target_index,
     build_statement_reference_target_index_from_facts,
@@ -43,6 +43,8 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
     assert index.by_type_number[("theorem", "2.1")][0].index == 0
     assert index.by_equation_number["7.1"][0].index == 0
     assert index.by_equation_label["eq:inside"][0].index == 0
+    assert index.by_equation_number["7.1"][0].target_kind == "equation"
+    assert index.by_equation_number["7.1"][0].statement_index == 0
 
 
 def test_statement_reference_facts_from_payload_normalizes_core_fields() -> None:

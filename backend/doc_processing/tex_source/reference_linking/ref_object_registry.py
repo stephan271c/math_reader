@@ -18,6 +18,7 @@ class ReferenceObjectRegistry:
     """Mutable accumulator for one document's serialized reference objects."""
 
     ref_objects: list[dict[str, Any]] = field(default_factory=list)
+    reference_targets: list[ReferenceTarget] = field(default_factory=list)
     _object_index: dict[tuple[Any, ...], int] = field(default_factory=dict)
 
     def intern(self, target: ReferenceTarget) -> ReferenceTarget:
@@ -39,7 +40,9 @@ class ReferenceObjectRegistry:
         obj_index = len(self.ref_objects)
         self.ref_objects.append({"index": obj_index, **spec.payload})
         self._object_index[spec.key] = obj_index
-        return target.with_ref_object_index(obj_index)
+        indexed_target = target.with_ref_object_index(obj_index)
+        self.reference_targets.append(indexed_target)
+        return indexed_target
 
 
 __all__ = ["ReferenceObjectRegistry"]

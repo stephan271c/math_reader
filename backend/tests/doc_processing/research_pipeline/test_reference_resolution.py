@@ -3,14 +3,14 @@ from __future__ import annotations
 from dataclasses import fields
 from inspect import signature
 
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.mention_contracts import (
+from doc_processing.tex_source.reference_linking.mention_contracts import (
     ReferenceMention,
 )
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.mention_resolver import (
+from doc_processing.tex_source.reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.target_index import (
+from doc_processing.tex_source.reference_linking.target_index import (
     StatementReferenceFacts,
     build_statement_reference_target_index,
     build_statement_reference_target_index_from_facts,

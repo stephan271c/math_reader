@@ -15,7 +15,6 @@ from app.api.extraction_config import (
     resolve_request_extraction_config,
     resolve_upload_extraction_config,
 )
-from app.arxiv.reference import normalize_arxiv_reference
 from app.arxiv.observability import (
     ArxivAcquisitionTelemetryAdapter,
     arxiv_import_stage_recorder,
@@ -24,6 +23,7 @@ from app.arxiv.schemas import ArxivDocumentImportRequest
 from app.arxiv.service import ArxivImportService
 from app.chat.runs.coordinator import get_thread_run_coordinator
 from app.core.config import get_settings
+from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
@@ -39,6 +39,7 @@ from app.projects.schemas import (
     ProjectRead,
     ProjectUpdate,
 )
+from doc_processing.arxiv import normalize_arxiv_reference
 
 router = APIRouter()
 
@@ -243,6 +244,7 @@ async def upload_project_document(
     response_model=DocumentRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="importArxivProjectDocument",
+    responses=error_response_metadata(status.HTTP_413_CONTENT_TOO_LARGE),
 )
 async def import_arxiv_project_document(
     project_id: UUID,

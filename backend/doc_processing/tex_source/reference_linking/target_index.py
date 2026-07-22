@@ -310,6 +310,44 @@ def _statement_target(
     )
 
 
+def _statement_equation_target(
+    statement: dict[str, Any],
+    *,
+    label: str | None = None,
+    locator: str | None = None,
+) -> ReferenceTarget:
+    """Represent a statement-local equation without changing its target kind."""
+
+    statement_index = _coerce_statement_index(statement, position=-1)
+    source_file_rel = str(
+        statement.get("source_file_rel") or statement.get("source_file") or "_statement"
+    )
+    line_number = statement.get("line_number")
+    if isinstance(line_number, bool) or not isinstance(line_number, int):
+        line_number = 0
+    candidate = {
+        "display_numbers": [locator] if locator else [],
+        "latex_labels": [label] if label else [],
+        "source_file": str(statement.get("source_file") or source_file_rel),
+        "source_file_rel": source_file_rel,
+        "line_number": line_number,
+        "line_context": statement.get("line_context") or {},
+        "content_excerpt": str(statement.get("statement") or ""),
+    }
+    return ReferenceTarget(
+        target_kind="equation",
+        index=statement_index,
+        statement_index=statement_index,
+        label=label,
+        locator=locator,
+        display_text=locator or label,
+        payload={
+            "candidate": candidate,
+            "provenance": "statement_equation_fallback",
+        },
+    )
+
+
 def build_statement_reference_target_index_from_facts(
     statements: list[dict[str, Any]],
     statement_facts: Sequence[StatementReferenceFacts],
@@ -356,7 +394,13 @@ def _build_statement_reference_target_index_from_normalized_facts(
             )
 
         normalized_type = normalize_type(facts.statement_type)
-        unique_label_keys = _dedupe_normalized(facts.labels)
+        equation_labels = _dedupe_normalized(facts.equation_labels)
+        equation_label_set = set(equation_labels)
+        unique_label_keys = [
+            label
+            for label in _dedupe_normalized(facts.labels)
+            if label not in equation_label_set
+        ]
         locator = (
             facts.locator.strip() if isinstance(facts.locator, str) else None
         ) or None
@@ -412,13 +456,14 @@ def _build_statement_reference_target_index_from_normalized_facts(
                 equation_numbers.append(mapped)
         statement["_equation_numbers"] = equation_numbers
         for eq in equation_numbers:
-            by_equation_number[eq].append(_statement_target(statement, locator=locator))
+            by_equation_number[eq].append(
+                _statement_equation_target(statement, locator=eq)
+            )
 
-        equation_labels = _dedupe_normalized(facts.equation_labels)
         statement["_equation_labels"] = equation_labels
         for eq_label in equation_labels:
             by_equation_label[eq_label].append(
-                _statement_target(statement, eq_label, locator=locator)
+                _statement_equation_target(statement, label=eq_label, locator=locator)
             )
 
     return ReferenceTargetIndex(

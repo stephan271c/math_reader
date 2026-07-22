@@ -1,4 +1,4 @@
-"""Bounded magic and archive inspection for optional arXiv source bytes."""
+"""Bounded source magic and archive inspection shared by all arXiv workflows."""
 
 from __future__ import annotations
 
@@ -7,16 +7,10 @@ from io import BytesIO
 import tarfile
 import zlib
 
-from app.arxiv.contracts import ArxivSourceMagicType
+from .contracts import ArxivSourceMagicType
 
 
-_GZIP_MAGIC = b"\x1f\x8b"
-_TEX_MARKERS = (
-    b"\\documentclass",
-    b"\\begin{document}",
-    b"\\newtheorem",
-    b"\\begin{theorem}",
-)
+_TEX_MARKERS = (b"\\documentclass", b"\\begin{document}", b"\\newtheorem")
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,47 +25,35 @@ def inspect_source_payload(
     max_expanded_bytes: int,
     max_archive_members: int = 10_000,
 ) -> SourceInspection:
-    """Classify source bytes without trusting names or response headers."""
-
     if payload.startswith(b"%PDF"):
         return SourceInspection(ArxivSourceMagicType.pdf, False)
-
     if _looks_like_tar(payload):
         return SourceInspection(
             ArxivSourceMagicType.tar,
-            _tar_contains_tex(payload, max_archive_members=max_archive_members),
+            _tar_contains_tex(payload, max_archive_members),
         )
-
-    if payload.startswith(_GZIP_MAGIC):
-        expanded = _bounded_gzip_decompress(
-            payload,
-            max_expanded_bytes=max_expanded_bytes,
-        )
+    if payload.startswith(b"\x1f\x8b"):
+        expanded = _bounded_gzip(payload, max_expanded_bytes)
         if _looks_like_tar(expanded):
             return SourceInspection(
                 ArxivSourceMagicType.gzip_tar,
-                _tar_contains_tex(
-                    expanded,
-                    max_archive_members=max_archive_members,
-                ),
+                _tar_contains_tex(expanded, max_archive_members),
             )
         return SourceInspection(
-            ArxivSourceMagicType.gzip_tex,
-            _looks_like_tex(expanded),
+            ArxivSourceMagicType.gzip_tex, _looks_like_tex(expanded)
         )
-
     if _looks_like_tex(payload):
         return SourceInspection(ArxivSourceMagicType.tex, True)
     return SourceInspection(ArxivSourceMagicType.unknown, False)
 
 
-def _bounded_gzip_decompress(payload: bytes, *, max_expanded_bytes: int) -> bytes:
+def _bounded_gzip(payload: bytes, limit: int) -> bytes:
     decoder = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-    expanded = decoder.decompress(payload, max_expanded_bytes + 1)
-    if len(expanded) > max_expanded_bytes or decoder.unconsumed_tail:
+    expanded = decoder.decompress(payload, limit + 1)
+    if len(expanded) > limit or decoder.unconsumed_tail:
         raise ValueError("source payload exceeds expanded inspection limit")
-    expanded += decoder.flush(max_expanded_bytes + 1 - len(expanded))
-    if len(expanded) > max_expanded_bytes:
+    expanded += decoder.flush(limit + 1 - len(expanded))
+    if len(expanded) > limit:
         raise ValueError("source payload exceeds expanded inspection limit")
     if not decoder.eof:
         raise ValueError("source gzip payload is truncated")
@@ -82,20 +64,24 @@ def _looks_like_tar(payload: bytes) -> bool:
     return len(payload) >= 265 and payload[257:262] == b"ustar"
 
 
-def _tar_contains_tex(payload: bytes, *, max_archive_members: int) -> bool:
-    contains_tex = False
+def _tar_contains_tex(payload: bytes, limit: int) -> bool:
+    found = False
     try:
         with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
             for index, member in enumerate(archive):
-                if index >= max_archive_members:
+                if index >= limit:
                     raise ValueError("source archive exceeds member inspection limit")
-                if member.isfile() and member.name.lower().endswith(".tex"):
-                    contains_tex = True
+                found = found or (
+                    member.isfile() and member.name.lower().endswith(".tex")
+                )
     except tarfile.TarError as exc:
         raise ValueError("source archive is malformed") from exc
-    return contains_tex
+    return found
 
 
 def _looks_like_tex(payload: bytes) -> bool:
     sample = payload[:1_000_000].lstrip(b"\xef\xbb\xbf \t\r\n")
     return any(marker in sample for marker in _TEX_MARKERS)
+
+
+__all__ = ["SourceInspection", "inspect_source_payload"]

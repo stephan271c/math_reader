@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
-from app.ingestion.tex_source import load_document_tex_result
+from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.ingestion.tex_observability import tex_aux_payload
 from app.observability.models import ObservabilityEvent
 from app.tex_aux.compiler import TRUSTED_ARXIV_LOCAL_PROFILE
@@ -37,6 +37,7 @@ def _tex_result() -> TexExtractionResult:
                 "compiler_identity": "compiler-v1",
                 "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
                 "runner_policy_version": "trusted-arxiv-local-v1",
+                "aux_parser_version": "aux-parser-v1",
             },
         ),
     )
@@ -166,6 +167,32 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     assert result is expected
     assert compiler_constructions == 1
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
+
+
+async def test_internal_tex_contract_value_error_remains_fatal(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id)
+
+    def fail_contract_validation(*args, **kwargs):
+        raise ValueError("statement text does not match its raw source span")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.extract_tex_source", fail_contract_validation
+    )
+
+    with pytest.raises(ValueError, match="raw source span"):
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
 
 
 async def test_disabling_aux_preserves_structural_tex_extraction(
@@ -457,3 +484,78 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
         ("skipped", None),
     }
     assert all(event.error_message is None for event in events)
+
+
+async def test_optional_tex_parser_failure_preserves_llm_only_storage(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    markdown = "The valid LLM-only statement remains indexable."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+
+    async def fail_optional_load(*args, **kwargs):
+        raise OptionalTexSourceFailure("bounded structural parser failure")
+
+    async def fake_pipeline(**kwargs):
+        assert kwargs["tex_result"] is None
+        return {
+            "chunking": {"chunk_count": 1},
+            "extraction": {"processed": 1},
+            "enrichment": {"statements_total": 1},
+            "resolved_statements": {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": None,
+                        "system_number": "1",
+                        "statement": markdown,
+                    }
+                ],
+                "summary": {},
+            },
+        }
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.load_document_tex_result", fail_optional_load
+    )
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
+    )
+
+    response = await StatementExtractionService(
+        session_factory, settings=Settings(_env_file=None)
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    assert response["resolved_statements"]["statements"][0]["statement"] == markdown
+    async with session_factory() as session:
+        events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_extract.failed",
+                            "document_pipeline.statement_extraction.tex_aux.skipped",
+                            "document_pipeline.statement_extraction.tex_reconcile.skipped",
+                            "document_pipeline.statement_extraction.tex_reference_projection.skipped",
+                        ]
+                    ),
+                )
+            )
+        )
+    assert {
+        (event.event_type.rsplit(".", 2)[-2], event.status) for event in events
+    } == {
+        ("tex_extract", "failed"),
+        ("tex_aux", "skipped"),
+        ("tex_reconcile", "skipped"),
+        ("tex_reference_projection", "skipped"),
+    }

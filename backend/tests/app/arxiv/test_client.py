@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
 import httpx
 import pytest
 
-from app.arxiv.client import ArxivClient, ArxivRequestLimiter
-from app.arxiv.contracts import ArxivSourceStatus
+from app.arxiv.client import ArxivClient
 from app.arxiv.exceptions import (
     ArxivDocumentNotFoundError,
     ArxivDownloadTooLargeError,
     ArxivPdfUnavailableError,
 )
-from app.arxiv.reference import normalize_arxiv_reference
 from app.core.config import Settings
+from doc_processing.arxiv import (
+    ArxivReference,
+    ArxivRequestGate,
+    ArxivSourceStatus,
+    normalize_arxiv_reference,
+)
 
 
 class _TelemetryRecorder:
@@ -66,7 +71,7 @@ def _client(
         ArxivClient(
             http_client,
             resolved_settings,
-            limiter=ArxivRequestLimiter(0),
+            limiter=ArxivRequestGate(0),
             sleep=sleep or no_sleep,
             jitter=lambda _: 0,
         ),
@@ -388,6 +393,113 @@ async def test_exact_artifacts_are_cached_without_changing_create_new_semantics(
     assert requests_by_kind == {"metadata": 2, "pdf": 1, "source": 1}
 
 
+async def test_artifact_cache_evicts_by_total_bytes_in_lru_order() -> None:
+    pdf_requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            paper_id = request.url.params["id_list"]
+            return httpx.Response(
+                200,
+                content=_atom(base_id=paper_id, version=1),
+                request=request,
+            )
+        if request.url.path.startswith("/pdf/"):
+            pdf_requests.append(request.url.path)
+            return httpx.Response(200, content=b"%PDF", request=request)
+        return httpx.Response(404, request=request)
+
+    settings = Settings(
+        _env_file=None,
+        arxiv_artifact_cache_entries=10,
+        arxiv_artifact_cache_max_bytes=6,
+    )
+    client, http_client = _client(handler, settings=settings)
+    try:
+        await client.acquire(normalize_arxiv_reference("2012.40013"))
+        await client.acquire(normalize_arxiv_reference("2012.40014"))
+        await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert pdf_requests == [
+        "/pdf/2012.40013v1.pdf",
+        "/pdf/2012.40014v1.pdf",
+        "/pdf/2012.40013v1.pdf",
+    ]
+    assert list(client._artifact_cache) == ["2012.40013v1"]
+    assert client._artifact_cache_bytes == 4
+
+
+async def test_oversize_artifact_completes_without_entering_cache() -> None:
+    pdf_requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pdf_requests
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(version=2), request=request)
+        if request.url.path.startswith("/pdf/"):
+            pdf_requests += 1
+            return httpx.Response(200, content=b"%PDF", request=request)
+        return httpx.Response(404, request=request)
+
+    settings = Settings(_env_file=None, arxiv_artifact_cache_max_bytes=3)
+    client, http_client = _client(handler, settings=settings)
+    try:
+        first = await client.acquire(normalize_arxiv_reference("2012.40013"))
+        second = await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert first.pdf_bytes == second.pdf_bytes == b"%PDF"
+    assert pdf_requests == 2
+    assert client._artifact_cache == {}
+    assert client._artifact_cache_bytes == 0
+
+
+async def test_in_flight_acquisitions_are_bounded_and_reused_by_exact_id() -> None:
+    first_pdf_started = asyncio.Event()
+    release_first_pdf = asyncio.Event()
+    pdf_requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/pdf/"):
+            pdf_requests.append(request.url.path)
+            if request.url.path == "/pdf/2012.40013v2.pdf":
+                first_pdf_started.set()
+                await release_first_pdf.wait()
+            return httpx.Response(200, content=b"%PDF", request=request)
+        return httpx.Response(404, request=request)
+
+    settings = Settings(_env_file=None, arxiv_max_in_flight_acquisitions=1)
+    client, http_client = _client(handler, settings=settings)
+    exact_a = ArxivReference("2012.40013", 2)
+    exact_b = ArxivReference("2012.40014", 1)
+    try:
+        first_a = asyncio.create_task(client._artifacts_for_exact_reference(exact_a))
+        await first_pdf_started.wait()
+        second_a = asyncio.create_task(client._artifacts_for_exact_reference(exact_a))
+        first_b = asyncio.create_task(client._artifacts_for_exact_reference(exact_b))
+        await asyncio.sleep(0)
+
+        assert list(client._artifact_tasks) == ["2012.40013v2"]
+        release_first_pdf.set()
+        first_result, second_result, _ = await asyncio.gather(
+            first_a,
+            second_a,
+            first_b,
+        )
+    finally:
+        await http_client.aclose()
+
+    assert first_result is second_result
+    assert pdf_requests == [
+        "/pdf/2012.40013v2.pdf",
+        "/pdf/2012.40014v1.pdf",
+    ]
+    assert client._artifact_tasks == {}
+
+
 async def test_request_limiter_serializes_starts_at_configured_interval() -> None:
     now = 0.0
     delays: list[float] = []
@@ -400,10 +512,13 @@ async def test_request_limiter_serializes_starts_at_configured_interval() -> Non
         delays.append(delay)
         now += delay
 
-    limiter = ArxivRequestLimiter(3.0, clock=clock, sleep=advance)
+    limiter = ArxivRequestGate(3.0, clock=clock, sleep=advance)
 
-    await limiter.wait_for_turn()
-    await limiter.wait_for_turn()
-    await limiter.wait_for_turn()
+    async def operation() -> None:
+        return None
+
+    await limiter.run(operation)
+    await limiter.run(operation)
+    await limiter.run(operation)
 
     assert delays == [3.0, 3.0]

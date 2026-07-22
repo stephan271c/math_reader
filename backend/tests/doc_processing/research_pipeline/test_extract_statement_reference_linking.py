@@ -3,10 +3,10 @@ from unittest.mock import patch
 import pytest
 
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser import (
+from doc_processing.tex_source.latex_parser import (
     reference_linking,
 )
-from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contracts import (
+from doc_processing.tex_source.reference_linking.contracts import (
     ReferenceResolutionResult,
 )
 

@@ -58,6 +58,8 @@ def build_global_label_index(
                     "latex_label": normalized_label,
                     "source_file": source_file,
                     "source_file_rel": source_file_rel,
+                    "char_start": match.start(),
+                    "char_end": match.end(),
                     "line_number": line_number,
                     "line_context": extract_line_context(lines, line_number),
                     "content_excerpt": context.strip()[:220],

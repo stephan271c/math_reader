@@ -72,7 +72,10 @@ def reconciliation_payload(result: ReconciliationResult) -> dict[str, object]:
             and proof.markdown_end_offset is not None
             for proof in proofs
         ),
-        "proof_attached_count": sum(proof.accepted_for_attachment for proof in proofs),
+        "proof_proposed_attachment_count": result.totals.proofs_proposed_attached,
+        "proof_attached_count": result.totals.proofs_attached,
+        "proof_already_complete_count": result.totals.proofs_already_complete,
+        "proof_abstained_count": result.totals.proofs_abstained,
         "proof_ambiguous_count": sum(
             proof.classification == "ambiguous" for proof in proofs
         ),
@@ -211,9 +214,14 @@ async def record_tex_resolution_outcomes(
                 and proof.get("markdown_end_offset") is not None
                 for proof in proof_rows
             ),
-            "proof_attached_count": sum(
-                proof.get("accepted_for_attachment") is True for proof in proof_rows
+            "proof_proposed_attachment_count": totals_mapping.get(
+                "proofs_proposed_attached", 0
             ),
+            "proof_attached_count": totals_mapping.get("proofs_attached", 0),
+            "proof_already_complete_count": totals_mapping.get(
+                "proofs_already_complete", 0
+            ),
+            "proof_abstained_count": totals_mapping.get("proofs_abstained", 0),
             "proof_ambiguous_count": sum(
                 proof.get("classification") == "ambiguous" for proof in proof_rows
             ),

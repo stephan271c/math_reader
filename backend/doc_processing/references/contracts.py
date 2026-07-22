@@ -29,6 +29,8 @@ class UsedByReferencePayload(TypedDict, total=False):
     resolved_type: str
     resolution_method: str
     resolution_confidence: str
+    resolved_author_label: str
+    resolved_system_number: str
 
 
 class UsedByStatementPayload(TypedDict):
@@ -58,7 +60,13 @@ _RESOLVER_REFERENCE_STRING_FIELDS = frozenset(
     }
 )
 _RESOLVER_REFERENCE_OPTIONAL_STRING_FIELDS = frozenset(
-    {"citation", "target", "resolved_type"}
+    {
+        "citation",
+        "target",
+        "resolved_type",
+        "resolved_author_label",
+        "resolved_system_number",
+    }
 )
 _RESOLVER_REFERENCE_INT_FIELDS = frozenset({"resolved_index"})
 _RESOLVER_REFERENCE_INT_LIST_FIELDS = frozenset({"resolved_indices"})

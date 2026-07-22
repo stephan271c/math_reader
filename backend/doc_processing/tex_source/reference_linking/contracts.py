@@ -169,7 +169,7 @@ class ReferenceTarget:
         """Attach the registry index used by legacy ``target_index`` fields."""
         if self.target_kind == "statement":
             raise ValueError("statement reference targets do not use ref_objects")
-        return replace(self, index=index, statement_index=None)
+        return replace(self, index=index)
 
     def __post_init__(self) -> None:
         if self.target_kind not in REFERENCE_TARGET_KINDS:
@@ -443,7 +443,8 @@ class ReferenceResolutionResult:
             )
             payload["target_index"] = (
                 target.statement_index
-                if target.statement_index is not None
+                if target.target_kind == "statement"
+                and target.statement_index is not None
                 else target.index
             )
             payload["target"] = (

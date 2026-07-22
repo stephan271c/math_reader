@@ -158,6 +158,8 @@ def _compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload
         "raw",
         "kind",
         "resolved_type",
+        "resolved_author_label",
+        "resolved_system_number",
         "resolution_method",
         "resolution_confidence",
     ):

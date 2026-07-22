@@ -39,10 +39,11 @@ def _llm(
     index: int,
     statement_type: str = "Theorem",
     proof: str | None = None,
+    author_label: str | None = None,
 ) -> FlattenedStatementPayload:
     return {
         "type": statement_type,
-        "author_label": None,
+        "author_label": author_label,
         "system_number": str(index + 1),
         "inferred": False,
         "statement": text,
@@ -126,6 +127,10 @@ def _tex_result(
     )
 
 
+def _enabled_policy() -> ReconciliationPolicy:
+    return ReconciliationPolicy(automatic_recovery_enabled=True)
+
+
 def _layout(markdown: str) -> PdfBackedDocumentLayoutContext:
     document = pymupdf.open()
     page = document.new_page(width=500, height=700)
@@ -159,6 +164,7 @@ def test_exact_duplicate_is_global_one_to_one_and_tex_type_wins() -> None:
     assert result.statements[0]["type"] == "Theorem"
     assert result.tex_results[0].type_conflict == "lemma->theorem"
     assert result.tex_results[0].matching_method == "normalized_exact"
+    assert result.tex_results[0].visible_label_source == "system_number"
 
 
 def test_normalized_duplicate_matches_latex_and_ocr_formula_spelling() -> None:
@@ -233,6 +239,7 @@ def test_reconciliation_indexes_ocr_document_once(
         [],
         markdown_text=markdown,
         tex_result=_tex_result((_statement(0, first), _statement(1, second))),
+        policy=_enabled_policy(),
     )
 
     assert result.totals.recovered == 2
@@ -284,6 +291,7 @@ def test_heading_first_recovery_uses_exact_ocr_slice_and_aux_number() -> None:
         [],
         markdown_text=markdown,
         tex_result=_tex_result((_statement(0, body, display_number="2.3"),)),
+        policy=_enabled_policy(),
     )
 
     recovered = result.statements[0]
@@ -335,19 +343,24 @@ def test_overlap_based_duplicate_suppression_retains_llm_row() -> None:
 
 def test_delayed_headingless_proof_backfills_matched_statement() -> None:
     theorem = "Every bounded monotone sequence converges to its supremum."
+    lemma = "An intervening lemma has its own exact statement interval."
     proof = "Let s be the supremum and choose terms within epsilon of s. This proves convergence."
-    markdown = (
-        f"{theorem}\n\n# Lemma 2\n\nAn intervening lemma.\n\n# Appendix\n\n{proof}"
-    )
+    markdown = f"{theorem}\n\n# Lemma 2\n\n{lemma}\n\n# Appendix\n\n{proof}"
     proof_candidate = _proof(0, proof, owner_id="tex-statement-0")
     result = reconcile_statements(
-        [_llm(theorem, index=0)],
+        [_llm(theorem, index=0), _llm(lemma, index=1, statement_type="Lemma")],
         markdown_text=markdown,
         tex_result=_tex_result(
-            (_statement(0, theorem, proof_ids=(proof_candidate.proof_id,)),),
+            (
+                _statement(0, theorem, proof_ids=(proof_candidate.proof_id,)),
+                _statement(1, lemma, statement_type="lemma"),
+            ),
             proofs=(proof_candidate,),
         ),
-        llm_spans={0: (0, len(theorem))},
+        llm_spans={
+            0: (0, len(theorem)),
+            1: (markdown.index(lemma), markdown.index(lemma) + len(lemma)),
+        },
     )
 
     outcome = result.tex_results[0].proofs[0]
@@ -440,6 +453,7 @@ def test_run_enrichment_recovers_before_resolution_and_passes_app_validation() -
                 _statement(1, missing, statement_type="lemma", display_number="2"),
             )
         ),
+        reconciliation_policy=_enabled_policy(),
     )
 
     assert [row["statement"] for row in resolved["statements"]] == [existing, missing]
@@ -493,6 +507,7 @@ def test_final_union_reassigns_system_numbers_after_inserting_recovery() -> None
             )
         ),
         llm_spans={0: (existing_start, existing_start + len(existing))},
+        policy=_enabled_policy(),
     )
 
     assert [row["system_number"] for row in result.statements] == ["1", "2"]
@@ -511,6 +526,7 @@ def test_two_tex_rows_cannot_recover_the_same_ocr_span() -> None:
                 _statement(1, body, display_number="1"),
             )
         ),
+        policy=_enabled_policy(),
     )
 
     assert len(result.statements) == 1
@@ -538,6 +554,9 @@ def test_complete_existing_llm_proof_is_not_overwritten() -> None:
     assert outcome.strictly_after_owner
     assert not outcome.accepted_for_attachment
     assert result.statements[0]["proof"] == proof
+    assert result.totals.proofs_total == 1
+    assert result.totals.proofs_already_complete == 1
+    assert result.totals.proofs_abstained == 0
 
 
 def test_reconciliation_is_deterministic_for_identical_inputs() -> None:
@@ -547,32 +566,219 @@ def test_reconciliation_is_deterministic_for_identical_inputs() -> None:
         (_statement(0, body, statement_type="lemma", display_number="3"),)
     )
 
-    first = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
-    second = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
+    first = reconcile_statements(
+        [], markdown_text=markdown, tex_result=tex_result, policy=_enabled_policy()
+    )
+    second = reconcile_statements(
+        [], markdown_text=markdown, tex_result=tex_result, policy=_enabled_policy()
+    )
 
     assert first == second
 
 
-def test_diagnostics_only_policy_reports_recovery_without_indexing_it() -> None:
+def test_omitted_policy_reports_recovery_without_indexing_it() -> None:
     body = "A complete unique source statement is proposed but not yet enabled."
     markdown = f"# Theorem 4\n\n{body}"
     result = reconcile_statements(
         [],
         markdown_text=markdown,
         tex_result=_tex_result((_statement(0, body, display_number="4"),)),
-        policy=replace(
-            ReconciliationPolicy(),
-            automatic_recovery_enabled=False,
-        ),
     )
 
     decision = result.tex_results[0]
     assert result.statements == ()
-    assert decision.classification == "excluded"
+    assert decision.classification == "recovered"
+    assert not decision.admitted
+    assert decision.final_index is None
+    assert decision.proposed_final_index == 0
     assert decision.markdown_start_offset == markdown.index(body)
     assert decision.reasons == ("automatic recovery disabled by rollout policy",)
+    assert [row["statement"] for row in result.proposed_statements] == [body]
+    assert result.proposed_tex_index_to_final_index == ((0, 0),)
     assert result.totals.proposed_recovered == 1
     assert result.totals.recovered == 0
+
+
+def test_diagnostics_and_enabled_modes_share_the_same_virtual_plan() -> None:
+    body = "A complete source statement has one deterministic virtual admission."
+    markdown = f"# Theorem 5\n\n{body}"
+    tex_result = _tex_result((_statement(0, body, display_number="5"),))
+
+    diagnostics = reconcile_statements(
+        [], markdown_text=markdown, tex_result=tex_result
+    )
+    enabled = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        policy=_enabled_policy(),
+    )
+
+    assert diagnostics.plan_identity == enabled.plan_identity
+    assert diagnostics.proposed_statements == enabled.proposed_statements
+    assert (
+        diagnostics.proposed_tex_index_to_final_index
+        == enabled.proposed_tex_index_to_final_index
+    )
+    assert not diagnostics.tex_results[0].admitted
+    assert enabled.tex_results[0].admitted
+
+
+def test_spanless_llm_row_makes_recovery_order_ambiguous_without_moving_rows() -> None:
+    recovered = "A source-only theorem appears before all represented exact anchors."
+    spanless = "The first LLM row has no exact OCR span but keeps source order."
+    later = "The later represented lemma has one exact OCR span."
+    markdown = f"{recovered}\n\n{spanless}\n\n{later}"
+    later_start = markdown.index(later)
+
+    result = reconcile_statements(
+        [
+            _llm(spanless, index=0),
+            _llm(later, index=1, statement_type="Lemma"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex_result(
+            (
+                _statement(0, recovered),
+                _statement(1, later, statement_type="lemma"),
+            )
+        ),
+        llm_spans={0: None, 1: (later_start, later_start + len(later))},
+        policy=_enabled_policy(),
+    )
+
+    assert [row["statement"] for row in result.statements] == [spanless, later]
+    assert result.tex_results[0].classification == "ambiguous"
+    assert "multiple recovery insertion slots" in result.tex_results[0].reasons[0]
+
+
+def test_proof_candidate_cannot_contain_another_statement_interval() -> None:
+    theorem = "The owner theorem has an exact OCR statement interval."
+    lemma = "A separate lemma interrupts the apparent proof body."
+    prefix = "Choose arbitrary points and repeatedly apply compactness to the nested closed subsets."
+    suffix = "The resulting common point satisfies every condition and completes the desired argument."
+    tex_proof = f"{prefix} {suffix}"
+    markdown = f"{theorem}\n\n# Proof\n\n{prefix}\n\n{lemma}\n\n{suffix}"
+    proof = _proof(0, tex_proof, owner_id="tex-statement-0")
+    lemma_start = markdown.index(lemma)
+
+    result = reconcile_statements(
+        [_llm(theorem, index=0), _llm(lemma, index=1, statement_type="Lemma")],
+        markdown_text=markdown,
+        tex_result=_tex_result(
+            (
+                _statement(0, theorem, proof_ids=(proof.proof_id,)),
+                _statement(1, lemma, statement_type="lemma"),
+            ),
+            proofs=(proof,),
+        ),
+        llm_spans={
+            0: (0, len(theorem)),
+            1: (lemma_start, lemma_start + len(lemma)),
+        },
+    )
+
+    outcome = result.tex_results[0].proofs[0]
+    assert outcome.classification == "statement_overlap"
+    assert not outcome.accepted_for_attachment
+    assert result.statements[0]["proof"] is None
+
+
+def test_multiple_accepted_proofs_claim_one_singular_statement_field() -> None:
+    theorem = "The theorem has two independently located proof candidates."
+    first_text = "The first argument applies compactness and establishes the result."
+    second_text = "The second argument applies duality and reaches the same conclusion."
+    markdown = f"{theorem}\n\n# Proof\n\n{first_text}\n\n# Proof\n\n{second_text}"
+    first = _proof(0, first_text, owner_id="tex-statement-0")
+    second = _proof(1, second_text, owner_id="tex-statement-0")
+
+    result = reconcile_statements(
+        [_llm(theorem, index=0)],
+        markdown_text=markdown,
+        tex_result=_tex_result(
+            (
+                _statement(
+                    0,
+                    theorem,
+                    proof_ids=(second.proof_id, first.proof_id),
+                ),
+            ),
+            proofs=(second, first),
+        ),
+        llm_spans={0: (0, len(theorem))},
+    )
+
+    assert result.statements[0]["proof"] == first_text
+    assert [row.proof_id for row in result.tex_results[0].proofs] == [
+        first.proof_id,
+        second.proof_id,
+    ]
+    assert [row.classification for row in result.tex_results[0].proofs] == [
+        "attached",
+        "attachment_conflict",
+    ]
+    assert result.totals.proofs_total == 2
+    assert result.totals.proofs_proposed_attached == 1
+    assert result.totals.proofs_attached == 1
+    assert result.totals.proofs_already_complete == 0
+    assert result.totals.proofs_abstained == 1
+
+
+def test_result_contract_rejects_mapping_row_and_total_inconsistency() -> None:
+    body = "A matched theorem produces one internally consistent result row."
+    result = reconcile_statements(
+        [_llm(body, index=0)],
+        markdown_text=body,
+        tex_result=_tex_result((_statement(0, body),)),
+        llm_spans={0: (0, len(body))},
+    )
+
+    with pytest.raises(ValueError, match="invalid TeX index"):
+        replace(result, tex_index_to_final_index=((1, 0),))
+
+    inconsistent_admission = replace(
+        result.tex_results[0],
+        admitted=False,
+    )
+    with pytest.raises(ValueError, match="admission disagrees"):
+        replace(result, tex_results=(inconsistent_admission,))
+
+    inconsistent_proposed = replace(
+        result.tex_results[0],
+        proposed_final_index=None,
+    )
+    with pytest.raises(ValueError, match="absent from proposed union"):
+        replace(result, tex_results=(inconsistent_proposed,))
+
+    with pytest.raises(ValueError, match="total matched is inconsistent"):
+        replace(result, totals=replace(result.totals, matched=0))
+
+
+def test_matched_rows_record_visible_label_provenance() -> None:
+    body = "A matched theorem retains the authoritative visible label source."
+    markdown = f"# Theorem 7\n\n{body}"
+    start = markdown.index(body)
+    result = reconcile_statements(
+        [_llm(body, index=0, author_label="7")],
+        markdown_text=markdown,
+        tex_result=_tex_result((_statement(0, body, display_number="7"),)),
+        llm_spans={0: (start, start + len(body))},
+    )
+
+    assert result.tex_results[0].visible_label_source == "ocr_heading"
+
+
+def test_unknown_proof_identity_is_a_fatal_source_graph_invariant() -> None:
+    body = "A valid statement cannot point at a missing typed proof identity."
+    with pytest.raises(ValueError, match="references unknown proof"):
+        reconcile_statements(
+            [_llm(body, index=0)],
+            markdown_text=body,
+            tex_result=_tex_result(
+                (_statement(0, body, proof_ids=("missing-proof",)),)
+            ),
+            llm_spans={0: (0, len(body))},
+        )
 
 
 def test_enrichment_projects_tex_edges_after_ordinary_resolution() -> None:

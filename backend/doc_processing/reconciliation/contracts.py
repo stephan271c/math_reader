@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from doc_processing.extraction.contracts import FlattenedStatementPayload
 
 
-RECONCILIATION_SCHEMA_VERSION = 1
+RECONCILIATION_SCHEMA_VERSION = 2
 
 StatementClassification = Literal[
     "matched", "recovered", "ambiguous", "unmatched", "invalid", "excluded"
@@ -21,6 +21,9 @@ ProofClassification = Literal[
     "ambiguous",
     "truncated",
     "before_owner",
+    "overlapping_owner",
+    "statement_overlap",
+    "attachment_conflict",
     "owner_unreliable",
     "owner_not_represented",
 ]
@@ -32,7 +35,7 @@ class ReconciliationPolicy:
     """All precision-sensitive thresholds for one deterministic policy version."""
 
     version: str = "tex-ocr-reconciliation-v1"
-    automatic_recovery_enabled: bool = True
+    automatic_recovery_enabled: bool = False
     duplicate_min_composite: float = 0.86
     duplicate_min_recall: float = 0.92
     duplicate_min_precision: float = 0.82
@@ -142,6 +145,8 @@ class TexStatementReconciliation:
     classification: StatementClassification
     matched_llm_index: int | None
     final_index: int | None
+    proposed_final_index: int | None
+    admitted: bool
     canonical_type: str
     type_conflict: str | None
     matching_method: str | None
@@ -168,7 +173,10 @@ class ReconciliationTotals:
     unmatched: int
     invalid: int
     excluded: int
+    proofs_total: int
+    proofs_proposed_attached: int
     proofs_attached: int
+    proofs_already_complete: int
     proofs_abstained: int
 
 
@@ -180,8 +188,11 @@ class ReconciliationResult:
     policy_version: str
     identity: str
     statements: tuple[FlattenedStatementPayload, ...]
+    proposed_statements: tuple[FlattenedStatementPayload, ...]
     tex_results: tuple[TexStatementReconciliation, ...]
     tex_index_to_final_index: tuple[tuple[int, int], ...]
+    proposed_tex_index_to_final_index: tuple[tuple[int, int], ...]
+    plan_identity: str
     unowned_proofs: tuple[ProofReconciliation, ...]
     totals: ReconciliationTotals
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
@@ -189,16 +200,146 @@ class ReconciliationResult:
     def __post_init__(self) -> None:
         if self.schema_version != RECONCILIATION_SCHEMA_VERSION:
             raise ValueError("unsupported reconciliation schema version")
-        keys = [key for key, _ in self.tex_index_to_final_index]
-        values = [value for _, value in self.tex_index_to_final_index]
-        if keys != sorted(keys) or len(keys) != len(set(keys)):
-            raise ValueError("TeX reconciliation mapping must have sorted unique keys")
-        if len(values) != len(set(values)):
-            raise ValueError("TeX reconciliation mapping must be one-to-one")
-        if any(value < 0 or value >= len(self.statements) for value in values):
+        self._validate_mapping(
+            self.tex_index_to_final_index,
+            key_upper_bound=len(self.tex_results),
+            upper_bound=len(self.statements),
+            description="TeX reconciliation mapping",
+        )
+        self._validate_mapping(
+            self.proposed_tex_index_to_final_index,
+            key_upper_bound=len(self.tex_results),
+            upper_bound=len(self.proposed_statements),
+            description="proposed TeX reconciliation mapping",
+        )
+        self._validate_union(self.statements, description="final statement union")
+        self._validate_union(
+            self.proposed_statements,
+            description="proposed statement union",
+        )
+        if not self.plan_identity:
+            raise ValueError("reconciliation plan identity must not be empty")
+        self._validate_result_consistency()
+
+    def _validate_result_consistency(self) -> None:
+        actual_mapping = dict(self.tex_index_to_final_index)
+        proposed_mapping = dict(self.proposed_tex_index_to_final_index)
+        expected_actual: dict[int, int] = {}
+        expected_proposed: dict[int, int] = {}
+        classification_counts = {
+            "matched": 0,
+            "recovered": 0,
+            "ambiguous": 0,
+            "unmatched": 0,
+            "invalid": 0,
+            "excluded": 0,
+        }
+        proofs: list[tuple[ProofReconciliation, bool]] = []
+        for expected_tex_index, row in enumerate(self.tex_results):
+            if row.tex_index != expected_tex_index:
+                raise ValueError("TeX reconciliation rows must use contiguous indices")
+            classification_counts[row.classification] += 1
+            if row.admitted != (row.final_index is not None):
+                raise ValueError(
+                    "TeX reconciliation admission disagrees with final index"
+                )
+            if row.final_index is not None:
+                expected_actual[row.tex_index] = row.final_index
+                if row.proposed_final_index is None:
+                    raise ValueError("admitted TeX row is absent from proposed union")
+            if row.proposed_final_index is not None:
+                expected_proposed[row.tex_index] = row.proposed_final_index
+            proofs.extend((proof, row.admitted) for proof in row.proofs)
+        proofs.extend((proof, False) for proof in self.unowned_proofs)
+        if actual_mapping != expected_actual:
+            raise ValueError("TeX reconciliation mapping disagrees with result rows")
+        if proposed_mapping != expected_proposed:
+            raise ValueError("proposed TeX mapping disagrees with result rows")
+
+        total_values = tuple(
+            getattr(self.totals, name) for name in self.totals.__slots__
+        )
+        if any(
+            not isinstance(value, int) or isinstance(value, bool) or value < 0
+            for value in total_values
+        ):
+            raise ValueError("reconciliation totals must be non-negative integers")
+        expected_totals = {
+            "tex_total": len(self.tex_results),
+            "final_total": len(self.statements),
+            "matched": classification_counts["matched"],
+            "proposed_recovered": classification_counts["recovered"],
+            "recovered": sum(
+                row.classification == "recovered" and row.admitted
+                for row in self.tex_results
+            ),
+            "ambiguous": classification_counts["ambiguous"],
+            "unmatched": classification_counts["unmatched"],
+            "invalid": classification_counts["invalid"],
+            "excluded": classification_counts["excluded"],
+            "proofs_total": len(proofs),
+            "proofs_proposed_attached": sum(
+                proof.accepted_for_attachment for proof, _ in proofs
+            ),
+            "proofs_attached": sum(
+                proof.accepted_for_attachment and owner_admitted
+                for proof, owner_admitted in proofs
+            ),
+            "proofs_already_complete": sum(
+                proof.classification == "already_complete" for proof, _ in proofs
+            ),
+            "proofs_abstained": sum(
+                not proof.accepted_for_attachment
+                and proof.classification != "already_complete"
+                for proof, _ in proofs
+            ),
+        }
+        for field_name, expected in expected_totals.items():
+            if getattr(self.totals, field_name) != expected:
+                raise ValueError(f"reconciliation total {field_name} is inconsistent")
+        if len(self.statements) != self.totals.llm_total + self.totals.recovered:
+            raise ValueError("final statement total disagrees with LLM/recovery totals")
+        if (
+            len(self.proposed_statements)
+            != self.totals.llm_total + self.totals.proposed_recovered
+        ):
             raise ValueError(
-                "TeX reconciliation mapping contains an invalid final index"
+                "proposed statement total disagrees with LLM/recovery totals"
             )
+
+    @staticmethod
+    def _validate_union(
+        statements: tuple[FlattenedStatementPayload, ...],
+        *,
+        description: str,
+    ) -> None:
+        for index, statement in enumerate(statements):
+            if statement.get("index") != index:
+                raise ValueError(f"{description} has a non-contiguous index")
+            if (
+                not isinstance(statement.get("statement"), str)
+                or not statement["statement"].strip()
+            ):
+                raise ValueError(f"{description} contains invalid statement text")
+
+    @staticmethod
+    def _validate_mapping(
+        mapping: tuple[tuple[int, int], ...],
+        *,
+        key_upper_bound: int,
+        upper_bound: int,
+        description: str,
+    ) -> None:
+        keys = [key for key, _ in mapping]
+        values = [value for _, value in mapping]
+        if keys != sorted(keys) or len(keys) != len(set(keys)):
+            raise ValueError(f"{description} must have sorted unique keys")
+        if any(key < 0 or key >= key_upper_bound for key in keys):
+            raise ValueError(f"{description} contains an invalid TeX index")
+        if len(values) != len(set(values)):
+            raise ValueError(f"{description} must be one-to-one")
+        if any(value < 0 or value >= upper_bound for value in values):
+            raise ValueError(f"{description} contains an invalid final index")
 
     def final_index_for_tex(self, tex_index: int) -> int | None:
         for candidate_index, final_index in self.tex_index_to_final_index:

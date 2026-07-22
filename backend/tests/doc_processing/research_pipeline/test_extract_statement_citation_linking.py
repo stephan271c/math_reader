@@ -3,7 +3,7 @@ import tempfile
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.bibliography import (
+from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
 from tests.doc_processing.research_pipeline.extract_statement_linking_helpers import (

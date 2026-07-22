@@ -128,3 +128,37 @@ def test_reference_resolution_state_clears_absent_metadata_on_apply() -> None:
     assert "resolved_indices" not in ref
     assert "candidate_resolutions" not in ref
     assert "sub_locator" not in ref
+
+
+def test_statement_target_replacement_is_complete_and_atomic() -> None:
+    ref = {
+        "resolved_index": 9,
+        "resolved_indices": [8, 9],
+        "resolved_type": "Definition",
+        "resolved_author_label": "old",
+        "resolved_system_number": "old-system",
+        "resolution_method": "ambiguous",
+        "resolution_confidence": "low",
+        "candidate_resolutions": [{"index": 8}],
+        "sub_locator": "(a)",
+    }
+
+    ReferenceResolutionState.for_statement_target(
+        index=2,
+        statement={
+            "type": "Theorem",
+            "author_label": "4.1",
+            "system_number": "3",
+        },
+        method="tex_source_graph_override",
+        confidence="high",
+    ).apply_to_payload(ref)
+
+    assert ref == {
+        "resolved_index": 2,
+        "resolved_type": "Theorem",
+        "resolved_author_label": "4.1",
+        "resolved_system_number": "3",
+        "resolution_method": "tex_source_graph_override",
+        "resolution_confidence": "high",
+    }

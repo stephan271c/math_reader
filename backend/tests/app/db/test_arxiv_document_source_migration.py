@@ -6,6 +6,7 @@ from uuid import uuid4
 from alembic import command
 import pytest
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from tests.app.db.migration_test_support import migration_database
 
@@ -110,3 +111,117 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
 
         command.downgrade(config, "0041_chat_context_snapshot_shapes")
         assert "arxiv_document_sources" not in inspect(engine).get_table_names()
+
+
+def test_arxiv_source_invariant_migration_repairs_and_rejects_partial_payloads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "arxiv-source-invariant-migration.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, "0042_add_arxiv_document_sources")
+        unavailable_document_id = uuid4().hex
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO documents (
+                        id, title, original_filename, file_size,
+                        checksum_sha256, status
+                    ) VALUES (
+                        :document_id, 'arXiv invariant', 'paper.pdf', 10,
+                        :checksum, 'uploaded'
+                    )
+                    """
+                ),
+                {"document_id": unavailable_document_id, "checksum": "a" * 64},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO arxiv_document_sources (
+                        document_id, base_id, requested_version,
+                        resolved_arxiv_id, resolved_version, abstract_url,
+                        pdf_url, source_url, source_fetch_status,
+                        source_fetch_diagnostic, source_archive, source_size,
+                        source_magic_type, source_sha256
+                    ) VALUES (
+                        :document_id, '2012.40013', NULL,
+                        '2012.40013v2', 2,
+                        'https://arxiv.org/abs/2012.40013v2',
+                        'https://arxiv.org/pdf/2012.40013v2.pdf',
+                        'https://arxiv.org/e-print/2012.40013v2',
+                        'unavailable', 'source_http_404', :archive, 6,
+                        'tex', :source_sha256
+                    )
+                    """
+                ),
+                {
+                    "document_id": unavailable_document_id,
+                    "archive": b"source",
+                    "source_sha256": "b" * 64,
+                },
+            )
+
+        command.upgrade(config, "0043_harden_arxiv_source_invariants")
+
+        constraints = {
+            constraint["name"]
+            for constraint in inspect(engine).get_check_constraints(
+                "arxiv_document_sources"
+            )
+        }
+        assert "ck_arxiv_sources_complete_downloaded_payload" in constraints
+        with engine.connect() as connection:
+            repaired = connection.execute(
+                text(
+                    """
+                    SELECT source_archive, source_size, source_magic_type, source_sha256
+                    FROM arxiv_document_sources
+                    WHERE document_id = :document_id
+                    """
+                ),
+                {"document_id": unavailable_document_id},
+            ).one()
+        assert repaired == (None, None, None, None)
+
+        downloaded_document_id = uuid4().hex
+        with pytest.raises(IntegrityError):
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO documents (
+                            id, title, original_filename, file_size,
+                            checksum_sha256, status
+                        ) VALUES (
+                            :document_id, 'arXiv invalid', 'paper.pdf', 10,
+                            :checksum, 'uploaded'
+                        )
+                        """
+                    ),
+                    {"document_id": downloaded_document_id, "checksum": "c" * 64},
+                )
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO arxiv_document_sources (
+                            document_id, base_id, requested_version,
+                            resolved_arxiv_id, resolved_version, abstract_url,
+                            pdf_url, source_url, source_fetch_status,
+                            source_fetch_diagnostic
+                        ) VALUES (
+                            :document_id, '2012.40013', NULL,
+                            '2012.40013v2', 2,
+                            'https://arxiv.org/abs/2012.40013v2',
+                            'https://arxiv.org/pdf/2012.40013v2.pdf',
+                            'https://arxiv.org/e-print/2012.40013v2',
+                            'downloaded', 'source_downloaded'
+                        )
+                        """
+                    ),
+                    {"document_id": downloaded_document_id},
+                )

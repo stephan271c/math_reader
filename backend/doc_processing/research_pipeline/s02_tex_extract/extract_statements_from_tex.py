@@ -12,7 +12,6 @@ import argparse
 import json
 import shutil
 from pathlib import Path
-from typing import Any
 
 from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
@@ -60,64 +59,6 @@ class _ResearchAuxCompiler:
             had_errors=had_errors,
             metadata=metadata,
         )
-
-
-def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
-    """Build a stable key from extraction spans before private metadata is removed."""
-    source_file_rel = str(stmt.get("source_file_rel") or stmt.get("source_file") or "")
-    statement_type = str(stmt.get("type") or "")
-    label = stmt.get("label")
-
-    span = stmt.get("_statement_span")
-    span_key = (
-        (int(span[0]), int(span[1]))
-        if isinstance(span, tuple) and len(span) == 2
-        else None
-    )
-
-    line_span = stmt.get("_statement_line_span")
-    line_span_key = (
-        (int(line_span[0]), int(line_span[1]))
-        if isinstance(line_span, tuple) and len(line_span) == 2
-        else None
-    )
-
-    proof_span = stmt.get("_proof_span")
-    proof_span_key = (
-        (int(proof_span[0]), int(proof_span[1]))
-        if isinstance(proof_span, tuple) and len(proof_span) == 2
-        else None
-    )
-
-    if span_key is not None or line_span_key is not None or isinstance(label, str):
-        return (
-            statement_type,
-            source_file_rel,
-            label or "",
-            span_key,
-            line_span_key,
-            proof_span_key,
-        )
-
-    # Fallback for non-standard rows that lack extraction metadata.
-    return (statement_type, source_file_rel, str(stmt.get("statement") or ""))
-
-
-def _dedupe_statement_rows(
-    statements: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], int]:
-    """Remove duplicate statement rows introduced by multi-file source trees."""
-    seen: set[tuple[Any, ...]] = set()
-    unique: list[dict[str, Any]] = []
-    duplicate_rows = 0
-    for stmt in statements:
-        key = _statement_dedupe_key(stmt)
-        if key in seen:
-            duplicate_rows += 1
-            continue
-        seen.add(key)
-        unique.append(stmt)
-    return unique, duplicate_rows
 
 
 def process_paper(

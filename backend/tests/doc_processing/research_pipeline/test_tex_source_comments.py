@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.syntax.comments import (
+from doc_processing.tex_source.latex_utils.syntax.comments import (
     is_position_commented,
 )
 

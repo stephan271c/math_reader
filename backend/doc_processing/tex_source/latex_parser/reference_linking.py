@@ -19,6 +19,7 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from ..reference_linking.mention_contracts import ReferenceMention
+from ..reference_linking.contracts import ReferenceTarget
 from ..reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
@@ -142,6 +143,7 @@ def link_references(
     aux_compile_available: bool,
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
+    linked_targets: list[ReferenceTarget] | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve extracted references and attach public payloads to statements."""
     targets = enrich_tex_reference_target_index(
@@ -219,4 +221,6 @@ def link_references(
             cleaned_refs.append(cleaned)
         statement["references"] = cleaned_refs
 
+    if linked_targets is not None:
+        linked_targets.extend(registry.reference_targets)
     return registry.ref_objects

@@ -14,14 +14,11 @@ import argparse
 import json
 from pathlib import Path
 
-from project_paths import DATA_ROOT
-
-from .extract_statements_from_tex import (
-    _dedupe_statement_rows,
-    discover_statement_environments,
-    normalize_latex_structure_aliases,
+from doc_processing.tex_source import extract_tex_directory
+from doc_processing.tex_source.latex_parser.statement_extraction import (
     parse_statements,
 )
+from project_paths import DATA_ROOT
 
 
 def count_environments_in_tex(
@@ -62,42 +59,29 @@ def count_source_statements(source_dir: Path) -> dict[str, int]:
 
 def extract_source_statements(source_dir: Path) -> list[dict]:
     """Extract statement records from a source tree using production setup."""
-    tex_files = sorted(source_dir.rglob("*.tex"))
-    raw_tex_contents: dict[Path, str] = {}
-    tex_contents_by_rel_path: dict[str, str] = {}
-
-    for tex_file in tex_files:
-        raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
-        source_file_rel = tex_file.relative_to(source_dir).as_posix()
-        raw_tex_contents[tex_file] = raw_content
-        tex_contents_by_rel_path[source_file_rel] = raw_content
-
-    statement_env_names, statement_env_to_type = discover_statement_environments(
-        tex_contents_by_rel_path
-    )
-
-    statements: list[dict] = []
-    for tex_file in tex_files:
-        source_file_rel = tex_file.relative_to(source_dir).as_posix()
-        raw_content = raw_tex_contents[tex_file]
-        normalized_content = normalize_latex_structure_aliases(
-            raw_content,
-            statement_env_names,
-        )
-        statements.extend(
-            parse_statements(
-                raw_content,
-                tex_file,
-                normalized_content=normalized_content,
-                source_file_rel=source_file_rel,
-                statement_env_names=statement_env_names,
-                statement_env_to_type=statement_env_to_type,
-            )
-        )
-
-    if len(tex_files) > 1:
-        statements, _ = _dedupe_statement_rows(statements)
-    return statements
+    result = extract_tex_directory(source_dir)
+    return [
+        {
+            "type": statement.canonical_type,
+            "label": statement.latex_label,
+            "statement": statement.raw_tex,
+            "source_file_rel": statement.span.source_file,
+            "line_number": (
+                statement.environment_span.line_start
+                if statement.environment_span is not None
+                else statement.span.line_start
+            ),
+            "_statement_span": (
+                (statement.environment_span or statement.span).char_start,
+                (statement.environment_span or statement.span).char_end,
+            ),
+            "_statement_line_span": (
+                (statement.environment_span or statement.span).line_start,
+                (statement.environment_span or statement.span).line_end,
+            ),
+        }
+        for statement in result.statements
+    ]
 
 
 def _statement_diagnostic(statement: dict) -> dict:

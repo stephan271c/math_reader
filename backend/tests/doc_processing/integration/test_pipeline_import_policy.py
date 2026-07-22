@@ -405,11 +405,6 @@ def test_legacy_statement_verifier_package_is_absent() -> None:
             ("__all__", "ReferencePolicy"),
             id="package-root-latex-utils",
         ),
-        pytest.param(
-            "doc_processing.research_pipeline.s02_tex_extract.latex_parser",
-            ("__all__", "parse_statements"),
-            id="package-root-latex-parser",
-        ),
     ],
 )
 def test_removed_compatibility_symbols_remain_absent(
@@ -623,34 +618,3 @@ def test_imports_do_not_load_matching_scoring_or_rapidfuzz(
     probe = run_json_probe(probe_code)
 
     assert probe == expected
-
-
-def test_latex_parser_root_import_does_not_load_implementation_modules() -> None:
-    probe = run_json_probe(
-        """
-        import json
-        import sys
-
-        import doc_processing.research_pipeline.s02_tex_extract.latex_parser as latex_parser
-
-        print(json.dumps({
-            "latex_utils_root": "doc_processing.latex_utils" in sys.modules,
-            "module": latex_parser.__name__,
-            "reference_linking": (
-                "doc_processing.research_pipeline.s02_tex_extract."
-                "latex_parser.reference_linking"
-            ) in sys.modules,
-            "statement_extraction": (
-                "doc_processing.research_pipeline.s02_tex_extract."
-                "latex_parser.statement_extraction"
-            ) in sys.modules,
-        }, sort_keys=True))
-        """
-    )
-
-    assert probe == {
-        "latex_utils_root": False,
-        "module": "doc_processing.research_pipeline.s02_tex_extract.latex_parser",
-        "reference_linking": False,
-        "statement_extraction": False,
-    }

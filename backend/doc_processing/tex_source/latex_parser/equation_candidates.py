@@ -30,9 +30,15 @@ def extract_equation_candidates(
     source_file_rel: str | None,
     blocked_spans: list[tuple[int, int]],
     aux_label_to_number: dict[str, str],
+    raw_tex_content: str | None = None,
+    normalized_to_raw: tuple[int, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """Collect labelled or numbered equation environments outside blocked spans."""
-    lines, line_positions_index = line_positions(tex_content)
+    raw_text = raw_tex_content if raw_tex_content is not None else tex_content
+    raw_boundaries = normalized_to_raw or tuple(range(len(tex_content) + 1))
+    if len(raw_boundaries) != len(tex_content) + 1:
+        raise ValueError("normalized-to-raw boundary map has the wrong length")
+    lines, line_positions_index = line_positions(raw_text)
 
     candidates: list[dict[str, Any]] = []
     canonical_source_file_rel = source_file_rel or source_file
@@ -82,19 +88,23 @@ def extract_equation_candidates(
         if not labels and not display_numbers:
             continue
 
-        stmt_line = line_number_from_pos(line_positions_index, start)
+        raw_start = raw_boundaries[start]
+        raw_end = raw_boundaries[end]
+        raw_body_start = raw_boundaries[env.body_start]
+        raw_body_end = raw_boundaries[env.body_end]
+        stmt_line = line_number_from_pos(line_positions_index, raw_start)
         line_context = extract_line_context(lines, stmt_line)
 
         candidates.append(
             {
                 "source_file": source_file,
                 "source_file_rel": canonical_source_file_rel,
-                "char_start": start,
-                "char_end": end,
+                "char_start": raw_start,
+                "char_end": raw_end,
                 "line_number": stmt_line,
                 "display_numbers": display_numbers,
                 "latex_labels": labels,
-                "content_excerpt": body.strip()[:220],
+                "content_excerpt": raw_text[raw_body_start:raw_body_end].strip()[:220],
                 "line_context": line_context,
             }
         )

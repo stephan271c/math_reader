@@ -82,8 +82,10 @@ def _should_normalize_shorthand_use(
     )
 
 
-def normalize_shorthand_env_endings(tex_content: str) -> str:
-    """Rewrite recognized shorthand endings without changing unrelated TeX."""
+def shorthand_env_end_replacements(
+    tex_content: str,
+) -> list[tuple[int, int, str]]:
+    """Return validated shorthand replacements in raw-source coordinates."""
     definitions = collect_latex_definitions(tex_content)
     definition_spans = merge_spans(
         [(definition.start, definition.end) for definition in definitions]
@@ -102,6 +104,12 @@ def normalize_shorthand_env_endings(tex_content: str) -> str:
             (use.start, use.end, rf"\end{{{END_COMMAND_TO_ENV[use.command]}}}")
         )
 
+    return replacements
+
+
+def normalize_shorthand_env_endings(tex_content: str) -> str:
+    """Rewrite recognized shorthand endings without changing unrelated TeX."""
+    replacements = shorthand_env_end_replacements(tex_content)
     if not replacements:
         return tex_content
 
@@ -119,4 +127,5 @@ __all__ = [
     "END_COMMAND_TO_ENV",
     "ShorthandCommandUse",
     "normalize_shorthand_env_endings",
+    "shorthand_env_end_replacements",
 ]

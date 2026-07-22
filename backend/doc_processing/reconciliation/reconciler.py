@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from types import MappingProxyType
 from typing import Any, cast
 
 from core.digests import canonical_json_sha256, sha256_hex
@@ -40,13 +43,53 @@ class _DuplicateCandidate:
     scores: ReconciliationScores
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
+class _LlmRow:
+    payload: Mapping[str, Any]
+    span: tuple[int, int] | None
+    llm_index: int
+    tex_index: int | None
+    label_source: VisibleLabelSource | None
+
+
+@dataclass(frozen=True, slots=True)
+class _RecoveryEvidence:
+    tex_index: int
+    statement: TexStatement
+    decision: OcrLocationDecision
+    span: tuple[int, int]
+    author_label: str | None
+    label_source: VisibleLabelSource
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedRecovery:
+    evidence: _RecoveryEvidence
+    insertion_slot: int
+
+
+@dataclass(frozen=True, slots=True)
 class _UnionRow:
-    payload: dict[str, Any]
+    payload: Mapping[str, Any]
     span: tuple[int, int] | None
     llm_index: int | None
     tex_index: int | None
     label_source: VisibleLabelSource | None
+    is_recovery: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _DuplicatePhase:
+    llm_rows: tuple[_LlmRow, ...]
+    assigned: Mapping[int, int]
+    results: Mapping[int, TexStatementReconciliation]
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmissionPhase:
+    llm_rows: tuple[_LlmRow, ...]
+    planned_recoveries: tuple[_PlannedRecovery, ...]
+    results: Mapping[int, TexStatementReconciliation]
 
 
 def build_reconciliation_identity(
@@ -98,6 +141,23 @@ def build_reconciliation_identity(
             "tex": tex_payload,
         },
         ensure_ascii=False,
+    )
+
+
+def _build_plan_identity(
+    *,
+    markdown_text: str,
+    llm_statements: Sequence[Mapping[str, Any]],
+    tex_result: TexExtractionResult | None,
+    policy: ReconciliationPolicy,
+) -> str:
+    """Identify matcher decisions independently of the rollout admission switch."""
+
+    return build_reconciliation_identity(
+        markdown_text=markdown_text,
+        llm_statements=llm_statements,
+        tex_result=tex_result,
+        policy=replace(policy, automatic_recovery_enabled=False),
     )
 
 
@@ -307,6 +367,8 @@ def _tex_result_row(
     classification: str,
     matched_llm_index: int | None = None,
     final_index: int | None = None,
+    proposed_final_index: int | None = None,
+    admitted: bool = False,
     type_conflict: str | None = None,
     matching_method: str | None = None,
     scores: ReconciliationScores | None = None,
@@ -322,6 +384,8 @@ def _tex_result_row(
         classification=cast(Any, classification),
         matched_llm_index=matched_llm_index,
         final_index=final_index,
+        proposed_final_index=proposed_final_index,
+        admitted=admitted,
         canonical_type=statement.canonical_type,
         type_conflict=type_conflict,
         matching_method=matching_method,
@@ -336,12 +400,142 @@ def _tex_result_row(
     )
 
 
-def _union_sort_key(row: _UnionRow) -> tuple[int, int, int]:
-    if row.span is not None:
-        return row.span[0], 0, row.span[1]
-    # Missing LLM offsets remain stable and after exact-position rows. Integrated
-    # pipeline calls provide chunk-derived spans for normal LLM rows.
-    return 2**62, 1, row.llm_index if row.llm_index is not None else 2**31
+def _validated_llm_rows(
+    llm_statements: Sequence[FlattenedStatementPayload],
+    spans: Mapping[int, tuple[int, int] | None],
+    *,
+    markdown_length: int,
+) -> tuple[_LlmRow, ...]:
+    """Freeze validated LLM inputs before any ownership decision is made."""
+
+    rows: list[_LlmRow] = []
+    previous_exact_end = -1
+    for position, statement in enumerate(llm_statements):
+        source_index = statement.get("index")
+        if source_index != position:
+            raise ValueError(
+                "flattened LLM statement indices must be contiguous and source ordered"
+            )
+        span = spans.get(position)
+        if span is not None:
+            start, end = span
+            if (
+                isinstance(start, bool)
+                or isinstance(end, bool)
+                or not isinstance(start, int)
+                or not isinstance(end, int)
+                or not 0 <= start < end <= markdown_length
+            ):
+                raise ValueError(f"LLM statement {position} has an invalid OCR span")
+            if start < previous_exact_end:
+                raise ValueError(
+                    "exact LLM statement spans contradict the flattened source order"
+                )
+            previous_exact_end = end
+        rows.append(
+            _LlmRow(
+                payload=MappingProxyType(deepcopy(dict(statement))),
+                span=span,
+                llm_index=position,
+                tex_index=None,
+                label_source=None,
+            )
+        )
+    unknown_span_indices = set(spans) - set(range(len(rows)))
+    if unknown_span_indices:
+        raise ValueError("LLM span mapping contains an unknown statement index")
+    return tuple(rows)
+
+
+def _insertion_slot_for_span(
+    llm_rows: Sequence[_LlmRow],
+    candidate_span: tuple[int, int],
+) -> tuple[int | None, str | None]:
+    """Return the only source-order slot proved by exact LLM spans.
+
+    Spanless rows retain their original relative order.  If they leave more than
+    one possible insertion slot, recovery abstains instead of moving them.
+    """
+
+    if not llm_rows:
+        return 0, None
+    before = [
+        row.llm_index
+        for row in llm_rows
+        if row.span is not None and row.span[1] <= candidate_span[0]
+    ]
+    after = [
+        row.llm_index
+        for row in llm_rows
+        if row.span is not None and row.span[0] >= candidate_span[1]
+    ]
+    lower_slot = max(before, default=-1) + 1
+    upper_slot = min(after, default=len(llm_rows))
+    if lower_slot != upper_slot:
+        return None, "coarse LLM order leaves multiple recovery insertion slots"
+    return lower_slot, None
+
+
+def _ordered_union_rows(
+    llm_rows: Sequence[_LlmRow],
+    recoveries: Sequence[_PlannedRecovery],
+    *,
+    markdown_text: str,
+    include_recoveries: bool,
+) -> tuple[_UnionRow, ...]:
+    by_slot: dict[int, list[_PlannedRecovery]] = {}
+    if include_recoveries:
+        for recovery in recoveries:
+            by_slot.setdefault(recovery.insertion_slot, []).append(recovery)
+    output: list[_UnionRow] = []
+    for slot in range(len(llm_rows) + 1):
+        for recovery in sorted(
+            by_slot.get(slot, ()),
+            key=lambda item: (
+                item.evidence.span[0],
+                item.evidence.span[1],
+                item.evidence.tex_index,
+            ),
+        ):
+            evidence = recovery.evidence
+            output.append(
+                _UnionRow(
+                    payload=MappingProxyType(
+                        {
+                            "type": evidence.statement.canonical_type.title(),
+                            "author_label": evidence.author_label,
+                            "system_number": None,
+                            "inferred": False,
+                            "statement": markdown_text[
+                                evidence.span[0] : evidence.span[1]
+                            ],
+                            "proof": None,
+                            "equations": [],
+                            "references": [],
+                            "index": -1,
+                            "part_file": "__tex_reconciliation__.json",
+                            "part_statement_index": evidence.tex_index,
+                        }
+                    ),
+                    span=evidence.span,
+                    llm_index=None,
+                    tex_index=evidence.tex_index,
+                    label_source=evidence.label_source,
+                    is_recovery=True,
+                )
+            )
+        if slot < len(llm_rows):
+            row = llm_rows[slot]
+            output.append(
+                _UnionRow(
+                    payload=row.payload,
+                    span=row.span,
+                    llm_index=row.llm_index,
+                    tex_index=row.tex_index,
+                    label_source=row.label_source,
+                )
+            )
+    return tuple(output)
 
 
 def _proof_outcome(
@@ -352,6 +546,7 @@ def _proof_outcome(
     markdown_text: str,
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
+    statement_intervals: Sequence[tuple[int, int]],
     existing_proof_text: str | None = None,
 ) -> tuple[ProofReconciliation, tuple[int, int] | None]:
     ownership = proof.ownership
@@ -414,7 +609,7 @@ def _proof_outcome(
     decision = locate_ocr_content(
         markdown_text,
         proof.raw_tex,
-        start=min(len(markdown_text), owner_span[1] + 1),
+        start=min(len(markdown_text), owner_span[1]),
         kind="proof",
         policy=policy,
         location_index=location_index,
@@ -435,10 +630,93 @@ def _proof_outcome(
             min_length_ratio=policy.proof_min_length_ratio,
             max_length_ratio=policy.proof_max_length_ratio,
         )
+    if decision.best is not None:
+        best_candidate = decision.best.candidate
+        best_span = (best_candidate.start, best_candidate.end)
+        intersects_statement = any(
+            interval != owner_span
+            and best_span[0] < interval[1]
+            and interval[0] < best_span[1]
+            for interval in statement_intervals
+        )
+        if intersects_statement:
+            return (
+                ProofReconciliation(
+                    proof_id=proof.proof_id,
+                    owner_tex_id=owner_tex_id,
+                    classification="statement_overlap",
+                    ownership_method=ownership.association_method,
+                    location_method=best_candidate.method,
+                    best_score=decision.best.scores.composite,
+                    runner_up_score=(
+                        decision.runner_up.scores.composite
+                        if decision.runner_up is not None
+                        else None
+                    ),
+                    ambiguity_margin=decision.ambiguity_margin,
+                    markdown_start_offset=best_span[0],
+                    markdown_end_offset=best_span[1],
+                    strictly_after_owner=best_span[0] >= owner_span[1],
+                    accepted_for_attachment=False,
+                    reasons=("proof OCR span contains another statement",),
+                ),
+                None,
+            )
     if decision.accepted is not None:
         candidate = decision.accepted.candidate
         span = (candidate.start, candidate.end)
-        strictly_after = span[0] > owner_span[1]
+        strictly_after = span[0] >= owner_span[1]
+        overlaps_owner = span[0] < owner_span[1] and span[1] > owner_span[0]
+        intersects_statement = any(
+            interval != owner_span and span[0] < interval[1] and interval[0] < span[1]
+            for interval in statement_intervals
+        )
+        if overlaps_owner:
+            return (
+                ProofReconciliation(
+                    proof_id=proof.proof_id,
+                    owner_tex_id=owner_tex_id,
+                    classification="overlapping_owner",
+                    ownership_method=ownership.association_method,
+                    location_method=candidate.method,
+                    best_score=decision.accepted.scores.composite,
+                    runner_up_score=(
+                        decision.runner_up.scores.composite
+                        if decision.runner_up is not None
+                        else None
+                    ),
+                    ambiguity_margin=decision.ambiguity_margin,
+                    markdown_start_offset=span[0],
+                    markdown_end_offset=span[1],
+                    strictly_after_owner=False,
+                    accepted_for_attachment=False,
+                    reasons=("proof OCR span overlaps its owning statement",),
+                ),
+                None,
+            )
+        if intersects_statement:
+            return (
+                ProofReconciliation(
+                    proof_id=proof.proof_id,
+                    owner_tex_id=owner_tex_id,
+                    classification="statement_overlap",
+                    ownership_method=ownership.association_method,
+                    location_method=candidate.method,
+                    best_score=decision.accepted.scores.composite,
+                    runner_up_score=(
+                        decision.runner_up.scores.composite
+                        if decision.runner_up is not None
+                        else None
+                    ),
+                    ambiguity_margin=decision.ambiguity_margin,
+                    markdown_start_offset=span[0],
+                    markdown_end_offset=span[1],
+                    strictly_after_owner=strictly_after,
+                    accepted_for_attachment=False,
+                    reasons=("proof OCR span contains another statement",),
+                ),
+                None,
+            )
         if strictly_after and existing_complete:
             return (
                 ProofReconciliation(
@@ -498,11 +776,14 @@ def _proof_outcome(
     )
     if before.accepted is not None and before.accepted.candidate.start < owner_span[1]:
         candidate = before.accepted.candidate
+        overlaps_owner = candidate.end > owner_span[0]
         return (
             ProofReconciliation(
                 proof_id=proof.proof_id,
                 owner_tex_id=owner_tex_id,
-                classification="before_owner",
+                classification=(
+                    "overlapping_owner" if overlaps_owner else "before_owner"
+                ),
                 ownership_method=ownership.association_method,
                 location_method=candidate.method,
                 best_score=before.accepted.scores.composite,
@@ -514,7 +795,11 @@ def _proof_outcome(
                 markdown_end_offset=candidate.end,
                 strictly_after_owner=False,
                 accepted_for_attachment=False,
-                reasons=("proof OCR span is before or overlaps its owner",),
+                reasons=(
+                    "proof OCR span overlaps its owning statement"
+                    if overlaps_owner
+                    else "proof OCR span is before its owner",
+                ),
             ),
             None,
         )
@@ -542,7 +827,7 @@ def _proof_outcome(
                 decision.best.candidate.end if decision.best else None
             ),
             strictly_after_owner=(
-                decision.best.candidate.start > owner_span[1]
+                decision.best.candidate.start >= owner_span[1]
                 if decision.best is not None
                 else False
             ),
@@ -550,6 +835,430 @@ def _proof_outcome(
             reasons=(f"proof location abstained: {decision.reason}",),
         ),
         None,
+    )
+
+
+def _validate_tex_graph(tex_result: TexExtractionResult) -> dict[str, int]:
+    statement_indices = {
+        statement.tex_id: index for index, statement in enumerate(tex_result.statements)
+    }
+    if len(statement_indices) != len(tex_result.statements):
+        raise ValueError("TeX statement identities must be unique")
+    proof_by_id = {proof.proof_id: proof for proof in tex_result.proof_candidates}
+    if len(proof_by_id) != len(tex_result.proof_candidates):
+        raise ValueError("TeX proof identities must be unique")
+    listed_proofs: dict[str, str] = {}
+    for statement in tex_result.statements:
+        for proof_id in statement.proof_candidate_ids:
+            if proof_id not in proof_by_id:
+                raise ValueError(
+                    f"TeX statement {statement.tex_id!r} references unknown proof {proof_id!r}"
+                )
+            previous = listed_proofs.setdefault(proof_id, statement.tex_id)
+            if previous != statement.tex_id:
+                raise ValueError(
+                    f"TeX proof {proof_id!r} has multiple statement owners"
+                )
+    for proof in tex_result.proof_candidates:
+        owner_id = proof.ownership.owner_statement_id
+        if owner_id is not None and owner_id not in statement_indices:
+            raise ValueError(
+                f"TeX proof {proof.proof_id!r} names unknown owner {owner_id!r}"
+            )
+        if proof.ownership.association_status == "associated":
+            if owner_id is None or listed_proofs.get(proof.proof_id) != owner_id:
+                raise ValueError(
+                    f"associated TeX proof {proof.proof_id!r} has inconsistent ownership"
+                )
+    return statement_indices
+
+
+def _matched_label_source(
+    row: _LlmRow,
+    statement: TexStatement,
+    location_index: OcrLocationIndex,
+) -> VisibleLabelSource | None:
+    author_label = row.payload.get("author_label")
+    if isinstance(author_label, str) and row.span is not None:
+        preceding = [
+            heading
+            for heading in location_index.headings
+            if heading.kind == "statement"
+            and heading.body_start <= row.span[0]
+            and heading.label == author_label
+        ]
+        if preceding:
+            return "ocr_heading"
+    if (
+        isinstance(author_label, str)
+        and statement.display_number is not None
+        and author_label == statement.display_number
+    ):
+        return "aux_number"
+    return None
+
+
+def _finalize_union(
+    rows: Sequence[_UnionRow],
+) -> tuple[list[dict[str, Any]], dict[int, int]]:
+    payloads: list[dict[str, Any]] = []
+    by_tex: dict[int, int] = {}
+    for final_index, row in enumerate(rows):
+        payload = deepcopy(dict(row.payload))
+        payload["index"] = final_index
+        payload["system_number"] = str(final_index + 1)
+        payloads.append(payload)
+        if row.tex_index is not None:
+            if row.tex_index in by_tex:
+                raise ValueError("one TeX statement cannot own multiple union rows")
+            by_tex[row.tex_index] = final_index
+    return payloads, by_tex
+
+
+def _decide_duplicates(
+    *,
+    tex_statements: Sequence[TexStatement],
+    llm_statements: Sequence[FlattenedStatementPayload],
+    llm_rows: Sequence[_LlmRow],
+    policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
+) -> _DuplicatePhase:
+    """Assign the global TeX/LLM graph without mutating caller-owned rows."""
+
+    by_tex, all_edges = _duplicate_candidates(tex_statements, llm_statements, policy)
+    assigned, ambiguous_tex, reordered_tex = _assign_duplicates(
+        tex_count=len(tex_statements),
+        llm_count=len(llm_statements),
+        by_tex=by_tex,
+        all_edges=all_edges,
+        policy=policy,
+    )
+    decided_rows = list(llm_rows)
+    results: dict[int, TexStatementReconciliation] = {}
+    for tex_index, matched_llm in sorted(assigned.items()):
+        statement = tex_statements[tex_index]
+        row = decided_rows[matched_llm]
+        llm_type = str(row.payload.get("type") or "").casefold()
+        tex_type = statement.canonical_type.casefold()
+        type_conflict = f"{llm_type}->{tex_type}" if llm_type != tex_type else None
+        payload = dict(row.payload)
+        if type_conflict is not None:
+            payload["type"] = statement.canonical_type.title()
+        label_source = _matched_label_source(row, statement, location_index)
+        decided_rows[matched_llm] = replace(
+            row,
+            payload=MappingProxyType(payload),
+            tex_index=tex_index,
+            label_source=label_source,
+        )
+        candidate = all_edges[(tex_index, matched_llm)]
+        exact = (
+            candidate.scores.multiset_recall == 1.0
+            and candidate.scores.multiset_precision == 1.0
+            and candidate.scores.ordered_similarity == 1.0
+        )
+        method = (
+            "normalized_exact_reordered"
+            if exact and tex_index in reordered_tex
+            else "normalized_exact"
+            if exact
+            else "fuzzy_reordered"
+            if tex_index in reordered_tex
+            else "fuzzy_monotonic"
+        )
+        candidates = by_tex[tex_index]
+        runner = candidates[1] if len(candidates) > 1 else None
+        results[tex_index] = _tex_result_row(
+            tex_index,
+            statement,
+            classification="matched",
+            matched_llm_index=matched_llm,
+            admitted=True,
+            type_conflict=type_conflict,
+            matching_method=method,
+            scores=candidate.scores,
+            runner_up_score=runner.scores.composite if runner else None,
+            ambiguity_margin=(
+                candidate.scores.composite - runner.scores.composite
+                if runner is not None
+                else 1.0
+            ),
+            span=row.span,
+            label_source=label_source,
+        )
+    for tex_index in sorted(ambiguous_tex):
+        candidates = by_tex[tex_index]
+        best = candidates[0] if candidates else None
+        runner = candidates[1] if len(candidates) > 1 else None
+        results[tex_index] = _tex_result_row(
+            tex_index,
+            tex_statements[tex_index],
+            classification="ambiguous",
+            matching_method="content",
+            scores=best.scores if best else None,
+            runner_up_score=runner.scores.composite if runner else None,
+            ambiguity_margin=(
+                best.scores.composite - runner.scores.composite
+                if best is not None and runner is not None
+                else None
+            ),
+            reasons=_bounded_reasons(
+                policy, "duplicate candidate runner-up margin too small"
+            ),
+        )
+    return _DuplicatePhase(
+        llm_rows=tuple(decided_rows),
+        assigned=MappingProxyType(dict(assigned)),
+        results=MappingProxyType(results),
+    )
+
+
+def _locate_recovery_evidence(
+    *,
+    tex_statements: Sequence[TexStatement],
+    markdown_text: str,
+    llm_spans: Mapping[int, tuple[int, int] | None],
+    assigned: Mapping[int, int],
+    prior_results: Mapping[int, TexStatementReconciliation],
+    policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
+) -> tuple[tuple[_RecoveryEvidence, ...], Mapping[int, TexStatementReconciliation]]:
+    """Locate all TeX-only rows independently of admission and overlap claims."""
+
+    results = dict(prior_results)
+    evidence: list[_RecoveryEvidence] = []
+    for tex_index, statement in enumerate(tex_statements):
+        if tex_index in results:
+            continue
+        previous_anchor = max(
+            (
+                cast(tuple[int, int], llm_spans[llm_index])[1]
+                for earlier_tex, llm_index in assigned.items()
+                if earlier_tex < tex_index and llm_spans.get(llm_index) is not None
+            ),
+            default=0,
+        )
+        following_anchor = min(
+            (
+                cast(tuple[int, int], llm_spans[llm_index])[0]
+                for later_tex, llm_index in assigned.items()
+                if later_tex > tex_index and llm_spans.get(llm_index) is not None
+            ),
+            default=len(markdown_text),
+        )
+        decision = locate_ocr_content(
+            markdown_text,
+            statement.raw_tex,
+            start=previous_anchor,
+            end=following_anchor,
+            kind="statement",
+            canonical_type=statement.canonical_type,
+            display_number=statement.display_number,
+            policy=policy,
+            location_index=location_index,
+        )
+        scores, best_score, runner_score, margin = _location_scores(decision)
+        if decision.accepted is None:
+            results[tex_index] = _tex_result_row(
+                tex_index,
+                statement,
+                classification=(
+                    "ambiguous"
+                    if decision.reason == "ambiguous_margin"
+                    else "unmatched"
+                ),
+                matching_method=decision.best.candidate.method
+                if decision.best
+                else None,
+                scores=scores,
+                runner_up_score=runner_score,
+                ambiguity_margin=margin,
+                reasons=_bounded_reasons(
+                    policy,
+                    f"OCR recovery abstained: {decision.reason}",
+                    f"best_score={best_score:.4f}" if best_score is not None else "",
+                ),
+            )
+            continue
+        candidate = decision.accepted.candidate
+        if candidate.heading_label:
+            author_label = candidate.heading_label
+            label_source: VisibleLabelSource = "ocr_heading"
+        elif statement.display_number and candidate.method == "heading":
+            author_label = statement.display_number
+            label_source = "aux_number"
+        else:
+            author_label = None
+            label_source = "system_number"
+        evidence.append(
+            _RecoveryEvidence(
+                tex_index=tex_index,
+                statement=statement,
+                decision=decision,
+                span=(candidate.start, candidate.end),
+                author_label=author_label,
+                label_source=label_source,
+            )
+        )
+    return tuple(evidence), MappingProxyType(results)
+
+
+def _plan_admission(
+    *,
+    llm_rows: Sequence[_LlmRow],
+    evidence: Sequence[_RecoveryEvidence],
+    prior_results: Mapping[int, TexStatementReconciliation],
+    policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
+) -> _AdmissionPhase:
+    """Claim overlaps and insertion slots once for diagnostic and enabled modes."""
+
+    decided_rows = list(llm_rows)
+    results = dict(prior_results)
+    remaining: list[_RecoveryEvidence] = []
+    claimed_llm = {row.llm_index for row in decided_rows if row.tex_index is not None}
+    ordered_evidence = sorted(
+        evidence,
+        key=lambda value: (
+            -cast(Any, value.decision.accepted).scores.composite,
+            value.tex_index,
+        ),
+    )
+    for item in ordered_evidence:
+        overlaps = [
+            row
+            for row in decided_rows
+            if row.span is not None
+            and _overlap_ratio(item.span, row.span) >= policy.substantial_overlap_ratio
+        ]
+        overlaps.sort(
+            key=lambda row: (
+                -_overlap_ratio(item.span, cast(tuple[int, int], row.span)),
+                row.llm_index,
+            )
+        )
+        if not overlaps:
+            remaining.append(item)
+            continue
+        row = overlaps[0]
+        scores, _, runner_score, margin = _location_scores(item.decision)
+        if row.llm_index in claimed_llm:
+            results[item.tex_index] = _tex_result_row(
+                item.tex_index,
+                item.statement,
+                classification="excluded",
+                matched_llm_index=row.llm_index,
+                matching_method="ocr_span_overlap",
+                scores=scores,
+                runner_up_score=runner_score,
+                ambiguity_margin=margin,
+                span=row.span,
+                reasons=_bounded_reasons(
+                    policy,
+                    "OCR span overlaps an LLM row already claimed by another TeX statement",
+                ),
+            )
+            continue
+        claimed_llm.add(row.llm_index)
+        label_source = _matched_label_source(row, item.statement, location_index)
+        decided_rows[row.llm_index] = replace(
+            row, tex_index=item.tex_index, label_source=label_source
+        )
+        results[item.tex_index] = _tex_result_row(
+            item.tex_index,
+            item.statement,
+            classification="matched",
+            matched_llm_index=row.llm_index,
+            admitted=True,
+            matching_method="ocr_span_overlap",
+            scores=scores,
+            runner_up_score=runner_score,
+            ambiguity_margin=margin,
+            span=row.span,
+            label_source=label_source,
+            reasons=_bounded_reasons(
+                policy, "content matcher missed a substantial OCR span overlap"
+            ),
+        )
+
+    planned: list[_PlannedRecovery] = []
+    claimed_spans: list[tuple[int, int]] = []
+    for item in sorted(
+        remaining,
+        key=lambda value: (
+            -cast(Any, value.decision.accepted).scores.composite,
+            value.tex_index,
+        ),
+    ):
+        exact_llm_overlap = any(
+            row.span is not None
+            and item.span[0] < row.span[1]
+            and row.span[0] < item.span[1]
+            for row in decided_rows
+        )
+        competing_recovery = next(
+            (
+                span
+                for span in claimed_spans
+                if item.span[0] < span[1] and span[0] < item.span[1]
+            ),
+            None,
+        )
+        scores, _, runner_score, margin = _location_scores(item.decision)
+        if exact_llm_overlap or competing_recovery is not None:
+            results[item.tex_index] = _tex_result_row(
+                item.tex_index,
+                item.statement,
+                classification="excluded",
+                matching_method=cast(Any, item.decision.accepted).candidate.method,
+                scores=scores,
+                runner_up_score=runner_score,
+                ambiguity_margin=margin,
+                span=item.span,
+                label_source=item.label_source,
+                reasons=_bounded_reasons(
+                    policy, "OCR span conflicts with another statement claimant"
+                ),
+            )
+            continue
+        slot, order_reason = _insertion_slot_for_span(decided_rows, item.span)
+        if slot is None:
+            results[item.tex_index] = _tex_result_row(
+                item.tex_index,
+                item.statement,
+                classification="ambiguous",
+                matching_method=cast(Any, item.decision.accepted).candidate.method,
+                scores=scores,
+                runner_up_score=runner_score,
+                ambiguity_margin=margin,
+                span=item.span,
+                label_source=item.label_source,
+                reasons=_bounded_reasons(policy, order_reason or "ambiguous order"),
+            )
+            continue
+        claimed_spans.append(item.span)
+        planned.append(_PlannedRecovery(item, slot))
+        results[item.tex_index] = _tex_result_row(
+            item.tex_index,
+            item.statement,
+            classification="recovered",
+            admitted=policy.automatic_recovery_enabled,
+            matching_method=cast(Any, item.decision.accepted).candidate.method,
+            scores=cast(Any, item.decision.accepted).scores,
+            runner_up_score=runner_score,
+            ambiguity_margin=margin,
+            span=item.span,
+            label_source=item.label_source,
+            reasons=(
+                ()
+                if policy.automatic_recovery_enabled
+                else ("automatic recovery disabled by rollout policy",)
+            ),
+        )
+    return _AdmissionPhase(
+        llm_rows=tuple(decided_rows),
+        planned_recoveries=tuple(planned),
+        results=MappingProxyType(results),
     )
 
 
@@ -561,7 +1270,7 @@ def reconcile_statements(
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
 ) -> ReconciliationResult:
-    """Reconcile one flattened LLM stream against source-backed TeX facts."""
+    """Run typed duplicate, recovery, admission, union, and proof phases."""
 
     selected_policy = policy or ReconciliationPolicy()
     identity = build_reconciliation_identity(
@@ -570,23 +1279,29 @@ def reconcile_statements(
         tex_result=tex_result,
         policy=selected_policy,
     )
+    plan_identity = _build_plan_identity(
+        markdown_text=markdown_text,
+        llm_statements=llm_statements,
+        tex_result=tex_result,
+        policy=selected_policy,
+    )
     spans = llm_spans or {}
-    union_rows = [
-        _UnionRow(
-            payload=dict(statement),
-            span=spans.get(index),
-            llm_index=index,
-            tex_index=None,
-            label_source=None,
+    llm_rows = list(
+        _validated_llm_rows(
+            llm_statements,
+            spans,
+            markdown_length=len(markdown_text),
         )
-        for index, statement in enumerate(llm_statements)
-    ]
+    )
+
     if tex_result is None or tex_result.status not in {"available", "partial"}:
-        for index, row in enumerate(union_rows):
-            row.payload["index"] = index
-        statements = tuple(
-            cast(FlattenedStatementPayload, row.payload) for row in union_rows
+        final_rows = _ordered_union_rows(
+            llm_rows,
+            (),
+            markdown_text=markdown_text,
+            include_recoveries=False,
         )
+        payloads, _ = _finalize_union(final_rows)
         unavailable_results = tuple(
             _tex_result_row(
                 tex_index,
@@ -606,13 +1321,17 @@ def reconcile_statements(
                 tex_result.statements if tex_result is not None else ()
             )
         )
+        statements = tuple(cast(FlattenedStatementPayload, row) for row in payloads)
         return ReconciliationResult(
             schema_version=RECONCILIATION_SCHEMA_VERSION,
             policy_version=selected_policy.version,
             identity=identity,
             statements=statements,
+            proposed_statements=statements,
             tex_results=unavailable_results,
             tex_index_to_final_index=(),
+            proposed_tex_index_to_final_index=(),
+            plan_identity=plan_identity,
             unowned_proofs=(),
             totals=ReconciliationTotals(
                 tex_total=len(unavailable_results),
@@ -629,361 +1348,109 @@ def reconcile_statements(
                 excluded=sum(
                     item.classification == "excluded" for item in unavailable_results
                 ),
+                proofs_total=0,
+                proofs_proposed_attached=0,
                 proofs_attached=0,
+                proofs_already_complete=0,
                 proofs_abstained=0,
             ),
             diagnostics=("TeX source unavailable; preserved LLM-only result",),
         )
 
+    owner_index_by_id = _validate_tex_graph(tex_result)
     tex_statements = tex_result.statements
     location_index = build_ocr_location_index(markdown_text)
-    by_tex, all_edges = _duplicate_candidates(
-        tex_statements, llm_statements, selected_policy
-    )
-    assigned, ambiguous_tex, reordered_tex = _assign_duplicates(
-        tex_count=len(tex_statements),
-        llm_count=len(llm_statements),
-        by_tex=by_tex,
-        all_edges=all_edges,
+
+    duplicates = _decide_duplicates(
+        tex_statements=tex_statements,
+        llm_statements=llm_statements,
+        llm_rows=llm_rows,
         policy=selected_policy,
+        location_index=location_index,
     )
-    result_rows: list[TexStatementReconciliation] = []
-    proposed_recovered = 0
-    llm_to_union = {
-        row.llm_index: row for row in union_rows if row.llm_index is not None
+    evidence, located_results = _locate_recovery_evidence(
+        tex_statements=tex_statements,
+        markdown_text=markdown_text,
+        llm_spans=spans,
+        assigned=duplicates.assigned,
+        prior_results=duplicates.results,
+        policy=selected_policy,
+        location_index=location_index,
+    )
+    admission = _plan_admission(
+        llm_rows=duplicates.llm_rows,
+        evidence=evidence,
+        prior_results=located_results,
+        policy=selected_policy,
+        location_index=location_index,
+    )
+    llm_rows = list(admission.llm_rows)
+    planned_recoveries = list(admission.planned_recoveries)
+    result_by_tex = dict(admission.results)
+
+    virtual_rows = _ordered_union_rows(
+        llm_rows,
+        planned_recoveries,
+        markdown_text=markdown_text,
+        include_recoveries=True,
+    )
+    final_rows = _ordered_union_rows(
+        llm_rows,
+        planned_recoveries,
+        markdown_text=markdown_text,
+        include_recoveries=selected_policy.automatic_recovery_enabled,
+    )
+    virtual_payloads, proposed_by_tex = _finalize_union(virtual_rows)
+    final_payloads, final_by_tex = _finalize_union(final_rows)
+    for tex_index, result in tuple(result_by_tex.items()):
+        final_label_source = result.visible_label_source
+        if tex_index in proposed_by_tex and final_label_source is None:
+            final_label_source = "system_number"
+        result_by_tex[tex_index] = replace(
+            result,
+            final_index=final_by_tex.get(tex_index),
+            proposed_final_index=proposed_by_tex.get(tex_index),
+            admitted=tex_index in final_by_tex,
+            visible_label_source=final_label_source,
+        )
+
+    # Phase 4: proofs are reconciled once against all finalized virtual intervals.
+    statement_intervals = tuple(
+        row.span for row in virtual_rows if row.span is not None
+    )
+    proof_results_by_tex: dict[int, list[ProofReconciliation]] = {
+        index: [] for index in range(len(tex_statements))
     }
-
-    for tex_index, tex_statement in enumerate(tex_statements):
-        candidates = by_tex[tex_index]
-        best = candidates[0] if candidates else None
-        runner = candidates[1] if len(candidates) > 1 else None
-        margin = (
-            best.scores.composite - runner.scores.composite
-            if best is not None and runner is not None
-            else (1.0 if best is not None else None)
-        )
-        matched_llm = assigned.get(tex_index)
-        if matched_llm is not None:
-            row = llm_to_union[matched_llm]
-            row.tex_index = tex_index
-            llm_type = str(row.payload.get("type") or "").casefold()
-            tex_type = tex_statement.canonical_type.casefold()
-            type_conflict = None
-            if llm_type != tex_type:
-                type_conflict = f"{llm_type}->{tex_type}"
-                # The TeX parse is from the selected graph and this duplicate was
-                # unique, so source type is authoritative.
-                row.payload["type"] = tex_statement.canonical_type.title()
-            assigned_candidate = all_edges[(tex_index, matched_llm)]
-            exact = (
-                assigned_candidate.scores.multiset_recall == 1.0
-                and assigned_candidate.scores.multiset_precision == 1.0
-                and assigned_candidate.scores.ordered_similarity == 1.0
-            )
-            method = (
-                "normalized_exact_reordered"
-                if exact and tex_index in reordered_tex
-                else "normalized_exact"
-                if exact
-                else "fuzzy_reordered"
-                if tex_index in reordered_tex
-                else "fuzzy_monotonic"
-            )
-            result_rows.append(
-                _tex_result_row(
-                    tex_index,
-                    tex_statement,
-                    classification="matched",
-                    matched_llm_index=matched_llm,
-                    type_conflict=type_conflict,
-                    matching_method=method,
-                    scores=assigned_candidate.scores,
-                    runner_up_score=runner.scores.composite if runner else None,
-                    ambiguity_margin=margin,
-                    span=row.span,
-                    label_source=None,
-                )
-            )
-            continue
-        if tex_index in ambiguous_tex:
-            result_rows.append(
-                _tex_result_row(
-                    tex_index,
-                    tex_statement,
-                    classification="ambiguous",
-                    matching_method="content",
-                    scores=best.scores if best else None,
-                    runner_up_score=runner.scores.composite if runner else None,
-                    ambiguity_margin=margin,
-                    reasons=_bounded_reasons(
-                        selected_policy,
-                        "duplicate candidate runner-up margin too small",
-                    ),
-                )
-            )
-            continue
-
-        previous_anchor = max(
-            (
-                result.markdown_end_offset
-                for result in result_rows
-                if result.classification in {"matched", "recovered"}
-                and result.markdown_end_offset is not None
-            ),
-            default=0,
-        )
-        following_anchor = min(
-            (
-                span_start
-                for later_tex, llm_index in assigned.items()
-                if later_tex > tex_index
-                and (span_start := _known_span_start(spans, llm_index)) is not None
-            ),
-            default=len(markdown_text),
-        )
-        decision = locate_ocr_content(
-            markdown_text,
-            tex_statement.raw_tex,
-            start=previous_anchor,
-            end=following_anchor,
-            kind="statement",
-            canonical_type=tex_statement.canonical_type,
-            display_number=tex_statement.display_number,
-            policy=selected_policy,
-            location_index=location_index,
-        )
-        location_scores, best_score, runner_score, location_margin = _location_scores(
-            decision
-        )
-        if decision.accepted is None:
-            classification = (
-                "ambiguous" if decision.reason == "ambiguous_margin" else "unmatched"
-            )
-            result_rows.append(
-                _tex_result_row(
-                    tex_index,
-                    tex_statement,
-                    classification=classification,
-                    matching_method=(
-                        decision.best.candidate.method if decision.best else None
-                    ),
-                    scores=location_scores,
-                    runner_up_score=runner_score,
-                    ambiguity_margin=location_margin,
-                    reasons=_bounded_reasons(
-                        selected_policy,
-                        f"OCR recovery abstained: {decision.reason}",
-                        f"best_score={best_score:.4f}"
-                        if best_score is not None
-                        else "",
-                    ),
-                )
-            )
-            continue
-
-        candidate = decision.accepted.candidate
-        candidate_span = (candidate.start, candidate.end)
-        overlap = [
-            (row, row.span)
-            for row in union_rows
-            if row.span is not None
-            and _overlap_ratio(candidate_span, row.span)
-            >= selected_policy.substantial_overlap_ratio
-        ]
-        if overlap:
-            overlap.sort(
-                key=lambda item: (
-                    -_overlap_ratio(candidate_span, item[1]),
-                    item[0].llm_index if item[0].llm_index is not None else 2**31,
-                    item[0].tex_index if item[0].tex_index is not None else 2**31,
-                )
-            )
-            row, overlapping_span = overlap[0]
-            if row.tex_index is not None:
-                result_rows.append(
-                    _tex_result_row(
-                        tex_index,
-                        tex_statement,
-                        classification="excluded",
-                        matched_llm_index=row.llm_index,
-                        matching_method="ocr_span_overlap",
-                        scores=location_scores,
-                        runner_up_score=runner_score,
-                        ambiguity_margin=location_margin,
-                        span=overlapping_span,
-                        reasons=_bounded_reasons(
-                            selected_policy,
-                            "OCR span overlaps an LLM row already claimed by another TeX statement",
-                        ),
-                    )
-                )
-                continue
-            row.tex_index = tex_index
-            if row.llm_index is None:
-                raise AssertionError("unclaimed overlap row must be an LLM statement")
-            llm_index = row.llm_index
-            assigned[tex_index] = llm_index
-            result_rows.append(
-                _tex_result_row(
-                    tex_index,
-                    tex_statement,
-                    classification="matched",
-                    matched_llm_index=llm_index,
-                    matching_method="ocr_span_overlap",
-                    scores=location_scores,
-                    runner_up_score=runner_score,
-                    ambiguity_margin=location_margin,
-                    span=overlapping_span,
-                    label_source=None,
-                    reasons=_bounded_reasons(
-                        selected_policy,
-                        "content matcher missed a substantial OCR span overlap",
-                    ),
-                )
-            )
-            continue
-
-        raw_slice = markdown_text[candidate.start : candidate.end]
-        label_source: VisibleLabelSource
-        author_label: str | None
-        if candidate.heading_label:
-            author_label = candidate.heading_label
-            label_source = "ocr_heading"
-        elif tex_statement.display_number and candidate.method == "heading":
-            author_label = tex_statement.display_number
-            label_source = "aux_number"
-        else:
-            author_label = None
-            label_source = "system_number"
-        proposed_recovered += 1
-        if not selected_policy.automatic_recovery_enabled:
-            result_rows.append(
-                _tex_result_row(
-                    tex_index,
-                    tex_statement,
-                    classification="excluded",
-                    matching_method=candidate.method,
-                    scores=decision.accepted.scores,
-                    runner_up_score=runner_score,
-                    ambiguity_margin=location_margin,
-                    span=candidate_span,
-                    label_source=label_source,
-                    reasons=_bounded_reasons(
-                        selected_policy,
-                        "automatic recovery disabled by rollout policy",
-                    ),
-                )
-            )
-            continue
-        recovered_payload = {
-            "type": tex_statement.canonical_type.title(),
-            "author_label": author_label,
-            "system_number": None,
-            "inferred": False,
-            "statement": raw_slice,
-            "proof": None,
-            "equations": [],
-            "references": [],
-            "index": -1,
-            "part_file": "__tex_reconciliation__.json",
-            "part_statement_index": tex_index,
-        }
-        union_rows.append(
-            _UnionRow(
-                payload=recovered_payload,
-                span=candidate_span,
-                llm_index=None,
-                tex_index=tex_index,
-                label_source=label_source,
-            )
-        )
-        result_rows.append(
-            _tex_result_row(
-                tex_index,
-                tex_statement,
-                classification="recovered",
-                matching_method=candidate.method,
-                scores=decision.accepted.scores,
-                runner_up_score=runner_score,
-                ambiguity_margin=location_margin,
-                span=candidate_span,
-                label_source=label_source,
-            )
-        )
-
-    union_rows.sort(key=_union_sort_key)
-    final_by_tex: dict[int, int] = {}
-    for final_index, row in enumerate(union_rows):
-        row.payload["index"] = final_index
-        row.payload["system_number"] = str(final_index + 1)
-        if row.tex_index is not None:
-            final_by_tex[row.tex_index] = final_index
-
-    result_by_tex = {result.tex_index: result for result in result_rows}
-    for tex_index, final_index in final_by_tex.items():
-        result_by_tex[tex_index] = replace(
-            result_by_tex[tex_index], final_index=final_index
-        )
-
-    proof_by_id = {proof.proof_id: proof for proof in tex_result.proof_candidates}
-    processed_proof_ids: set[str] = set()
-    proofs_attached = 0
-    proofs_abstained = 0
-    for tex_index, statement in enumerate(tex_statements):
-        statement_result = result_by_tex[tex_index]
-        owner_final_index = statement_result.final_index
-        owner_row = (
-            union_rows[owner_final_index] if owner_final_index is not None else None
-        )
-        owner_span = owner_row.span if owner_row is not None else None
-        proof_results: list[ProofReconciliation] = []
-        for proof_id in statement.proof_candidate_ids:
-            proof = proof_by_id.get(proof_id)
-            if proof is None:
-                continue
-            processed_proof_ids.add(proof_id)
-            outcome, proof_span = _proof_outcome(
-                proof=proof,
-                owner_tex_id=statement.tex_id,
-                owner_span=owner_span,
-                markdown_text=markdown_text,
-                policy=selected_policy,
-                location_index=location_index,
-                existing_proof_text=(
-                    str(owner_row.payload.get("proof"))
-                    if owner_row is not None
-                    and isinstance(owner_row.payload.get("proof"), str)
-                    else None
-                ),
-            )
-            proof_results.append(outcome)
-            if outcome.accepted_for_attachment and proof_span is not None and owner_row:
-                owner_row.payload["proof"] = markdown_text[
-                    proof_span[0] : proof_span[1]
-                ]
-                proofs_attached += 1
-            else:
-                proofs_abstained += 1
-        result_by_tex[tex_index] = replace(
-            statement_result, proofs=tuple(proof_results)
-        )
-
     unowned_proofs: list[ProofReconciliation] = []
-    owner_index_by_id = {
-        statement.tex_id: tex_index
-        for tex_index, statement in enumerate(tex_statements)
-    }
-    for proof in tex_result.proof_candidates:
-        if proof.proof_id in processed_proof_ids:
-            continue
+    proofs_proposed_attached = 0
+    proofs_attached = 0
+    proofs_already_complete = 0
+    proofs_abstained = 0
+    attached_owner_indices: set[int] = set()
+    initial_existing_proofs = tuple(
+        payload.get("proof") for payload in virtual_payloads
+    )
+    for proof in sorted(
+        tex_result.proof_candidates,
+        key=lambda candidate: (candidate.source_order, candidate.proof_id),
+    ):
         owner_id = proof.ownership.owner_statement_id
-        owner_index = owner_index_by_id.get(owner_id) if owner_id is not None else None
-        owner_result = (
-            result_by_tex.get(owner_index) if owner_index is not None else None
+        owner_tex_index = (
+            owner_index_by_id.get(owner_id) if owner_id is not None else None
+        )
+        owner_virtual_index = (
+            proposed_by_tex.get(owner_tex_index)
+            if owner_tex_index is not None
+            else None
         )
         owner_row = (
-            union_rows[owner_result.final_index]
-            if owner_result is not None and owner_result.final_index is not None
+            virtual_rows[owner_virtual_index]
+            if owner_virtual_index is not None
+            else None
+        )
+        existing_proof = (
+            initial_existing_proofs[owner_virtual_index]
+            if owner_virtual_index is not None
             else None
         )
         outcome, proof_span = _proof_outcome(
@@ -993,59 +1460,93 @@ def reconcile_statements(
             markdown_text=markdown_text,
             policy=selected_policy,
             location_index=location_index,
+            statement_intervals=statement_intervals,
             existing_proof_text=(
-                str(owner_row.payload.get("proof"))
-                if owner_row is not None
-                and isinstance(owner_row.payload.get("proof"), str)
-                else None
+                str(existing_proof) if isinstance(existing_proof, str) else None
             ),
         )
-        if outcome.accepted_for_attachment and proof_span is not None and owner_row:
-            owner_row.payload["proof"] = markdown_text[proof_span[0] : proof_span[1]]
-            proofs_attached += 1
+        if (
+            outcome.accepted_for_attachment
+            and owner_tex_index is not None
+            and owner_tex_index in attached_owner_indices
+        ):
+            outcome = replace(
+                outcome,
+                classification="attachment_conflict",
+                accepted_for_attachment=False,
+                reasons=("statement proof field already claimed by an earlier proof",),
+            )
+            proof_span = None
+        elif outcome.accepted_for_attachment and owner_tex_index is not None:
+            attached_owner_indices.add(owner_tex_index)
+        if owner_tex_index is None:
+            unowned_proofs.append(outcome)
+        else:
+            proof_results_by_tex[owner_tex_index].append(outcome)
+        if outcome.accepted_for_attachment and proof_span is not None:
+            proofs_proposed_attached += 1
+            if owner_virtual_index is not None:
+                virtual_payloads[owner_virtual_index]["proof"] = markdown_text[
+                    proof_span[0] : proof_span[1]
+                ]
+            actual_index = (
+                final_by_tex.get(owner_tex_index)
+                if owner_tex_index is not None
+                else None
+            )
+            if actual_index is not None:
+                final_payloads[actual_index]["proof"] = markdown_text[
+                    proof_span[0] : proof_span[1]
+                ]
+                proofs_attached += 1
+        elif outcome.classification == "already_complete":
+            proofs_already_complete += 1
         else:
             proofs_abstained += 1
-        unowned_proofs.append(outcome)
+    for tex_index, proof_rows in proof_results_by_tex.items():
+        result_by_tex[tex_index] = replace(
+            result_by_tex[tex_index], proofs=tuple(proof_rows)
+        )
 
     ordered_results = tuple(
         result_by_tex[index] for index in range(len(tex_statements))
     )
-    counts = {
-        classification: 0
-        for classification in (
-            "matched",
-            "recovered",
-            "ambiguous",
-            "unmatched",
-            "invalid",
-            "excluded",
-        )
-    }
-    for result in ordered_results:
-        counts[result.classification] += 1
+    counts = Counter(result.classification for result in ordered_results)
     statements = tuple(
-        cast(FlattenedStatementPayload, row.payload) for row in union_rows
+        cast(FlattenedStatementPayload, payload) for payload in final_payloads
+    )
+    proposed_statements = tuple(
+        cast(FlattenedStatementPayload, payload) for payload in virtual_payloads
     )
     return ReconciliationResult(
         schema_version=RECONCILIATION_SCHEMA_VERSION,
         policy_version=selected_policy.version,
         identity=identity,
         statements=statements,
+        proposed_statements=proposed_statements,
         tex_results=ordered_results,
         tex_index_to_final_index=tuple(sorted(final_by_tex.items())),
+        proposed_tex_index_to_final_index=tuple(sorted(proposed_by_tex.items())),
+        plan_identity=plan_identity,
         unowned_proofs=tuple(unowned_proofs),
         totals=ReconciliationTotals(
             tex_total=len(tex_statements),
             llm_total=len(llm_statements),
             final_total=len(statements),
             matched=counts["matched"],
-            proposed_recovered=proposed_recovered,
-            recovered=counts["recovered"],
+            proposed_recovered=len(planned_recoveries),
+            recovered=sum(
+                result.classification == "recovered" and result.admitted
+                for result in ordered_results
+            ),
             ambiguous=counts["ambiguous"],
             unmatched=counts["unmatched"],
             invalid=counts["invalid"],
             excluded=counts["excluded"],
+            proofs_total=len(tex_result.proof_candidates),
+            proofs_proposed_attached=proofs_proposed_attached,
             proofs_attached=proofs_attached,
+            proofs_already_complete=proofs_already_complete,
             proofs_abstained=proofs_abstained,
         ),
     )

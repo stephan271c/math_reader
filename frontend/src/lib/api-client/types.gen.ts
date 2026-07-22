@@ -5067,6 +5067,10 @@ export type ImportArxivProjectDocumentErrors = {
      */
     409: ErrorResponse;
     /**
+     * Content Too Large
+     */
+    413: ErrorResponse;
+    /**
      * Unsupported Media Type
      */
     415: ErrorResponse;

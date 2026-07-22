@@ -21,7 +21,15 @@ ProofAssociationStatus = Literal[
 ReferenceResolutionStatus = Literal["linked", "unlinked", "ambiguous"]
 ReferenceOwnerKind = Literal["statement", "proof"]
 ReferenceTargetKind = Literal[
-    "statement", "equation", "bibliography", "label", "non_math"
+    "statement",
+    "equation",
+    "bibliography",
+    "label",
+    "non_math",
+    "figure",
+    "table",
+    "section",
+    "item",
 ]
 
 
@@ -90,12 +98,49 @@ class TexSourceSpan:
             raise ValueError("invalid line span")
 
 
+@dataclass(frozen=True, order=True, slots=True)
+class TexDocumentPosition:
+    """A position in the include-expanded document.
+
+    Raw source coordinates are intentionally kept in :class:`TexSourceSpan`;
+    this value only supplies a comparable expansion occurrence/order.
+    """
+
+    segment_order: int
+    char_offset: int
+    source_occurrence: int = 0
+
+    def __post_init__(self) -> None:
+        if self.segment_order < 0 or self.char_offset < 0:
+            raise ValueError("invalid document position")
+        if self.source_occurrence < 0:
+            raise ValueError("invalid source occurrence")
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSegment:
+    """One raw-file slice in TeX include-expansion order."""
+
+    source_file: str
+    char_start: int
+    char_end: int
+    document_order: int
+    source_occurrence: int
+
+    def __post_init__(self) -> None:
+        if self.char_start < 0 or self.char_end < self.char_start:
+            raise ValueError("invalid source segment")
+        if self.document_order < 0 or self.source_occurrence < 0:
+            raise ValueError("invalid source segment order")
+
+
 @dataclass(frozen=True, slots=True)
 class SourceGraph:
     selected_root: str
     reachable_files: tuple[str, ...]
     alternative_roots: tuple[str, ...]
     source_tree_hash: str
+    source_segments: tuple[SourceSegment, ...] = ()
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
 
 
@@ -154,6 +199,7 @@ class TexProofCandidate:
     source_order: int
     title: str | None
     ownership: ProofOwnershipEvidence
+    document_position: TexDocumentPosition | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +214,8 @@ class TexStatement:
     source_order: int
     proof_candidate_ids: tuple[str, ...] = ()
     reference_mention_ids: tuple[str, ...] = ()
+    document_position: TexDocumentPosition | None = None
+    environment_span: TexSourceSpan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +229,13 @@ class TexReferenceTarget:
     citation_marker: str | None = None
     span: TexSourceSpan | None = None
     raw_tex: str | None = None
+    document_position: TexDocumentPosition | None = None
+    provenance: str | None = None
+    source_file_rel: str | None = None
+    line_number: int | None = None
+    line_context: Mapping[str, object] | None = None
+    content_excerpt: str | None = None
+    legacy_payload: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +249,7 @@ class TexReferenceMention:
     span: TexSourceSpan
     resolution_status: ReferenceResolutionStatus
     target_ids: tuple[str, ...] = ()
+    document_position: TexDocumentPosition | None = None
     legacy_payload: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -228,7 +284,9 @@ __all__ = [
     "ProofAssociationStatus",
     "ProofOwnershipEvidence",
     "SourceGraph",
+    "SourceSegment",
     "TexExtractionResult",
+    "TexDocumentPosition",
     "TexProofCandidate",
     "TexReferenceMention",
     "TexReferenceTarget",

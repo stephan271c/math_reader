@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.arxiv.client import ArxivClient
 from app.arxiv.observability import ArxivAcquisitionObserver, pdf_download_payload
-from app.arxiv.reference import ArxivReference
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
+from doc_processing.arxiv import ArxivReference
 
 
 logger = logging.getLogger(__name__)

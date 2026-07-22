@@ -18,7 +18,7 @@ from ..syntax.definitions import LatexDefinition, collect_latex_definitions
 from ..syntax.groups import read_command_name
 from ..syntax.math_spans import EQUATION_ENV_NAMES, collect_latex_math_spans
 from ..syntax.spans import is_position_in_spans, merge_spans
-from .shorthand import normalize_shorthand_env_endings
+from .shorthand import shorthand_env_end_replacements
 
 
 _ENV_ALIAS_BODY_RE = re.compile(
@@ -38,6 +38,19 @@ class EnvironmentAlias:
     @property
     def replacement(self) -> str:
         return rf"\{self.kind}{{{self.env_name}}}"
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedLatexSource:
+    """Parser text plus a boundary map back to the unmodified source."""
+
+    text: str
+    raw_boundaries: tuple[int, ...]
+
+    def raw_span(self, start: int, end: int) -> tuple[int, int]:
+        if start < 0 or end < start or end >= len(self.raw_boundaries):
+            raise ValueError("normalized span is out of bounds")
+        return self.raw_boundaries[start], self.raw_boundaries[end]
 
 
 def _allowed_environment_names(
@@ -149,6 +162,33 @@ def _apply_replacements(
     return "".join(parts)
 
 
+def _apply_replacements_with_boundaries(
+    tex_content: str,
+    raw_boundaries: tuple[int, ...],
+    replacements: list[tuple[int, int, str]],
+) -> tuple[str, tuple[int, ...]]:
+    if not replacements:
+        return tex_content, raw_boundaries
+
+    parts: list[str] = []
+    mapped: list[int] = [raw_boundaries[0]]
+    cursor = 0
+    for start, end, replacement in replacements:
+        parts.append(tex_content[cursor:start])
+        mapped.extend(raw_boundaries[cursor + 1 : start + 1])
+        parts.append(replacement)
+        if replacement:
+            mapped.extend([raw_boundaries[start]] * (len(replacement) - 1))
+            mapped.append(raw_boundaries[end])
+        cursor = end
+    parts.append(tex_content[cursor:])
+    mapped.extend(raw_boundaries[cursor + 1 :])
+    normalized = "".join(parts)
+    if len(mapped) != len(normalized) + 1:
+        raise AssertionError("normalized source boundary map is inconsistent")
+    return normalized, tuple(mapped)
+
+
 def expand_environment_aliases(
     tex_content: str,
     environment_names: Iterable[str] | None = None,
@@ -175,12 +215,44 @@ def normalize_latex_structure_aliases(
     tex_content: str,
     environment_names: Iterable[str] | None = None,
 ) -> str:
-    normalized = normalize_shorthand_env_endings(tex_content)
-    return expand_environment_aliases(normalized, environment_names)
+    return normalize_latex_structure_aliases_with_map(
+        tex_content, environment_names
+    ).text
+
+
+def normalize_latex_structure_aliases_with_map(
+    tex_content: str,
+    environment_names: Iterable[str] | None = None,
+) -> NormalizedLatexSource:
+    """Normalize structural aliases while retaining exact raw boundaries."""
+    boundaries = tuple(range(len(tex_content) + 1))
+    normalized, boundaries = _apply_replacements_with_boundaries(
+        tex_content,
+        boundaries,
+        shorthand_env_end_replacements(tex_content),
+    )
+    allowed_env_names = _allowed_environment_names(environment_names)
+    definitions = collect_latex_definitions(normalized)
+    definition_spans = merge_spans(
+        [(definition.start, definition.end) for definition in definitions]
+    )
+    blocked_spans = merge_spans(definition_spans + collect_latex_math_spans(normalized))
+    replacements = _collect_alias_replacements(
+        normalized,
+        definitions,
+        blocked_spans,
+        allowed_env_names,
+    )
+    normalized, boundaries = _apply_replacements_with_boundaries(
+        normalized, boundaries, replacements
+    )
+    return NormalizedLatexSource(normalized, boundaries)
 
 
 __all__ = [
     "EnvironmentAlias",
+    "NormalizedLatexSource",
     "expand_environment_aliases",
     "normalize_latex_structure_aliases",
+    "normalize_latex_structure_aliases_with_map",
 ]

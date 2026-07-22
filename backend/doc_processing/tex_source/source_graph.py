@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 import re
 
-from .contracts import SourceGraph, TexSourceDiagnostic
+from .contracts import SourceGraph, SourceSegment, TexSourceDiagnostic
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
@@ -181,10 +181,12 @@ def _traverse(
     selected_root: str,
     files: dict[str, _SourceFile],
     diagnostics: list[TexSourceDiagnostic],
-) -> list[str]:
+) -> tuple[list[str], list[SourceSegment]]:
     ordered: list[str] = []
     visited: set[str] = set()
     active: list[str] = []
+    occurrences: dict[str, int] = {}
+    segments: list[SourceSegment] = []
 
     def visit(relative: str) -> None:
         if relative in active:
@@ -196,13 +198,15 @@ def _traverse(
                 )
             )
             return
-        if relative in visited:
-            return
-        visited.add(relative)
+        occurrence = occurrences.get(relative, 0)
+        occurrences[relative] = occurrence + 1
+        if relative not in visited:
+            visited.add(relative)
+            ordered.append(relative)
         active.append(relative)
-        ordered.append(relative)
         source = files[relative]
         masked = _mask_comments(source.text)
+        cursor = 0
         for match in _INCLUDE_RE.finditer(masked):
             raw_path = match.group("braced") or match.group("bare") or ""
             resolved = _resolve_include(
@@ -219,11 +223,32 @@ def _traverse(
                     )
                 )
                 continue
+            if cursor < match.start():
+                segments.append(
+                    SourceSegment(
+                        source_file=relative,
+                        char_start=cursor,
+                        char_end=match.start(),
+                        document_order=len(segments),
+                        source_occurrence=occurrence,
+                    )
+                )
+            cursor = match.end()
             visit(resolved)
+        if cursor < len(source.text):
+            segments.append(
+                SourceSegment(
+                    source_file=relative,
+                    char_start=cursor,
+                    char_end=len(source.text),
+                    document_order=len(segments),
+                    source_occurrence=occurrence,
+                )
+            )
         active.pop()
 
     visit(selected_root)
-    return ordered
+    return ordered, segments
 
 
 def _source_tree_hash(files: dict[str, _SourceFile], ordered: list[str]) -> str:
@@ -265,7 +290,7 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
         or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS
         or selected in hints
     )
-    ordered = _traverse(selected, files, diagnostics)
+    ordered, segments = _traverse(selected, files, diagnostics)
     if not has_identifiable_root:
         diagnostics.append(
             TexSourceDiagnostic(
@@ -274,13 +299,25 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
                 source_file=selected,
             )
         )
-        ordered.extend(path for path in sorted(files) if path not in set(ordered))
+        remaining = [path for path in sorted(files) if path not in set(ordered)]
+        for path in remaining:
+            ordered.append(path)
+            segments.append(
+                SourceSegment(
+                    source_file=path,
+                    char_start=0,
+                    char_end=len(files[path].text),
+                    document_order=len(segments),
+                    source_occurrence=0,
+                )
+            )
     alternatives = tuple(source.relative_path for source in ranked[1:])
     return SourceGraph(
         selected_root=selected,
         reachable_files=tuple(ordered),
         alternative_roots=alternatives,
         source_tree_hash=_source_tree_hash(files, ordered),
+        source_segments=tuple(segments),
         diagnostics=tuple(diagnostics),
     )
 

@@ -9,7 +9,7 @@ accepted.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -199,15 +199,21 @@ def _reconciliation_sidecar(
     result: ReconciliationResult,
     *,
     projection: TexReferenceProjectionResult | None = None,
+    proposed_projection: TexReferenceProjectionResult | None = None,
 ) -> dict[str, Any]:
     payload = asdict(result)
     # The union is already emitted as resolved statements; the sidecar contains
     # identity, mapping, per-TeX decisions, proof decisions, and totals only.
     payload.pop("statements", None)
+    payload.pop("proposed_statements", None)
     if projection is not None:
         projection_payload = asdict(projection)
         projection_payload.pop("statements", None)
         payload["reference_projection"] = projection_payload
+    if proposed_projection is not None:
+        proposed_projection_payload = asdict(proposed_projection)
+        proposed_projection_payload.pop("statements", None)
+        payload["proposed_reference_projection"] = proposed_projection_payload
     return payload
 
 
@@ -474,6 +480,7 @@ def run_enrichment(
     )
     resolved_statements = resolution_result.statements
     projection_result: TexReferenceProjectionResult | None = None
+    proposed_projection_result: TexReferenceProjectionResult | None = None
     if tex_result is not None and tex_result.status in {"available", "partial"}:
         projection_result = project_reconciled_tex_statement_reference_edges(
             resolved_statements,
@@ -481,6 +488,34 @@ def run_enrichment(
             reconciliation=reconciliation_result,
         )
         resolved_statements = list(projection_result.statements)
+        if (
+            reconciliation_result.proposed_statements
+            == reconciliation_result.statements
+        ):
+            proposed_projection_result = projection_result
+        else:
+            proposed_resolution = resolve_references(
+                list(reconciliation_result.proposed_statements),
+                bbox_index=layout_context.bbox_index,
+                link_equation_bboxes=config.link_equation_bboxes,
+                bbox_near_window=config.bbox_near_window,
+                bbox_global_fallback=config.bbox_global_fallback,
+                bbox_anchor_topk=config.bbox_anchor_topk,
+            )
+            proposed_reconciliation = replace(
+                reconciliation_result,
+                statements=reconciliation_result.proposed_statements,
+                tex_index_to_final_index=(
+                    reconciliation_result.proposed_tex_index_to_final_index
+                ),
+            )
+            proposed_projection_result = (
+                project_reconciled_tex_statement_reference_edges(
+                    proposed_resolution.statements,
+                    tex_result=tex_result,
+                    reconciliation=proposed_reconciliation,
+                )
+            )
     trusted_statement_spans = {
         result.final_index: (
             result.markdown_start_offset,
@@ -528,6 +563,7 @@ def run_enrichment(
                 "reconciliation": _reconciliation_sidecar(
                     reconciliation_result,
                     projection=projection_result,
+                    proposed_projection=proposed_projection_result,
                 ),
             },
         ),
@@ -540,6 +576,11 @@ def run_enrichment(
         "reconciliation_totals": asdict(reconciliation_result.totals),
         "reference_projection_totals": (
             asdict(projection_result.totals) if projection_result is not None else None
+        ),
+        "proposed_reference_projection_totals": (
+            asdict(proposed_projection_result.totals)
+            if proposed_projection_result is not None
+            else None
         ),
     }
     return result, details

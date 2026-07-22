@@ -11,10 +11,10 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.reference import normalize_arxiv_reference
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.tex_aux.compiler import RestrictedAuxCompiler
 from doc_processing.tex_source import TexExtractionResult, extract_tex_source
+from doc_processing.arxiv import normalize_arxiv_reference
 
 
 class PersistedTexSourceInvariantError(RuntimeError):
@@ -87,7 +87,7 @@ def _extract_source_archive(
                     RestrictedAuxCompiler() if aux_compilation_enabled else None
                 ),
             )
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         raise OptionalTexSourceFailure(
             f"optional TeX source processing failed: {type(exc).__name__}"
         ) from exc

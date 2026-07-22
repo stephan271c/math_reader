@@ -5,15 +5,15 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 
-from app.arxiv.contracts import (
+from doc_processing.arxiv import (
     AcquiredArxivDocument,
+    ArxivReference,
     ArxivSourceFetch,
     ArxivSourceMagicType,
     ArxivSourceStatus,
     ResolvedArxivMetadata,
 )
 from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.reference import ArxivReference
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent

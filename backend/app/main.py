@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # routers use the application session factory.
 import app.db.models  # noqa: F401
 from app.api.router import api_router
-from app.arxiv.client import ArxivClient, ArxivRequestLimiter, build_httpx_client
+from app.arxiv.client import ArxivClient, build_httpx_client
 from app.chat.agent.runtime import (
     close_pdf_chat_agent,
     start_pdf_chat_agent,
@@ -43,13 +43,10 @@ from app.settings.ocr import (
     OcrConfigRepository,
     OcrSettingsService,
 )
+from doc_processing.arxiv import ArxivRequestGate
 
 
 logger = logging.getLogger(__name__)
-
-# arXiv asks clients to serialize request starts at a three-second cadence. The
-# limiter is process-wide so separate requests cannot accidentally bypass it.
-_ARXIV_REQUEST_LIMITER = ArxivRequestLimiter(3.0)
 
 
 async def _run_startup_maintenance(app: FastAPI) -> None:
@@ -96,7 +93,7 @@ async def _lifespan(app: FastAPI):
     app.state.arxiv_client = ArxivClient(
         arxiv_http_client,
         app.state.settings,
-        limiter=_ARXIV_REQUEST_LIMITER,
+        limiter=ArxivRequestGate(app.state.settings.arxiv_request_interval_seconds),
     )
     # Retention cleanup is best effort; serving should not wait on daily
     # maintenance once required chat startup checks have completed.
