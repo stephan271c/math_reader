@@ -3,10 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source import (
     AuxCompilationInput,
     AuxCompilationResult,
+    AuxRootCandidate,
     extract_tex_directory,
     legacy_payload_from_result,
     select_source_graph,
@@ -52,7 +55,124 @@ def test_source_graph_follows_includes_and_excludes_unrelated_template(
         "sections/cycle.tex",
     )
     assert "aos_sample.tex" not in graph.reachable_files
+    assert [candidate.root for candidate in graph.aux_root_candidates] == ["main.tex"]
     assert any(item.code == "include_cycle" for item in graph.diagnostics)
+
+
+def test_source_graph_exposes_ordered_candidate_dependency_closures(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "styles").mkdir()
+    (tmp_path / "refs").mkdir()
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "main.tex").write_text(
+        (
+            r"\documentclass{article}\usepackage{styles/local}"
+            r"\input{main-part}\bibliography{refs/main}"
+            r"\includegraphics{figures/chart}"
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "main-part.tex").write_text("main", encoding="utf-8")
+    (tmp_path / "styles" / "local.sty").write_text(
+        r"\RequirePackage{styles/nested}", encoding="utf-8"
+    )
+    (tmp_path / "styles" / "nested.sty").write_text("nested", encoding="utf-8")
+    (tmp_path / "refs" / "main.bib").write_text("@book{x}", encoding="utf-8")
+    (tmp_path / "figures" / "chart.png").write_bytes(b"chart")
+    (tmp_path / "supplement.tex").write_text(
+        r"\documentclass{article}\usepackage{supplement}\input{supplement-part}",
+        encoding="utf-8",
+    )
+    (tmp_path / "supplement-part.tex").write_text("supplement", encoding="utf-8")
+    (tmp_path / "supplement.sty").write_text("style", encoding="utf-8")
+    (tmp_path / "supplement.bbl").write_text("bibliography", encoding="utf-8")
+    (tmp_path / "sample.tex").write_text(
+        r"\documentclass{article}",
+        encoding="utf-8",
+    )
+    (tmp_path / "unrelated.sty").write_text("unrelated", encoding="utf-8")
+    (tmp_path / "unrelated.bib").write_text("unrelated", encoding="utf-8")
+    (tmp_path / "figures" / "unrelated.png").write_bytes(b"unrelated")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.aux_root_candidates == (
+        AuxRootCandidate(
+            "main.tex",
+            (
+                "main.tex",
+                "main-part.tex",
+                "styles/local.sty",
+                "refs/main.bib",
+                "figures/chart.png",
+                "styles/nested.sty",
+            ),
+        ),
+        AuxRootCandidate(
+            "supplement.tex",
+            (
+                "supplement.tex",
+                "supplement-part.tex",
+                "supplement.bbl",
+                "supplement.sty",
+            ),
+        ),
+    )
+    all_candidate_inputs = {
+        path
+        for candidate in graph.aux_root_candidates
+        for path in candidate.reachable_files
+    }
+    assert "sample.tex" not in all_candidate_inputs
+    assert "unrelated.sty" not in all_candidate_inputs
+    assert "unrelated.bib" not in all_candidate_inputs
+    assert "figures/unrelated.png" not in all_candidate_inputs
+
+
+def test_source_graph_deduplicates_repeated_ancillary_references_before_queueing(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "styles").mkdir()
+    (tmp_path / "styles" / "local.sty").write_text("style", encoding="utf-8")
+    repeated_reference = r"\usepackage{styles/local}" * 1_000
+    (tmp_path / "main.tex").write_text(
+        rf"\documentclass{{article}}{repeated_reference}",
+        encoding="utf-8",
+    )
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.aux_root_candidates == (
+        AuxRootCandidate("main.tex", ("main.tex", "styles/local.sty")),
+    )
+    assert not any(
+        diagnostic.code == "aux_local_dependency_limit"
+        for diagnostic in graph.diagnostics
+    )
+
+
+def test_source_graph_bounds_distinct_ancillary_reference_resolution(
+    tmp_path: Path,
+) -> None:
+    distinct_references = "".join(
+        rf"\usepackage{{missing/package-{index}}}" for index in range(1_000)
+    )
+    (tmp_path / "main.tex").write_text(
+        rf"\documentclass{{article}}{distinct_references}",
+        encoding="utf-8",
+    )
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.aux_root_candidates == (AuxRootCandidate("main.tex", ("main.tex",)),)
+    assert any(
+        diagnostic.code == "aux_local_dependency_limit"
+        for diagnostic in graph.diagnostics
+    )
 
 
 def test_typed_extraction_retains_display_numbers_and_delayed_proof_ownership(
@@ -136,11 +256,15 @@ def test_explicit_proof_before_owner_is_ineligible(tmp_path: Path) -> None:
     assert result.statements[0].proof_candidate_ids == ()
 
 
-def test_aux_failure_preserves_structural_statements(tmp_path: Path) -> None:
+@pytest.mark.parametrize("status", ["unavailable", "failed", "timed_out"])
+def test_every_aux_failure_preserves_structural_statements(
+    tmp_path: Path,
+    status: str,
+) -> None:
     (tmp_path / "paper.tex").write_text(
         r"\begin{theorem}Structural theorem.\end{theorem}", encoding="utf-8"
     )
-    compiler = FakeAuxCompiler(AuxCompilationResult(status="timed_out"))
+    compiler = FakeAuxCompiler(AuxCompilationResult(status=status))  # type: ignore[arg-type]
 
     first = extract_tex_directory(tmp_path, aux_compiler=compiler)
     second = extract_tex_directory(tmp_path, aux_compiler=compiler)

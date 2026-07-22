@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,38 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.arxiv.models import ArxivDocumentSource
 from core.digests import canonical_json_sha256
 from doc_processing.arxiv import ArxivReference, ArxivSourceFetch, ResolvedArxivMetadata
+
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _require_cacheable_aux_result(
+    *,
+    aux: Mapping[str, object],
+    aux_hash: str,
+    aux_version: str,
+) -> None:
+    """Validate the stable AUX-only cache written before reconciliation."""
+
+    if canonical_json_sha256(aux) != aux_hash:
+        raise ValueError("AUX cache digest mismatch")
+    if aux.get("status") not in {"available", "unavailable"}:
+        raise ValueError("only stable AUX results may be cached")
+    metadata = aux.get("metadata")
+    if not isinstance(metadata, Mapping):
+        raise ValueError("AUX cache requires metadata provenance")
+    cache_key = metadata.get("cache_key")
+    if not isinstance(cache_key, str) or _SHA256_RE.fullmatch(cache_key) is None:
+        raise ValueError("AUX cache requires a complete cache identity")
+    if (
+        not aux_version
+        or metadata.get("compiler_identity") != aux_version
+        or not isinstance(metadata.get("aux_parser_version"), str)
+        or not metadata["aux_parser_version"]
+        or not isinstance(metadata.get("runner_policy_version"), str)
+        or not metadata["runner_policy_version"]
+    ):
+        raise ValueError("AUX cache requires compiler and policy provenance")
 
 
 def _require_versioned_enrichment(
@@ -92,6 +125,29 @@ class ArxivDocumentSourceRepository:
 
     async def get(self, document_id: UUID) -> ArxivDocumentSource | None:
         return await self.session.get(ArxivDocumentSource, document_id)
+
+    async def store_aux_compilation_cache(
+        self,
+        *,
+        document_id: UUID,
+        aux_compilation_json: Mapping[str, object],
+        aux_compilation_sha256: str,
+        aux_compiler_version: str,
+    ) -> None:
+        """Persist one stable reusable AUX result independently of reconciliation."""
+
+        _require_cacheable_aux_result(
+            aux=aux_compilation_json,
+            aux_hash=aux_compilation_sha256,
+            aux_version=aux_compiler_version,
+        )
+        record = await self.get(document_id)
+        if record is None:
+            return
+        record.aux_compilation_json = dict(aux_compilation_json)
+        record.aux_compilation_sha256 = aux_compilation_sha256
+        record.aux_compiler_version = aux_compiler_version
+        await self.session.flush()
 
     async def store_statement_enrichment(
         self,

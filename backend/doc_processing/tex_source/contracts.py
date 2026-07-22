@@ -135,23 +135,54 @@ class SourceSegment:
 
 
 @dataclass(frozen=True, slots=True)
+class AuxRootCandidate:
+    """One ordered TeX root and its bounded, locally reachable inputs."""
+
+    root: str
+    reachable_files: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            not self.root
+            or not self.reachable_files
+            or self.root not in self.reachable_files
+        ):
+            raise ValueError("AUX root candidates require a reachable root")
+        if len(set(self.reachable_files)) != len(self.reachable_files):
+            raise ValueError("AUX root candidate files must be unique and ordered")
+
+
+@dataclass(frozen=True, slots=True)
 class SourceGraph:
     selected_root: str
     reachable_files: tuple[str, ...]
     alternative_roots: tuple[str, ...]
     source_tree_hash: str
+    aux_root_candidates: tuple[AuxRootCandidate, ...] = ()
     source_segments: tuple[SourceSegment, ...] = ()
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class AuxCompilationInput:
-    """Only the selected source facts an AUX runner is allowed to consume."""
+    """Versioned candidate-root closures an AUX runner is allowed to consume."""
 
     source_root: Path
     selected_root: str
     reachable_files: tuple[str, ...]
     source_tree_hash: str
+    source_artifact_hash: str | None = None
+    candidate_roots: tuple[AuxRootCandidate, ...] = ()
+    source_graph_contract_version: str = "source-graph-v2"
+
+    def __post_init__(self) -> None:
+        candidates = self.candidate_roots
+        if candidates and candidates[0].root != self.selected_root:
+            raise ValueError("selected AUX root must be the first candidate")
+        if self.source_artifact_hash is not None and not self.source_artifact_hash:
+            raise ValueError("AUX source artifact hash cannot be blank")
+        if not self.source_graph_contract_version:
+            raise ValueError("AUX source graph contract version is required")
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +312,7 @@ __all__ = [
     "AuxCompilationInput",
     "AuxCompilationResult",
     "AuxCompiler",
+    "AuxRootCandidate",
     "ProofAssociationStatus",
     "ProofOwnershipEvidence",
     "SourceGraph",

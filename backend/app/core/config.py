@@ -11,6 +11,7 @@ from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
+TEX_AUX_COMPILER_IDENTITY_DEFAULT = "texlive-local-runtime-2026.1"
 
 
 class Settings(BaseSettings):
@@ -68,6 +69,12 @@ class Settings(BaseSettings):
     arxiv_max_in_flight_acquisitions: int = Field(default=4, ge=1, le=32)
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
+    # Immutable deployment identity; operators must change it with TeX Live.
+    tex_aux_compiler_identity: str = Field(
+        default=TEX_AUX_COMPILER_IDENTITY_DEFAULT,
+        min_length=1,
+        max_length=128,
+    )
     tex_automatic_recovery_enabled: bool = False
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
@@ -159,6 +166,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None
         return value
+
+    @field_validator("tex_aux_compiler_identity")
+    @classmethod
+    def _validate_tex_aux_compiler_identity(cls, value: str) -> str:
+        identity = value.strip()
+        if not identity or identity == "texlive-unpinned":
+            raise ValueError("an immutable TeX Live/runtime identity is required")
+        return identity
 
     @model_validator(mode="after")
     def _validate_ocr_task_time_limits(self) -> Self:

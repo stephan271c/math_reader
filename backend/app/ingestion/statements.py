@@ -144,6 +144,7 @@ class StatementExtractionService:
                 self.session_factory,
                 document_id=document_id,
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
+                aux_compiler_identity=self.settings.tex_aux_compiler_identity,
             )
         except OptionalTexSourceFailure as exc:
             await record_tex_pipeline_failure(

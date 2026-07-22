@@ -6,7 +6,7 @@ from collections.abc import Mapping
 import re
 
 from app.observability.stage_recorder import PipelineStageRecorder
-from app.tex_aux.compiler import TRUSTED_ARXIV_LOCAL_PROFILE
+from doc_processing.tex_source import TRUSTED_ARXIV_LOCAL_PROFILE
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.references.tex_overlay import TexReferenceProjectionResult
 from doc_processing.tex_source.contracts import TexExtractionResult

@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
+import stat
 
-from .contracts import SourceGraph, SourceSegment, TexSourceDiagnostic
+from .contracts import AuxRootCandidate, SourceGraph, SourceSegment, TexSourceDiagnostic
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
 _INCLUDE_RE = re.compile(
     r"\\(?P<command>input|include|subfile)\*?\s*(?:\{\s*(?P<braced>[^{}]+?)\s*\}|(?P<bare>[^\s%{}]+))",
+    re.I,
+)
+_LOCAL_DEPENDENCY_RE = re.compile(
+    r"\\(?P<command>documentclass|loadclass|usepackage|requirepackage|"
+    r"bibliography|bibliographystyle|"
+    r"addbibresource|includegraphics|input|include)\*?\s*"
+    r"(?:\[[^\]]*\]\s*)?\{(?P<paths>[^{}]+)\}",
     re.I,
 )
 _CONVENTIONAL_ROOTS = {
@@ -24,12 +33,75 @@ _CONVENTIONAL_ROOTS = {
 }
 _ROOT_PENALTIES = ("template", "sample", "example", "response", "coverletter")
 _MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
+_MAX_LOCAL_DEPENDENCY_FILES = 256
+_MAX_LOCAL_DEPENDENCY_BYTES = 128 * 1024 * 1024
+_MAX_LOCAL_DEPENDENCY_DEPTH = 24
+_MAX_LOCAL_DEPENDENCY_PATH_LENGTH = 512
+_MAX_LOCAL_DEPENDENCY_STAT_CHECKS = _MAX_LOCAL_DEPENDENCY_FILES * 2
+_TEXT_LOCAL_SUFFIXES = frozenset({".cls", ".sty", ".bbl"})
+_LOCAL_INPUT_SUFFIXES = frozenset(
+    {
+        ".cls",
+        ".sty",
+        ".bib",
+        ".bbl",
+        ".bst",
+        ".def",
+        ".cfg",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".pdf",
+        ".eps",
+        ".svg",
+    }
+)
+_COMMAND_SUFFIXES = {
+    "documentclass": (".cls",),
+    "loadclass": (".cls",),
+    "usepackage": (".sty",),
+    "requirepackage": (".sty",),
+    "bibliography": (".bib",),
+    "bibliographystyle": (".bst",),
+    "addbibresource": (".bib",),
+    "includegraphics": (".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg"),
+}
 
 
 @dataclass(frozen=True, slots=True)
 class _SourceFile:
     relative_path: str
     text: str
+
+
+@dataclass(slots=True)
+class _LocalDependencyBudget:
+    resolution_requests: int = 0
+    stat_checks: int = 0
+    accepted_files: int = 0
+    accepted_bytes: int = 0
+
+    def begin_resolution(self) -> None:
+        if self.resolution_requests >= _MAX_LOCAL_DEPENDENCY_FILES:
+            raise ValueError("candidate local dependency reference limit exceeded")
+        self.resolution_requests += 1
+
+    def begin_stat(self) -> None:
+        if self.stat_checks >= _MAX_LOCAL_DEPENDENCY_STAT_CHECKS:
+            raise ValueError("candidate local dependency stat limit exceeded")
+        self.stat_checks += 1
+
+    def accept_file(self, size: int) -> None:
+        next_file_count = self.accepted_files + 1
+        next_total_bytes = self.accepted_bytes + size
+        if (
+            next_file_count > _MAX_LOCAL_DEPENDENCY_FILES
+            or size > _MAX_SOURCE_FILE_BYTES
+            or next_total_bytes > _MAX_LOCAL_DEPENDENCY_BYTES
+        ):
+            raise ValueError("candidate local dependencies exceed compiler bounds")
+        self.accepted_files = next_file_count
+        self.accepted_bytes = next_total_bytes
 
 
 def _mask_comments(text: str) -> str:
@@ -150,6 +222,16 @@ def _root_score(source: _SourceFile, *, readme_hint: bool) -> tuple[int, int, st
     return score, -depth, source.relative_path
 
 
+def _is_identifiable_root(source: _SourceFile, *, readme_hint: bool) -> bool:
+    masked = _mask_comments(source.text)
+    name = Path(source.relative_path).name.casefold()
+    if any(token in name for token in _ROOT_PENALTIES) and not readme_hint:
+        return False
+    return bool(
+        _DOCUMENTCLASS_RE.search(masked) or name in _CONVENTIONAL_ROOTS or readme_hint
+    )
+
+
 def _resolve_include(
     *,
     current_file: str,
@@ -251,16 +333,130 @@ def _traverse(
     return ordered, segments
 
 
-def _source_tree_hash(files: dict[str, _SourceFile], ordered: list[str]) -> str:
+def _source_tree_hash(source_root: Path, ordered: list[str]) -> str:
     digest = hashlib.sha256()
     for relative in ordered:
         encoded_path = relative.encode("utf-8")
-        encoded_text = files[relative].text.encode("utf-8")
+        payload = (source_root / relative).read_bytes()
         digest.update(len(encoded_path).to_bytes(4, "big"))
         digest.update(encoded_path)
-        digest.update(len(encoded_text).to_bytes(8, "big"))
-        digest.update(encoded_text)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
     return digest.hexdigest()
+
+
+def _dependency_variants(command: str, raw_path: str) -> tuple[PurePosixPath, ...]:
+    token = raw_path.strip().strip("\"'")
+    if not token or "\\" in token:
+        return ()
+    path = PurePosixPath(token)
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        return ()
+    suffix = path.suffix.casefold()
+    if suffix:
+        return (path,) if suffix in _LOCAL_INPUT_SUFFIXES else ()
+    return tuple(
+        path.with_suffix(suffix) for suffix in _COMMAND_SUFFIXES.get(command, ())
+    )
+
+
+def _resolve_local_dependency(
+    source_root: Path,
+    *,
+    current_file: str,
+    variant: PurePosixPath,
+    budget: _LocalDependencyBudget,
+) -> tuple[str, int] | None:
+    parent = PurePosixPath(current_file).parent
+    candidates = [parent / variant]
+    if parent != PurePosixPath("."):
+        candidates.append(variant)
+    resolved_root = source_root.resolve()
+    for candidate in candidates:
+        relative = candidate.as_posix().removeprefix("./")
+        if (
+            len(relative) > _MAX_LOCAL_DEPENDENCY_PATH_LENGTH
+            or len(PurePosixPath(relative).parts) > _MAX_LOCAL_DEPENDENCY_DEPTH
+        ):
+            continue
+        path = source_root / relative
+        try:
+            budget.begin_stat()
+            file_stat = path.lstat()
+            if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
+                continue
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(resolved_root):
+            return relative, file_stat.st_size
+    return None
+
+
+def _candidate_with_local_dependencies(
+    source_root: Path,
+    candidate: AuxRootCandidate,
+) -> AuxRootCandidate:
+    """Add only bounded, referenced, candidate-local non-TeX dependencies."""
+
+    ordered = list(candidate.reachable_files)
+    discovered = set(ordered)
+    queued_resolution_requests: set[tuple[str, str]] = set()
+    queue = deque(candidate.reachable_files)
+    budget = _LocalDependencyBudget()
+
+    def discover_dependency(
+        *,
+        current_file: str,
+        variants: tuple[PurePosixPath, ...],
+    ) -> None:
+        for variant in variants:
+            request = (current_file, variant.as_posix())
+            if request in queued_resolution_requests:
+                continue
+            budget.begin_resolution()
+            queued_resolution_requests.add(request)
+            resolved = _resolve_local_dependency(
+                source_root,
+                current_file=current_file,
+                variant=variant,
+                budget=budget,
+            )
+            if resolved is None:
+                continue
+            dependency, size = resolved
+            if dependency not in discovered:
+                # Account for the complete file before allowing either the
+                # ordered closure or processing worklist to grow.
+                budget.accept_file(size)
+                discovered.add(dependency)
+                ordered.append(dependency)
+                queue.append(dependency)
+            return
+
+    root_bbl = PurePosixPath(candidate.root).with_suffix(".bbl")
+    discover_dependency(
+        current_file=candidate.root,
+        variants=(PurePosixPath(root_bbl.name),),
+    )
+
+    while queue:
+        relative = queue.popleft()
+        path = source_root / relative
+        if path.suffix.casefold() not in {".tex", *_TEXT_LOCAL_SUFFIXES}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for match in _LOCAL_DEPENDENCY_RE.finditer(_mask_comments(text)):
+            command = match.group("command").casefold()
+            for raw_path in match.group("paths").split(","):
+                discover_dependency(
+                    current_file=relative,
+                    variants=_dependency_variants(command, raw_path),
+                )
+    return AuxRootCandidate(candidate.root, tuple(ordered))
 
 
 def select_source_graph(source_root: Path) -> SourceGraph | None:
@@ -285,10 +481,9 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
         ),
     )
     selected = ranked[0].relative_path
-    has_identifiable_root = bool(
-        _DOCUMENTCLASS_RE.search(_mask_comments(files[selected].text))
-        or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS
-        or selected in hints
+    has_identifiable_root = _is_identifiable_root(
+        files[selected],
+        readme_hint=selected in hints,
     )
     ordered, segments = _traverse(selected, files, diagnostics)
     if not has_identifiable_root:
@@ -312,11 +507,50 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
                 )
             )
     alternatives = tuple(source.relative_path for source in ranked[1:])
+    candidates = [AuxRootCandidate(selected, tuple(ordered))]
+    if has_identifiable_root:
+        for source in ranked[1:]:
+            if not _is_identifiable_root(
+                source,
+                readme_hint=source.relative_path in hints,
+            ):
+                continue
+            closure, _ = _traverse(source.relative_path, files, [])
+            candidates.append(AuxRootCandidate(source.relative_path, tuple(closure)))
+    bounded_candidates_list: list[AuxRootCandidate] = []
+    for candidate in candidates:
+        try:
+            bounded_candidates_list.append(
+                _candidate_with_local_dependencies(source_root, candidate)
+            )
+        except (OSError, ValueError) as exc:
+            # AUX is optional enrichment. An excessive or unreadable ancillary
+            # closure must not discard the independently bounded structural graph.
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="aux_local_dependency_limit",
+                    message=(
+                        "local AUX dependencies were omitted after a bounded "
+                        f"scan failure: {exc.__class__.__name__}"
+                    ),
+                    source_file=candidate.root,
+                )
+            )
+            bounded_candidates_list.append(candidate)
+    bounded_candidates = tuple(bounded_candidates_list)
+    compilation_paths = sorted(
+        {
+            relative
+            for candidate in bounded_candidates
+            for relative in candidate.reachable_files
+        }
+    )
     return SourceGraph(
         selected_root=selected,
         reachable_files=tuple(ordered),
         alternative_roots=alternatives,
-        source_tree_hash=_source_tree_hash(files, ordered),
+        source_tree_hash=_source_tree_hash(source_root, compilation_paths),
+        aux_root_candidates=bounded_candidates,
         source_segments=tuple(segments),
         diagnostics=tuple(diagnostics),
     )

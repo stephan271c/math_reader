@@ -825,6 +825,7 @@ def extract_tex_directory(
     *,
     aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
+    source_artifact_hash: str | None = None,
 ) -> TexExtractionResult:
     """Extract typed statements and reference evidence from one explicit tree."""
 
@@ -898,6 +899,8 @@ def extract_tex_directory(
                     selected_root=graph.selected_root,
                     reachable_files=graph.reachable_files,
                     source_tree_hash=graph.source_tree_hash,
+                    source_artifact_hash=source_artifact_hash,
+                    candidate_roots=graph.aux_root_candidates,
                 )
             )
         except Exception as exc:
@@ -1000,6 +1003,7 @@ def extract_tex_source(
     limits: ArchiveLimits | None = None,
     aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
+    source_artifact_hash: str | None = None,
 ) -> TexExtractionResult:
     """Materialize one source payload and extract a typed result."""
 
@@ -1018,6 +1022,7 @@ def extract_tex_source(
         materialized.source_root,
         aux_compiler=aux_compiler,
         reference_policy=reference_policy,
+        source_artifact_hash=source_artifact_hash,
     )
 
 

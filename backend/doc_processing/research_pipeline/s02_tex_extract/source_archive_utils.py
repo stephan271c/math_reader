@@ -1,30 +1,18 @@
 #!/usr/bin/env python3
-"""Source-archive and aux-compilation helpers for statement extraction.
+"""Historical corpus layout and source-archive adapters.
 
 The extractor treats Kaggle/arXiv source submissions as either tarballs or a
 single gzipped payload named with a ``_source.tar.gz`` suffix. Decompressed
-single-file payloads are written as TeX inputs for later filtering. Auxiliary
-compilation subprocesses are best-effort metadata recovery only; callers should
-not depend on compiled labels or bibliography markers.
+single-file payloads are written as TeX inputs for later filtering. Canonical
+AUX compilation lives in :mod:`doc_processing.tex_source`.
 """
 
 from __future__ import annotations
 
 import gzip
-import re
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
-from typing import Any
 
-from doc_processing.latex_utils.references.normalization import (
-    normalize_reference_label_canonical,
-)
 from doc_processing.tex_source import materialize_source_archive
-
-NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
-BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")
 
 
 def detect_file_type(file_path: Path) -> str:
@@ -82,115 +70,3 @@ def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
     diagnostic = result.diagnostics[0].message if result.diagnostics else result.format
     print(f"  Source unavailable: {diagnostic}")
     return None
-
-
-def _parse_aux_files(work_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Read compiled label and citation markers from aux files without repair."""
-    label_to_number: dict[str, str] = {}
-    bib_key_to_marker: dict[str, str] = {}
-
-    for aux_file in work_dir.rglob("*.aux"):
-        try:
-            text = aux_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-
-        for match in NEWLABEL_RE.finditer(text):
-            label = normalize_reference_label_canonical(match.group(1))
-            number = normalize_reference_label_canonical(match.group(2))
-            if label and number and label not in label_to_number:
-                label_to_number[label] = number
-
-        for match in BIBCITE_RE.finditer(text):
-            key = match.group(1).strip()
-            marker = match.group(2).strip()
-            if key and marker and key not in bib_key_to_marker:
-                bib_key_to_marker[key] = marker
-
-    return label_to_number, bib_key_to_marker
-
-
-def _find_compile_targets(tex_files: list[Path]) -> list[Path]:
-    ranked: list[tuple[int, Path]] = []
-    for tex_file in tex_files:
-        try:
-            text = tex_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        has_documentclass = bool(re.search(r"\\documentclass", text))
-        score = 0
-        if has_documentclass:
-            score += 10
-        if tex_file.name.lower() in {"main.tex", "paper.tex"}:
-            score += 5
-        ranked.append((score, tex_file))
-
-    ranked.sort(key=lambda item: (-item[0], len(item[1].parts), str(item[1])))
-    return [item[1] for item in ranked]
-
-
-def compile_aux_mappings(
-    source_dir: Path,
-    tex_files: list[Path],
-) -> tuple[dict[str, str], dict[str, str], bool, dict[str, Any]]:
-    """Best-effort TeX compilation in /tmp for aux label and citation maps."""
-    compile_info: dict[str, Any] = {
-        "available": False,
-        "engine": None,
-        "attempts": 0,
-        "had_errors": False,
-    }
-    if not tex_files:
-        return {}, {}, False, compile_info
-
-    compile_targets = _find_compile_targets(tex_files)
-    if not compile_targets:
-        return {}, {}, False, compile_info
-
-    tmp_root = Path(tempfile.mkdtemp(prefix="extract_aux_", dir="/tmp"))
-    work_dir = tmp_root / "source"
-    shutil.copytree(source_dir, work_dir)
-
-    engines = ("pdflatex", "lualatex")
-    try:
-        for target in compile_targets[:3]:
-            # Source trees often contain examples, response letters, or generated
-            # fragments; trying only likely roots keeps aux recovery bounded.
-            rel_target = target.relative_to(source_dir)
-            target_in_tmp = work_dir / rel_target
-            if not target_in_tmp.exists():
-                continue
-            for engine in engines:
-                compile_info["attempts"] = int(compile_info["attempts"]) + 1
-                try:
-                    run = subprocess.run(
-                        [
-                            engine,
-                            "-interaction=nonstopmode",
-                            "-file-line-error",
-                            "-draftmode",
-                            str(target_in_tmp.name),
-                        ],
-                        cwd=target_in_tmp.parent,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=45,
-                        check=False,
-                    )
-                    if run.returncode != 0:
-                        compile_info["had_errors"] = True
-                except (OSError, subprocess.TimeoutExpired):
-                    compile_info["had_errors"] = True
-                    continue
-
-                labels, bib_map = _parse_aux_files(work_dir)
-                if labels or bib_map:
-                    compile_info["available"] = True
-                    compile_info["engine"] = engine
-                    return labels, bib_map, True, compile_info
-
-        labels, bib_map = _parse_aux_files(work_dir)
-        compile_info["available"] = bool(labels or bib_map)
-        return labels, bib_map, bool(compile_info["available"]), compile_info
-    finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)

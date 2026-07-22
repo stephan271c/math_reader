@@ -17,48 +17,13 @@ from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
     build_reference_policy,
 )
-from doc_processing.tex_source import (
-    AuxCompilationInput,
-    AuxCompilationResult,
-    extract_tex_directory,
-    legacy_payload_from_result,
-)
+from doc_processing.tex_source import extract_tex_directory, legacy_payload_from_result
+from doc_processing.tex_source.aux_compiler import RestrictedAuxCompiler
 from project_paths import DATA_ROOT
-from .source_archive_utils import (
-    compile_aux_mappings,
-    extract_source,
-    get_paper_directory,
-)
+from .source_archive_utils import extract_source, get_paper_directory
 
 
-class _ResearchAuxCompiler:
-    """Adapt the historical compiler helper to the production-neutral protocol."""
-
-    def compile(self, compilation_input: AuxCompilationInput) -> AuxCompilationResult:
-        tex_files = [
-            compilation_input.source_root / relative
-            for relative in compilation_input.reachable_files
-            if relative.casefold().endswith(".tex")
-        ]
-        labels, bibliography, available, metadata = compile_aux_mappings(
-            compilation_input.source_root,
-            tex_files,
-        )
-        had_errors = bool(metadata.get("had_errors"))
-        status = (
-            "available"
-            if available or labels or bibliography
-            else "failed"
-            if had_errors
-            else "unavailable"
-        )
-        return AuxCompilationResult(
-            status=status,
-            label_to_display_number=labels,
-            bibliography_key_to_marker=bibliography,
-            had_errors=had_errors,
-            metadata=metadata,
-        )
+RESEARCH_AUX_COMPILER_IDENTITY = "texlive-research-runtime-2026.1"
 
 
 def process_paper(
@@ -67,6 +32,7 @@ def process_paper(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
+    aux_compiler_identity: str = RESEARCH_AUX_COMPILER_IDENTITY,
     reference_policy: ReferencePolicy | None = None,
 ) -> dict | None:
     """Adapt one historical paper directory to the promoted typed extractor."""
@@ -81,7 +47,11 @@ def process_paper(
         return None
     typed_result = extract_tex_directory(
         source_dir,
-        aux_compiler=_ResearchAuxCompiler() if compile_aux else None,
+        aux_compiler=(
+            RestrictedAuxCompiler(compiler_identity=aux_compiler_identity)
+            if compile_aux
+            else None
+        ),
         reference_policy=reference_policy or ReferencePolicy(),
     )
     if typed_result.status in {"unavailable", "invalid"}:
@@ -111,6 +81,7 @@ def process_all_papers(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
+    aux_compiler_identity: str = RESEARCH_AUX_COMPILER_IDENTITY,
     reference_policy: ReferencePolicy | None = None,
 ) -> list[dict]:
     results = []
@@ -138,6 +109,7 @@ def process_all_papers(
                 data_dir,
                 cleanup=cleanup,
                 compile_aux=compile_aux,
+                aux_compiler_identity=aux_compiler_identity,
                 reference_policy=reference_policy,
             )
             if result:
@@ -174,6 +146,11 @@ def main() -> int:
         "--no-aux-compile",
         action="store_true",
         help="Disable best-effort pdflatex aux extraction",
+    )
+    parser.add_argument(
+        "--aux-compiler-identity",
+        default=RESEARCH_AUX_COMPILER_IDENTITY,
+        help="Immutable TeX Live/runtime identity used for AUX cache provenance",
     )
     parser.add_argument(
         "--reference-profile",
@@ -224,6 +201,7 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
+            aux_compiler_identity=args.aux_compiler_identity,
             reference_policy=reference_policy,
         )
         if result:
@@ -236,6 +214,7 @@ def main() -> int:
             subdir=args.subdir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
+            aux_compiler_identity=args.aux_compiler_identity,
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)
@@ -249,6 +228,7 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
+            aux_compiler_identity=args.aux_compiler_identity,
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)

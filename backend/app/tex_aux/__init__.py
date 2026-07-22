@@ -1,17 +1,5 @@
-"""Restricted best-effort AUX compilation for persisted TeX source trees."""
+"""Application configuration/persistence adapter for AUX compilation."""
 
-from .compiler import (
-    AuxAttemptRecord,
-    AuxProcessOutcome,
-    AuxResourceLimits,
-    RestrictedAuxCompiler,
-    RestrictedAuxCompilerPolicy,
-)
+from .compiler import build_aux_compiler, persisted_aux_cache
 
-__all__ = [
-    "AuxAttemptRecord",
-    "AuxProcessOutcome",
-    "AuxResourceLimits",
-    "RestrictedAuxCompiler",
-    "RestrictedAuxCompilerPolicy",
-]
+__all__ = ["build_aux_compiler", "persisted_aux_cache"]
