@@ -12,6 +12,7 @@ import type {
   GetDocumentPdfData,
   GetDocumentStatementDetailData,
   GetOcrSettingsData,
+  ImportArxivProjectDocumentData,
   ListChatThreadMessagesData,
   ListDocumentChatAnchorsData,
   ListDocumentStatementCatalogData,
@@ -163,6 +164,10 @@ export const apiRoutes = {
     "/api/v1/documents/{document_id}/statements/{statement_index}",
   )({ document_id: "documentId", statement_index: "statementIndex" }),
   getOcrSettings: route<GetOcrSettingsData>("GET", "/api/v1/settings/ocr")({}),
+  importArxivProjectDocument: route<ImportArxivProjectDocumentData>(
+    "POST",
+    "/api/v1/projects/{project_id}/documents/arxiv",
+  )({ project_id: "projectId" }),
   listChatThreadMessages: route<ListChatThreadMessagesData>(
     "GET",
     "/api/v1/chat/threads/{thread_id}/messages",

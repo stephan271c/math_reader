@@ -220,6 +220,24 @@ async def test_statement_extraction_service_persists_joinable_observability(
 
     by_type = {event.event_type: event for event in stage_events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
+    assert (
+        by_type["document_pipeline.statement_extraction.tex_extract.skipped"].status
+        == "skipped"
+    )
+    assert (
+        by_type["document_pipeline.statement_extraction.tex_aux.unavailable"].status
+        == "unavailable"
+    )
+    assert (
+        by_type["document_pipeline.statement_extraction.tex_reconcile.skipped"].status
+        == "skipped"
+    )
+    assert (
+        by_type[
+            "document_pipeline.statement_extraction.tex_reference_projection.skipped"
+        ].status
+        == "skipped"
+    )
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
     chunk_events = _chunk_events(stage_events)
     assert {event.status for event in chunk_events} == {"started", "completed"}

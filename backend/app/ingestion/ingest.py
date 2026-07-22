@@ -88,6 +88,7 @@ class DocumentIngestService:
         *,
         project_id: UUID,
         source_pdf: ValidatedSourcePdf,
+        document_id: UUID | None = None,
     ) -> Document:
         """Create the upload-equivalent core graph from validated PDF bytes."""
 
@@ -99,6 +100,7 @@ class DocumentIngestService:
             else DocumentStatus.uploaded
         )
         document = await self.documents.create_document(
+            document_id=document_id,
             title=source_pdf.title,
             original_filename=source_pdf.filename,
             file_size=len(payload),

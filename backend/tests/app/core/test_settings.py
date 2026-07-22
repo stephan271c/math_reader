@@ -67,6 +67,8 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "APP_EXTRACTION_LLM_REASONING_EFFORT",
         "APP_RAG_CHUNK_MAX_CHARS",
         "APP_RAG_MIN_CHUNK_CHARS",
+        "TEX_AUX_COMPILATION_ENABLED",
+        "TEX_AUTOMATIC_RECOVERY_ENABLED",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -84,6 +86,8 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_extraction_llm_reasoning_effort is None
     assert settings.app_rag_chunk_max_chars == 4_000
     assert settings.app_rag_min_chunk_chars == 1_000
+    assert settings.tex_aux_compilation_enabled is True
+    assert settings.tex_automatic_recovery_enabled is False
 
 
 def test_observability_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,6 +150,8 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_EXTRACTION_LLM_REASONING_EFFORT", "medium")
     monkeypatch.setenv("APP_RAG_CHUNK_MAX_CHARS", "5000")
     monkeypatch.setenv("APP_RAG_MIN_CHUNK_CHARS", "1250")
+    monkeypatch.setenv("TEX_AUX_COMPILATION_ENABLED", "false")
+    monkeypatch.setenv("TEX_AUTOMATIC_RECOVERY_ENABLED", "true")
 
     settings = Settings(_env_file=None)
 
@@ -161,3 +167,5 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_extraction_llm_reasoning_effort == "medium"
     assert settings.app_rag_chunk_max_chars == 5_000
     assert settings.app_rag_min_chunk_chars == 1_250
+    assert settings.tex_aux_compilation_enabled is False
+    assert settings.tex_automatic_recovery_enabled is True

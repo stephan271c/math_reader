@@ -87,6 +87,15 @@ class _Heading:
     label: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OcrLocationIndex:
+    """Document-wide structures shared by all statement/proof location calls."""
+
+    markdown_text: str
+    tokenized: TokenizedText
+    headings: tuple[_Heading, ...]
+
+
 def _trim_span(text: str, start: int, end: int) -> tuple[int, int] | None:
     while start < end and text[start].isspace():
         start += 1
@@ -160,6 +169,16 @@ def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
     return tuple(headings)
 
 
+def build_ocr_location_index(markdown_text: str) -> OcrLocationIndex:
+    """Normalize and scan one OCR document exactly once per reconciliation."""
+
+    return OcrLocationIndex(
+        markdown_text=markdown_text,
+        tokenized=TokenizedText.from_text(markdown_text, normalize_statement_text),
+        headings=_scan_headings(markdown_text),
+    )
+
+
 def _structured_candidates(
     markdown_text: str,
     *,
@@ -168,8 +187,9 @@ def _structured_candidates(
     kind: Literal["statement", "proof"],
     canonical_type: str | None,
     display_number: str | None,
+    location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
-    headings = _scan_headings(markdown_text)
+    headings = location_index.headings
     candidates: list[OcrLocationCandidate] = []
     for index, heading in enumerate(headings):
         if heading.kind != kind or not (start <= heading.start < end):
@@ -227,8 +247,9 @@ def _edge_token_candidates(
     start: int,
     end: int,
     policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
-    tokenized = TokenizedText.from_text(markdown_text, normalize_statement_text)
+    tokenized = location_index.tokenized
     range_start, range_end = _token_range_for_raw_bounds(tokenized, start, end)
     window = tokenized.full_window.slice_absolute(range_start, range_end)
     if not source.tokens or not window.has_tokens:
@@ -236,7 +257,7 @@ def _edge_token_candidates(
 
     output: list[OcrLocationCandidate] = []
     seen: set[tuple[int, int]] = set()
-    structural_boundaries = _scan_headings(markdown_text)
+    structural_boundaries = location_index.headings
     source_count = len(source.tokens)
     for count in policy.edge_ngram_sizes:
         if source_count < count:
@@ -294,10 +315,18 @@ def locate_ocr_content(
     canonical_type: str | None = None,
     display_number: str | None = None,
     policy: ReconciliationPolicy | None = None,
+    location_index: OcrLocationIndex | None = None,
 ) -> OcrLocationDecision:
     """Locate a unique complete OCR slice inside a bounded raw interval."""
 
     selected_policy = policy or ReconciliationPolicy()
+    if location_index is None:
+        location_index = build_ocr_location_index(markdown_text)
+    elif (
+        location_index.markdown_text is not markdown_text
+        and location_index.markdown_text != markdown_text
+    ):
+        raise ValueError("OCR location index belongs to a different Markdown document")
     end = len(markdown_text) if end is None else min(len(markdown_text), max(0, end))
     start = min(end, max(0, start))
     source = NormalizedContent.from_text(source_text)
@@ -311,6 +340,7 @@ def locate_ocr_content(
         kind=kind,
         canonical_type=canonical_type,
         display_number=display_number,
+        location_index=location_index,
     )
     candidates.extend(
         _edge_token_candidates(
@@ -319,6 +349,7 @@ def locate_ocr_content(
             start=start,
             end=end,
             policy=selected_policy,
+            location_index=location_index,
         )
     )
     unique: dict[tuple[int, int], OcrLocationCandidate] = {}
@@ -392,6 +423,8 @@ def locate_ocr_content(
 __all__ = [
     "OcrLocationCandidate",
     "OcrLocationDecision",
+    "OcrLocationIndex",
     "ScoredOcrLocation",
+    "build_ocr_location_index",
     "locate_ocr_content",
 ]

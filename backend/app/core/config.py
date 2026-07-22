@@ -64,6 +64,9 @@ class Settings(BaseSettings):
         ge=1,
     )
     arxiv_artifact_cache_entries: int = Field(default=32, ge=1, le=256)
+    # Independent emergency kill switch for trusted-local AUX execution.
+    tex_aux_compilation_enabled: bool = True
+    tex_automatic_recovery_enabled: bool = False
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"

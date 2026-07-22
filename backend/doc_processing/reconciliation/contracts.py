@@ -32,6 +32,7 @@ class ReconciliationPolicy:
     """All precision-sensitive thresholds for one deterministic policy version."""
 
     version: str = "tex-ocr-reconciliation-v1"
+    automatic_recovery_enabled: bool = True
     duplicate_min_composite: float = 0.86
     duplicate_min_recall: float = 0.92
     duplicate_min_precision: float = 0.82
@@ -161,6 +162,7 @@ class ReconciliationTotals:
     llm_total: int
     final_total: int
     matched: int
+    proposed_recovered: int
     recovered: int
     ambiguous: int
     unmatched: int

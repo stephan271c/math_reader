@@ -5,6 +5,7 @@ import {
   createDocumentChatAnchor,
   deleteDocumentChatAnchor,
   getDocumentStatementDetail,
+  importArxivProjectDocument,
   listDocumentChatAnchors,
   listDocumentStatementCatalog,
   resolveDocumentSelection,
@@ -97,6 +98,57 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       );
       assert.equal(body.get("extraction_chunk_limit"), "30000");
       assert.equal(body.get("extraction_reasoning_effort"), "high");
+    },
+  );
+});
+
+test("importArxivProjectDocument sends a typed JSON request with extraction config", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input) => {
+      calls.push(await captureFetchRequest(input));
+      return jsonResponse({
+        id: "doc-arxiv",
+        title: "Paper",
+        status: "ocr_pending",
+      });
+    },
+    async () => {
+      await importArxivProjectDocument(
+        "http://api.test",
+        "project-1",
+        "https://arxiv.org/pdf/2012.40013",
+        {
+          apiKey: "frontend-key",
+          model: "openrouter/owl-alpha",
+          provider: "openrouter",
+          baseUrl: "https://openrouter.ai/api/v1",
+          chunkLimit: 30000,
+          reasoningEffort: "high",
+        },
+      );
+
+      assert.equal(calls.length, 1);
+      assert.equal(
+        calls[0].url,
+        `http://api.test${buildApiPath(apiRoutes.importArxivProjectDocument, {
+          project_id: "project-1",
+        })}`,
+      );
+      assert.equal(calls[0].method, "POST");
+      assert.equal(calls[0].contentType, "application/json");
+      assert.equal(calls[0].formData, null);
+      assert.deepEqual(calls[0].jsonBody, {
+        arxiv_reference: "https://arxiv.org/pdf/2012.40013",
+        extraction_config: {
+          api_key: "frontend-key",
+          base_url: "https://openrouter.ai/api/v1",
+          chunk_limit: 30000,
+          model: "openrouter/owl-alpha",
+          provider: "openrouter",
+          reasoning_effort: "high",
+        },
+      });
     },
   );
 });

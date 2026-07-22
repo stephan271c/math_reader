@@ -13,6 +13,7 @@ import {
 import { threadHandlers } from "./sidebar-workflow/threads";
 
 export {
+  DOC_ARXIV_ID,
   DOC_FAILED_ID,
   DOC_INDEXED_ID,
   DOC_SECOND_ID,

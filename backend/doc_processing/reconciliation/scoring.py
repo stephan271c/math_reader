@@ -12,6 +12,9 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from .contracts import ReconciliationScores
 
 
+_MAX_WEIGHTED_RATIO_CHARS = 20_000
+
+
 @dataclass(frozen=True, slots=True)
 class NormalizedContent:
     text: str
@@ -41,7 +44,15 @@ def score_content(
     recall = overlap / len(source.tokens)
     precision = overlap / len(candidate.tokens)
     ordered = float(fuzz.ratio(source.text, candidate.text)) / 100.0
-    character = float(fuzz.WRatio(source.text, candidate.text)) / 100.0
+    # WRatio's partial-alignment strategies become disproportionately expensive
+    # on malformed corpus proofs with enormous bodies. For long pairs the full
+    # ordered ratio is the more conservative character score and keeps this
+    # untrusted-input boundary bounded without admitting a partial match.
+    character = (
+        ordered
+        if len(source.text) + len(candidate.text) > _MAX_WEIGHTED_RATIO_CHARS
+        else float(fuzz.WRatio(source.text, candidate.text)) / 100.0
+    )
     edge_count = min(8, len(source.tokens), len(candidate.tokens))
     prefix = (
         float(fuzz.ratio(source.tokens[:edge_count], candidate.tokens[:edge_count]))

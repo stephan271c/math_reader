@@ -259,6 +259,44 @@
         "title": "AppPdfRegionPayload",
         "type": "object"
       },
+      "ArxivDocumentImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "arxiv_reference": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Arxiv Reference",
+            "type": "string"
+          },
+          "extraction_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtractionPipelineConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "arxiv_reference"
+        ],
+        "title": "ArxivDocumentImportRequest",
+        "type": "object"
+      },
       "Body_saveAnnotatedDocumentPdf": {
         "properties": {
           "file": {
@@ -2131,6 +2169,7 @@
         "type": "object"
       },
       "ExtractionPipelineConfig": {
+        "additionalProperties": false,
         "properties": {
           "api_key": {
             "anyOf": [
@@ -9518,6 +9557,120 @@
           }
         },
         "summary": "List Project Documents",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/documents/arxiv": {
+      "post": {
+        "description": "Resolve one exact arXiv version, persist it, and optionally enqueue OCR.",
+        "operationId": "importArxivProjectDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArxivDocumentImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Import Arxiv Project Document",
         "tags": [
           "projects"
         ]

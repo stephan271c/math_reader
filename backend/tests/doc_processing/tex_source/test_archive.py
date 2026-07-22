@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import gzip
+import io
 from pathlib import Path
 import tarfile
+
+import pytest
 
 from doc_processing.tex_source import ArchiveLimits, materialize_source_archive
 
@@ -82,3 +85,90 @@ def test_archive_rejects_traversal_links_and_expansion_limits(tmp_path: Path) ->
         limits=ArchiveLimits(max_file_bytes=16),
     )
     assert limited.status == "invalid"
+
+
+@pytest.mark.parametrize(
+    ("name", "member_type"),
+    [
+        pytest.param("/absolute.tex", tarfile.REGTYPE, id="absolute-path"),
+        pytest.param("device.tex", tarfile.CHRTYPE, id="device"),
+        pytest.param("pipe.tex", tarfile.FIFOTYPE, id="fifo"),
+        pytest.param("hardlink.tex", tarfile.LNKTYPE, id="hard-link"),
+    ],
+)
+def test_archive_rejects_absolute_and_non_regular_members(
+    tmp_path: Path, name: str, member_type: bytes
+) -> None:
+    archive_path = tmp_path / "hostile.tar"
+    with tarfile.open(archive_path, "w") as archive:
+        member = tarfile.TarInfo(name)
+        member.type = member_type
+        if member_type == tarfile.REGTYPE:
+            member.size = 0
+        elif member_type == tarfile.LNKTYPE:
+            member.linkname = "target.tex"
+        archive.addfile(member)
+
+    result = materialize_source_archive(archive_path, tmp_path / "output")
+
+    assert result.status == "invalid"
+    assert not (tmp_path / "output").exists()
+
+
+def test_archive_enforces_compressed_count_depth_and_ratio_limits(
+    tmp_path: Path,
+) -> None:
+    archive = _tar_payload(
+        tmp_path / "limits",
+        {"one.tex": b"x", "deep/path/two.tex": b"x" * 4_096},
+    )
+
+    assert (
+        materialize_source_archive(
+            archive,
+            tmp_path / "compressed",
+            limits=ArchiveLimits(max_compressed_bytes=1),
+        ).status
+        == "invalid"
+    )
+    assert (
+        materialize_source_archive(
+            archive,
+            tmp_path / "count",
+            limits=ArchiveLimits(max_file_count=1),
+        ).status
+        == "invalid"
+    )
+    assert (
+        materialize_source_archive(
+            archive,
+            tmp_path / "depth",
+            limits=ArchiveLimits(max_path_depth=2),
+        ).status
+        == "invalid"
+    )
+    assert (
+        materialize_source_archive(
+            archive,
+            tmp_path / "ratio",
+            limits=ArchiveLimits(max_compression_ratio=1.01),
+        ).status
+        == "invalid"
+    )
+
+
+def test_failed_archive_restores_preexisting_empty_destination(tmp_path: Path) -> None:
+    archive = tmp_path / "duplicate.tar"
+    with tarfile.open(archive, "w") as output:
+        for _ in range(2):
+            member = tarfile.TarInfo("duplicate.tex")
+            member.size = 1
+            output.addfile(member, io.BytesIO(b"x"))
+    destination = tmp_path / "output"
+    destination.mkdir()
+
+    result = materialize_source_archive(archive, destination)
+
+    assert result.status == "invalid"
+    assert destination.is_dir()
+    assert list(destination.iterdir()) == []

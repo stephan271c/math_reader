@@ -24,7 +24,12 @@ from .contracts import (
     TexStatementReconciliation,
     VisibleLabelSource,
 )
-from .location import OcrLocationDecision, locate_ocr_content
+from .location import (
+    OcrLocationDecision,
+    OcrLocationIndex,
+    build_ocr_location_index,
+    locate_ocr_content,
+)
 from .scoring import NormalizedContent, passes_completeness_gate, score_content
 
 
@@ -346,6 +351,7 @@ def _proof_outcome(
     owner_span: tuple[int, int] | None,
     markdown_text: str,
     policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
     existing_proof_text: str | None = None,
 ) -> tuple[ProofReconciliation, tuple[int, int] | None]:
     ownership = proof.ownership
@@ -355,6 +361,7 @@ def _proof_outcome(
             proof.raw_tex,
             kind="proof",
             policy=policy,
+            location_index=location_index,
         )
         span = (
             (diagnostic.accepted.candidate.start, diagnostic.accepted.candidate.end)
@@ -410,6 +417,7 @@ def _proof_outcome(
         start=min(len(markdown_text), owner_span[1] + 1),
         kind="proof",
         policy=policy,
+        location_index=location_index,
     )
     existing_complete = False
     if existing_proof_text is not None and existing_proof_text.strip():
@@ -486,6 +494,7 @@ def _proof_outcome(
         end=owner_span[1],
         kind="proof",
         policy=policy,
+        location_index=location_index,
     )
     if before.accepted is not None and before.accepted.candidate.start < owner_span[1]:
         candidate = before.accepted.candidate
@@ -610,6 +619,7 @@ def reconcile_statements(
                 llm_total=len(llm_statements),
                 final_total=len(statements),
                 matched=0,
+                proposed_recovered=0,
                 recovered=0,
                 ambiguous=0,
                 unmatched=0,
@@ -626,6 +636,7 @@ def reconcile_statements(
         )
 
     tex_statements = tex_result.statements
+    location_index = build_ocr_location_index(markdown_text)
     by_tex, all_edges = _duplicate_candidates(
         tex_statements, llm_statements, selected_policy
     )
@@ -637,6 +648,7 @@ def reconcile_statements(
         policy=selected_policy,
     )
     result_rows: list[TexStatementReconciliation] = []
+    proposed_recovered = 0
     llm_to_union = {
         row.llm_index: row for row in union_rows if row.llm_index is not None
     }
@@ -738,6 +750,7 @@ def reconcile_statements(
             canonical_type=tex_statement.canonical_type,
             display_number=tex_statement.display_number,
             policy=selected_policy,
+            location_index=location_index,
         )
         location_scores, best_score, runner_score, location_margin = _location_scores(
             decision
@@ -842,6 +855,26 @@ def reconcile_statements(
         else:
             author_label = None
             label_source = "system_number"
+        proposed_recovered += 1
+        if not selected_policy.automatic_recovery_enabled:
+            result_rows.append(
+                _tex_result_row(
+                    tex_index,
+                    tex_statement,
+                    classification="excluded",
+                    matching_method=candidate.method,
+                    scores=decision.accepted.scores,
+                    runner_up_score=runner_score,
+                    ambiguity_margin=location_margin,
+                    span=candidate_span,
+                    label_source=label_source,
+                    reasons=_bounded_reasons(
+                        selected_policy,
+                        "automatic recovery disabled by rollout policy",
+                    ),
+                )
+            )
+            continue
         recovered_payload = {
             "type": tex_statement.canonical_type.title(),
             "author_label": author_label,
@@ -915,6 +948,7 @@ def reconcile_statements(
                 owner_span=owner_span,
                 markdown_text=markdown_text,
                 policy=selected_policy,
+                location_index=location_index,
                 existing_proof_text=(
                     str(owner_row.payload.get("proof"))
                     if owner_row is not None
@@ -958,6 +992,7 @@ def reconcile_statements(
             owner_span=owner_row.span if owner_row is not None else None,
             markdown_text=markdown_text,
             policy=selected_policy,
+            location_index=location_index,
             existing_proof_text=(
                 str(owner_row.payload.get("proof"))
                 if owner_row is not None
@@ -1004,6 +1039,7 @@ def reconcile_statements(
             llm_total=len(llm_statements),
             final_total=len(statements),
             matched=counts["matched"],
+            proposed_recovered=proposed_recovered,
             recovered=counts["recovered"],
             ambiguous=counts["ambiguous"],
             unmatched=counts["unmatched"],

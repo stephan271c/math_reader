@@ -5,6 +5,7 @@ import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { DocumentUpload } from "@/sections/navigation/document-upload";
+import { ImportArxivDocument } from "@/sections/navigation/import-arxiv-document";
 import { useDocumentProcessingRetry } from "@/sections/navigation/document-processing-retry";
 import { ProjectDocumentList } from "@/sections/navigation/project-document-list";
 
@@ -41,6 +42,11 @@ export function ProjectDocumentsContent({
         onFileSelected={(file) => {
           void openLocalDocument(file);
         }}
+      />
+      <ImportArxivDocument
+        apiUrl={apiUrl}
+        extractionSettings={extractionSettings}
+        projectId={projectId}
       />
 
       <ProjectDocumentList

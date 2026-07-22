@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from pydantic import StringConstraints
@@ -16,6 +16,10 @@ from app.api.extraction_config import (
     resolve_upload_extraction_config,
 )
 from app.arxiv.reference import normalize_arxiv_reference
+from app.arxiv.observability import (
+    ArxivAcquisitionTelemetryAdapter,
+    arxiv_import_stage_recorder,
+)
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from app.arxiv.service import ArxivImportService
 from app.chat.runs.coordinator import get_thread_run_coordinator
@@ -26,6 +30,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentRead
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.ingest import DocumentIngestService
+from app.observability.app_state import require_observability_service
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
@@ -253,13 +258,27 @@ async def import_arxiv_project_document(
         settings=request.app.state.settings,
     )
     requested = normalize_arxiv_reference(payload.arxiv_reference)
+    document_id = uuid4()
+    observability = require_observability_service(request)
+    acquisition_observer = ArxivAcquisitionTelemetryAdapter(
+        arxiv_import_stage_recorder(
+            observability.session_factory,
+            request.app.state.settings,
+            document_id=document_id,
+            project_id=project_id,
+            request_id=get_request_id(request),
+        )
+    )
     service = ArxivImportService(session, request.app.state.arxiv_client)
     document = await service.create_record(
         project_id=project_id,
+        document_id=document_id,
         requested=requested,
         requested_title=payload.title,
+        observer=acquisition_observer,
     )
-    document_id = document.id
+    if document.id != document_id:
+        raise RuntimeError("arXiv import created an unexpected document identity")
     # As with uploads, workers need committed source bytes and provenance.
     await session.commit()
     if service.ingest.settings.ocr_auto_process_on_upload:

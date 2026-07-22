@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 import hashlib
+import logging
 import random
 import time
+from time import perf_counter
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -30,7 +33,13 @@ from app.arxiv.exceptions import (
 )
 from app.arxiv.reference import ArxivReference, normalize_arxiv_reference
 from app.arxiv.source_inspection import inspect_source_payload
+from app.arxiv.observability import (
+    ArxivAcquisitionObserver,
+    pdf_download_payload,
+    source_fetch_payload,
+)
 from app.core.config import Settings
+from app.observability.timing import duration_ms_since
 
 
 _ALLOWED_REDIRECT_HOSTS = frozenset({"arxiv.org", "www.arxiv.org", "export.arxiv.org"})
@@ -38,6 +47,8 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
 _ATOM_NAMESPACE = "http://www.w3.org/2005/Atom"
 _ARXIV_NAMESPACE = "http://arxiv.org/schemas/atom"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +90,18 @@ class ArxivRequestLimiter:
             self._last_started_at = self.clock()
 
 
+async def _observe_best_effort(
+    observer: ArxivAcquisitionObserver | None,
+    **event: Any,
+) -> None:
+    if observer is None:
+        return
+    try:
+        await observer.record(**event)
+    except Exception:
+        logger.warning("Failed to record arXiv acquisition telemetry.", exc_info=True)
+
+
 class ArxivClient:
     """Resolve one exact version and download its bounded PDF/source pair."""
 
@@ -100,10 +123,78 @@ class ArxivClient:
         self._artifact_tasks: dict[str, asyncio.Task[_CachedArtifacts]] = {}
         self._artifact_cache_lock = asyncio.Lock()
 
-    async def acquire(self, requested: ArxivReference) -> AcquiredArxivDocument:
-        metadata = await self.resolve_metadata(requested)
+    async def acquire(
+        self,
+        requested: ArxivReference,
+        *,
+        observer: ArxivAcquisitionObserver | None = None,
+    ) -> AcquiredArxivDocument:
+        metadata_started_at = perf_counter()
+        try:
+            metadata = await self.resolve_metadata(requested)
+        except Exception as exc:
+            await _observe_best_effort(
+                observer,
+                stage="arxiv_metadata",
+                status="failed",
+                message="arXiv metadata resolution failed.",
+                level="error",
+                duration_ms=duration_ms_since(metadata_started_at),
+                error_type=type(exc).__name__,
+            )
+            raise
         exact = metadata.reference
-        artifacts = await self._artifacts_for_exact_reference(exact)
+        await _observe_best_effort(
+            observer,
+            stage="arxiv_metadata",
+            status="resolved",
+            message="arXiv metadata resolved to an exact version.",
+            duration_ms=duration_ms_since(metadata_started_at),
+            payload_json={"canonical_arxiv_id": exact.requested_id},
+        )
+
+        pdf_started_at = perf_counter()
+        try:
+            artifacts = await self._artifacts_for_exact_reference(exact)
+        except Exception as exc:
+            await _observe_best_effort(
+                observer,
+                stage="arxiv_pdf",
+                status="failed",
+                message="arXiv PDF acquisition failed.",
+                level="error",
+                duration_ms=duration_ms_since(pdf_started_at),
+                error_type=type(exc).__name__,
+                payload_json={"canonical_arxiv_id": exact.requested_id},
+            )
+            raise
+        await _observe_best_effort(
+            observer,
+            stage="arxiv_pdf",
+            status="downloaded",
+            message="arXiv PDF acquired.",
+            duration_ms=duration_ms_since(pdf_started_at),
+            payload_json={
+                "canonical_arxiv_id": exact.requested_id,
+                **pdf_download_payload(artifacts.pdf_bytes),
+            },
+        )
+        source_status = artifacts.source.status.value
+        await _observe_best_effort(
+            observer,
+            stage="tex_source",
+            status=source_status,
+            message=f"arXiv TeX source {source_status.replace('_', ' ')}.",
+            level=(
+                "info"
+                if source_status == ArxivSourceStatus.downloaded.value
+                else "warning"
+            ),
+            payload_json={
+                "canonical_arxiv_id": exact.requested_id,
+                **source_fetch_payload(artifacts.source),
+            },
+        )
         return AcquiredArxivDocument(
             metadata=metadata,
             pdf_bytes=artifacts.pdf_bytes,

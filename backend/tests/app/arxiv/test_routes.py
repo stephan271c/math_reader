@@ -16,6 +16,7 @@ from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.reference import ArxivReference
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
 
 
@@ -24,8 +25,32 @@ class _FakeArxivClient:
         self.acquired = acquired
         self.requests: list[ArxivReference] = []
 
-    async def acquire(self, requested: ArxivReference) -> AcquiredArxivDocument:
+    async def acquire(
+        self,
+        requested: ArxivReference,
+        *,
+        observer=None,
+    ) -> AcquiredArxivDocument:
         self.requests.append(requested)
+        if observer is not None:
+            await observer.record(
+                stage="arxiv_metadata",
+                status="resolved",
+                message="arXiv metadata resolved to an exact version.",
+                payload_json={"canonical_arxiv_id": "2012.40013v2"},
+            )
+            await observer.record(
+                stage="arxiv_pdf",
+                status="downloaded",
+                message="arXiv PDF acquired.",
+                payload_json={"remote_pdf_byte_count": len(self.acquired.pdf_bytes)},
+            )
+            await observer.record(
+                stage="tex_source",
+                status=self.acquired.source.status.value,
+                message="arXiv TeX source outcome recorded.",
+                payload_json={"tex_source_status": self.acquired.source.status.value},
+            )
         return self.acquired
 
 
@@ -124,6 +149,28 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             == hashlib.sha256(b"\\documentclass{article}").hexdigest()
         )
         assert await _count(session, ProjectDocument) == 1
+        events = list(
+            (
+                await session.scalars(
+                    select(ObservabilityEvent)
+                    .where(ObservabilityEvent.document_id == document_id)
+                    .order_by(ObservabilityEvent.created_at, ObservabilityEvent.id)
+                )
+            ).all()
+        )
+        events_by_stage = {
+            event.payload_json["stage"]: event
+            for event in events
+            if event.payload_json is not None
+        }
+        assert {stage: event.status for stage, event in events_by_stage.items()} == {
+            "arxiv_metadata": "resolved",
+            "arxiv_pdf": "downloaded",
+            "tex_source": "downloaded",
+        }
+        assert all(event.request_id == "req_arxiv_import" for event in events)
+        assert all(event.project_id == UUID(project_id) for event in events)
+        assert all(event.pipeline_phase == "arxiv_import" for event in events)
 
 
 async def test_arxiv_import_succeeds_when_source_is_unavailable(
@@ -218,6 +265,22 @@ async def test_invalid_arxiv_pdf_persists_nothing(
         assert await _count(session, DocumentArtifact) == 0
         assert await _count(session, ArxivDocumentSource) == 0
         assert await _count(session, ProjectDocument) == 0
+        arxiv_events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.pipeline_phase == "arxiv_import"
+                )
+            )
+        )
+        pdf_events = [
+            event
+            for event in arxiv_events
+            if event.payload_json and event.payload_json.get("stage") == "arxiv_pdf"
+        ]
+        assert {event.status for event in pdf_events} == {"downloaded", "failed"}
+        failed = next(event for event in pdf_events if event.status == "failed")
+        assert failed.error_type == "InvalidPdfUploadError"
+        assert failed.error_message is None
 
 
 async def test_arxiv_queue_failure_preserves_document_as_failed(

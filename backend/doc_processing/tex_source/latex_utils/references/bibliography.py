@@ -19,6 +19,10 @@ ADDBIBRESOURCE_CMD_RE = re.compile(
 )
 BBL_ENTRY_RE = re.compile(r"\\entry\{([^}]*)\}", re.IGNORECASE)
 
+# A future hostile-source profile must confine bibliography resources strictly
+# to the admitted source graph. The current broader fallback is only for trusted
+# canonical arXiv trees and must not be presented as an isolation boundary.
+
 
 def _parse_bibitems_from_text(
     text: str, source_file: str, source_file_rel: str

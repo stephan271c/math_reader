@@ -1,9 +1,7 @@
-"""Bounded local AUX compiler adapter.
+"""Bounded local AUX compiler for trusted canonical arXiv source.
 
-This adapter is the trusted single-user/local execution profile.  Public or
-multi-user deployments must provide an equivalently typed container runner with
-network isolation; the parser never knows which execution profile produced the
-result.
+The reliability controls here are not a hostile-input security boundary. This
+runner does not isolate host filesystem reads, LuaTeX APIs, or network access.
 """
 
 from __future__ import annotations
@@ -38,11 +36,12 @@ _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^]]*\])?\s*\{", re.I)
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 _DEFAULT_ENGINES = ("pdflatex", "lualatex")
 _CONVENTIONAL_ROOTS = {"main.tex": 20, "paper.tex": 18, "article.tex": 16}
+TRUSTED_ARXIV_LOCAL_PROFILE = "trusted_arxiv_local_profile"
 
 
 @dataclass(frozen=True, slots=True)
 class AuxResourceLimits:
-    """POSIX limits applied to each compiler process."""
+    """Per-process reliability limits for the trusted local runner."""
 
     cpu_seconds: int = 45
     address_space_bytes: int = 1024 * 1024 * 1024
@@ -64,9 +63,9 @@ class AuxResourceLimits:
 
 @dataclass(frozen=True, slots=True)
 class RestrictedAuxCompilerPolicy:
-    """Versioned runner and parser policy used in cache identity."""
+    """Versioned trusted-local runner and parser policy used in cache identity."""
 
-    policy_version: str = "restricted-local-v1"
+    policy_version: str = "trusted-arxiv-local-v1"
     aux_parser_version: str = "aux-parser-v1"
     timeout_seconds: float = 45.0
     termination_grace_seconds: float = 1.0
@@ -111,7 +110,7 @@ class AuxAttemptRecord:
 
 
 class AuxProcessRunner(Protocol):
-    """Injected execution seam used by unit tests and sandbox adapters."""
+    """Injected execution seam used by tests and alternate runner adapters."""
 
     def __call__(
         self,
@@ -230,6 +229,11 @@ def _apply_posix_limits(limits: AuxResourceLimits) -> None:
             resource.RLIMIT_NPROC,
             (limits.process_count, limits.process_count),
         )
+
+
+# Future hostile-source support belongs at this runner boundary and requires a
+# disposable filesystem and identity, network isolation, and aggregate scratch
+# and process-resource quotas. Per-process POSIX limits do not provide those.
 
 
 def _terminate_process_group(
@@ -354,7 +358,7 @@ def _sanitize_diagnostic(text: str, workspace: Path, limit: int) -> str:
 
 
 class RestrictedAuxCompiler:
-    """Best-effort AUX compiler with deterministic strategy and cache identity."""
+    """Best-effort trusted-source compiler; not an adversarial-input sandbox."""
 
     def __init__(
         self,
@@ -562,10 +566,11 @@ class RestrictedAuxCompiler:
         cache_key: str | None = None,
     ) -> dict[str, object]:
         return {
+            "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
             "runner_policy_version": self.policy.policy_version,
             "aux_parser_version": self.policy.aux_parser_version,
             "compiler_identity": self.compiler_identity,
-            "network_isolation": "tex_no_shell_escape_local_profile",
+            "network_isolation": "not_enforced_local_profile",
             "selected_roots": list(roots),
             "attempted_engines": [attempt.engine for attempt in attempts],
             "attempt_count": len(attempts),
@@ -584,4 +589,5 @@ __all__ = [
     "AuxResourceLimits",
     "RestrictedAuxCompiler",
     "RestrictedAuxCompilerPolicy",
+    "TRUSTED_ARXIV_LOCAL_PROFILE",
 ]

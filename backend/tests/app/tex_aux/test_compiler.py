@@ -3,10 +3,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import pytest
+
 from app.tex_aux.compiler import (
     AuxProcessOutcome,
     RestrictedAuxCompiler,
     RestrictedAuxCompilerPolicy,
+    TRUSTED_ARXIV_LOCAL_PROFILE,
 )
 from doc_processing.tex_source import AuxCompilationInput
 
@@ -85,6 +88,8 @@ def test_first_engine_success_is_bounded_scrubbed_and_cached(tmp_path: Path) -> 
     assert result.label_to_display_number == {"main": "4.2"}
     assert result.bibliography_key_to_marker == {"smith": "12"}
     assert result.metadata["engine"] == "pdflatex"
+    assert result.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
+    assert result.metadata["runner_policy_version"] == "trusted-arxiv-local-v1"
     assert result.metadata["attempt_count"] == 1
     assert cached.metadata["cache_hit"] is True
     assert len(runner.calls) == 1
@@ -256,3 +261,24 @@ def test_cache_identity_includes_source_compiler_and_policy(tmp_path: Path) -> N
     assert run_once("b" * 64, "texlive-a", "policy-a")[1] == 2
     assert run_once("a" * 64, "texlive-b", "policy-a")[1] == 2
     assert run_once("a" * 64, "texlive-a", "policy-b")[1] == 2
+
+
+def test_runner_crash_propagates_after_private_workspace_cleanup(
+    tmp_path: Path,
+) -> None:
+    workspaces: list[Path] = []
+
+    def crashing_runner(**kwargs):
+        workspaces.append(kwargs["cwd"].parents[0])
+        raise RuntimeError("simulated runner crash")
+
+    compiler = RestrictedAuxCompiler(
+        runner=crashing_runner,
+        require_unprivileged=False,
+    )
+
+    with pytest.raises(RuntimeError, match="simulated runner crash"):
+        compiler.compile(_source_input(tmp_path))
+
+    assert workspaces
+    assert all(not workspace.exists() for workspace in workspaces)

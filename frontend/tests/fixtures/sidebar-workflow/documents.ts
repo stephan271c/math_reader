@@ -5,6 +5,7 @@ import {
   type MockApiHandler,
 } from "../api-core";
 import {
+  DOC_ARXIV_ID,
   DOC_UPLOADED_ID,
   documentFixture,
   type SidebarWorkflowState,
@@ -60,6 +61,40 @@ export function documentHandlers(
         const document = documentFixture(DOC_UPLOADED_ID, title, "indexed");
         state.knownDocumentIds.add(document.id);
         state.documentsByProject[uploadMatch.projectId] = [
+          document,
+          ...projectDocuments,
+        ];
+        await fulfillJson(route, document, 201);
+        return true;
+      }
+
+      const arxivMatch = matchApiRoute(
+        context,
+        apiRoutes.importArxivProjectDocument,
+      );
+      if (arxivMatch) {
+        const projectDocuments = state.documentsByProject[arxivMatch.projectId];
+        if (!projectDocuments) {
+          await fulfillJson(
+            route,
+            errorResponse("project_not_found", "Project not found."),
+            404,
+          );
+          return true;
+        }
+        const body = request.postDataJSON() as unknown;
+        state.log.importedArxivDocuments.push({
+          body,
+          contentType: await request.headerValue("content-type"),
+          projectId: arxivMatch.projectId,
+        });
+        const document = documentFixture(
+          DOC_ARXIV_ID,
+          "Imported arXiv Paper",
+          "ocr_pending",
+        );
+        state.knownDocumentIds.add(document.id);
+        state.documentsByProject[arxivMatch.projectId] = [
           document,
           ...projectDocuments,
         ];

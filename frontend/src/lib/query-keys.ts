@@ -49,6 +49,8 @@ export const mutationKeys = {
     ["backend", apiUrl, "settings", "ocr", "update"] as const,
   documentProcessingRetry: (apiUrl: string) =>
     ["backend", apiUrl, "documents", "processing-retry"] as const,
+  importArxivDocument: (apiUrl: string) =>
+    ["backend", apiUrl, "projects", "documents", "arxiv-import"] as const,
   uploadDocument: (apiUrl: string) =>
     ["backend", apiUrl, "projects", "documents", "upload"] as const,
 };

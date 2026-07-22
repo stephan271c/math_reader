@@ -116,3 +116,49 @@ def test_safe_payload_projection_drops_unsafe_or_unregistered_fields() -> None:
     )
 
     assert projected == {"provider": "openrouter"}
+
+
+def test_tex_pipeline_payload_allows_counts_and_drops_raw_artifacts() -> None:
+    projected = project_safe_payload(
+        {
+            "canonical_arxiv_id": "2012.40013v2",
+            "remote_pdf_byte_count": 1024,
+            "remote_pdf_sha256": "a" * 64,
+            "tex_source_status": "unavailable",
+            "tex_statement_count": 22,
+            "aux_status": "timed_out",
+            "aux_runner_profile": "trusted_arxiv_local_profile",
+            "aux_runner_policy_version": "trusted-arxiv-local-v1",
+            "matched_statement_count": 20,
+            "recovered_statement_count": 1,
+            "ambiguous_statement_count": 1,
+            "proof_before_owner_rejection_count": 2,
+            "reference_projected_count": 3,
+            "reference_corroborated_count": 4,
+            "raw_submitted_url": "https://arxiv.org/pdf/2012.40013",
+            "raw_tex": "\\begin{theorem}secret source\\end{theorem}",
+            "ocr_markdown": "# private OCR",
+            "latex_label": "thm:secret",
+            "compiler_log": "api_key=secret",
+            "aux_compiler_version": "host-texlive-2026",
+            "aux_engine": "lualatex",
+            "source_path": "/tmp/private/main.tex",
+        }
+    )
+
+    assert projected == {
+        "canonical_arxiv_id": "2012.40013v2",
+        "remote_pdf_byte_count": 1024,
+        "remote_pdf_sha256": "a" * 64,
+        "tex_source_status": "unavailable",
+        "tex_statement_count": 22,
+        "aux_status": "timed_out",
+        "aux_runner_profile": "trusted_arxiv_local_profile",
+        "aux_runner_policy_version": "trusted-arxiv-local-v1",
+        "matched_statement_count": 20,
+        "recovered_statement_count": 1,
+        "ambiguous_statement_count": 1,
+        "proof_before_owner_rejection_count": 2,
+        "reference_projected_count": 3,
+        "reference_corroborated_count": 4,
+    }

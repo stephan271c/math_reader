@@ -1,11 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
+import hashlib
 import json
 
+import pytest
+from sqlalchemy import select
+
 from app.arxiv.models import ArxivDocumentSource
+from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
+from app.ingestion.tex_observability import tex_aux_payload
+from app.observability.models import ObservabilityEvent
+from app.tex_aux.compiler import TRUSTED_ARXIV_LOCAL_PROFILE
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import AuxCompilationResult, TexExtractionResult
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -25,7 +33,11 @@ def _tex_result() -> TexExtractionResult:
         reference_targets=(),
         aux=AuxCompilationResult(
             status="available",
-            metadata={"compiler_identity": "compiler-v1"},
+            metadata={
+                "compiler_identity": "compiler-v1",
+                "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
+                "runner_policy_version": "trusted-arxiv-local-v1",
+            },
         ),
     )
 
@@ -40,8 +52,8 @@ async def _seed_arxiv_source(session_factory, document_id, *, payload=b"source")
                 resolved_arxiv_id="2012.40012v1",
                 resolved_version=1,
                 abstract_url="https://arxiv.org/abs/2012.40012v1",
-                pdf_url="https://arxiv.org/pdf/2012.40012v1",
-                source_url="https://export.arxiv.org/src/2012.40012v1",
+                pdf_url="https://arxiv.org/pdf/2012.40012v1.pdf",
+                source_url="https://arxiv.org/e-print/2012.40012v1",
                 metadata_title="Fixture",
                 license_uri=None,
                 source_fetch_status="downloaded",
@@ -49,10 +61,183 @@ async def _seed_arxiv_source(session_factory, document_id, *, payload=b"source")
                 source_archive=payload,
                 source_size=len(payload),
                 source_magic_type="tex",
-                source_sha256="0" * 64,
+                source_sha256=hashlib.sha256(payload).hexdigest(),
             )
         )
         await session.commit()
+
+
+async def test_ordinary_pdf_document_never_constructs_aux_runner(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+
+    def forbidden_compiler():
+        raise AssertionError("ordinary PDF reached the AUX runner")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.RestrictedAuxCompiler",
+        forbidden_compiler,
+    )
+
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id) is None
+    )
+
+
+async def test_noncanonical_downloaded_source_never_constructs_aux_runner(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id)
+    async with session_factory() as session:
+        source = await session.get(ArxivDocumentSource, document_id)
+        assert source is not None
+        source.source_url = "https://arxiv.org/e-print/2012.40012v2"
+        await session.commit()
+
+    def forbidden_compiler():
+        raise AssertionError("noncanonical provenance reached the AUX runner")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.RestrictedAuxCompiler",
+        forbidden_compiler,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="not canonical and exact-versioned",
+    ):
+        await load_document_tex_result(session_factory, document_id=document_id)
+
+
+async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    source_payload = (
+        rb"\documentclass{article}\newtheorem{theorem}{Theorem}"
+        rb"\begin{document}\begin{theorem}True.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
+    compiler_constructions = 0
+
+    class StubTrustedCompiler:
+        def __init__(self) -> None:
+            nonlocal compiler_constructions
+            compiler_constructions += 1
+
+    expected = _tex_result()
+
+    def fake_extract(archive_path, workspace, *, aux_compiler):
+        assert archive_path.read_bytes() == source_payload
+        assert isinstance(aux_compiler, StubTrustedCompiler)
+        return expected
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.RestrictedAuxCompiler",
+        StubTrustedCompiler,
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.extract_tex_source",
+        fake_extract,
+    )
+
+    result = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert result is expected
+    assert compiler_constructions == 1
+    assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
+
+
+async def test_disabling_aux_preserves_structural_tex_extraction(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    source_payload = (
+        rb"\documentclass{article}\newtheorem{theorem}{Theorem}"
+        rb"\begin{document}\begin{theorem}True.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
+
+    def forbidden_compiler():
+        raise AssertionError("disabled AUX execution constructed the runner")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.RestrictedAuxCompiler",
+        forbidden_compiler,
+    )
+    expected = replace(_tex_result(), aux=AuxCompilationResult())
+
+    def fake_extract(archive_path, workspace, *, aux_compiler):
+        assert archive_path.read_bytes() == source_payload
+        assert aux_compiler is None
+        return expected
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.extract_tex_source",
+        fake_extract,
+    )
+
+    result = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+        aux_compilation_enabled=False,
+    )
+
+    assert result is expected
+    assert result.status == "available"
+    assert result.aux.status == "unavailable"
+
+
+def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
+    result = _tex_result()
+    metadata = result.aux.metadata
+    assert isinstance(metadata, dict)
+    metadata.update(
+        {
+            "engine": "pdflatex",
+            "host_path": "/private/source/main.tex",
+        }
+    )
+
+    assert tex_aux_payload(result) == {
+        "aux_status": "available",
+        "aux_label_mapping_count": 0,
+        "aux_bibliography_mapping_count": 0,
+        "aux_runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
+        "aux_runner_policy_version": "trusted-arxiv-local-v1",
+    }
+    metadata["runner_profile"] = "/private/runner"
+    metadata["runner_policy_version"] = "/private/policy"
+    assert tex_aux_payload(result) == {
+        "aux_status": "available",
+        "aux_label_mapping_count": 0,
+        "aux_bibliography_mapping_count": 0,
+    }
 
 
 async def test_load_document_tex_result_uses_persisted_source_archive(
@@ -67,9 +252,15 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
     await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
     expected = _tex_result()
     received: list[bytes] = []
+    aux_modes: list[bool] = []
 
-    def fake_extract(payload: bytes) -> TexExtractionResult:
+    def fake_extract(
+        payload: bytes,
+        *,
+        aux_compilation_enabled: bool,
+    ) -> TexExtractionResult:
         received.append(payload)
+        aux_modes.append(aux_compilation_enabled)
         return expected
 
     monkeypatch.setattr(
@@ -81,7 +272,16 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
         await load_document_tex_result(session_factory, document_id=document_id)
         is expected
     )
-    assert received == [b"archive-bytes"]
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
+        is expected
+    )
+    assert received == [b"archive-bytes", b"archive-bytes"]
+    assert aux_modes == [True, False]
 
 
 async def test_statement_service_passes_tex_result_and_atomically_stores_provenance(
@@ -94,7 +294,7 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         ocr_markdown=markdown,
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
-    await _seed_arxiv_source(session_factory, document_id)
+    await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
     tex_result = _tex_result()
     reconciliation = {
         "schema_version": 1,
@@ -107,15 +307,33 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
             "tex_total": 0,
             "llm_total": 1,
             "final_total": 1,
+            "proposed_recovered": 0,
         },
         "diagnostics": [],
+        "reference_projection": {
+            "schema_version": 1,
+            "decisions": [],
+            "totals": {
+                "mentions_considered": 0,
+                "eligible_statement_edges": 0,
+                "corroborated_existing_edges": 0,
+                "newly_projected_edges": 0,
+                "conflicts": 0,
+                "self_targets_dropped": 0,
+                "non_statement_targets_dropped": 0,
+                "missing_or_excluded_targets": 0,
+                "invalid_mappings": 0,
+            },
+        },
     }
 
     async def fake_load(*args, **kwargs):
+        assert kwargs["aux_compilation_enabled"] is False
         return tex_result
 
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is tex_result
+        assert not kwargs["reconciliation_policy"].automatic_recovery_enabled
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
@@ -139,7 +357,10 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         fake_pipeline,
     )
 
-    await StatementExtractionService(session_factory).run_statement_extraction(
+    await StatementExtractionService(
+        session_factory,
+        settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
+    ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )
@@ -155,3 +376,84 @@ async def test_statement_service_passes_tex_result_and_atomically_stores_provena
         assert stored.tex_extractor_version == "schema-1"
         assert stored.aux_compiler_version == "compiler-v1"
         assert stored.matcher_version == "policy-v1"
+
+        events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_extract.completed",
+                            "document_pipeline.statement_extraction.tex_aux.available",
+                            "document_pipeline.statement_extraction.tex_reconcile.completed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                        ]
+                    ),
+                )
+            )
+        )
+        assert {(event.event_type, event.status) for event in events} == {
+            (
+                "document_pipeline.statement_extraction.tex_extract.completed",
+                "completed",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_aux.available",
+                "available",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_reconcile.completed",
+                "completed",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                "completed",
+            ),
+        }
+        persisted_payloads = " ".join(str(event.payload_json) for event in events)
+        assert "raw-tex-secret" not in persisted_payloads
+        assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
+        assert "compiler-v1" not in persisted_payloads
+        assert "pdflatex" not in persisted_payloads
+
+
+async def test_tex_extraction_failure_is_bounded_and_fatal(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+
+    async def fail_load(*args, **kwargs):
+        raise RuntimeError("raw source path and compiler log must not persist")
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fail_load)
+
+    with pytest.raises(RuntimeError, match="raw source path"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    async with session_factory() as session:
+        events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_extract.failed",
+                            "document_pipeline.statement_extraction.tex_aux.skipped",
+                        ]
+                    ),
+                )
+            )
+        )
+    assert {(event.status, event.error_type) for event in events} == {
+        ("failed", "RuntimeError"),
+        ("skipped", None),
+    }
+    assert all(event.error_message is None for event in events)

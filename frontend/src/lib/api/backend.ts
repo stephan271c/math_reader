@@ -4,6 +4,7 @@ import {
   deleteDocumentChatAnchor as deleteDocumentChatAnchorRequest,
   deleteProject as deleteProjectRequest,
   getDocumentPdf,
+  importArxivProjectDocument as importArxivProjectDocumentRequest,
   getDocumentStatementDetail as getDocumentStatementDetailRequest,
   listDocumentChatAnchors as listDocumentChatAnchorsRequest,
   listDocumentStatementCatalog as listDocumentStatementCatalogRequest,
@@ -215,6 +216,26 @@ export async function uploadProjectDocument(
                 : {}),
             }
           : {}),
+      },
+      path: { project_id: projectId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function importArxivProjectDocument(
+  apiUrl: string,
+  projectId: string,
+  arxivReference: string,
+  extractionSettings?: ExtractionPipelineSettings,
+): Promise<DocumentRead> {
+  const extractionPayload = completeExtractionSettings(extractionSettings);
+  return withRequestError("arXiv import failed", () =>
+    importArxivProjectDocumentRequest({
+      baseUrl: apiUrl,
+      body: {
+        arxiv_reference: arxivReference,
+        ...(extractionPayload ? { extraction_config: extractionPayload } : {}),
       },
       path: { project_id: projectId },
       throwOnError: true,

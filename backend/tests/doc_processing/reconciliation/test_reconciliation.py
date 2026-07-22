@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any, cast
 
 import pymupdf
+import pytest
 from doc_processing.extraction.contracts import EnrichmentConfig
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.extraction_runner import ExtractionPart
@@ -189,6 +190,53 @@ def test_repeated_token_and_missing_list_item_fail_completeness() -> None:
     )
     assert result.tex_results[0].classification == "unmatched"
     assert result.statements == ()
+
+
+def test_long_candidates_skip_expensive_partial_character_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doc_processing.reconciliation import scoring
+
+    text = "alpha beta gamma " * 1_500
+    normalized = NormalizedContent.from_text(text)
+    monkeypatch.setattr(
+        scoring.fuzz,
+        "WRatio",
+        lambda *_args: pytest.fail("long inputs must not use weighted partial ratio"),
+    )
+
+    scores = score_content(normalized, normalized)
+
+    assert scores.character_similarity == 1.0
+    assert scores.composite == pytest.approx(1.0)
+
+
+def test_reconciliation_indexes_ocr_document_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doc_processing.reconciliation import reconciler
+
+    first = "Every compact metric space has a finite epsilon net."
+    second = "Every finite metric space is compact."
+    markdown = f"# Theorem 1\n\n{first}\n\n# Theorem 2\n\n{second}"
+    calls = 0
+    original = reconciler.build_ocr_location_index
+
+    def counted(text: str):
+        nonlocal calls
+        calls += 1
+        return original(text)
+
+    monkeypatch.setattr(reconciler, "build_ocr_location_index", counted)
+
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex_result((_statement(0, first), _statement(1, second))),
+    )
+
+    assert result.totals.recovered == 2
+    assert calls == 1
 
 
 def test_runner_up_ambiguity_abstains_deterministically() -> None:
@@ -503,6 +551,28 @@ def test_reconciliation_is_deterministic_for_identical_inputs() -> None:
     second = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
 
     assert first == second
+
+
+def test_diagnostics_only_policy_reports_recovery_without_indexing_it() -> None:
+    body = "A complete unique source statement is proposed but not yet enabled."
+    markdown = f"# Theorem 4\n\n{body}"
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex_result((_statement(0, body, display_number="4"),)),
+        policy=replace(
+            ReconciliationPolicy(),
+            automatic_recovery_enabled=False,
+        ),
+    )
+
+    decision = result.tex_results[0]
+    assert result.statements == ()
+    assert decision.classification == "excluded"
+    assert decision.markdown_start_offset == markdown.index(body)
+    assert decision.reasons == ("automatic recovery disabled by rollout policy",)
+    assert result.totals.proposed_recovered == 1
+    assert result.totals.recovered == 0
 
 
 def test_enrichment_projects_tex_edges_after_ordinary_resolution() -> None:

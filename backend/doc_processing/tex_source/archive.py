@@ -193,8 +193,10 @@ def _materialize_plain_tex(
 
 
 def _clean_failed_destination(destination: Path, *, created: bool) -> None:
-    if created and destination.exists():
+    if destination.exists():
         shutil.rmtree(destination)
+    if not created:
+        destination.mkdir(parents=True, exist_ok=True)
 
 
 def materialize_source_archive(

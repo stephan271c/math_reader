@@ -32,6 +32,11 @@ from app.ingestion.statement_observability import (
     statement_stage_recorder,
 )
 from app.ingestion.tex_source import load_document_tex_result
+from app.ingestion.tex_observability import (
+    record_tex_pipeline_failure,
+    record_tex_resolution_outcomes,
+    record_tex_source_outcomes,
+)
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
@@ -133,9 +138,28 @@ class StatementExtractionService:
             completed_payload=_source_ocr_loaded_payload,
             failed_message="Statement extraction source OCR load failed.",
         )
-        tex_result = await load_document_tex_result(
-            self.session_factory,
-            document_id=document_id,
+        try:
+            tex_result = await load_document_tex_result(
+                self.session_factory,
+                document_id=document_id,
+                aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
+            )
+        except Exception as exc:
+            await record_tex_pipeline_failure(
+                stage_recorder,
+                stage="tex_extract",
+                exc=exc,
+            )
+            await stage_recorder.record(
+                stage="tex_aux",
+                status="skipped",
+                message="TeX AUX enrichment skipped after source extraction failure.",
+                level="warning",
+            )
+            raise
+        await record_tex_source_outcomes(
+            stage_recorder,
+            tex_result=tex_result,
         )
 
         async def report_progress(completed: int, total: int) -> None:
@@ -161,21 +185,51 @@ class StatementExtractionService:
 
         # The extraction runner is framework-neutral. Cache, progress, and
         # observability adapters are the only app side effects during the run.
-        result = await run_statement_pipeline_async(
-            document_id=str(document_id),
-            markdown_text=source_ocr.ocr_source.content.markdown,
-            layout_context=source_ocr.layout_context,
-            config=config,
-            extraction_payloads=extraction_payloads,
-            extraction_cache=DocumentStatementExtractionCache(
-                self.session_factory,
-                document_id=document_id,
-            ),
-            force_refresh=force_refresh,
-            progress_callback=report_progress,
-            observer=StatementPipelineTelemetryAdapter(stage_recorder),
-            usage_observer=usage_recorder,
+        try:
+            result = await run_statement_pipeline_async(
+                document_id=str(document_id),
+                markdown_text=source_ocr.ocr_source.content.markdown,
+                layout_context=source_ocr.layout_context,
+                config=config,
+                extraction_payloads=extraction_payloads,
+                extraction_cache=DocumentStatementExtractionCache(
+                    self.session_factory,
+                    document_id=document_id,
+                ),
+                force_refresh=force_refresh,
+                progress_callback=report_progress,
+                observer=StatementPipelineTelemetryAdapter(stage_recorder),
+                usage_observer=usage_recorder,
+                tex_result=tex_result,
+                reconciliation_policy=ReconciliationPolicy(
+                    automatic_recovery_enabled=(
+                        self.settings.tex_automatic_recovery_enabled
+                    )
+                ),
+            )
+        except Exception as exc:
+            if tex_result is not None and tex_result.status in {"available", "partial"}:
+                await record_tex_pipeline_failure(
+                    stage_recorder,
+                    stage="tex_reconcile",
+                    exc=exc,
+                )
+                await record_tex_pipeline_failure(
+                    stage_recorder,
+                    stage="tex_reference_projection",
+                    exc=exc,
+                )
+            raise
+        summary = result["resolved_statements"].get("summary")
+        reconciliation = (
+            summary.get("reconciliation") if isinstance(summary, Mapping) else None
+        )
+        await record_tex_resolution_outcomes(
+            stage_recorder,
             tex_result=tex_result,
+            reconciliation=(
+                reconciliation if isinstance(reconciliation, Mapping) else None
+            ),
         )
         stored = await run_observed_stage(
             recorder=stage_recorder,

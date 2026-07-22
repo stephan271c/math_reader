@@ -95,6 +95,38 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   ).toBeVisible();
 });
 
+test("arXiv import uses the dedicated JSON flow and persisted document cache", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page);
+  await seedExtractionSettings(page);
+  await page.goto("/");
+
+  const alphaProject = page.getByRole("button", {
+    exact: true,
+    name: "Alpha Project",
+  });
+  await alphaProject.hover();
+  await page.getByLabel("New thread in Alpha Project").click();
+  await page.getByRole("button", { name: "Documents" }).click();
+
+  await page.getByRole("button", { name: "Add from arXiv" }).click();
+  const input = page.getByLabel("arXiv ID or URL");
+  await expect(input).toBeFocused();
+  await input.fill("https://arxiv.org/pdf/2012.40013");
+  await page.getByRole("button", { name: "Import paper" }).click();
+
+  await expect(
+    page.getByText("Imported arXiv Paper", { exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => log.importedArxivDocuments).toHaveLength(1);
+  expect(log.importedArxivDocuments[0]).toMatchObject({
+    body: { arxiv_reference: "https://arxiv.org/pdf/2012.40013" },
+    contentType: "application/json",
+    projectId: PROJECT_ALPHA_ID,
+  });
+});
+
 test("project folders expand, paginate, collapse, and reveal row actions on hover or focus", async ({
   page,
 }) => {

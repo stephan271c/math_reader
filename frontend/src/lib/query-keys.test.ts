@@ -161,6 +161,13 @@ test("mutation keys include backend api url and operation scope", () => {
     "documents",
     "upload",
   ]);
+  assert.deepEqual(mutationKeys.importArxivDocument("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "projects",
+    "documents",
+    "arxiv-import",
+  ]);
   assert.deepEqual(mutationKeys.ocrSettings("http://api-a.test"), [
     "backend",
     "http://api-a.test",

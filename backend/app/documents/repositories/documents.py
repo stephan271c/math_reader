@@ -46,6 +46,7 @@ class DocumentsRepository:
     async def create_document(
         self,
         *,
+        document_id: UUID | None = None,
         title: str,
         original_filename: str,
         file_size: int,
@@ -59,6 +60,8 @@ class DocumentsRepository:
             checksum_sha256=checksum_sha256,
             status=status,
         )
+        if document_id is not None:
+            document.id = document_id
         self.session.add(document)
         await self.session.flush()
         await self.session.refresh(document)

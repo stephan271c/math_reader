@@ -144,6 +144,21 @@ export type AppPdfRegionPayload = {
 };
 
 /**
+ * ArxivDocumentImportRequest
+ */
+export type ArxivDocumentImportRequest = {
+    /**
+     * Arxiv Reference
+     */
+    arxiv_reference: string;
+    extraction_config?: ExtractionPipelineConfig | null;
+    /**
+     * Title
+     */
+    title?: string | null;
+};
+
+/**
  * Body_saveAnnotatedDocumentPdf
  */
 export type BodySaveAnnotatedDocumentPdf = {
@@ -5025,6 +5040,60 @@ export type ListProjectDocumentsResponses = {
 };
 
 export type ListProjectDocumentsResponse = ListProjectDocumentsResponses[keyof ListProjectDocumentsResponses];
+
+export type ImportArxivProjectDocumentData = {
+    body: ArxivDocumentImportRequest;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/documents/arxiv';
+};
+
+export type ImportArxivProjectDocumentErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ImportArxivProjectDocumentError = ImportArxivProjectDocumentErrors[keyof ImportArxivProjectDocumentErrors];
+
+export type ImportArxivProjectDocumentResponses = {
+    /**
+     * Successful Response
+     */
+    201: DocumentRead;
+};
+
+export type ImportArxivProjectDocumentResponse = ImportArxivProjectDocumentResponses[keyof ImportArxivProjectDocumentResponses];
 
 export type LinkExistingDocumentsData = {
     body: LinkExistingDocumentsRequest;

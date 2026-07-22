@@ -16,6 +16,17 @@ from app.arxiv.reference import normalize_arxiv_reference
 from app.core.config import Settings
 
 
+class _TelemetryRecorder:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.events: list[dict[str, object]] = []
+
+    async def record(self, **event) -> None:
+        if self.fail:
+            raise RuntimeError("observability unavailable")
+        self.events.append(event)
+
+
 def _atom(
     *,
     base_id: str = "2012.40013",
@@ -97,6 +108,61 @@ async def test_acquire_pins_latest_from_versioned_atom_links() -> None:
         "https://arxiv.org/pdf/2012.40013v2.pdf",
         "https://arxiv.org/e-print/2012.40013v2",
     ]
+
+
+async def test_acquire_reports_safe_terminal_stage_order() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.path.startswith("/pdf/"):
+            return httpx.Response(200, content=b"%PDF-1.7 exact", request=request)
+        return httpx.Response(
+            200,
+            content=b"\\documentclass{article}",
+            request=request,
+        )
+
+    recorder = _TelemetryRecorder()
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(
+            normalize_arxiv_reference("2012.40013"),
+            observer=recorder,
+        )
+    finally:
+        await http_client.aclose()
+
+    assert acquired.metadata.reference.requested_id == "2012.40013v2"
+    assert [(event["stage"], event["status"]) for event in recorder.events] == [
+        ("arxiv_metadata", "resolved"),
+        ("arxiv_pdf", "downloaded"),
+        ("tex_source", "downloaded"),
+    ]
+    payloads = [event.get("payload_json", {}) for event in recorder.events]
+    assert payloads[0] == {"canonical_arxiv_id": "2012.40013v2"}
+    assert payloads[1]["remote_pdf_byte_count"] == len(b"%PDF-1.7 exact")
+    assert payloads[2]["tex_source_status"] == "downloaded"
+    assert "2012.40013" not in repr(recorder.events).replace("2012.40013v2", "")
+
+
+async def test_observability_failure_does_not_fail_acquisition() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.path.startswith("/pdf/"):
+            return httpx.Response(200, content=b"%PDF-1.7 exact", request=request)
+        return httpx.Response(404, request=request)
+
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(
+            normalize_arxiv_reference("2012.40013"),
+            observer=_TelemetryRecorder(fail=True),
+        )
+    finally:
+        await http_client.aclose()
+
+    assert acquired.pdf_bytes == b"%PDF-1.7 exact"
 
 
 async def test_resolve_metadata_requires_requested_exact_version() -> None:
@@ -181,14 +247,23 @@ async def test_acquire_rejects_pdf_redirect_outside_allowlist() -> None:
             request=request,
         )
 
+    recorder = _TelemetryRecorder()
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivPdfUnavailableError) as exc_info:
-            await client.acquire(normalize_arxiv_reference("2012.40013"))
+            await client.acquire(
+                normalize_arxiv_reference("2012.40013"), observer=recorder
+            )
     finally:
         await http_client.aclose()
 
     assert exc_info.value.details == {"reason": "unsafe_redirect"}
+    assert [(event["stage"], event["status"]) for event in recorder.events] == [
+        ("arxiv_metadata", "resolved"),
+        ("arxiv_pdf", "failed"),
+    ]
+    assert recorder.events[-1]["error_type"] == "ArxivPdfUnavailableError"
+    assert "error_message" not in recorder.events[-1]
 
 
 async def test_acquire_follows_bounded_redirect_to_allowlisted_host() -> None:

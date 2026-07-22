@@ -1,0 +1,614 @@
+"""Reproducible, read-only corpus evaluation for production reconciliation.
+
+The command adapts historical TeX and resolved-LLM artifacts into production
+contracts. It never rewrites corpus inputs and keeps automatic recovery disabled;
+the emitted review queue is the authority for the separate rollout gate.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, replace
+import json
+from pathlib import Path
+from typing import Any, cast
+
+from core.digests import canonical_json_sha256, sha256_hex
+from doc_processing.extraction.contracts import FlattenedStatementPayload
+from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
+from doc_processing.references.tex_overlay import (
+    project_reconciled_tex_statement_reference_edges,
+)
+from doc_processing.tex_source.contracts import (
+    AuxCompilationResult,
+    ProofOwnershipEvidence,
+    TexExtractionResult,
+    TexProofCandidate,
+    TexReferenceMention,
+    TexReferenceTarget,
+    TexSourceSpan,
+    TexStatement,
+)
+
+
+EVALUATION_SCHEMA_VERSION = 1
+EVALUATION_POLICY_VERSION = "reconciliation-corpus-gate-v1"
+MIN_REVIEWED_PRECISION = 0.99
+
+
+def _load_object(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return value
+
+
+def _strict_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _source_span(row: Mapping[str, Any], index: int) -> TexSourceSpan:
+    line = _strict_int(row.get("line_number")) or index + 1
+    return TexSourceSpan(
+        source_file=str(
+            row.get("source_file_rel") or row.get("source_file") or "unknown.tex"
+        ),
+        char_start=index * 2,
+        char_end=index * 2 + 1,
+        line_start=line,
+        line_end=line,
+    )
+
+
+def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
+    rows = payload.get("statements")
+    if not isinstance(rows, list):
+        raise ValueError("historical TeX artifact requires a statements array")
+    statements: list[TexStatement] = []
+    proofs: list[TexProofCandidate] = []
+    mentions: list[TexReferenceMention] = []
+    targets: dict[int, TexReferenceTarget] = {}
+
+    for index, raw_row in enumerate(rows):
+        if not isinstance(raw_row, Mapping):
+            raise ValueError("historical TeX statement row must be an object")
+        tex_id = f"tex-statement-{index}"
+        proof_ids: tuple[str, ...] = ()
+        proof_text = raw_row.get("proof")
+        if isinstance(proof_text, str) and proof_text.strip():
+            proof_id = f"tex-proof-{index}"
+            proof_ids = (proof_id,)
+            proofs.append(
+                TexProofCandidate(
+                    proof_id=proof_id,
+                    raw_tex=proof_text,
+                    span=_source_span(raw_row, index),
+                    source_order=index,
+                    title=None,
+                    ownership=ProofOwnershipEvidence(
+                        association_status="associated",
+                        association_method="legacy_structural_attachment",
+                        owner_statement_id=tex_id,
+                        structural_adjacency=True,
+                    ),
+                )
+            )
+
+        mention_ids: list[str] = []
+        raw_references = raw_row.get("references")
+        if isinstance(raw_references, list):
+            for reference_index, raw_reference in enumerate(raw_references):
+                if not isinstance(raw_reference, Mapping):
+                    continue
+                mention_id = f"tex-reference-{index}-{reference_index}"
+                mention_ids.append(mention_id)
+                target_index = _strict_int(raw_reference.get("target_index"))
+                target_collection = raw_reference.get("target_collection")
+                target_ids: tuple[str, ...] = ()
+                status = "unlinked"
+                if target_collection == "statements" and target_index is not None:
+                    target = targets.setdefault(
+                        target_index,
+                        TexReferenceTarget(
+                            target_id=f"tex-target-{target_index}",
+                            target_kind="statement",
+                            display_number=(
+                                str(raw_reference.get("target"))
+                                if raw_reference.get("target") is not None
+                                else None
+                            ),
+                            statement_id=f"tex-statement-{target_index}",
+                        ),
+                    )
+                    target_ids = (target.target_id,)
+                    status = "linked"
+                mentions.append(
+                    TexReferenceMention(
+                        mention_id=mention_id,
+                        owner_kind="statement",
+                        owner_id=tex_id,
+                        raw_tex=str(raw_reference.get("raw") or ""),
+                        command="ref",
+                        labels=(),
+                        span=_source_span(raw_row, index),
+                        resolution_status=cast(Any, status),
+                        target_ids=target_ids,
+                    )
+                )
+
+        statements.append(
+            TexStatement(
+                tex_id=tex_id,
+                canonical_type=str(raw_row.get("type") or "theorem").casefold(),
+                environment_name=str(raw_row.get("type") or "theorem").casefold(),
+                latex_label=(
+                    str(raw_row.get("label")) if raw_row.get("label") else None
+                ),
+                display_number=(
+                    str(raw_row.get("display_number"))
+                    if raw_row.get("display_number")
+                    else None
+                ),
+                raw_tex=str(raw_row.get("statement") or ""),
+                span=_source_span(raw_row, index),
+                source_order=index,
+                proof_candidate_ids=proof_ids,
+                reference_mention_ids=tuple(mention_ids),
+            )
+        )
+
+    source_files = payload.get("source_files_rel") or payload.get("source_files") or []
+    source_files = [str(item) for item in source_files if isinstance(item, str)]
+    aux_compile = payload.get("aux_compile")
+    aux_available = (
+        isinstance(aux_compile, Mapping) and aux_compile.get("available") is True
+    )
+    return TexExtractionResult(
+        schema_version=1,
+        status="available",
+        selected_root=source_files[0] if source_files else None,
+        reachable_files=tuple(source_files),
+        # Historical artifacts record the source graph, not rejected root candidates.
+        alternative_roots=(),
+        source_tree_hash=canonical_json_sha256(payload),
+        statements=tuple(statements),
+        proof_candidates=tuple(proofs),
+        reference_mentions=tuple(mentions),
+        reference_targets=tuple(targets[index] for index in sorted(targets)),
+        aux=AuxCompilationResult(
+            status="available" if aux_available else "unavailable",
+            had_errors=(
+                bool(aux_compile.get("had_errors"))
+                if isinstance(aux_compile, Mapping)
+                else False
+            ),
+            metadata={
+                "engine": aux_compile.get("engine")
+                if isinstance(aux_compile, Mapping)
+                else None,
+                "compiler_identity": "historical-aux-adapter-v1",
+            },
+        ),
+    )
+
+
+def _llm_statements(payload: Mapping[str, Any]) -> list[FlattenedStatementPayload]:
+    rows = payload.get("statements")
+    if not isinstance(rows, list):
+        raise ValueError("resolved LLM artifact requires a statements array")
+    return [
+        cast(FlattenedStatementPayload, dict(row))
+        for row in rows
+        if isinstance(row, Mapping)
+    ]
+
+
+def _llm_spans(
+    statements: Sequence[Mapping[str, Any]], markdown: str
+) -> dict[int, tuple[int, int] | None]:
+    spans: dict[int, tuple[int, int] | None] = {}
+    cursor = 0
+    for index, statement in enumerate(statements):
+        start = _strict_int(statement.get("markdown_start_offset"))
+        end = _strict_int(statement.get("markdown_end_offset"))
+        text = statement.get("statement")
+        if start is not None and end is not None and markdown[start:end] == text:
+            spans[index] = (start, end)
+            cursor = end
+            continue
+        if not isinstance(text, str) or not text:
+            spans[index] = None
+            continue
+        located = markdown.find(text, cursor)
+        if located < 0:
+            located = markdown.find(text)
+        spans[index] = (located, located + len(text)) if located >= 0 else None
+        if located >= 0:
+            cursor = located + len(text)
+    return spans
+
+
+def _paper_id(resolved_path: Path) -> str:
+    for parent in resolved_path.parents:
+        if (parent / f"{parent.name}.md").is_file():
+            return parent.name
+    return resolved_path.parents[3].name
+
+
+def _unique_path(paths: Sequence[Path], *, description: str) -> Path:
+    if not paths:
+        raise FileNotFoundError(f"missing {description}")
+    return sorted(paths, key=lambda path: (len(path.parts), path.as_posix()))[0]
+
+
+def _evaluate_paper(
+    *,
+    paper_id: str,
+    tex_path: Path,
+    markdown_path: Path,
+    resolved_path: Path,
+    verifier_path: Path | None,
+    policy: ReconciliationPolicy,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    tex_payload = _load_object(tex_path)
+    llm_payload = _load_object(resolved_path)
+    markdown = markdown_path.read_text(encoding="utf-8")
+    tex_result = _legacy_tex_result(tex_payload)
+    llm = _llm_statements(llm_payload)
+    reconciliation = reconcile_statements(
+        llm,
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans=_llm_spans(llm, markdown),
+        policy=policy,
+    )
+    projection_error: str | None = None
+    projection = None
+    try:
+        projection = project_reconciled_tex_statement_reference_edges(
+            reconciliation.statements,
+            tex_result=tex_result,
+            reconciliation=reconciliation,
+        )
+    except ValueError as exc:
+        projection_error = type(exc).__name__
+
+    proof_rows = [
+        proof for decision in reconciliation.tex_results for proof in decision.proofs
+    ] + list(reconciliation.unowned_proofs)
+    classifications = Counter(
+        decision.classification for decision in reconciliation.tex_results
+    )
+    reason_counts = Counter(
+        reason for decision in reconciliation.tex_results for reason in decision.reasons
+    )
+    statement_offsets = {
+        decision.tex_id: (
+            decision.markdown_start_offset,
+            decision.markdown_end_offset,
+        )
+        for decision in reconciliation.tex_results
+    }
+    proof_distances = [
+        proof.markdown_start_offset - owner_end
+        for proof in proof_rows
+        if proof.owner_tex_id is not None
+        and proof.markdown_start_offset is not None
+        and (owner_offsets := statement_offsets.get(proof.owner_tex_id)) is not None
+        and (owner_end := owner_offsets[1]) is not None
+    ]
+    exact_span_count = sum(
+        decision.markdown_start_offset is not None
+        and decision.markdown_end_offset is not None
+        and markdown[decision.markdown_start_offset : decision.markdown_end_offset]
+        != ""
+        for decision in reconciliation.tex_results
+    )
+    verifier = _load_object(verifier_path) if verifier_path is not None else None
+    report = {
+        "paper_id": paper_id,
+        "selected_root": tex_result.selected_root,
+        "reachable_files": list(tex_result.reachable_files),
+        "excluded_tex_files": list(tex_result.alternative_roots),
+        "tex_statement_count": len(tex_result.statements),
+        "llm_statement_count": len(llm),
+        "final_statement_count": len(reconciliation.statements),
+        "llm_matched_count": reconciliation.totals.matched,
+        "classifications": dict(sorted(classifications.items())),
+        "ambiguous_count": reconciliation.totals.ambiguous,
+        "unmatched_count": reconciliation.totals.unmatched,
+        "type_conflict_count": sum(
+            decision.type_conflict is not None
+            for decision in reconciliation.tex_results
+        ),
+        "proposed_recovered_count": reconciliation.totals.proposed_recovered,
+        "accepted_recovered_count": reconciliation.totals.recovered,
+        "truncation_or_completeness_rejections": sum(
+            count
+            for reason, count in reason_counts.items()
+            if "completeness" in reason or "truncat" in reason
+        ),
+        "ocr_span_valid_count": exact_span_count,
+        "overlap_conflict_count": sum(
+            count for reason, count in reason_counts.items() if "overlap" in reason
+        ),
+        "proofs": {
+            "owned": sum(proof.owner_tex_id is not None for proof in proof_rows),
+            "attached": sum(proof.accepted_for_attachment for proof in proof_rows),
+            "ambiguous": sum(
+                proof.classification == "ambiguous" for proof in proof_rows
+            ),
+            "unowned": sum(proof.owner_tex_id is None for proof in proof_rows),
+            "before_owner": sum(
+                proof.classification == "before_owner" for proof in proof_rows
+            ),
+            "location_methods": dict(
+                sorted(
+                    Counter(
+                        proof.location_method or "none" for proof in proof_rows
+                    ).items()
+                )
+            ),
+            "distance_chars": {
+                "count": len(proof_distances),
+                "minimum": min(proof_distances) if proof_distances else None,
+                "maximum": max(proof_distances) if proof_distances else None,
+            },
+        },
+        "reference_projection": (
+            asdict(projection.totals) if projection is not None else None
+        ),
+        "reference_projection_error_type": projection_error,
+        "reference_decisions": (
+            dict(sorted(Counter(row.decision for row in projection.decisions).items()))
+            if projection is not None
+            else None
+        ),
+        "aux_status": tex_result.aux.status,
+        "matcher_policy": asdict(policy),
+        "reconciliation_identity": reconciliation.identity,
+        "input_hashes": {
+            "tex": sha256_hex(tex_path.read_bytes()),
+            "markdown": sha256_hex(markdown),
+            "llm": sha256_hex(resolved_path.read_bytes()),
+            "verifier": (
+                sha256_hex(verifier_path.read_bytes())
+                if verifier_path is not None
+                else None
+            ),
+        },
+        "verifier_summary": (
+            verifier.get("summary") if isinstance(verifier, Mapping) else None
+        ),
+    }
+
+    review: list[dict[str, Any]] = []
+    for decision in reconciliation.tex_results:
+        tex_statement = tex_result.statements[decision.tex_index]
+        categories: list[str] = []
+        if decision.type_conflict is not None:
+            categories.append("type_conflict")
+        if decision.classification == "ambiguous":
+            categories.append("ambiguous")
+        if decision.classification == "recovered" or (
+            "automatic recovery disabled by rollout policy" in decision.reasons
+        ):
+            categories.append("proposed_recovery")
+        if (decision.matching_method or "").startswith("fuzzy"):
+            categories.append("fuzzy_threshold")
+        if decision.matched_llm_index is not None and (
+            decision.matched_llm_index != decision.tex_index
+        ):
+            categories.append("reordered")
+        if len(tex_statement.raw_tex) >= 500 or any(
+            marker in tex_statement.raw_tex
+            for marker in (r"\begin{enumerate}", r"\begin{equation}", r"\[")
+        ):
+            categories.append("long_or_structured")
+        if decision.classification in {"invalid", "excluded"} and any(
+            "truncat" in reason or "completeness" in reason
+            for reason in decision.reasons
+        ):
+            categories.append("truncated_or_repeated_candidate")
+        if decision.tex_index == 0 and decision.classification == "matched":
+            categories.extend(("exact_match_baseline", f"aux_{tex_result.aux.status}"))
+        if not categories:
+            continue
+        review.append(
+            {
+                "kind": "statement",
+                "paper_id": paper_id,
+                "tex_index": decision.tex_index,
+                "tex_id": decision.tex_id,
+                "classification": decision.classification,
+                "matching_method": decision.matching_method,
+                "type_conflict": decision.type_conflict,
+                "best_score": decision.best_score,
+                "runner_up_score": decision.runner_up_score,
+                "ambiguity_margin": decision.ambiguity_margin,
+                "categories": sorted(set(categories)),
+                "ocr_offsets": [
+                    decision.markdown_start_offset,
+                    decision.markdown_end_offset,
+                ],
+                "tex_excerpt": tex_statement.raw_tex[:500],
+                "review": {
+                    "correct": None,
+                    "template_contamination": None,
+                    "truncated_or_wrong_span": None,
+                },
+            }
+        )
+    return report, review
+
+
+def evaluate_corpus(
+    *,
+    data_root: Path,
+    processed_data_root: Path,
+    processed_output_root: Path,
+    model: str = "GLM-5",
+    paper_ids: Sequence[str] = (),
+    limit: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    policy = replace(
+        ReconciliationPolicy(),
+        version=EVALUATION_POLICY_VERSION,
+        automatic_recovery_enabled=False,
+    )
+    resolved_paths = sorted(
+        processed_output_root.glob(f"**/llm_output/{model}/resolved_statements.json")
+    )
+    requested_papers = frozenset(paper_ids)
+    if requested_papers:
+        resolved_paths = [
+            path for path in resolved_paths if _paper_id(path) in requested_papers
+        ]
+    if limit is not None:
+        resolved_paths = resolved_paths[:limit]
+    paper_reports: list[dict[str, Any]] = []
+    review_rows: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for resolved_path in resolved_paths:
+        paper_id = _paper_id(resolved_path)
+        try:
+            tex_path = _unique_path(
+                list(data_root.glob(f"**/{paper_id}/statements.json")),
+                description=f"TeX artifact for {paper_id}",
+            )
+            markdown_path = _unique_path(
+                list(processed_data_root.glob(f"**/{paper_id}.md")),
+                description=f"OCR Markdown for {paper_id}",
+            )
+            verifier_candidates = list(
+                processed_output_root.glob(
+                    f"**/{paper_id}/**/llm_output/{model}/verification_report.json"
+                )
+            )
+            verifier_path = (
+                _unique_path(verifier_candidates, description="verifier report")
+                if verifier_candidates
+                else None
+            )
+            paper_report, paper_review = _evaluate_paper(
+                paper_id=paper_id,
+                tex_path=tex_path,
+                markdown_path=markdown_path,
+                resolved_path=resolved_path,
+                verifier_path=verifier_path,
+                policy=policy,
+            )
+        except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
+            skipped.append({"paper_id": paper_id, "reason_type": type(exc).__name__})
+            continue
+        paper_reports.append(paper_report)
+        review_rows.extend(paper_review)
+
+    report = {
+        "schema_version": EVALUATION_SCHEMA_VERSION,
+        "policy_version": EVALUATION_POLICY_VERSION,
+        "automatic_recovery_enabled": False,
+        "paper_count": len(paper_reports),
+        "skipped": skipped,
+        "papers": paper_reports,
+    }
+    review = {
+        "schema_version": EVALUATION_SCHEMA_VERSION,
+        "policy_version": EVALUATION_POLICY_VERSION,
+        "minimum_precision": MIN_REVIEWED_PRECISION,
+        "rows": review_rows,
+    }
+    return report, review
+
+
+def reviewed_recovery_gate(review_payload: Mapping[str, Any]) -> dict[str, Any]:
+    rows = review_payload.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError("review payload requires rows")
+    proposed = [
+        row
+        for row in rows
+        if isinstance(row, Mapping)
+        and isinstance(row.get("categories"), list)
+        and "proposed_recovery" in row["categories"]
+        and isinstance(row.get("review"), Mapping)
+    ]
+    reviewed = [row for row in proposed if row["review"].get("correct") is not None]
+    correct = sum(row["review"].get("correct") is True for row in reviewed)
+    precision = correct / len(reviewed) if reviewed else 0.0
+    contamination = sum(
+        row["review"].get("template_contamination") is True for row in reviewed
+    )
+    bad_spans = sum(
+        row["review"].get("truncated_or_wrong_span") is True for row in reviewed
+    )
+    passed = (
+        bool(proposed)
+        and len(reviewed) == len(proposed)
+        and precision >= MIN_REVIEWED_PRECISION
+        and contamination == 0
+        and bad_spans == 0
+    )
+    return {
+        "passed": passed,
+        "proposed_count": len(proposed),
+        "reviewed_count": len(reviewed),
+        "correct_count": correct,
+        "precision": precision,
+        "template_contamination_count": contamination,
+        "truncated_or_wrong_span_count": bad_spans,
+        "minimum_precision": MIN_REVIEWED_PRECISION,
+    }
+
+
+def _assert_output_outside_inputs(output: Path, roots: Sequence[Path]) -> None:
+    resolved = output.resolve()
+    if any(resolved.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError("evaluation outputs must be outside corpus input roots")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--processed-data-root", type=Path, required=True)
+    parser.add_argument("--processed-output-root", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--review-output", type=Path, required=True)
+    parser.add_argument("--labels", type=Path)
+    parser.add_argument("--model", default="GLM-5")
+    parser.add_argument(
+        "--paper-id",
+        action="append",
+        default=[],
+        help="evaluate only this paper id; repeat for a fixed sample",
+    )
+    parser.add_argument("--limit", type=int)
+    args = parser.parse_args()
+    roots = [args.data_root, args.processed_data_root, args.processed_output_root]
+    _assert_output_outside_inputs(args.output, roots)
+    _assert_output_outside_inputs(args.review_output, roots)
+    report, review = evaluate_corpus(
+        data_root=args.data_root,
+        processed_data_root=args.processed_data_root,
+        processed_output_root=args.processed_output_root,
+        model=args.model,
+        paper_ids=args.paper_id,
+        limit=args.limit,
+    )
+    if args.labels is not None:
+        labeled_review = _load_object(args.labels)
+        report["reviewed_recovery_gate"] = reviewed_recovery_gate(labeled_review)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.review_output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    args.review_output.write_text(
+        json.dumps(review, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+    main()
