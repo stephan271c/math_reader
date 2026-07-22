@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
@@ -14,7 +15,7 @@ from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statem
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
-    ProofOwnershipEvidence,
+    ProofOwnershipResolution,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -27,11 +28,16 @@ from doc_processing.tex_source.extraction import extract_tex_directory
 
 
 def _llm(
-    text: str, index: int, *, statement_type: str = "Theorem", proof: str | None = None
+    text: str,
+    index: int,
+    *,
+    statement_type: str = "Theorem",
+    author_label: str | None = None,
+    proof: str | None = None,
 ) -> FlattenedStatementPayload:
     return {
         "type": statement_type,
-        "author_label": None,
+        "author_label": author_label,
         "system_number": str(index + 1),
         "inferred": False,
         "statement": text,
@@ -79,6 +85,16 @@ def _proof(
     title: str | None = None,
     status: str = "associated",
 ) -> TexProofCandidate:
+    ownership = (
+        ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="structural",
+            owner_statement_id=owner_id,
+            method="structural",
+        )
+        if status == "associated" and owner_id is not None
+        else ProofOwnershipResolution(status="none", claim_kind="none")
+    )
     return TexProofCandidate(
         proof_id=f"p{index}",
         raw_tex=text,
@@ -86,13 +102,7 @@ def _proof(
         source_order=index * 2 + 1,
         title=title,
         document_position=TexDocumentPosition(index, 50),
-        ownership=ProofOwnershipEvidence(
-            association_status=status,  # type: ignore[arg-type]
-            association_method="title_label" if title else "structural_adjacency",
-            owner_statement_id=owner_id,
-            structural_adjacency=title is None,
-            raw_owner_reference=title,
-        ),
+        ownership=ownership,
     )
 
 
@@ -361,12 +371,22 @@ def test_public_reconciler_uses_canonical_statement_span_validation() -> None:
 
 def test_explicit_unresolved_proof_does_not_fall_back() -> None:
     statement = _statement(0, "Every compact metric space is complete.")
-    proof = _proof(
-        0,
-        "This follows from sequential compactness.",
-        owner_id=None,
-        title="Theorem 9",
-        status="unassociated",
+    proof = replace(
+        _proof(
+            0,
+            "This follows from sequential compactness.",
+            owner_id=None,
+            title="Theorem 9",
+            status="unassociated",
+        ),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 9",
+            claim_type="theorem",
+            claim_number="9",
+        ),
     )
     result = reconcile_statements(
         [_llm(statement.raw_tex, 0)],
@@ -376,10 +396,12 @@ def test_explicit_unresolved_proof_does_not_fall_back() -> None:
     )
     assert result.proof_decisions[0].decision == "ambiguous"
     assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].ownership.failure == "unresolved"
 
 
-def test_2101_10467_unlabeled_number_pattern_abstains_instead_of_using_adjacency(
-    tmp_path: Path,
+@pytest.mark.parametrize("recovery_enabled", [False, True])
+def test_2101_10467_unlabeled_number_pattern_resolves_from_matched_author_label(
+    tmp_path: Path, recovery_enabled: bool
 ) -> None:
     (tmp_path / "paper.tex").write_text(
         r"""
@@ -399,36 +421,157 @@ This proof explicitly names an unavailable visible number.
     proof = tex_result.proof_candidates[0]
     first, adjacent = tex_result.statements
 
-    assert proof.ownership.raw_owner_reference == "Theorem 3"
-    assert proof.ownership.association_status == "unassociated"
+    assert proof.ownership.raw_claim == "Theorem 3"
+    assert proof.ownership.status == "failed"
+    assert proof.ownership.claim_kind == "visible"
+    assert proof.ownership.failure == "unresolved"
+    assert proof.ownership.claim_type == "theorem"
+    assert proof.ownership.claim_number == "3"
     assert proof.ownership.owner_statement_id is None
     assert proof.ownership.owner_statement_id != adjacent.tex_id
 
     markdown = f"{first.raw_tex}\n{adjacent.raw_tex}\n{proof.raw_tex}"
     adjacent_start = markdown.index(adjacent.raw_tex)
     result = reconcile_statements(
-        [_llm(first.raw_tex, 0), _llm(adjacent.raw_tex, 1)],
+        [
+            _llm(first.raw_tex, 0, author_label="3"),
+            _llm(adjacent.raw_tex, 1, author_label="8"),
+        ],
         markdown_text=markdown,
         tex_result=tex_result,
         llm_spans={
             0: (0, len(first.raw_tex)),
             1: (adjacent_start, adjacent_start + len(adjacent.raw_tex)),
         },
+        policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
 
-    assert result.proof_decisions[0].decision == "ambiguous"
-    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].decision == "attached"
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].ownership.method == "matched_llm_author_label"
+
+
+def test_real_2101_10467_source_resolves_proof_of_theorem_3_end_to_end() -> None:
+    source_root = (
+        Path(__file__).parents[2]
+        / "fixtures"
+        / "research_statement_compatibility"
+        / "2012.40046"
+        / "source"
+    )
+    tex_result = extract_tex_directory(source_root)
+    owner_tex_index = next(
+        index
+        for index, statement in enumerate(tex_result.statements)
+        if "prime tray $P$" in statement.raw_tex
+    )
+    owner = tex_result.statements[owner_tex_index]
+    proof = next(
+        candidate
+        for candidate in tex_result.proof_candidates
+        if candidate.title == "Proof of Theorem 3"
+    )
+    markdown = f"{owner.raw_tex}\n{proof.raw_tex}"
+
+    result = reconcile_statements(
+        [_llm(owner.raw_tex, 0, author_label="3")],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={0: (0, len(owner.raw_tex))},
+    )
+
+    decision = next(
+        item for item in result.proof_decisions if item.proof_id == proof.proof_id
+    )
+    assert decision.decision == "attached"
+    assert decision.owner_tex_index == owner_tex_index
+    assert decision.ownership.status == "resolved"
+    assert decision.ownership.method == "matched_llm_author_label"
+    assert decision.ownership.claim_type == "theorem"
+    assert decision.ownership.claim_number == "3"
+
+
+def test_recovered_latex_label_is_not_visible_owner_evidence() -> None:
+    statement = replace(
+        _statement(0, "A recoverable theorem with no display number."),
+        latex_label="3",
+    )
+    proof = replace(
+        _proof(1, "An independently unavailable proof.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = statement.raw_tex
+
+    disabled = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex((statement,), (proof,)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+    enabled = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex((statement,), (proof,)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+
+    assert disabled.proof_decisions[0].ownership.failure == "unresolved"
+    assert enabled.proof_decisions[0].ownership.failure == "unresolved"
+    assert disabled.proof_decisions[0].owner_tex_index is None
+    assert enabled.proof_decisions[0].owner_tex_index is None
+    assert enabled.statements[0]["author_label"] is None
+
+
+def test_matched_llm_number_cannot_override_conflicting_tex_display_number() -> None:
+    statement = _statement(
+        0,
+        "A theorem whose canonical display number is four.",
+        display_number="4",
+    )
+    proof = replace(
+        _proof(1, "A proof explicitly naming theorem three.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = f"{statement.raw_tex}\n{proof.raw_tex}"
+
+    result = reconcile_statements(
+        [_llm(statement.raw_tex, 0, author_label="3")],
+        markdown_text=markdown,
+        tex_result=_tex((statement,), (proof,)),
+        llm_spans={0: (0, len(statement.raw_tex))},
+    )
+
+    decision = result.proof_decisions[0]
+    assert decision.decision == "ambiguous"
+    assert decision.owner_tex_index is None
+    assert decision.ownership.status == "failed"
+    assert decision.ownership.failure == "conflicting"
+    assert decision.ownership.claim_number == "3"
 
 
 @pytest.mark.parametrize(
-    "title",
+    ("title", "expected_failure"),
     [
-        r"Proof of Theorem \cref{known,missing}",
-        r"Proof of Theorem \ref{lemma:known}",
+        (r"Proof of Theorem \cref{known,missing}", "conflicting"),
+        (r"Proof of Theorem \ref{lemma:known}", "wrong_type"),
     ],
 )
 def test_partial_or_type_conflicting_explicit_claim_abstains(
-    tmp_path: Path, title: str
+    tmp_path: Path, title: str, expected_failure: str
 ) -> None:
     (tmp_path / "paper.tex").write_text(
         "\\documentclass{article}\n"
@@ -442,9 +585,9 @@ def test_partial_or_type_conflicting_explicit_claim_abstains(
     tex_result = extract_tex_directory(tmp_path)
     proof = tex_result.proof_candidates[0]
 
-    assert proof.ownership.raw_owner_reference is not None
-    assert proof.ownership.association_status == "ambiguous"
-    assert proof.ownership.owner_statement_id is None
+    assert proof.ownership.raw_claim is not None
+    assert proof.ownership.status == "failed"
+    assert proof.ownership.failure == expected_failure
     assert proof.ownership.owner_statement_id is None
 
 
@@ -469,6 +612,8 @@ This proof belongs to the named earlier theorem despite the intervening theorem.
     def compile_aux(_source_root: Path, _selected_root: str) -> AuxCompilationResult:
         return AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="fixture",
             label_to_display_number={"named": "3", "adjacent": "4"},
         )
 
@@ -477,7 +622,10 @@ This proof belongs to the named earlier theorem despite the intervening theorem.
     first, adjacent = tex_result.statements
 
     assert proof.ownership.owner_statement_id == first.tex_id
-    assert proof.ownership.resolved_visible_number == "3"
+    assert proof.ownership.status == "resolved"
+    assert proof.ownership.claim_kind == "visible"
+    assert proof.ownership.method == "tex_visible"
+    assert proof.ownership.claim_number == "3"
 
     markdown = f"{first.raw_tex}\n{adjacent.raw_tex}\n{proof.raw_tex}"
     adjacent_start = markdown.index(adjacent.raw_tex)
@@ -495,7 +643,7 @@ This proof belongs to the named earlier theorem despite the intervening theorem.
     assert result.proof_decisions[0].decision == "attached"
 
 
-def test_headingless_proof_uses_nearest_preceding_statement() -> None:
+def test_headingless_proof_without_proven_owner_is_dropped() -> None:
     first = _statement(0, "Every compact metric space is complete.")
     second = _statement(1, "Every finite metric space is compact.")
     proof_text = (
@@ -516,13 +664,13 @@ def test_headingless_proof_uses_nearest_preceding_statement() -> None:
             1: (second_start, second_start + len(second.raw_tex)),
         },
     )
-    assert result.proof_decisions[0].owner_tex_index == 1
-    assert result.proof_decisions[0].decision == "attached"
-    assert result.statements[1]["proof"] == proof_text
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].decision == "unmatched"
+    assert result.statements[1]["proof"] is None
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
-def test_headingless_proof_keeps_nearer_safely_located_owner_across_recovery_toggle(
+def test_headingless_proof_stays_unmatched_across_recovery_toggle(
     recovery_enabled: bool,
 ) -> None:
     represented = _statement(0, "Every compact metric space is complete.")
@@ -542,10 +690,8 @@ def test_headingless_proof_keeps_nearer_safely_located_owner_across_recovery_tog
         llm_spans={0: (0, len(represented.raw_tex))},
         policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
-    assert result.proof_decisions[0].owner_tex_index == 1
-    assert result.proof_decisions[0].decision == (
-        "attached" if recovery_enabled else "owner_not_represented"
-    )
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].decision == "unmatched"
 
 
 def test_proof_before_typed_owner_is_rejected() -> None:
@@ -555,14 +701,14 @@ def test_proof_before_typed_owner_is_rejected() -> None:
         _proof(0, proof_text, owner_id=owner.tex_id, title="Theorem 1"),
         source_order=-1,
         document_position=TexDocumentPosition(0, 0),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="aux_number",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
             owner_statement_id=owner.tex_id,
-            raw_owner_reference="Theorem 1",
-            resolved_visible_number="1",
-            eligible_by_source_order=False,
-            candidate_owner_ids=(owner.tex_id,),
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
         ),
     )
     markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
@@ -572,7 +718,9 @@ def test_proof_before_typed_owner_is_rejected() -> None:
         tex_result=_tex((owner,), (proof,)),
         llm_spans={0: (0, len(owner.raw_tex))},
     )
-    assert result.proof_decisions[0].decision == "before_owner"
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].ownership.failure == "forward_owner"
+    assert result.proof_decisions[0].owner_tex_index is None
 
 
 def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
@@ -606,13 +754,13 @@ def test_proof_overlap_includes_safe_recovery_spans_in_both_modes(
     )
     proof = replace(
         _proof(2, proof_text, owner_id=owner.tex_id, title=r"Theorem \ref{thm:0}"),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="explicit_title_reference",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
             owner_statement_id=owner.tex_id,
-            raw_owner_reference=r"\ref{thm:0}",
-            resolved_owner_label="thm:0",
-            candidate_owner_ids=(owner.tex_id,),
+            raw_claim=r"\ref{thm:0}",
+            claim_labels=(SourceLabelKey("thm:0"),),
         ),
     )
     markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
@@ -641,13 +789,13 @@ def test_unrepresented_owner_still_runs_recovery_span_overlap_safety(
     )
     proof = replace(
         _proof(2, proof_text, owner_id=owner.tex_id, title=r"Theorem \ref{thm:0}"),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="explicit_title_reference",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
             owner_statement_id=owner.tex_id,
-            raw_owner_reference=r"\ref{thm:0}",
-            resolved_owner_label="thm:0",
-            candidate_owner_ids=(owner.tex_id,),
+            raw_claim=r"\ref{thm:0}",
+            claim_labels=(SourceLabelKey("thm:0"),),
         ),
     )
     markdown = f"# Theorem 1\n{owner.raw_tex}\n# Proof\n{proof_text}"
@@ -672,7 +820,7 @@ def test_conflicting_existing_llm_proof_is_not_overwritten() -> None:
         "The conclusion follows from sequential compactness and the Cauchy criterion."
     )
     existing = "A different short argument was emitted by the language model."
-    markdown = f"{owner_text}\n# Proof\n{tex_proof}"
+    markdown = owner_text
     result = reconcile_statements(
         [_llm(owner_text, 0, proof=existing)],
         markdown_text=markdown,
@@ -682,7 +830,138 @@ def test_conflicting_existing_llm_proof_is_not_overwritten() -> None:
         llm_spans={0: (0, len(owner_text))},
     )
     assert result.proof_decisions[0].decision == "attachment_conflict"
+    assert result.proof_decisions[0].location_method is None
+    assert result.proof_decisions[0].markdown_start_offset is None
     assert result.statements[0]["proof"] == existing
+
+
+def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
+    owner_text = "Every compact metric space is complete."
+    proof_text = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+    markdown = owner_text
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=proof_text)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+
+    assert result.proof_decisions[0].decision == "already_complete"
+    assert result.proof_decisions[0].location_method is None
+    assert result.proof_decisions[0].markdown_start_offset is None
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_only_one_tex_proof_is_accepted_per_final_owner() -> None:
+    owner_text = "Every compact metric space is complete."
+    first_proof = "The first complete argument follows from sequential compactness."
+    second_proof = "A second independent argument follows from the Cauchy criterion."
+    markdown = f"{owner_text}\n{first_proof}\n{second_proof}"
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (
+                _proof(0, first_proof, owner_id="s0"),
+                _proof(1, second_proof, owner_id="s0"),
+            ),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+
+    assert [decision.decision for decision in result.proof_decisions] == [
+        "attached",
+        "attachment_conflict",
+    ]
+    assert sum(decision.accepted for decision in result.proof_decisions) == 1
+    assert result.statements[0]["proof"] == first_proof
+
+
+def test_visible_claim_abstains_on_wrong_type_or_forward_owner() -> None:
+    earlier = _statement(0, "An earlier lemma.", statement_type="lemma")
+    later = _statement(1, "A later theorem.")
+    proof = replace(
+        _proof(0, "A proof body long enough to locate.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = f"{earlier.raw_tex}\n{proof.raw_tex}\n{later.raw_tex}"
+
+    result = reconcile_statements(
+        [
+            _llm(
+                earlier.raw_tex,
+                0,
+                statement_type="Lemma",
+                author_label="3",
+            ),
+            _llm(later.raw_tex, 1, author_label="3"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex((earlier, later), (proof,)),
+        llm_spans={
+            0: (0, len(earlier.raw_tex)),
+            1: (
+                markdown.index(later.raw_tex),
+                markdown.index(later.raw_tex) + len(later.raw_tex),
+            ),
+        },
+    )
+
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].ownership.failure == "forward_owner"
+    assert result.proof_decisions[0].ownership.claim_type == "theorem"
+    assert result.proof_decisions[0].ownership.claim_number == "3"
+
+
+def test_visible_claim_abstains_when_final_author_label_is_ambiguous() -> None:
+    first = _statement(0, "The first represented theorem.")
+    second = _statement(1, "The second represented theorem.")
+    proof = replace(
+        _proof(2, "A proof body long enough to locate.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = f"{first.raw_tex}\n{second.raw_tex}\n{proof.raw_tex}"
+    second_start = markdown.index(second.raw_tex)
+
+    result = reconcile_statements(
+        [
+            _llm(first.raw_tex, 0, author_label="3"),
+            _llm(second.raw_tex, 1, author_label="3"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (0, len(first.raw_tex)),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].ownership.failure == "ambiguous"
+    assert "ambiguous" in (result.proof_decisions[0].reason or "")
 
 
 def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
@@ -695,13 +974,14 @@ def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
     )
     proof = replace(
         _proof(2, proof_text, owner_id=first.tex_id, title="Theorem 1"),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="explicit_title_reference",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
             owner_statement_id=first.tex_id,
-            raw_owner_reference="Theorem 1",
-            resolved_visible_number="1",
-            candidate_owner_ids=(first.tex_id,),
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
         ),
     )
     result = reconcile_statements(
@@ -730,13 +1010,14 @@ def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
     proof = replace(
         _proof(2, proof_text, owner_id=first.tex_id, title="Theorem 1"),
         proof_id="p0",
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="explicit_title_reference",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
             owner_statement_id=first.tex_id,
-            raw_owner_reference="Theorem 1",
-            resolved_visible_number="1",
-            candidate_owner_ids=(first.tex_id,),
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
         ),
     )
     mention = TexReferenceMention(
@@ -802,13 +1083,13 @@ def test_typed_explicit_label_avoids_prefix_collision() -> None:
     proof_text = "The first theorem follows from the sequential criterion."
     proof = replace(
         _proof(2, proof_text, owner_id=first.tex_id, title=r"Theorem \ref{thm:1}"),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="title_label",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
             owner_statement_id=first.tex_id,
-            raw_owner_reference=r"\ref{thm:1}",
-            resolved_owner_label="thm:1",
-            candidate_owner_ids=(first.tex_id,),
+            raw_claim=r"\ref{thm:1}",
+            claim_labels=(SourceLabelKey("thm:1"),),
         ),
     )
     markdown = f"{first.raw_tex}\n{second.raw_tex}\n# Proof\n{proof_text}"
@@ -831,11 +1112,11 @@ def test_generic_proof_title_uses_structural_rule() -> None:
     proof_text = "The result follows from the sequential compactness criterion."
     proof = replace(
         _proof(0, proof_text, owner_id=owner.tex_id, title="Sketch"),
-        ownership=ProofOwnershipEvidence(
-            association_status="associated",
-            association_method="structural_adjacency",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="structural",
+            method="structural",
             owner_statement_id=owner.tex_id,
-            structural_adjacency=True,
         ),
     )
     markdown = f"{owner.raw_tex}\n# Sketch\n{proof_text}"
@@ -851,40 +1132,19 @@ def test_generic_proof_title_uses_structural_rule() -> None:
     assert result.proof_decisions[0].decision == "attached"
 
 
-@pytest.mark.parametrize(
-    ("ownership", "reason"),
-    [
-        (
-            ProofOwnershipEvidence(
-                association_status="ambiguous",
-                association_method="explicit_title_reference",
-                raw_owner_reference="Theorem 1",
-                candidate_owner_ids=("s0", "s1"),
-            ),
-            "ambiguous",
-        ),
-        (
-            ProofOwnershipEvidence(
-                association_status="associated",
-                association_method="explicit_title_reference",
-                owner_statement_id="s0",
-                raw_owner_reference=r"\ref{wrong}",
-                resolved_owner_label="wrong",
-                candidate_owner_ids=("s0",),
-            ),
-            "conflicts",
-        ),
-    ],
-)
-def test_ambiguous_or_conflicting_explicit_owner_abstains(
-    ownership: ProofOwnershipEvidence,
-    reason: str,
-) -> None:
+def test_ambiguous_explicit_owner_abstains() -> None:
     first = _statement(0, "Every compact metric space is complete.")
     second = _statement(1, "Every finite metric space is compact.")
     proof = replace(
         _proof(2, "A proof body long enough to locate safely.", owner_id=None),
-        ownership=ownership,
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="ambiguous",
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
+        ),
     )
 
     result = reconcile_statements(
@@ -901,7 +1161,7 @@ def test_ambiguous_or_conflicting_explicit_owner_abstains(
     )
 
     assert result.proof_decisions[0].decision == "ambiguous"
-    assert reason in (result.proof_decisions[0].reason or "")
+    assert "ambiguous" in (result.proof_decisions[0].reason or "")
 
 
 def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:
@@ -1050,7 +1310,15 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
     with pytest.raises(ValueError, match="owner identity"):
         replace(
             result,
-            proof_decisions=(replace(result.proof_decisions[0], owner_tex_id="wrong"),),
+            proof_decisions=(
+                replace(
+                    result.proof_decisions[0],
+                    ownership=replace(
+                        result.proof_decisions[0].ownership,
+                        owner_statement_id="wrong",
+                    ),
+                ),
+            ),
         )
     with pytest.raises(ValueError, match="admitted owner"):
         replace(

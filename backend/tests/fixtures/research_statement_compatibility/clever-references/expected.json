@@ -1,0 +1,285 @@
+{
+  "paper_id": "synthetic-clever-references",
+  "source_files": [
+    "synthetic-clever-reference-workshop.tex"
+  ],
+  "source_files_rel": [
+    "synthetic-clever-reference-workshop.tex"
+  ],
+  "statements": [
+    {
+      "index": 0,
+      "type": "lemma",
+      "label": "lem:generator",
+      "statement": "\\label{lem:generator}\nThe seed widget generates every widget in the finite synthetic workshop.",
+      "proof": "\\begin{proof}\nApply \\cref{eq:recurrence} repeatedly and stop after the declared finite bound.\n\\end{proof}",
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 19,
+      "references": [
+        {
+          "raw": "\\cref{eq:recurrence}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 0
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "type": "lemma",
+      "label": "lem:endomorphism",
+      "statement": "\\label{lem:endomorphism}\nThe workshop endomorphism is determined by the seed widget.",
+      "proof": "\\begin{proof}\nCombine \\cref{lem:generator} with the two maps in\n\\cref{eq:map-blue} and \\cref{eq:map-amber}.\n\\end{proof}",
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 27,
+      "references": [
+        {
+          "raw": "\\cref{lem:generator}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 0
+        },
+        {
+          "raw": "\\cref{eq:map-blue}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 1
+        },
+        {
+          "raw": "\\cref{eq:map-amber}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 2
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "type": "remark",
+      "label": "rem:explicit",
+      "statement": "\\label{rem:explicit}\nThe explicit synthetic equivalence follows from \\cref{lem:generator} and\n\\cref{lem:endomorphism}; compare \\cite{Fixture/One:2026}.",
+      "proof": null,
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 44,
+      "references": [
+        {
+          "raw": "\\cref{lem:generator}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 0
+        },
+        {
+          "raw": "\\cref{lem:endomorphism}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "2",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 1
+        },
+        {
+          "raw": "\\cite{Fixture/One:2026}",
+          "kind": "semantic",
+          "citation": "[Fixture/One:2026]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 3
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "type": "remark",
+      "label": null,
+      "statement": "The grading is intentionally ignored, as noted in \\ref{rem:explicit}.\nFurther invented context appears in \\cite{Fixture/Two:2026} and\n\\cite{Fixture/Three:2026}.",
+      "proof": null,
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 49,
+      "references": [
+        {
+          "raw": "\\ref{rem:explicit}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 2
+        },
+        {
+          "raw": "\\cite{Fixture/Two:2026}",
+          "kind": "semantic",
+          "citation": "[Fixture/Two:2026]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 4
+        },
+        {
+          "raw": "\\cite{Fixture/Three:2026}",
+          "kind": "semantic",
+          "citation": "[Fixture/Three:2026]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 5
+        }
+      ]
+    }
+  ],
+  "ref_objects": [
+    {
+      "index": 0,
+      "provenance": "source_registry",
+      "latex_label": "eq:recurrence",
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 15,
+      "line_context": {
+        "prev": "The workshop uses the synthetic recurrence in \\cref{eq:recurrence}.",
+        "line": "\\begin{equation}\\label{eq:recurrence}",
+        "next": "w_{n+1}=w_n+2."
+      },
+      "content_excerpt": "\\label{eq:recurrence}\nw_{n+1}=w_n+2.",
+      "object_type": "equation",
+      "display_number": "1"
+    },
+    {
+      "index": 1,
+      "provenance": "source_registry",
+      "latex_label": "eq:map-blue",
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 36,
+      "line_context": {
+        "prev": "",
+        "line": "\\begin{equation}\\label{eq:map-blue}",
+        "next": "B(w_n)=w_{n+2}."
+      },
+      "content_excerpt": "\\label{eq:map-blue}\nB(w_n)=w_{n+2}.",
+      "object_type": "equation",
+      "display_number": "2"
+    },
+    {
+      "index": 2,
+      "provenance": "source_registry",
+      "latex_label": "eq:map-amber",
+      "source_file": "synthetic-clever-reference-workshop.tex",
+      "source_file_rel": "synthetic-clever-reference-workshop.tex",
+      "line_number": 40,
+      "line_context": {
+        "prev": "",
+        "line": "\\begin{equation}\\label{eq:map-amber}",
+        "next": "A(w_n)=w_{n+3}."
+      },
+      "content_excerpt": "\\label{eq:map-amber}\nA(w_n)=w_{n+3}.",
+      "object_type": "equation",
+      "display_number": "3"
+    },
+    {
+      "index": 3,
+      "object_type": "bibliography",
+      "provenance": "source_registry",
+      "bib_key": "Fixture/One:2026",
+      "citation_marker": "1",
+      "entry_text": "\\bibitem{Fixture/One:2026}\nDana Example.\n\\newblock A synthetic workshop note.\n\\newblock Fixture Journal 1 (2026), 1--3.",
+      "source_file": "synthetic-clever-reference-workshop.bbl",
+      "source_file_rel": "synthetic-clever-reference-workshop.bbl"
+    },
+    {
+      "index": 4,
+      "object_type": "bibliography",
+      "provenance": "source_registry",
+      "bib_key": "Fixture/Two:2026",
+      "citation_marker": "2",
+      "entry_text": "\\bibitem{Fixture/Two:2026}\nEli Example.\n\\newblock Invented grading examples.\n\\newblock Fixture Journal 2 (2026), 4--6.",
+      "source_file": "synthetic-clever-reference-workshop.bbl",
+      "source_file_rel": "synthetic-clever-reference-workshop.bbl"
+    },
+    {
+      "index": 5,
+      "object_type": "bibliography",
+      "provenance": "source_registry",
+      "bib_key": "Fixture/Three:2026",
+      "citation_marker": "3",
+      "entry_text": "\\bibitem{Fixture/Three:2026}\nFran Example.\n\\newblock More invented grading examples.\n\\newblock Fixture Journal 3 (2026), 7--9.\n\n\\end{thebibliography}",
+      "source_file": "synthetic-clever-reference-workshop.bbl",
+      "source_file_rel": "synthetic-clever-reference-workshop.bbl"
+    }
+  ],
+  "aux_compile": {
+    "available": true,
+    "engine": "pdflatex",
+    "attempts": 1,
+    "had_errors": false
+  }
+}

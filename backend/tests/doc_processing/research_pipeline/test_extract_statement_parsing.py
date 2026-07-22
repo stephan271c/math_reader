@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from doc_processing.tex_source.latex_parser.statement_extraction import (
-    parse_statements,
+    parse_statement_facts,
 )
 from doc_processing.tex_source.latex_utils.statements.context import (
     line_number_from_pos,
@@ -16,13 +16,13 @@ from doc_processing.tex_source.latex_utils.syntax.math_spans import (
 
 def test_statement_only_environment() -> None:
     tex = r"\begin{theorem}Every finite group is complete.\end{theorem}"
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
     item = statements[0]
-    assert item["statement"] == "Every finite group is complete."
-    assert "content" not in item
-    assert item["proof"] is None
+    assert item.statement == "Every finite group is complete."
+    assert not hasattr(item, "content")
+    assert item.proof is None
 
 
 @pytest.mark.parametrize(
@@ -50,12 +50,12 @@ def test_statement_only_environment() -> None:
     ],
 )
 def test_inline_proof_markers_split_statement(tex: str, expected_proof: str) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
     item = statements[0]
-    assert item["statement"] == "A statement."
-    assert item["proof"] == expected_proof
+    assert item.statement == "A statement."
+    assert item.proof == expected_proof
 
 
 @pytest.mark.parametrize(
@@ -101,21 +101,21 @@ def test_inline_proof_markers_split_statement(tex: str, expected_proof: str) -> 
 def test_proof_like_text_that_is_not_proof_does_not_split(
     tex: str, expected_statement_fragment: str
 ) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["proof"] is None
-    assert expected_statement_fragment in statements[0]["statement"]
+    assert statements[0].proof is None
+    assert expected_statement_fragment in statements[0].statement
 
 
 def test_proof_word_inside_math_does_not_split_statement() -> None:
     tex = "\\begin{lemma}Let $x=\nProof.\\ y$ be fixed. Continue.\\end{lemma}"
 
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["proof"] is None
-    assert statements[0]["statement"] == "Let $x=\nProof.\\ y$ be fixed. Continue."
+    assert statements[0].proof is None
+    assert statements[0].statement == "Let $x=\nProof.\\ y$ be fixed. Continue."
 
 
 def test_trailing_begin_proof_attached() -> None:
@@ -124,12 +124,12 @@ def test_trailing_begin_proof_attached() -> None:
         "% comment before proof\n"
         "\\begin{proof}Proof text.\\end{proof}\n"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
     item = statements[0]
-    assert item["statement"] == "A theorem statement."
-    assert item["proof"] == r"\begin{proof}Proof text.\end{proof}"
+    assert item.statement == "A theorem statement."
+    assert item.proof == r"\begin{proof}Proof text.\end{proof}"
 
 
 def test_two_consecutive_theorems_pair_with_their_own_proofs() -> None:
@@ -139,13 +139,13 @@ def test_two_consecutive_theorems_pair_with_their_own_proofs() -> None:
         "\\begin{theorem}B.\\end{theorem}\n"
         "\\begin{proof}PB\\end{proof}\n"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 2
-    assert statements[0]["statement"] == "A."
-    assert statements[1]["statement"] == "B."
-    assert "PA" in statements[0]["proof"]
-    assert "PB" in statements[1]["proof"]
+    assert statements[0].statement == "A."
+    assert statements[1].statement == "B."
+    assert "PA" in statements[0].proof
+    assert "PB" in statements[1].proof
 
 
 def test_missing_prompt_types_are_extracted() -> None:
@@ -154,15 +154,15 @@ def test_missing_prompt_types_are_extracted() -> None:
         "\\begin{algorithm}A.\\end{algorithm}\n"
         "\\begin{observation*}O.\\end{observation*}\n"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 3
-    assert [item["type"] for item in statements] == [
+    assert [item.canonical_type for item in statements] == [
         "notation",
         "algorithm",
         "observation",
     ]
-    assert [item["statement"] for item in statements] == ["N.", "A.", "O."]
+    assert [item.statement for item in statements] == ["N.", "A.", "O."]
 
 
 def test_shorthand_theorem_end_does_not_swallow_following_env() -> None:
@@ -171,15 +171,15 @@ def test_shorthand_theorem_end_does_not_swallow_following_env() -> None:
         "\\begin{definition}A definition.\\end{definition}\n"
         "\\begin{theorem}Another theorem.\\end{theorem}\n"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 3
-    assert [item["type"] for item in statements] == [
+    assert [item.canonical_type for item in statements] == [
         "theorem",
         "definition",
         "theorem",
     ]
-    assert [item["statement"] for item in statements] == [
+    assert [item.statement for item in statements] == [
         "A theorem.",
         "A definition.",
         "Another theorem.",
@@ -244,11 +244,11 @@ def test_shorthand_theorem_end_does_not_swallow_following_env() -> None:
 def test_malformed_or_dense_math_does_not_mask_statement_boundaries(
     tex: str, expected_type: str, expected_label: str
 ) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["type"] == expected_type
-    assert statements[0]["label"] == expected_label
+    assert statements[0].canonical_type == expected_type
+    assert statements[0].latex_label == expected_label
 
 
 def test_theorem_inside_comment_is_still_ignored() -> None:
@@ -262,10 +262,10 @@ def test_theorem_inside_comment_is_still_ignored() -> None:
         "Live result.\n"
         "\\end{theorem}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["label"] == "live"
+    assert statements[0].latex_label == "live"
 
 
 def test_escaped_display_optional_linebreak_does_not_mask_statement() -> None:
@@ -283,9 +283,9 @@ def test_escaped_display_optional_linebreak_does_not_mask_statement() -> None:
         tex[math_spans[0][0] : math_spans[0][1]].strip()
         == tex.split("\n\\begin{theorem}")[0]
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
+    assert statements[0].statement == "Real theorem."
 
 
 def test_definition_linebreak_optional_arg_does_not_mask_statement() -> None:
@@ -295,10 +295,10 @@ def test_definition_linebreak_optional_arg_does_not_mask_statement() -> None:
         "{\\end{tabular}}\n"
         "\\begin{theorem}Real theorem.\\end{theorem}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
+    assert statements[0].statement == "Real theorem."
 
 
 def test_verbatim_dollar_does_not_inflate_trailing_proof() -> None:
@@ -312,13 +312,13 @@ def test_verbatim_dollar_does_not_inflate_trailing_proof() -> None:
         "\\end{proof}\n"
         "\\begin{remark}A remark.\\end{remark}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 2
-    assert statements[0]["statement"] == "A theorem."
-    assert "awk" in statements[0]["proof"]
-    assert "\\begin{remark}" not in statements[0]["proof"]
-    assert statements[1]["statement"] == "A remark."
+    assert statements[0].statement == "A theorem."
+    assert "awk" in statements[0].proof
+    assert "\\begin{remark}" not in statements[0].proof
+    assert statements[1].statement == "A remark."
 
 
 @pytest.mark.parametrize(
@@ -337,20 +337,20 @@ def test_verbatim_dollar_does_not_inflate_trailing_proof() -> None:
     ],
 )
 def test_statement_label_extraction(tex: str, expected_label: str) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["label"] == expected_label
+    assert statements[0].latex_label == expected_label
 
 
 def test_statement_emits_source_file_rel() -> None:
     tex = r"\begin{theorem}\label{thm:x}Body.\end{theorem}"
-    statements = parse_statements(
+    statements = parse_statement_facts(
         tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex"
     )
 
-    assert statements[0]["source_file"] == "paper.tex"
-    assert statements[0]["source_file_rel"] == "subdir/paper.tex"
+    assert statements[0].source_file == "paper.tex"
+    assert statements[0].source_file_rel == "subdir/paper.tex"
 
 
 def test_line_number_lookup_matches_expected_boundaries() -> None:

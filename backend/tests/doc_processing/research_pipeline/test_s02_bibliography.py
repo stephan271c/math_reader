@@ -27,8 +27,8 @@ class BibliographyRegistryTests(unittest.TestCase):
 
             self.assertIn("smith24", registry)
             self.assertIn("doe25", registry)
-            self.assertEqual(registry["smith24"]["source_file"], "refs.bib")
-            self.assertEqual(registry["smith24"]["source_file_rel"], "refs.bib")
+            self.assertEqual(Path(registry["smith24"].source_file_rel).name, "refs.bib")
+            self.assertEqual(registry["smith24"].source_file_rel, "refs.bib")
 
     def test_bbl_entry_precedence_over_bib_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -49,8 +49,10 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertIn("smith24", registry)
-            self.assertEqual(registry["smith24"]["source_file"], "paper.bbl")
-            self.assertIn("\\bibitem{smith24}", registry["smith24"]["entry_text"])
+            self.assertEqual(
+                Path(registry["smith24"].source_file_rel).name, "paper.bbl"
+            )
+            self.assertIn("\\bibitem{smith24}", registry["smith24"].raw_tex)
 
     def test_biblatex_entry_in_bbl_is_registered(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -67,10 +69,16 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertIn("fixture-biblatex-entry", registry)
-            self.assertEqual(registry["fixture-biblatex-entry"]["source_file"], "paper.bbl")
-            self.assertEqual(registry["fixture-biblatex-entry"]["source_file_rel"], "paper.bbl")
+            self.assertEqual(
+                Path(registry["fixture-biblatex-entry"].source_file_rel).name,
+                "paper.bbl",
+            )
+            self.assertEqual(
+                registry["fixture-biblatex-entry"].source_file_rel, "paper.bbl"
+            )
             self.assertIn(
-                "\\entry{fixture-biblatex-entry}", registry["fixture-biblatex-entry"]["entry_text"]
+                "\\entry{fixture-biblatex-entry}",
+                registry["fixture-biblatex-entry"].raw_tex,
             )
 
     def test_bibliography_path_resolves_relative_to_tex_file_directory(self) -> None:
@@ -90,9 +98,7 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertIn("smith24", registry)
-            self.assertEqual(
-                registry["smith24"]["source_file_rel"], "chapter1/refs.bib"
-            )
+            self.assertEqual(registry["smith24"].source_file_rel, "chapter1/refs.bib")
 
     def test_explicit_bibliography_does_not_suppress_other_bib_fallback_files(
         self,
@@ -136,8 +142,8 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertEqual(list(registry), ["smith24", "doe25"])
-            self.assertEqual(registry["smith24"]["source_file_rel"], "refs.bib")
-            self.assertEqual(registry["doe25"]["source_file_rel"], "extra.bib")
+            self.assertEqual(registry["smith24"].source_file_rel, "refs.bib")
+            self.assertEqual(registry["doe25"].source_file_rel, "extra.bib")
 
     def test_duplicate_bib_keys_keep_first_registered_entry(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -158,7 +164,7 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertEqual(list(registry), ["same"])
-            self.assertEqual(registry["same"]["source_file_rel"], "refs.bib")
+            self.assertEqual(registry["same"].source_file_rel, "refs.bib")
 
     def test_malformed_bibtex_entries_are_ignored_without_blocking_valid_keys(
         self,

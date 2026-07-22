@@ -1,14 +1,15 @@
 """Label and type normalization contracts for LaTeX references.
 
-Canonical labels are lowercased, outer delimiters are stripped, whitespace is
-removed, and trailing sub-item locators are dropped before cross-reference
-matching. Verbatim labels keep case for callers that need display fidelity.
+Canonical source labels are lowercased, stripped of outer delimiters, and have
+whitespace removed without changing their identity. Reference-locator helpers
+additionally drop trailing sub-items for prose and cross-reference matching.
+Verbatim labels keep case for callers that need display fidelity.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NewType
 
 from ..statements.types import TYPE_ALIASES
 
@@ -16,6 +17,8 @@ SUBITEM_TRAILING_RE = re.compile(
     r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$",
     re.IGNORECASE,
 )
+
+SourceLabelKey = NewType("SourceLabelKey", str)
 
 
 def normalize_type(raw_type: Any) -> str | None:
@@ -65,6 +68,13 @@ def _normalize_label(raw_label: Any, *, lowercase: bool) -> str | None:
 def normalize_label_canonical(raw_label: Any) -> str | None:
     """Normalize a raw label key without applying reference-specific trimming."""
     return _normalize_label(raw_label, lowercase=True)
+
+
+def normalize_source_label_key(raw_label: Any) -> SourceLabelKey | None:
+    """Normalize an authoritative TeX/AUX label without locator trimming."""
+
+    normalized = normalize_label_canonical(raw_label)
+    return SourceLabelKey(normalized) if normalized is not None else None
 
 
 def normalize_label_verbatim(raw_label: Any) -> str | None:

@@ -199,8 +199,12 @@ def attach_used_by_links(
     statements: Sequence[
         ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload
     ],
+    *,
+    reference_states: Sequence[Sequence[ReferenceResolutionState | None]] | None = None,
 ) -> None:
     """Attach reverse statement-use links derived from resolved non-citation refs."""
+    if reference_states is not None and len(reference_states) != len(statements):
+        raise ValueError("reference states must align with resolver statements")
     statement_by_index: dict[
         int,
         ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload,
@@ -217,15 +221,35 @@ def attach_used_by_links(
             source_statement,
             position=position,
         )
-        references = required_resolver_reference_list(
-            source_statement,
-            position=position,
+        references = (
+            cast(InternalReferenceResolverStatementPayload, source_statement)[
+                "references"
+            ]
+            if reference_states is not None
+            else required_resolver_reference_list(
+                source_statement,
+                position=position,
+            )
         )
+        states = reference_states[position] if reference_states is not None else None
+        if states is not None and len(states) != len(references):
+            raise ValueError(
+                f"reference states at position {position} do not align with references"
+            )
 
-        for ref in references:
+        for reference_index, ref in enumerate(references):
             if is_citation_reference(ref):
                 continue
-            state = ReferenceResolutionState.from_payload(ref)
+            state = (
+                states[reference_index]
+                if states is not None
+                else ReferenceResolutionState.from_payload(ref)
+            )
+            if state is None:
+                raise ValueError(
+                    "non-citation reference state is missing at position "
+                    f"{position}, reference {reference_index}"
+                )
             for target_index in state.indices:
                 if target_index == source_index:
                     continue

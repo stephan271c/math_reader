@@ -115,6 +115,8 @@ Apply Lemma~\ref{helper} and conclude.
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="fixture",
             label_to_display_number={"main": "4.2", "helper": "4.3"},
         )
     )
@@ -136,15 +138,16 @@ Apply Lemma~\ref{helper} and conclude.
     delayed = next(
         proof for proof in result.proof_candidates if proof.title is not None
     )
-    assert delayed.ownership.association_status == "associated"
-    assert delayed.ownership.association_method == "explicit_title_reference"
+    assert delayed.ownership.status == "resolved"
+    assert delayed.ownership.claim_kind == "source_label"
+    assert delayed.ownership.method == "exact_source_label"
     assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
-    assert delayed.ownership.resolved_visible_number == "4.2"
+    assert delayed.ownership.claim_labels == ("main",)
     assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
     unowned = next(
         proof for proof in result.proof_candidates if "no named owner" in proof.raw_tex
     )
-    assert unowned.ownership.association_status == "unassociated"
+    assert unowned.ownership.status == "none"
     assert unowned.ownership.owner_statement_id is None
     assert any(
         mention.owner_id == delayed.proof_id and mention.target_ids
@@ -152,7 +155,7 @@ Apply Lemma~\ref{helper} and conclude.
     )
 
     legacy = legacy_payload_from_result(result, paper_id="1234.56789")
-    assert legacy["statements"][0]["display_number"] == "4.2"
+    assert "display_number" not in legacy["statements"][0]
     assert legacy["source_files_rel"] == ["main.tex"]
 
 
@@ -170,13 +173,113 @@ def test_explicit_proof_before_owner_is_ineligible(tmp_path: Path) -> None:
     result = extract_tex_directory(tmp_path)
 
     proof = result.proof_candidates[0]
-    assert proof.ownership.association_status == "ineligible"
+    assert proof.ownership.status == "failed"
+    assert proof.ownership.failure == "forward_owner"
     assert proof.ownership.owner_statement_id is None
-    assert proof.ownership.eligible_by_source_order is False
     assert not any(
         candidate.ownership.owner_statement_id == result.statements[0].tex_id
         for candidate in result.proof_candidates
     )
+
+
+def test_proof_source_label_does_not_trim_a_subitem_locator(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{thm}Base theorem.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{thm(a)}]No owner.\end{proof}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    ownership = result.proof_candidates[0].ownership
+
+    assert result.statements[0].latex_label == "thm"
+    assert ownership.status == "failed"
+    assert ownership.claim_kind == "source_label"
+    assert ownership.claim_labels == ("thm(a)",)
+    assert ownership.failure == "unresolved"
+    assert ownership.owner_statement_id is None
+
+
+def test_exact_punctuated_source_label_resolves_with_aux_metadata(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{Thm.A(a)}Exact theorem.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{ Thm.A(a) }]Exact proof.\end{proof}",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempted=True,
+            engine="fixture",
+            label_to_display_number={"thm.a(a)": "4.2"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    statement = result.statements[0]
+    ownership = result.proof_candidates[0].ownership
+
+    assert statement.latex_label == "Thm.A(a)"
+    assert statement.display_number == "4.2"
+    assert ownership.status == "resolved"
+    assert ownership.method == "exact_source_label"
+    assert ownership.claim_labels == ("thm.a(a)",)
+    assert ownership.owner_statement_id == statement.tex_id
+
+
+def test_duplicate_exact_source_label_preserves_typed_failure(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{same}First.\end{theorem}"
+        r"\begin{theorem}\label{same}Second.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{same}]Duplicate.\end{proof}",
+        encoding="utf-8",
+    )
+
+    ownership = extract_tex_directory(tmp_path).proof_candidates[0].ownership
+
+    assert ownership.status == "failed"
+    assert ownership.claim_kind == "source_label"
+    assert ownership.claim_labels == ("same",)
+    assert ownership.failure == "duplicate"
+
+
+def test_secondary_direct_statement_label_can_own_a_proof(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{primary}\label{alias(a)}Exact theorem.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{alias(a)}]Alias proof.\end{proof}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    ownership = result.proof_candidates[0].ownership
+
+    assert result.statements[0].latex_label == "primary"
+    assert ownership.status == "resolved"
+    assert ownership.method == "exact_source_label"
+    assert ownership.claim_labels == ("alias(a)",)
+    assert ownership.owner_statement_id == result.statements[0].tex_id
+
+
+def test_multiple_explicit_owner_clauses_preserve_conflicting_claims(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{first}First.\end{theorem}"
+        r"\begin{theorem}\label{second}Second.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{first} and Theorem~\ref{second}]"
+        r"Conflicting proof.\end{proof}",
+        encoding="utf-8",
+    )
+
+    ownership = extract_tex_directory(tmp_path).proof_candidates[0].ownership
+
+    assert ownership.status == "failed"
+    assert ownership.claim_kind == "source_label"
+    assert ownership.claim_labels == ("first", "second")
+    assert ownership.failure == "conflicting"
+    assert ownership.owner_statement_id is None
 
 
 @pytest.mark.parametrize("aux_status", ["unavailable", "failed", "timed_out"])
@@ -207,6 +310,8 @@ def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="fixture",
             label_to_display_number={"fragment": "7"},
             had_errors=True,
         )
@@ -273,7 +378,7 @@ def test_included_proof_before_later_owner_is_ineligible(tmp_path: Path) -> None
 
     result = extract_tex_directory(tmp_path)
 
-    assert result.proof_candidates[0].ownership.association_status == "ineligible"
+    assert result.proof_candidates[0].ownership.failure == "forward_owner"
 
 
 def test_alias_normalization_retains_exact_raw_spans(tmp_path: Path) -> None:
@@ -320,7 +425,8 @@ def test_independently_discovered_owned_proof_keeps_references(tmp_path: Path) -
         if mention.owner_id == proof.proof_id
     ]
 
-    assert proof.ownership.association_status == "associated"
+    assert proof.ownership.status == "resolved"
+    assert proof.ownership.claim_kind == "source_label"
     assert {mention.labels for mention in proof_mentions} == {("owner",), ("helper",)}
     assert all(mention.target_ids for mention in proof_mentions)
 
@@ -501,7 +607,8 @@ def test_delayed_proof_uses_canonical_resolver_for_all_target_kinds(
         if target.target_id in mention.target_ids
     }
 
-    assert proof.ownership.association_status == "associated"
+    assert proof.ownership.status == "resolved"
+    assert proof.ownership.claim_kind == "source_label"
     assert {mention.raw_tex for mention in mentions} == {
         r"\ref{owner}",
         r"\eqref{eq:one}",
@@ -552,7 +659,7 @@ def test_repeated_include_expands_mentions_and_equation_targets_by_occurrence(
         )
 
 
-def test_research_serializer_strips_private_fields_and_interns_in_mention_order(
+def test_research_serializer_preserves_standalone_equation_and_null_marker_bibliography(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "main.tex").write_text(
@@ -569,40 +676,17 @@ def test_research_serializer_strips_private_fields_and_interns_in_mention_order(
     )
     references = payload["statements"][0]["references"]
 
-    assert references == [
-        {
-            "raw": r"\cite{key}",
-            "kind": "semantic",
-            "citation": "[key]",
-            "target": None,
-            "candidate_count": 1,
-            "resolution_status": "linked",
-            "orphaned": False,
-            "orphan_reason": None,
-            "ref_scope": "math",
-            "out_of_scope_reason": None,
-            "target_collection": "ref_objects",
-            "target_index": 0,
-        },
-        {
-            "raw": r"\eqref{eq:one}",
-            "kind": "absolute",
-            "citation": None,
-            "target": None,
-            "candidate_count": 1,
-            "resolution_status": "linked",
-            "orphaned": False,
-            "orphan_reason": None,
-            "ref_scope": "math",
-            "out_of_scope_reason": None,
-            "target_collection": "ref_objects",
-            "target_index": 1,
-        },
+    assert [reference["raw"] for reference in references] == [
+        r"\eqref{eq:one}",
+        r"\cite{key}",
     ]
+    assert [reference["target_index"] for reference in references] == [1, 0]
     assert [item["object_type"] for item in payload["ref_objects"]] == [
         "bibliography",
         "equation",
     ]
+    assert payload["ref_objects"][0]["citation_marker"] is None
+    assert payload["ref_objects"][1]["latex_label"] == "eq:one"
 
 
 def test_repeated_include_expands_bibliography_spans_by_occurrence(
@@ -710,29 +794,58 @@ def test_semantic_group_items_resolve_and_serialize_independently(
         len({(mention.span.char_start, mention.span.char_end) for mention in mentions})
         == 1
     )
-    reference_payload = {
-        "raw": group,
-        "kind": "semantic",
-        "citation": group,
-        "target": None,
-        "citation_statement_type": "theorem",
-        "citation_statement_number": "2.1",
-        "citation_locator": "2.1",
-        "candidate_count": 1,
-        "resolution_status": "linked",
-        "orphaned": False,
-        "orphan_reason": None,
-        "ref_scope": "math",
-        "out_of_scope_reason": None,
-        "target_collection": "ref_objects",
-    }
-    assert references == [
-        {**reference_payload, "target_index": 0},
-        {**reference_payload, "target_index": 1},
+    assert [reference["raw"] for reference in references] == [
+        r"\cite{AB16}",
+        r"\cite{CD17}",
+    ]
+    assert [reference["target_index"] for reference in references] == [0, 1]
+    assert [item["bib_key"] for item in payload["ref_objects"]] == ["AB16", "CD17"]
+
+
+def test_generic_label_ref_object_is_interned_once_in_source_order(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\label{generic:key}\n"
+        "\\begin{remark}Use \\ref{generic:key} twice: \\ref{generic:key}."
+        "\\end{remark}\n",
+        encoding="utf-8",
+    )
+
+    payload = legacy_payload_from_result(
+        extract_tex_directory(tmp_path), paper_id="test"
+    )
+
+    references = payload["statements"][0]["references"]
+    assert len(references) == 1
+    assert references[0]["target_collection"] == "ref_objects"
+    assert references[0]["target_index"] == 0
+    assert payload["ref_objects"] == [
+        {
+            "index": 0,
+            "object_type": "label",
+            "provenance": "source_registry",
+            "latex_label": "generic:key",
+            "source_file": "main.tex",
+            "source_file_rel": "main.tex",
+            "line_number": 2,
+            "line_context": {
+                "prev": "\\documentclass{article}",
+                "line": "\\label{generic:key}",
+                "next": "",
+            },
+            "content_excerpt": (
+                "\\documentclass{article}\n"
+                "\\label{generic:key}\n"
+                "\\begin{remark}Use \\ref{generic:key} twice: "
+                "\\ref{generic:key}.\\end{remark}"
+            ),
+        }
     ]
 
 
-def test_concrete_non_math_target_and_legacy_provenance_round_trip(
+def test_concrete_non_math_target_is_canonical_but_not_historical_ref_object(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "main.tex").write_text(
@@ -749,9 +862,6 @@ def test_concrete_non_math_target_and_legacy_provenance_round_trip(
         target for target in result.reference_targets if target.target_kind == "figure"
     )
     legacy = legacy_payload_from_result(result, paper_id="test")
-    projected = next(
-        item for item in legacy["ref_objects"] if item["object_type"] == "figure"
-    )
 
     assert target.provenance == "source_registry"
     assert target.source_file_rel == "main.tex"
@@ -764,10 +874,7 @@ def test_concrete_non_math_target_and_legacy_provenance_round_trip(
             target.span.char_start : target.span.char_end
         ]
     )
-    assert projected["object_type"] == "figure"
-    assert projected["latex_label"] == target.latex_label
-    assert projected["source_file_rel"] == target.source_file_rel
-    assert projected["line_number"] == target.line_number
+    assert legacy["ref_objects"] == []
 
 
 def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
@@ -803,13 +910,13 @@ def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
             assert raw[target.span.char_start : target.span.char_end] == target.raw_tex
 
 
-def test_1606_fixture_retains_historical_research_adapter_shape() -> None:
+def test_1606_fixture_omits_canonical_only_fields_from_research_adapter() -> None:
     source_root = (
-        Path(__file__).resolve().parents[4]
-        / "data"
-        / "201-300"
+        Path(__file__).resolve().parents[2]
+        / "fixtures"
+        / "research_statement_compatibility"
         / "2012.40009"
-        / "2012.40009_source"
+        / "source"
     )
 
     payload = legacy_payload_from_result(
@@ -824,7 +931,6 @@ def test_1606_fixture_retains_historical_research_adapter_shape() -> None:
             "index",
             "type",
             "label",
-            "display_number",
             "statement",
             "proof",
             "source_file",
@@ -841,6 +947,8 @@ def test_1606_fixture_retains_historical_research_adapter_shape() -> None:
     assert {"source_files", "source_files_rel", "ref_objects", "aux_compile"} <= set(
         payload
     )
+    assert "schema_version" not in payload
+    assert "selected_root" not in payload
 
 
 def test_multi_number_equation_targets_keep_label_number_pairs(
@@ -861,6 +969,8 @@ y &= 2 \tag{1.2}\label{eq:b}
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="fixture",
             label_to_display_number={"eq:a": "1.1", "eq:b": "1.2"},
         )
     )
@@ -898,6 +1008,8 @@ def test_aux_labels_containing_occurrence_text_keep_distinct_identity(
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="fixture",
             label_to_display_number={
                 "x-occurrence-a": "1",
                 "x-occurrence-b": "2",

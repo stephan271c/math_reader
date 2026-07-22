@@ -4,6 +4,7 @@ import json
 import math
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 import pymupdf
 import pytest
@@ -47,6 +48,7 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.tex_source.extraction import extract_tex_directory
 
 
 def _statement_payload(
@@ -1058,6 +1060,48 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
+
+
+async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"\begin{theorem}\label{main}Every compact group is bounded.\end{theorem}"
+        r"\begin{proof}[Proof of Theorem~\ref{main}]First complete proof.\end{proof}"
+        r"\begin{proof}[Proof of Theorem~\ref{main}]Second complete proof.\end{proof}",
+        encoding="utf-8",
+    )
+    tex_result = extract_tex_directory(tmp_path)
+    owner = tex_result.statements[0]
+    first_proof, second_proof = tex_result.proof_candidates
+    markdown = f"{owner.raw_tex}\n{first_proof.raw_tex}\n{second_proof.raw_tex}"
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=owner.raw_tex, proof=None)],
+            )
+        ],
+        tex_result=tex_result,
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+    proof_counts = result["resolved_statements"]["summary"]["reconciliation"][
+        "proof_counts"
+    ]
+    assert statement["proof"] == first_proof.raw_tex
+    assert statement["proof"] != second_proof.raw_tex
+    assert proof_counts["attached"] == 1
+    assert proof_counts["abstained"] == 1
 
 
 async def test_statement_pipeline_rejects_statement_text_from_another_chunk() -> None:

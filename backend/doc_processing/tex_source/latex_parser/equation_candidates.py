@@ -7,8 +7,6 @@ choose between statement targets, equation targets, and unresolved mentions.
 
 from __future__ import annotations
 
-from typing import Any
-
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
@@ -22,6 +20,7 @@ from ..latex_utils.statements.context import (
 from ..latex_utils.syntax.environments import scan_latex_document
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from ..latex_utils.syntax.spans import span_overlaps
+from .reference_object_facts import ParsedReferenceObjectFact
 
 
 def extract_equation_candidates(
@@ -32,7 +31,7 @@ def extract_equation_candidates(
     aux_label_to_number: dict[str, str],
     raw_tex_content: str | None = None,
     normalized_to_raw: tuple[int, ...] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[ParsedReferenceObjectFact]:
     """Collect labelled or numbered equation environments outside blocked spans."""
     raw_text = raw_tex_content if raw_tex_content is not None else tex_content
     raw_boundaries = normalized_to_raw or tuple(range(len(tex_content) + 1))
@@ -40,7 +39,7 @@ def extract_equation_candidates(
         raise ValueError("normalized-to-raw boundary map has the wrong length")
     lines, line_positions_index = line_positions(raw_text)
 
-    candidates: list[dict[str, Any]] = []
+    candidates: list[ParsedReferenceObjectFact] = []
     canonical_source_file_rel = source_file_rel or source_file
     scan = scan_latex_document(tex_content, EQUATION_ENV_NAMES)
     accepted_equation_spans: list[tuple[int, int]] = []
@@ -96,17 +95,24 @@ def extract_equation_candidates(
         line_context = extract_line_context(lines, stmt_line)
 
         candidates.append(
-            {
-                "source_file": source_file,
-                "source_file_rel": canonical_source_file_rel,
-                "char_start": raw_start,
-                "char_end": raw_end,
-                "line_number": stmt_line,
-                "display_numbers": display_numbers,
-                "latex_labels": labels,
-                "content_excerpt": raw_text[raw_body_start:raw_body_end].strip()[:220],
-                "line_context": line_context,
-            }
+            ParsedReferenceObjectFact(
+                target_kind="equation",
+                semantic_id=(
+                    f"equation:{canonical_source_file_rel}:{raw_start}:{raw_end}"
+                ),
+                source_file_rel=canonical_source_file_rel,
+                raw_tex=raw_text[raw_start:raw_end],
+                char_span=(raw_start, raw_end),
+                line_span=(
+                    stmt_line,
+                    line_number_from_pos(line_positions_index, raw_end),
+                ),
+                latex_labels=tuple(labels),
+                display_numbers=tuple(display_numbers),
+                line_number=stmt_line,
+                content_excerpt=raw_text[raw_body_start:raw_body_end].strip()[:220],
+                line_context=line_context,
+            )
         )
 
     return candidates

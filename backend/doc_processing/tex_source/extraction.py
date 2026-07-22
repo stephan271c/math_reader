@@ -8,10 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
-from typing import Any, cast
+from typing import cast
 
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
+    normalize_label_canonical,
     normalize_reference_label_canonical,
+    normalize_source_label_key,
+    normalize_type,
 )
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
@@ -20,7 +24,7 @@ from .contracts import (
     ArchiveLimits,
     AuxCompilationResult,
     AuxCompiler,
-    ProofOwnershipEvidence,
+    ProofOwnershipResolution,
     ReferenceOwnerKind,
     ReferenceResolutionStatus,
     SourceGraph,
@@ -40,6 +44,7 @@ from .latex_parser.non_math_labels import (
     collect_non_math_label_scopes,
 )
 from .latex_parser.reference_linking import build_tex_reference_target_index
+from .latex_parser.reference_object_facts import ParsedReferenceObjectFact
 from .latex_parser.statement_extraction import (
     ParsedStatementFact,
     _collect_blocked_spans,
@@ -172,7 +177,7 @@ def _display_number(
     latex_label: str | None,
     aux: AuxCompilationResult,
 ) -> str | None:
-    normalized = normalize_reference_label_canonical(latex_label)
+    normalized = normalize_source_label_key(latex_label)
     if normalized is None:
         return None
     return aux.label_to_display_number.get(normalized)
@@ -219,6 +224,11 @@ def _canonical_statements(
                         fact.environment_span[1],
                     )
                 ),
+                source_labels=tuple(
+                    label
+                    for raw_label in fact.statement_labels
+                    if (label := normalize_source_label_key(raw_label)) is not None
+                ),
             )
         )
     return tuple(statements)
@@ -226,12 +236,12 @@ def _canonical_statements(
 
 def _owner_label_index(
     statements: tuple[TexStatement, ...],
-) -> dict[str, list[TexStatement]]:
-    index: dict[str, list[TexStatement]] = defaultdict(list)
+) -> dict[SourceLabelKey, list[TexStatement]]:
+    index: dict[SourceLabelKey, list[TexStatement]] = defaultdict(list)
     for statement in statements:
-        normalized = normalize_reference_label_canonical(statement.latex_label)
-        if normalized:
-            index[normalized].append(statement)
+        for label in statement.source_labels:
+            if statement not in index[label]:
+                index[label].append(statement)
     return index
 
 
@@ -240,7 +250,7 @@ def _owner_number_index(
 ) -> dict[str, list[TexStatement]]:
     index: dict[str, list[TexStatement]] = defaultdict(list)
     for statement in statements:
-        normalized = normalize_reference_label_canonical(statement.display_number)
+        normalized = normalize_label_canonical(statement.display_number)
         if normalized:
             index[normalized].append(statement)
     return index
@@ -251,32 +261,60 @@ def _ownership_from_title(
     title: str | None,
     statements: tuple[TexStatement, ...],
     proof_position: TexDocumentPosition,
-) -> ProofOwnershipEvidence:
+    label_index: Mapping[SourceLabelKey, list[TexStatement]],
+) -> ProofOwnershipResolution:
     if not title:
-        return ProofOwnershipEvidence(association_status="unassociated")
-    label_index = _owner_label_index(statements)
+        return ProofOwnershipResolution(status="none", claim_kind="none")
     number_index = _owner_number_index(statements)
-    raw_reference: str | None = None
-    candidates: list[TexStatement] = []
-    explicit = _OWNER_REF_RE.search(title)
+    explicit_matches = list(_OWNER_REF_RE.finditer(title))
+    explicit = explicit_matches[0] if explicit_matches else None
     if explicit is not None:
-        raw_reference = explicit.group(0)
+        raw_reference = (
+            explicit.group(0) if len(explicit_matches) == 1 else title.strip()
+        )
         requested_type_match = _OWNER_TYPE_REF_RE.search(title)
         requested_type = (
-            requested_type_match.group("type").casefold()
+            normalize_type(requested_type_match.group("type"))
             if requested_type_match is not None
             else None
         )
-        unresolved_label = False
-        for raw_label in explicit.group(1).split(","):
-            label = normalize_reference_label_canonical(raw_label)
-            if label:
-                matches = label_index.get(label, ())
-                unresolved_label = unresolved_label or not matches
-                candidates.extend(matches)
-            else:
-                unresolved_label = True
-        candidates = list(dict.fromkeys(candidates))
+        requested_labels: list[SourceLabelKey] = []
+        for match in explicit_matches:
+            for raw_label in match.group(1).split(","):
+                label = normalize_source_label_key(raw_label)
+                if label:
+                    requested_labels.append(label)
+        if not requested_labels:
+            return ProofOwnershipResolution(status="none", claim_kind="none")
+        if len(requested_labels) != 1:
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="source_label",
+                failure="conflicting",
+                raw_claim=raw_reference,
+                claim_labels=tuple(requested_labels),
+                claim_type=requested_type,
+            )
+        claim_label = requested_labels[0]
+        candidates = list(dict.fromkeys(label_index.get(claim_label, ())))
+        if not candidates:
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="source_label",
+                failure="unresolved",
+                raw_claim=raw_reference,
+                claim_labels=(claim_label,),
+                claim_type=requested_type,
+            )
+        if len(candidates) > 1:
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="source_label",
+                failure="duplicate",
+                raw_claim=raw_reference,
+                claim_labels=(claim_label,),
+                claim_type=requested_type,
+            )
         compatible_types = (
             {requested_type, "claim"}
             if requested_type == "theorem"
@@ -284,58 +322,87 @@ def _ownership_from_title(
             if requested_type is not None
             else set()
         )
-        if unresolved_label or (
+        owner = candidates[0]
+        if (
             requested_type is not None
-            and any(
-                candidate.canonical_type.casefold() not in compatible_types
-                for candidate in candidates
-            )
+            and normalize_type(owner.canonical_type) not in compatible_types
         ):
-            return ProofOwnershipEvidence(
-                association_status="ambiguous",
-                association_method="explicit_title_reference",
-                raw_owner_reference=raw_reference,
-                candidate_owner_ids=tuple(item.tex_id for item in candidates),
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="source_label",
+                failure="wrong_type",
+                raw_claim=raw_reference,
+                claim_labels=(claim_label,),
+                claim_type=requested_type,
             )
     else:
         visible = _VISIBLE_OWNER_RE.search(title)
-        if visible is not None:
-            raw_reference = visible.group(0)
-            number = normalize_reference_label_canonical(visible.group("number"))
-            if number:
-                owner_type = visible.group("type").casefold()
-                candidates.extend(
-                    statement
-                    for statement in number_index.get(number, ())
-                    if statement.canonical_type.casefold() == owner_type
-                )
-    candidates = list(dict.fromkeys(candidates))
-    if not candidates:
-        return ProofOwnershipEvidence(
-            association_status="unassociated",
-            raw_owner_reference=raw_reference,
+        if visible is None:
+            return ProofOwnershipResolution(status="none", claim_kind="none")
+        raw_reference = visible.group(0)
+        number = normalize_label_canonical(visible.group("number"))
+        owner_type = normalize_type(visible.group("type"))
+        if number is None or owner_type is None:
+            return ProofOwnershipResolution(status="none", claim_kind="none")
+        number_candidates = list(dict.fromkeys(number_index.get(number, ())))
+        visible_types = (
+            {"theorem", "claim"} if owner_type == "theorem" else {owner_type}
         )
-    if len(candidates) > 1:
-        return ProofOwnershipEvidence(
-            association_status="ambiguous",
-            association_method="explicit_title_reference",
-            raw_owner_reference=raw_reference,
-            candidate_owner_ids=tuple(item.tex_id for item in candidates),
-        )
-    owner = candidates[0]
+        candidates = [
+            statement
+            for statement in number_candidates
+            if normalize_type(statement.canonical_type) in visible_types
+        ]
+        if not candidates:
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="visible",
+                failure="wrong_type" if number_candidates else "unresolved",
+                raw_claim=raw_reference,
+                claim_type=owner_type,
+                claim_number=number,
+            )
+        if len(candidates) > 1:
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="visible",
+                failure="ambiguous",
+                raw_claim=raw_reference,
+                claim_type=owner_type,
+                claim_number=number,
+            )
+        owner = candidates[0]
     owner_position = owner.document_position or TexDocumentPosition(
         owner.source_order, owner.span.char_start
     )
-    eligible = proof_position > owner_position
-    return ProofOwnershipEvidence(
-        association_status="associated" if eligible else "ineligible",
-        association_method="explicit_title_reference",
-        owner_statement_id=owner.tex_id if eligible else None,
-        raw_owner_reference=raw_reference,
-        resolved_owner_label=owner.latex_label,
-        resolved_visible_number=owner.display_number,
-        eligible_by_source_order=eligible,
-        candidate_owner_ids=(owner.tex_id,),
+    if proof_position <= owner_position:
+        return ProofOwnershipResolution(
+            status="failed",
+            claim_kind="source_label" if explicit is not None else "visible",
+            failure="forward_owner",
+            raw_claim=raw_reference,
+            claim_labels=(claim_label,) if explicit is not None else (),
+            claim_type=requested_type if explicit is not None else owner_type,
+            claim_number=None if explicit is not None else number,
+        )
+    if explicit is not None:
+        return ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            owner_statement_id=owner.tex_id,
+            method="exact_source_label",
+            raw_claim=raw_reference,
+            claim_labels=(claim_label,),
+            claim_type=requested_type,
+        )
+    return ProofOwnershipResolution(
+        status="resolved",
+        claim_kind="visible",
+        owner_statement_id=owner.tex_id,
+        method="tex_visible",
+        raw_claim=raw_reference,
+        claim_type=owner_type,
+        claim_number=number,
     )
 
 
@@ -347,7 +414,8 @@ def _proof_contracts(
     normalized_sources: Mapping[str, NormalizedLatexSource],
     graph: SourceGraph,
     statement_env_names: list[str],
-) -> tuple[tuple[TexProofCandidate, ...], dict[tuple[str, int, int], str]]:
+) -> tuple[TexProofCandidate, ...]:
+    label_index = _owner_label_index(statements)
     structural_owners: dict[tuple[str, int, int, int], TexStatement] = {}
     for fact, statement in zip(facts, statements, strict=True):
         if fact.proof_span is not None:
@@ -398,12 +466,10 @@ def _proof_contracts(
         for position in _positions_for_raw_offset(graph, source_file, start):
             ordered.append((position, key, payload))
     ordered.sort(key=lambda item: (item[0], item[1][2]))
-    proof_ids: dict[tuple[str, int, int], str] = {}
     candidates: list[TexProofCandidate] = []
     for source_order, (position, key, (raw_tex, title)) in enumerate(ordered):
         source_file, start, end = key
         proof_id = f"tex-proof-{source_order}"
-        proof_ids.setdefault(key, proof_id)
         span = _source_span(source_file, source_texts[source_file], start, end)
         if source_texts[source_file][start:end] != raw_tex:
             raise ValueError("proof text does not match its raw source span")
@@ -412,15 +478,16 @@ def _proof_contracts(
             title=title,
             statements=statements,
             proof_position=position,
+            label_index=label_index,
         )
-        if explicit_ownership.raw_owner_reference is not None:
+        if explicit_ownership.status != "none":
             ownership = explicit_ownership
         elif structural_owner is not None:
-            ownership = ProofOwnershipEvidence(
-                association_status="associated",
-                association_method="structural_adjacency",
+            ownership = ProofOwnershipResolution(
+                status="resolved",
+                claim_kind="structural",
                 owner_statement_id=structural_owner.tex_id,
-                structural_adjacency=True,
+                method="structural",
             )
         else:
             ownership = explicit_ownership
@@ -435,174 +502,27 @@ def _proof_contracts(
                 ownership=ownership,
             )
         )
-    return tuple(candidates), proof_ids
+    return tuple(candidates)
 
 
 def _canonical_parser_targets(
     *,
     statements: tuple[TexStatement, ...],
-    equation_candidates: list[dict[str, Any]],
-    bibliography_registry: Mapping[str, Mapping[str, Any]],
-    non_math_label_objects: Mapping[str, list[dict[str, Any]]],
-    global_label_index: Mapping[str, list[dict[str, Any]]],
+    facts: list[ParsedReferenceObjectFact],
     aux_label_to_number: Mapping[str, str],
-    aux_bib_key_to_marker: Mapping[str, str],
     source_texts: Mapping[str, str],
     graph: SourceGraph,
-) -> tuple[
-    tuple[TexReferenceTarget, ...],
-    tuple[TexReferenceTarget, ...],
-    tuple[TexReferenceTarget, ...],
-    tuple[TexReferenceTarget, ...],
-    tuple[TexReferenceTarget, ...],
-]:
-    """Cross parser-local candidate dictionaries into canonical targets once."""
+) -> tuple[TexReferenceTarget, ...]:
+    """Expand typed parser facts and construct canonical targets exactly once."""
 
     next_object_index = 0
-
-    def targets_from_fact(
-        fact: Mapping[str, Any],
-        *,
-        kind: str,
-        latex_label: str | None = None,
-        display_number: str | None = None,
-        bibliography_key: str | None = None,
-        citation_marker: str | None = None,
-        provenance: str = "source_registry",
-        semantic_id: str | None = None,
-    ) -> list[TexReferenceTarget]:
-        nonlocal next_object_index
-        object_index = next_object_index
-        next_object_index += 1
-        canonical_semantic_id = semantic_id or f"tex-target-object-{object_index}"
-        source_file_rel = (
-            str(fact["source_file_rel"])
-            if fact.get("source_file_rel") is not None
-            else None
-        )
-        span: TexSourceSpan | None = None
-        positions: list[TexDocumentPosition | None] = [None]
-        if (
-            source_file_rel is not None
-            and source_file_rel in source_texts
-            and isinstance(fact.get("char_start"), int)
-            and not isinstance(fact.get("char_start"), bool)
-            and isinstance(fact.get("char_end"), int)
-            and not isinstance(fact.get("char_end"), bool)
-        ):
-            span = _source_span(
-                source_file_rel,
-                source_texts[source_file_rel],
-                int(fact["char_start"]),
-                int(fact["char_end"]),
-            )
-            positions = list(
-                _positions_for_raw_offset(graph, source_file_rel, span.char_start)
-            ) or [None]
-        result: list[TexReferenceTarget] = []
-        for occurrence, document_position in enumerate(positions):
-            target_id = f"tex-target-object-{object_index}"
-            if len(positions) > 1:
-                target_id = f"{target_id}-occurrence-{occurrence}"
-            result.append(
-                TexReferenceTarget(
-                    target_id=target_id,
-                    target_kind=kind,  # type: ignore[arg-type]
-                    semantic_id=canonical_semantic_id,
-                    latex_label=latex_label,
-                    display_number=display_number,
-                    bibliography_key=bibliography_key,
-                    citation_marker=citation_marker,
-                    span=span,
-                    raw_tex=(
-                        source_texts[source_file_rel][span.char_start : span.char_end]
-                        if span is not None and source_file_rel is not None
-                        else str(fact["entry_text"])
-                        if fact.get("entry_text") is not None
-                        else None
-                    ),
-                    document_position=document_position,
-                    provenance=provenance,
-                    source_file_rel=source_file_rel,
-                    line_number=(
-                        int(fact["line_number"])
-                        if isinstance(fact.get("line_number"), int)
-                        and not isinstance(fact.get("line_number"), bool)
-                        else None
-                    ),
-                    line_context=(
-                        dict(fact["line_context"])
-                        if isinstance(fact.get("line_context"), Mapping)
-                        else None
-                    ),
-                    content_excerpt=(
-                        str(fact["content_excerpt"])
-                        if fact.get("content_excerpt") is not None
-                        else None
-                    ),
-                )
-            )
-        return result
-
-    equation_targets: list[TexReferenceTarget] = []
-    equation_labels: set[str] = set()
+    next_aux_bibliography_index = 0
+    targets: list[TexReferenceTarget] = []
     normalized_aux_labels = {
         normalized: str(number)
         for label, number in aux_label_to_number.items()
         if (normalized := normalize_reference_label_canonical(label))
     }
-    for candidate_index, candidate in enumerate(equation_candidates):
-        labels = [str(label) for label in candidate.get("latex_labels", ())]
-        numbers = [str(number) for number in candidate.get("display_numbers", ())]
-        semantic_id = f"tex-equation-{candidate_index}"
-        claimed_numbers: set[str] = set()
-        if labels:
-            for label_index, label in enumerate(labels):
-                equation_labels.add(label)
-                display_number = normalized_aux_labels.get(
-                    normalize_reference_label_canonical(label) or ""
-                )
-                if display_number is None and len(numbers) == len(labels):
-                    display_number = numbers[label_index]
-                elif display_number is None and len(numbers) == 1:
-                    display_number = numbers[0]
-                if display_number is not None:
-                    claimed_numbers.add(display_number)
-                equation_targets.extend(
-                    targets_from_fact(
-                        candidate,
-                        kind="equation",
-                        latex_label=label,
-                        display_number=display_number,
-                        semantic_id=semantic_id,
-                    )
-                )
-        for number in numbers:
-            if number in claimed_numbers:
-                continue
-            equation_targets.extend(
-                targets_from_fact(
-                    candidate,
-                    kind="equation",
-                    display_number=number,
-                    semantic_id=semantic_id,
-                )
-            )
-
-    non_math_targets: list[TexReferenceTarget] = []
-    non_math_labels = set(non_math_label_objects)
-    for label, candidates in non_math_label_objects.items():
-        for candidate in candidates:
-            raw_kind = str(candidate.get("object_type") or "non_math")
-            kind = (
-                raw_kind
-                if raw_kind in {"figure", "table", "section", "item"}
-                else "non_math"
-            )
-            non_math_targets.extend(
-                targets_from_fact(candidate, kind=kind, latex_label=label)
-            )
-
     statement_labels = {
         normalized
         for statement in statements
@@ -614,57 +534,114 @@ def _canonical_parser_targets(
         for raw_label in LABEL_RE.findall(statement.raw_tex)
         if (normalized := normalize_reference_label_canonical(raw_label))
     )
+    equation_labels = {
+        label
+        for fact in facts
+        if fact.target_kind == "equation"
+        for label in fact.latex_labels
+    }
+    non_math_labels = {
+        fact.latex_labels[0]
+        for fact in facts
+        if fact.target_kind not in {"equation", "bibliography", "label"}
+    }
     classified_labels = statement_labels | equation_labels | non_math_labels
-    label_targets: list[TexReferenceTarget] = []
-    for label, candidates in global_label_index.items():
-        if label in classified_labels:
-            continue
-        for candidate in candidates:
-            label_targets.extend(
-                targets_from_fact(candidate, kind="label", latex_label=label)
-            )
 
-    candidate_registry = getattr(bibliography_registry, "candidates_by_key", None)
-    if not isinstance(candidate_registry, Mapping):
-        candidate_registry = {
-            key: [entry] for key, entry in bibliography_registry.items()
-        }
-    bibliography_targets: list[TexReferenceTarget] = []
-    for key, entries in candidate_registry.items():
-        for entry in entries:
-            bibliography_targets.extend(
-                targets_from_fact(
-                    entry,
-                    kind="bibliography",
-                    bibliography_key=str(key),
-                    citation_marker=(
-                        str(entry["citation_marker"])
-                        if entry.get("citation_marker") is not None
-                        else None
-                    ),
-                    provenance=str(entry.get("provenance") or "source_registry"),
+    def projections(
+        fact: ParsedReferenceObjectFact,
+    ) -> list[tuple[str | None, str | None]]:
+        if fact.target_kind != "equation":
+            return [
+                (
+                    fact.latex_labels[0] if fact.latex_labels else None,
+                    None,
                 )
+            ]
+
+        labels = fact.latex_labels
+        numbers = fact.display_numbers
+        result: list[tuple[str | None, str | None]] = []
+        claimed_numbers: set[str] = set()
+        for label_index, label in enumerate(labels):
+            display_number = normalized_aux_labels.get(
+                normalize_reference_label_canonical(label) or ""
+            )
+            if display_number is None and len(numbers) == len(labels):
+                display_number = numbers[label_index]
+            elif display_number is None and len(numbers) == 1:
+                display_number = numbers[0]
+            if display_number is not None:
+                claimed_numbers.add(display_number)
+            result.append((label, display_number))
+        result.extend(
+            (None, number) for number in numbers if number not in claimed_numbers
+        )
+        return result
+
+    for fact in facts:
+        if fact.target_kind == "label" and fact.latex_labels[0] in classified_labels:
+            continue
+
+        span: TexSourceSpan | None = None
+        positions: tuple[TexDocumentPosition | None, ...] = (None,)
+        if fact.char_span is not None and fact.source_file_rel in source_texts:
+            start, end = fact.char_span
+            source_text = source_texts[fact.source_file_rel]
+            span = _source_span(fact.source_file_rel, source_text, start, end)
+            if source_text[start:end] != fact.raw_tex:
+                raise ValueError("reference-object text does not match its source span")
+            source_positions = _positions_for_raw_offset(
+                graph, fact.source_file_rel, start
+            )
+            if source_positions:
+                positions = tuple(source_positions)
+        elif fact.char_span is not None and fact.line_span is not None:
+            span = TexSourceSpan(
+                source_file=fact.source_file_rel,
+                char_start=fact.char_span[0],
+                char_end=fact.char_span[1],
+                line_start=fact.line_span[0],
+                line_end=fact.line_span[1],
             )
 
-    aux_bibliography_targets = tuple(
-        TexReferenceTarget(
-            target_id=f"tex-target-aux-bibliography-{index}",
-            target_kind="bibliography",
-            bibliography_key=str(key),
-            citation_marker=str(marker),
-            raw_tex=f"@aux{{{key}}}",
-            provenance="aux_bibcite",
-            source_file_rel="_aux",
-        )
-        for index, (key, marker) in enumerate(aux_bib_key_to_marker.items())
-    )
-    return (
-        tuple(equation_targets),
-        tuple(bibliography_targets),
-        tuple(non_math_targets),
-        tuple(label_targets),
-        aux_bibliography_targets,
-    )
+        for latex_label, display_number in projections(fact):
+            if fact.provenance == "aux_bibcite":
+                target_id_base = (
+                    f"tex-target-aux-bibliography-{next_aux_bibliography_index}"
+                )
+                next_aux_bibliography_index += 1
+            else:
+                target_id_base = f"tex-target-object-{next_object_index}"
+                next_object_index += 1
+            for occurrence, document_position in enumerate(positions):
+                target_id = target_id_base
+                if len(positions) > 1:
+                    target_id = f"{target_id}-occurrence-{occurrence}"
+                targets.append(
+                    TexReferenceTarget(
+                        target_id=target_id,
+                        target_kind=fact.target_kind,
+                        semantic_id=fact.semantic_id,
+                        latex_label=latex_label,
+                        display_number=display_number,
+                        bibliography_key=fact.bibliography_key,
+                        citation_marker=fact.citation_marker,
+                        span=span,
+                        raw_tex=fact.raw_tex,
+                        document_position=document_position,
+                        provenance=fact.provenance,
+                        source_file_rel=fact.source_file_rel,
+                        line_number=fact.line_number,
+                        line_context=(
+                            dict(fact.line_context)
+                            if fact.line_context is not None
+                            else None
+                        ),
+                        content_excerpt=fact.content_excerpt,
+                    )
+                )
+
+    return tuple(targets)
 
 
 def _resolve_owner_mentions(
@@ -980,7 +957,7 @@ def extract_tex_directory(
                 ),
             )
     statements = _canonical_statements(statement_facts, source_texts, aux)
-    proofs, _ = _proof_contracts(
+    proofs = _proof_contracts(
         facts=statement_facts,
         statements=statements,
         source_texts=source_texts,
@@ -989,9 +966,9 @@ def extract_tex_directory(
         statement_env_names=statement_env_names,
     )
     blocked_spans = _collect_blocked_spans(statement_facts)
-    equation_candidates: list[dict[str, Any]] = []
+    reference_facts: list[ParsedReferenceObjectFact] = []
     for relative, content in normalized_texts.items():
-        equation_candidates.extend(
+        reference_facts.extend(
             extract_equation_candidates(
                 content,
                 source_file=Path(relative).name,
@@ -1009,33 +986,37 @@ def extract_tex_directory(
     )
     effective_policy = reference_policy or ReferencePolicy()
     non_math_label_scopes = collect_non_math_label_scopes(source_texts)
-    non_math_label_objects = collect_non_math_label_objects(source_texts)
-    (
-        equation_targets,
-        bibliography_targets,
-        non_math_targets,
-        label_targets,
-        aux_bibliography_targets,
-    ) = _canonical_parser_targets(
+    reference_facts.extend(collect_non_math_label_objects(source_texts))
+    reference_facts.extend(build_global_label_index(source_texts))
+    reference_facts.extend(
+        fact
+        for facts in bibliography_registry.candidates_by_key.values()
+        for fact in facts
+    )
+    reference_facts.extend(
+        ParsedReferenceObjectFact(
+            target_kind="bibliography",
+            semantic_id=f"aux-bibliography:{key}",
+            source_file_rel="_aux",
+            raw_tex=f"@aux{{{key}}}",
+            bibliography_key=str(key),
+            citation_marker=str(marker),
+            provenance="aux_bibcite",
+        )
+        for key, marker in aux.bibliography_key_to_marker.items()
+    )
+    parser_targets = _canonical_parser_targets(
         statements=statements,
-        equation_candidates=equation_candidates,
-        bibliography_registry=bibliography_registry,
-        non_math_label_objects=non_math_label_objects,
-        global_label_index=build_global_label_index(source_texts),
+        facts=reference_facts,
         aux_label_to_number=aux.label_to_display_number,
-        aux_bib_key_to_marker=aux.bibliography_key_to_marker,
         source_texts=source_texts,
         graph=graph,
     )
     target_index = build_tex_reference_target_index(
         statements,
-        equation_targets=equation_targets,
-        bibliography_targets=bibliography_targets,
+        parser_targets=parser_targets,
         non_math_label_scopes=non_math_label_scopes,
-        non_math_targets=non_math_targets,
-        label_targets=label_targets,
         aux_label_to_number=aux.label_to_display_number,
-        aux_bibliography_targets=aux_bibliography_targets,
         statement_label_aliases={
             index: fact.all_labels for index, fact in enumerate(statement_facts)
         },

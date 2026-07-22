@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from doc_processing.tex_source.latex_parser.statement_extraction import (
-    parse_statements,
+    parse_statement_facts,
 )
 from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
@@ -36,7 +36,7 @@ from doc_processing.tex_source.latex_utils.statements.shorthand import (
     ],
 )
 def test_macro_definition_bodies_are_not_statements(tex: str) -> None:
-    assert parse_statements(tex, Path("paper.tex")) == []
+    assert parse_statement_facts(tex, Path("paper.tex")) == []
 
 
 @pytest.mark.parametrize(
@@ -77,11 +77,11 @@ def test_macro_definition_bodies_are_not_statements(tex: str) -> None:
 def test_begin_end_alias_extracts_statement(
     tex: str, expected_type: str, expected_statement: str
 ) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["type"] == expected_type
-    assert statements[0]["statement"] == expected_statement
+    assert statements[0].canonical_type == expected_type
+    assert statements[0].statement == expected_statement
 
 
 def test_alias_uses_in_math_and_definitions_are_not_rewritten() -> None:
@@ -93,12 +93,12 @@ def test_alias_uses_in_math_and_definitions_are_not_rewritten() -> None:
         "\\bthm Real theorem. \\ethm"
     )
     normalized = normalize_latex_structure_aliases(tex)
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert "\\newcommand{\\stored}{\\bthm Fake. \\ethm}" in normalized
     assert "$\\bthm Fake in math. \\ethm$" in normalized
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
+    assert statements[0].statement == "Real theorem."
 
 
 def test_alias_with_arguments_is_not_rewritten() -> None:
@@ -108,7 +108,7 @@ def test_alias_with_arguments_is_not_rewritten() -> None:
         "\\bthm{Title} Not extracted. \\ethm"
     )
 
-    assert parse_statements(tex, Path("paper.tex")) == []
+    assert parse_statement_facts(tex, Path("paper.tex")) == []
 
 
 def test_newenvironment_wrapper_definition_is_not_statement() -> None:
@@ -121,7 +121,7 @@ def test_newenvironment_wrapper_definition_is_not_statement() -> None:
     )
     normalized = normalize_shorthand_env_endings(tex)
     env_names, env_to_type = discover_statement_environments({"paper.tex": normalized})
-    statements = parse_statements(
+    statements = parse_statement_facts(
         tex,
         Path("paper.tex"),
         normalized_content=normalized,
@@ -130,8 +130,8 @@ def test_newenvironment_wrapper_definition_is_not_statement() -> None:
     )
 
     assert len(statements) == 1
-    assert statements[0]["type"] == "theorem"
-    assert statements[0]["statement"] == "Real wrapped theorem."
+    assert statements[0].canonical_type == "theorem"
+    assert statements[0].statement == "Real wrapped theorem."
 
 
 def test_explicit_math_ep_macro_is_not_normalized_as_statement_end() -> None:
@@ -141,20 +141,20 @@ def test_explicit_math_ep_macro_is_not_normalized_as_statement_end() -> None:
         "Let $0<\\ep<1$. Then $C(\\ep)>0$ exists."
         "\\end{proposition}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert "\\ep" in statements[0]["statement"]
-    assert "\\end{proposition}" not in statements[0]["statement"]
+    assert "\\ep" in statements[0].statement
+    assert "\\end{proposition}" not in statements[0].statement
 
 
 def test_explicit_ep_statement_end_alias_still_extracts() -> None:
     tex = "\\def\\ep{\\end{proposition}}\n\\begin{proposition}A proposition.\\ep"
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["type"] == "proposition"
-    assert statements[0]["statement"] == "A proposition."
+    assert statements[0].canonical_type == "proposition"
+    assert statements[0].statement == "A proposition."
 
 
 @pytest.mark.parametrize(
@@ -185,10 +185,10 @@ def test_explicit_ep_statement_end_alias_still_extracts() -> None:
 def test_shorthand_redefinition_is_position_sensitive(
     tex: str, expected_statements: list[str]
 ) -> None:
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 2
-    assert [statement["statement"] for statement in statements] == expected_statements
+    assert [statement.statement for statement in statements] == expected_statements
 
 
 def test_shorthand_uses_in_math_and_definitions_are_not_rewritten() -> None:
@@ -202,10 +202,10 @@ def test_shorthand_uses_in_math_and_definitions_are_not_rewritten() -> None:
 
 def test_commented_math_macro_definition_does_not_suppress_shorthand() -> None:
     tex = "%\\newcommand{\\ep}{\\varepsilon}\n\\begin{proposition}A.\\ep"
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["statement"] == "A."
+    assert statements[0].statement == "A."
 
 
 def test_statement_match_inside_definition_does_not_block_trailing_proof() -> None:
@@ -214,11 +214,11 @@ def test_statement_match_inside_definition_does_not_block_trailing_proof() -> No
         "\\newcommand{\\fake}{\\begin{theorem}Fake.\\end{theorem}}\n"
         "\\begin{proof}Real proof.\\end{proof}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
-    assert statements[0]["proof"] == "\\begin{proof}Real proof.\\end{proof}"
+    assert statements[0].statement == "Real theorem."
+    assert statements[0].proof == "\\begin{proof}Real proof.\\end{proof}"
 
 
 def test_begin_alias_inside_definition_does_not_consume_real_statement() -> None:
@@ -226,10 +226,10 @@ def test_begin_alias_inside_definition_does_not_consume_real_statement() -> None
         "\\newcommand{\\bt}{\\begin{theorem}}\n"
         "\\begin{theorem}Real theorem.\\end{theorem}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
+    assert statements[0].statement == "Real theorem."
 
 
 def test_proof_environment_inside_definition_is_not_attached() -> None:
@@ -238,10 +238,10 @@ def test_proof_environment_inside_definition_is_not_attached() -> None:
         "\\newcommand{\\fakeproof}{\\begin{proof}Fake.\\end{proof}}\n"
         "\\begin{proof}Real proof.\\end{proof}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["proof"] == "\\begin{proof}Real proof.\\end{proof}"
+    assert statements[0].proof == "\\begin{proof}Real proof.\\end{proof}"
 
 
 def test_proof_markers_inside_math_are_ignored_for_trailing_proofs() -> None:
@@ -250,10 +250,10 @@ def test_proof_markers_inside_math_are_ignored_for_trailing_proofs() -> None:
         "$\\begin{proof}Fake.\\end{proof}$\n"
         "\\begin{proof}Real proof.\\end{proof}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["proof"] == "\\begin{proof}Real proof.\\end{proof}"
+    assert statements[0].proof == "\\begin{proof}Real proof.\\end{proof}"
 
 
 def test_statement_end_marker_inside_math_does_not_truncate_statement() -> None:
@@ -262,11 +262,11 @@ def test_statement_end_marker_inside_math_does_not_truncate_statement() -> None:
         "Let $x=\\end{theorem}$ be a displayed token. Continue."
         "\\end{theorem}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
     assert (
-        statements[0]["statement"]
+        statements[0].statement
         == "Let $x=\\end{theorem}$ be a displayed token. Continue."
     )
 
@@ -276,10 +276,10 @@ def test_statement_environment_inside_math_is_ignored() -> None:
         "$\\begin{theorem}Fake.\\end{theorem}$\n"
         "\\begin{theorem}Real theorem.\\end{theorem}"
     )
-    statements = parse_statements(tex, Path("paper.tex"))
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert len(statements) == 1
-    assert statements[0]["statement"] == "Real theorem."
+    assert statements[0].statement == "Real theorem."
 
 
 @pytest.mark.parametrize(
@@ -310,7 +310,7 @@ def test_statement_environment_inside_math_is_ignored() -> None:
 )
 def test_custom_statement_environment_is_parsed(tex: str, expected_type: str) -> None:
     env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
-    statements = parse_statements(
+    statements = parse_statement_facts(
         tex,
         Path("paper.tex"),
         statement_env_names=env_names,
@@ -318,5 +318,5 @@ def test_custom_statement_environment_is_parsed(tex: str, expected_type: str) ->
     )
 
     assert len(statements) == 1
-    assert statements[0]["type"] == expected_type
-    assert statements[0]["label"] == "t:1"
+    assert statements[0].canonical_type == expected_type
+    assert statements[0].latex_label == "t:1"

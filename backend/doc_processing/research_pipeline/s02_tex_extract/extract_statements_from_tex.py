@@ -24,7 +24,7 @@ from doc_processing.tex_source import (
 )
 from project_paths import DATA_ROOT
 from .source_archive_utils import extract_source, get_paper_directory
-from .legacy_serialization import legacy_payload_from_result
+from .legacy_serialization import LegacyPayload, legacy_payload_from_result
 
 
 def process_paper(
@@ -36,7 +36,7 @@ def process_paper(
     aux_engine: str = "pdflatex",
     aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
-) -> dict | None:
+) -> LegacyPayload | None:
     """Adapt one historical paper directory to the promoted typed extractor."""
     print(f"Processing paper: {paper_id}")
     paper_dir = get_paper_directory(paper_id, data_dir)
@@ -90,8 +90,8 @@ def process_all_papers(
     aux_engine: str = "pdflatex",
     aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
-) -> list[dict]:
-    results = []
+) -> list[LegacyPayload]:
+    results: list[LegacyPayload] = []
 
     if subdir:
         bucket_dir = data_dir / subdir

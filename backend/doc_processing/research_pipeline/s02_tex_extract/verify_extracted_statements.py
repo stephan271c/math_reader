@@ -16,7 +16,7 @@ from pathlib import Path
 
 from doc_processing.tex_source import extract_tex_directory
 from doc_processing.tex_source.latex_parser.statement_extraction import (
-    parse_statements,
+    parse_statement_facts,
 )
 from project_paths import DATA_ROOT
 
@@ -32,7 +32,7 @@ def count_environments_in_tex(
 ) -> dict[str, int]:
     """Count parser-extractable statement environments in TeX content."""
     counts: dict[str, int] = {}
-    for statement in parse_statements(
+    for statement in parse_statement_facts(
         tex_content,
         tex_file,
         normalized_content=normalized_content,
@@ -40,7 +40,7 @@ def count_environments_in_tex(
         statement_env_names=statement_env_names,
         statement_env_to_type=statement_env_to_type,
     ):
-        env_name = statement["type"]
+        env_name = statement.canonical_type
         counts[env_name] = counts.get(env_name, 0) + 1
 
     return counts

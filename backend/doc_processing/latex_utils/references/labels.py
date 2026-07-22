@@ -7,6 +7,7 @@ ambiguous outside their surrounding figure, table, section, or list source.
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from .normalization import normalize_reference_label_canonical, normalize_type
 
@@ -21,7 +22,9 @@ ITEM_CONTEXT_RE = re.compile(
     r"\\item\b|\\begin\{(?:itemize|enumerate|description)\}", re.IGNORECASE
 )
 
-NON_MATH_LABEL_PREFIXES: dict[str, tuple[str, ...]] = {
+NonMathLabelKind = Literal["figure", "table", "section", "item"]
+
+NON_MATH_LABEL_PREFIXES: dict[NonMathLabelKind, tuple[str, ...]] = {
     "figure": ("fig", "figure", "img", "image", "plot"),
     "table": ("tab", "table", "tbl"),
     "section": (
@@ -58,7 +61,7 @@ def _has_prefix_boundary(label: str, prefix: str) -> bool:
     return label[next_idx] in {":", ".", "_", "-"} or label[next_idx].isdigit()
 
 
-def infer_non_math_label_reason(label: str, context: str) -> str | None:
+def infer_non_math_label_reason(label: str, context: str) -> NonMathLabelKind | None:
     """Return the non-math scope reason for a label, if one is evident."""
     normalized_label = normalize_reference_label_canonical(label)
     if not normalized_label:
@@ -99,6 +102,7 @@ __all__ = [
     "ITEM_CONTEXT_RE",
     "NON_MATH_LABEL_PREFIXES",
     "NON_MATH_REASON_PRIORITY",
+    "NonMathLabelKind",
     "SECTION_CONTEXT_RE",
     "TABLE_CONTEXT_RE",
     "TYPE_LABEL_PREFIX_RE",

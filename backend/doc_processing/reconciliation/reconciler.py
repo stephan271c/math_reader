@@ -16,6 +16,7 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.tex_source.contracts import (
+    ProofOwnershipResolution,
     TexExtractionResult,
     TexProofCandidate,
     TexStatement,
@@ -539,7 +540,7 @@ def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPay
     assert row.recovery_span is not None
     return FlattenedStatementPayload(
         type=row.statement.canonical_type.title(),
-        author_label=row.statement.display_number or row.statement.latex_label,
+        author_label=row.statement.display_number,
         system_number=None,
         inferred=False,
         statement=markdown_text[row.recovery_span[0] : row.recovery_span[1]],
@@ -595,76 +596,78 @@ def _source_precedes(statement: TexStatement, proof: TexProofCandidate) -> bool:
 
 def _proof_owner(
     proof: TexProofCandidate,
-    statements: Sequence[TexStatement],
     tex_rows: Sequence[_TexRow],
-) -> tuple[int | None, str | None, str | None]:
-    by_id = {statement.tex_id: index for index, statement in enumerate(statements)}
+    llm_rows: Sequence[_LlmRow],
+) -> ProofOwnershipResolution:
     ownership = proof.ownership
-    explicit = ownership.raw_owner_reference is not None
-    if explicit:
-        if (
-            ownership.association_status == "ambiguous"
-            or len(ownership.candidate_owner_ids) > 1
-        ):
-            return (
-                None,
-                ownership.association_method,
-                "explicit proof owner is ambiguous",
-            )
-        candidate_ids = ownership.candidate_owner_ids
-        owner_id = ownership.owner_statement_id
-        if owner_id is not None and candidate_ids and owner_id not in candidate_ids:
-            return (
-                None,
-                ownership.association_method,
-                "typed explicit proof evidence conflicts with its owner",
-            )
-        if owner_id is None and len(candidate_ids) == 1:
-            owner_id = candidate_ids[0]
-        typed_index = by_id.get(owner_id) if owner_id is not None else None
-        if typed_index is None:
-            return (
-                None,
-                ownership.association_method,
-                "explicit proof owner is unresolved or ambiguous",
-            )
+    if ownership.status != "failed" or ownership.claim_kind != "visible":
+        return ownership
 
-        typed_owner = statements[typed_index]
-        resolved_label = normalize_label_canonical(ownership.resolved_owner_label)
-        owner_label = normalize_label_canonical(typed_owner.latex_label)
-        resolved_number = normalize_label_canonical(ownership.resolved_visible_number)
-        owner_number = normalize_label_canonical(typed_owner.display_number)
-        if (resolved_label is not None and resolved_label != owner_label) or (
-            resolved_number is not None and resolved_number != owner_number
-        ):
-            return (
-                None,
-                ownership.association_method,
-                "typed explicit proof evidence conflicts with its owner",
-            )
-        return typed_index, ownership.association_method, None
+    claim_type = normalize_type(ownership.claim_type)
+    claim_number = normalize_label_canonical(ownership.claim_number)
+    if claim_type is None or claim_number is None:
+        return replace(ownership, failure="unresolved")
+    compatible_types = {"theorem", "claim"} if claim_type == "theorem" else {claim_type}
+    methods_by_candidate: dict[int, str] = {}
+    conflicting_evidence = False
+    wrong_type_evidence = False
+    forward_evidence = False
+    llm_by_index = {row.position: row for row in llm_rows}
+    for row in tex_rows:
+        statement = row.statement
+        evidence_methods: list[str] = []
+        display_number = normalize_label_canonical(statement.display_number)
+        if display_number == claim_number:
+            if normalize_type(statement.canonical_type) in compatible_types:
+                evidence_methods.append("tex_visible")
+            else:
+                wrong_type_evidence = True
 
-    preceding = [
-        (index, statement)
-        for index, statement in enumerate(statements)
-        if _source_precedes(statement, proof)
-        and tex_rows[index].decision.markdown_start_offset is not None
-        and tex_rows[index].decision.markdown_end_offset is not None
-    ]
-    if not preceding:
-        return None, "nearest_preceding", "headingless proof has no preceding statement"
-    index, _ = max(
-        preceding,
-        key=lambda item: (
-            item[1].document_position.segment_order
-            if item[1].document_position is not None
-            else item[1].source_order,
-            item[1].document_position.char_offset
-            if item[1].document_position is not None
-            else item[1].span.char_start,
-        ),
-    )
-    return index, "nearest_preceding", None
+        if row.decision.llm_index is not None:
+            llm = llm_by_index[row.decision.llm_index]
+            llm_number = normalize_label_canonical(llm.payload.get("author_label"))
+            if llm_number == claim_number:
+                if display_number is not None and display_number != claim_number:
+                    conflicting_evidence = True
+                elif (
+                    normalize_type(statement.canonical_type) in compatible_types
+                    and llm.canonical_type in compatible_types
+                ):
+                    evidence_methods.append("matched_llm_author_label")
+                else:
+                    wrong_type_evidence = True
+
+        if not evidence_methods:
+            continue
+        if not _source_precedes(statement, proof):
+            forward_evidence = True
+            continue
+        methods_by_candidate[row.position] = (
+            "tex_visible"
+            if "tex_visible" in evidence_methods
+            else "matched_llm_author_label"
+        )
+
+    if len(methods_by_candidate) == 1:
+        owner_index, method = next(iter(methods_by_candidate.items()))
+        return replace(
+            ownership,
+            status="resolved",
+            owner_statement_id=tex_rows[owner_index].statement.tex_id,
+            method=method,
+            failure=None,
+        )
+    if len(methods_by_candidate) > 1:
+        failure = "ambiguous"
+    elif conflicting_evidence:
+        failure = "conflicting"
+    elif forward_evidence:
+        failure = "forward_owner"
+    elif wrong_type_evidence:
+        failure = "wrong_type"
+    else:
+        failure = ownership.failure or "unresolved"
+    return replace(ownership, failure=failure)
 
 
 def _proof_decisions(
@@ -684,29 +687,33 @@ def _proof_decisions(
         row.recovery_span for row in tex_rows if row.recovery_span is not None
     )
     occupied_proof_owners: set[int] = set()
+    owner_index_by_id = {row.statement.tex_id: row.position for row in tex_rows}
     for proof in sorted(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
-        owner_index, ownership_method, owner_error = _proof_owner(
-            proof, tex_result.statements, tex_rows
-        )
-        if owner_error is not None or owner_index is None:
+        ownership = _proof_owner(proof, tex_rows, llm_rows)
+        if ownership.status != "resolved":
             decisions.append(
                 ProofDecision(
-                    proof.proof_id,
-                    None,
-                    None,
-                    "ambiguous"
-                    if proof.ownership.raw_owner_reference is not None
-                    else "unmatched",
-                    None,
-                    ownership_method,
-                    None,
-                    reason=owner_error,
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=None,
+                    decision=(
+                        "ambiguous" if ownership.claim_kind != "none" else "unmatched"
+                    ),
+                    owner_final_index=None,
+                    location_method=None,
+                    reason=(
+                        f"proof ownership failed: {ownership.failure}"
+                        if ownership.failure is not None
+                        else "proof has no proven owner"
+                    ),
                 )
             )
             continue
-        owner = tex_result.statements[owner_index]
+        assert ownership.owner_statement_id is not None
+        owner_index = owner_index_by_id[ownership.owner_statement_id]
+        owner = tex_rows[owner_index].statement
         final_index = mapping.get(owner_index)
         owner_row = tex_rows[owner_index]
         owner_span = (
@@ -719,29 +726,86 @@ def _proof_decisions(
             else None
         )
         if not _source_precedes(owner, proof):
+            failed_ownership = replace(
+                ownership,
+                status="failed",
+                owner_statement_id=None,
+                method=None,
+                failure="forward_owner",
+            )
             decisions.append(
                 ProofDecision(
-                    proof.proof_id,
-                    owner.tex_id,
-                    owner_index,
-                    "before_owner",
-                    final_index,
-                    ownership_method,
-                    None,
+                    proof_id=proof.proof_id,
+                    ownership=failed_ownership,
+                    owner_tex_index=None,
+                    decision="ambiguous",
+                    owner_final_index=None,
+                    location_method=None,
                     reason="proof does not follow its owner in TeX source",
+                )
+            )
+            continue
+        if final_index is not None and owner_index in occupied_proof_owners:
+            decisions.append(
+                ProofDecision(
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=owner_index,
+                    decision="attachment_conflict",
+                    owner_final_index=final_index,
+                    location_method=None,
+                    reason="owner already has an accepted TeX proof",
+                )
+            )
+            continue
+
+        existing = (
+            statements[final_index].get("proof") if final_index is not None else None
+        )
+        if isinstance(existing, str) and existing.strip():
+            existing_score = score_content(
+                NormalizedContent.from_text(proof.raw_tex),
+                NormalizedContent.from_text(existing),
+            )
+            compatible = passes_completeness_gate(
+                existing_score,
+                min_composite=policy.proof_min_composite,
+                min_recall=policy.proof_min_recall,
+                min_precision=policy.proof_min_precision,
+                min_order=policy.proof_min_order,
+                min_char=policy.proof_min_char,
+                min_length_ratio=policy.proof_min_length_ratio,
+                max_length_ratio=policy.proof_max_length_ratio,
+            )
+            occupied_proof_owners.add(owner_index)
+            decisions.append(
+                ProofDecision(
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=owner_index,
+                    decision="already_complete"
+                    if compatible
+                    else "attachment_conflict",
+                    owner_final_index=final_index,
+                    location_method=None,
+                    score=existing_score.composite,
+                    reason=(
+                        "existing LLM proof is complete"
+                        if compatible
+                        else "existing LLM proof conflicts with TeX proof"
+                    ),
                 )
             )
             continue
         if owner_span is None:
             decisions.append(
                 ProofDecision(
-                    proof.proof_id,
-                    owner.tex_id,
-                    owner_index,
-                    "owner_not_represented",
-                    final_index,
-                    ownership_method,
-                    None,
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=owner_index,
+                    decision="owner_not_represented",
+                    owner_final_index=final_index,
+                    location_method=None,
                     reason="owner has no admitted canonical OCR span",
                 )
             )
@@ -759,15 +823,14 @@ def _proof_decisions(
         if location.accepted is None:
             decisions.append(
                 ProofDecision(
-                    proof.proof_id,
-                    owner.tex_id,
-                    owner_index,
-                    "ambiguous"
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=owner_index,
+                    decision="ambiguous"
                     if location.reason == "ambiguous_margin"
                     else "unmatched",
-                    final_index,
-                    ownership_method,
-                    best.candidate.method if best else None,
+                    owner_final_index=final_index,
+                    location_method=best.candidate.method if best else None,
                     score=best.scores.composite if best else None,
                     runner_up_score=location.runner_up.scores.composite
                     if location.runner_up
@@ -787,50 +850,26 @@ def _proof_decisions(
         elif final_index is None:
             decision_kind = "owner_not_represented"
             reason = "owner has a safe OCR span but is not admitted to the union"
-        elif owner_index in occupied_proof_owners:
-            decision_kind = "attachment_conflict"
-            reason = "owner already has an accepted TeX proof"
         else:
-            existing = statements[final_index].get("proof")
-            if isinstance(existing, str) and existing.strip():
-                existing_score = score_content(
-                    NormalizedContent.from_text(proof.raw_tex),
-                    NormalizedContent.from_text(existing),
-                )
-                if passes_completeness_gate(
-                    existing_score,
-                    min_composite=policy.proof_min_composite,
-                    min_recall=policy.proof_min_recall,
-                    min_precision=policy.proof_min_precision,
-                    min_order=policy.proof_min_order,
-                    min_char=policy.proof_min_char,
-                    min_length_ratio=policy.proof_min_length_ratio,
-                    max_length_ratio=policy.proof_max_length_ratio,
-                ):
-                    decision_kind = "already_complete"
-                    reason = "existing LLM proof is complete"
-                else:
-                    decision_kind = "attachment_conflict"
-                    reason = "existing LLM proof conflicts with TeX proof"
-            else:
-                decision_kind = "attached"
-                reason = None
-                statements[final_index]["proof"] = markdown_text[span[0] : span[1]]
+            decision_kind = "attached"
+            reason = None
+            statements[final_index]["proof"] = markdown_text[span[0] : span[1]]
             occupied_proof_owners.add(owner_index)
         decisions.append(
             ProofDecision(
-                proof.proof_id,
-                owner.tex_id,
-                owner_index,
-                decision_kind,
-                final_index,
-                ownership_method,
-                candidate.method,
-                span[0],
-                span[1],
-                location.accepted.scores.composite,
-                location.runner_up.scores.composite if location.runner_up else None,
-                reason,
+                proof_id=proof.proof_id,
+                ownership=ownership,
+                owner_tex_index=owner_index,
+                decision=decision_kind,
+                owner_final_index=final_index,
+                location_method=candidate.method,
+                markdown_start_offset=span[0],
+                markdown_end_offset=span[1],
+                score=location.accepted.scores.composite,
+                runner_up_score=(
+                    location.runner_up.scores.composite if location.runner_up else None
+                ),
+                reason=reason,
             )
         )
     return decisions, statements

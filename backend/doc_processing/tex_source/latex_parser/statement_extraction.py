@@ -13,7 +13,7 @@ from pathlib import Path
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
-    normalize_reference_label_verbatim,
+    normalize_label_verbatim,
 )
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
 from ..contracts import TexDocumentPosition
@@ -61,33 +61,10 @@ class ParsedStatementFact:
     statement_line_span: tuple[int, int]
     proof_span: tuple[int, int] | None
     normalized_proof_span: tuple[int, int] | None
+    statement_labels: tuple[str, ...]
     all_labels: tuple[str, ...]
     source_file_path: str
     document_position: TexDocumentPosition | None = None
-
-    def legacy_payload(self) -> dict[str, object]:
-        """Project the parser fact for the research-only parser API."""
-
-        return {
-            "type": self.canonical_type,
-            "_environment_name": self.environment_name,
-            "label": self.latex_label,
-            "statement": self.statement,
-            "proof": self.proof,
-            "source_file": self.source_file,
-            "source_file_rel": self.source_file_rel,
-            "line_number": self.line_number,
-            "_statement_span": self.statement_span,
-            "_environment_span": self.environment_span,
-            "_normalized_statement_span": self.normalized_statement_span,
-            "_normalized_environment_span": self.normalized_environment_span,
-            "_statement_line_span": self.statement_line_span,
-            "_proof_span": self.proof_span,
-            "_normalized_proof_span": self.normalized_proof_span,
-            "_all_labels": list(self.all_labels),
-            "_source_file_path": self.source_file_path,
-            "_source_file_rel": self.source_file_rel,
-        }
 
 
 def parse_statement_facts(
@@ -218,7 +195,7 @@ def parse_statement_facts(
         statement_labels = [
             label
             for raw_label in LABEL_RE.findall("".join(statement_label_text))
-            if (label := normalize_reference_label_verbatim(raw_label)) is not None
+            if (label := normalize_label_verbatim(raw_label)) is not None
         ]
         # The public label follows the statement text itself; labels discovered
         # only in proof or nested equation content remain private linking facts.
@@ -226,7 +203,7 @@ def parse_statement_facts(
 
         all_labels: list[str] = []
         for raw_label in LABEL_RE.findall(content):
-            normalized_label = normalize_reference_label_verbatim(raw_label)
+            normalized_label = normalize_label_verbatim(raw_label)
             if normalized_label and normalized_label not in all_labels:
                 all_labels.append(normalized_label)
 
@@ -304,6 +281,7 @@ def parse_statement_facts(
                 statement_line_span=(line_num, line_end),
                 proof_span=proof_span,
                 normalized_proof_span=normalized_proof_span,
+                statement_labels=tuple(statement_labels),
                 all_labels=tuple(all_labels),
                 source_file_path=str(tex_file),
             )
@@ -327,34 +305,4 @@ def _collect_blocked_spans(
     return blocked
 
 
-def parse_statements(
-    tex_content: str,
-    tex_file: Path,
-    *,
-    normalized_content: str | None = None,
-    normalized_to_raw: tuple[int, ...] | None = None,
-    source_file_rel: str | None = None,
-    statement_env_names: list[str] | None = None,
-    statement_env_to_type: dict[str, str] | None = None,
-) -> list[dict[str, object]]:
-    """Compatibility projection for research parser callers.
-
-    Shared extraction consumes :class:`ParsedStatementFact` directly; legacy
-    dictionaries are confined to this terminal parser compatibility surface.
-    """
-
-    return [
-        fact.legacy_payload()
-        for fact in parse_statement_facts(
-            tex_content,
-            tex_file,
-            normalized_content=normalized_content,
-            normalized_to_raw=normalized_to_raw,
-            source_file_rel=source_file_rel,
-            statement_env_names=statement_env_names,
-            statement_env_to_type=statement_env_to_type,
-        )
-    ]
-
-
-__all__ = ["ParsedStatementFact", "parse_statement_facts", "parse_statements"]
+__all__ = ["ParsedStatementFact", "parse_statement_facts"]

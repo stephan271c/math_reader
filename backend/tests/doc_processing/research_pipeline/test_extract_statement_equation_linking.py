@@ -74,7 +74,10 @@ def test_eqref_can_use_aux_only_equation_but_plain_ref_cannot(tmp_path: Path) ->
 
     def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
         return AuxCompilationResult(
-            status="available", label_to_display_number={"eq:aux": "3"}
+            status="available",
+            attempted=True,
+            engine="fixture",
+            label_to_display_number={"eq:aux": "3"},
         )
 
     mentions = extract_tex_directory(tmp_path, aux_compiler=compiler).reference_mentions
@@ -108,7 +111,7 @@ def test_equation_candidates_ignore_command_definitions(tex: str) -> None:
         aux_label_to_number={},
     )
 
-    assert [candidate["display_numbers"] for candidate in candidates] == [["1.1"]]
+    assert [candidate.display_numbers for candidate in candidates] == [("1.1",)]
 
 
 def test_equation_aliases_and_alignat_are_discoverable(tmp_path: Path) -> None:
@@ -144,7 +147,10 @@ def test_equation_number_uses_aux_reverse_label_mapping(tmp_path: Path) -> None:
 
     def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
         return AuxCompilationResult(
-            status="available", label_to_display_number={"eq:sys": "3.1"}
+            status="available",
+            attempted=True,
+            engine="fixture",
+            label_to_display_number={"eq:sys": "3.1"},
         )
 
     result = extract_tex_directory(tmp_path, aux_compiler=compiler)

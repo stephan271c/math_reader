@@ -111,6 +111,8 @@ def test_selected_root_and_configured_engine_share_one_workspace_for_two_passes(
                 b"\\fi}\n"
                 rb"\newlabel{Main:Result}{{A.1}{2}{A title with {nested {braces}}}"
                 b"{theorem.1}{}}\n"
+                rb"\newlabel{Thm(a)}{{A.2}{2}}"
+                b"\n"
                 rb"\newlabel@cref{Main:Result}{{[theorem][1][]A.1}{[1][2][]2}}"
                 b"\n"
                 rb"\bibcite{Smith24}{{7}{2024}{{Smith and {Jones}}}"
@@ -129,7 +131,12 @@ def test_selected_root_and_configured_engine_share_one_workspace_for_two_passes(
     )
 
     assert result.status == "available"
-    assert result.label_to_display_number == {"main:result": "A.1"}
+    assert result.attempted is True
+    assert result.engine == "xelatex"
+    assert result.label_to_display_number == {
+        "main:result": "A.1",
+        "thm(a)": "A.2",
+    }
     assert result.bibliography_key_to_marker == {"Smith24": "7"}
     assert result.metadata == {
         "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
@@ -181,6 +188,8 @@ def test_nonzero_first_pass_uses_partial_mappings_without_fallback(
     )
 
     assert result.status == "available"
+    assert result.attempted is True
+    assert result.engine == "pdflatex"
     assert result.had_errors is True
     assert result.label_to_display_number == {"result": "2.4"}
     assert len(runner.calls) == 1
@@ -202,13 +211,15 @@ def test_failed_selected_root_does_not_try_another_root_or_engine(
     )
 
     assert result.status == "failed"
+    assert result.attempted is True
+    assert result.engine == "pdflatex"
     assert [(call["args"][0], call["args"][-1]) for call in runner.calls] == [
         ("pdflatex", "main.tex")
     ]
 
 
 @pytest.mark.parametrize(
-    ("outcome", "status", "code"),
+    ("outcome", "status", "code", "attempted"),
     [
         (
             AuxProcessOutcome(
@@ -218,16 +229,19 @@ def test_failed_selected_root_does_not_try_another_root_or_engine(
             ),
             "unavailable",
             "aux_compiler_unavailable",
+            False,
         ),
         (
             AuxProcessOutcome(return_code=None, timed_out=False),
             "failed",
             "aux_compilation_failed",
+            True,
         ),
         (
             AuxProcessOutcome(return_code=None, timed_out=True),
             "timed_out",
             "aux_compilation_timed_out",
+            True,
         ),
     ],
 )
@@ -236,6 +250,7 @@ def test_runtime_launch_and_timeout_statuses(
     outcome: AuxProcessOutcome,
     status: str,
     code: str,
+    attempted: bool,
 ) -> None:
     result = compile_aux(
         _source_tree(tmp_path),
@@ -246,6 +261,8 @@ def test_runtime_launch_and_timeout_statuses(
     )
 
     assert result.status == status
+    assert result.attempted is attempted
+    assert result.engine == ("pdflatex" if attempted else None)
     assert result.diagnostics[0].code == code
 
 
@@ -331,6 +348,8 @@ def test_invalid_or_symlinked_source_never_reaches_runner(tmp_path: Path) -> Non
 
     assert result.status == "failed"
     assert result.diagnostics[0].code == "aux_input_invalid"
+    assert result.attempted is False
+    assert result.engine is None
     assert runner.calls == []
 
 

@@ -31,7 +31,7 @@ import time
 from typing import Protocol
 
 from doc_processing.latex_utils.references.normalization import (
-    normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 
 from .contracts import (
@@ -489,7 +489,7 @@ def _parse_aux_files(
             if not key or not value:
                 raise AuxOutputError("AUX output contains an invalid mapping")
             if kind == "newlabel":
-                label = normalize_reference_label_canonical(key)
+                label = normalize_source_label_key(key)
                 if not label:
                     raise AuxOutputError("AUX output contains an invalid label mapping")
                 if label not in labels:
@@ -536,9 +536,13 @@ def _diagnostic_result(
     metadata: Mapping[str, object] | None = None,
     severity: DiagnosticSeverity = "warning",
     had_errors: bool = True,
+    attempted: bool = False,
+    engine: str | None = None,
 ) -> AuxCompilationResult:
     return AuxCompilationResult(
         status=status,
+        attempted=attempted,
+        engine=engine,
         had_errors=had_errors,
         diagnostics=(
             TexSourceDiagnostic(code=code, message=message, severity=severity),
@@ -600,6 +604,8 @@ def compile_aux(
             "aux_compilation_timed_out",
             message or "AUX compilation exceeded its overall timeout",
             metadata=current_metadata(),
+            attempted=True,
+            engine=engine,
         )
 
     with tempfile.TemporaryDirectory(prefix="math_reader_aux_") as raw_tmp:
@@ -648,11 +654,14 @@ def compile_aux(
                     "aux_compilation_cancelled",
                     "AUX compilation was cancelled",
                     metadata=metadata,
+                    attempted=True,
+                    engine=engine,
                 )
             if time.monotonic() >= deadline:
                 return timeout_result()
             if outcome.runtime_unavailable:
                 status = "unavailable" if pass_index == 0 else "failed"
+                attempted = status == "failed"
                 return _diagnostic_result(
                     status,
                     (
@@ -663,6 +672,8 @@ def compile_aux(
                     diagnostics[-1] or "configured AUX compiler is unavailable",
                     metadata=metadata,
                     had_errors=status == "failed",
+                    attempted=attempted,
+                    engine=engine if attempted else None,
                 )
             if outcome.timed_out:
                 return timeout_result(diagnostics[-1])
@@ -673,6 +684,8 @@ def compile_aux(
                     diagnostics[-1]
                     or "AUX compiler launch or diagnostic output failed",
                     metadata=metadata,
+                    attempted=True,
+                    engine=engine,
                 )
             if outcome.return_code != 0:
                 break
@@ -687,12 +700,16 @@ def compile_aux(
                 str(exc),
                 metadata=metadata,
                 severity="error",
+                attempted=True,
+                engine=engine,
             )
         mappings_available = bool(labels or bibliography)
         had_errors = any(outcome.return_code != 0 for outcome in outcomes)
         if mappings_available:
             return AuxCompilationResult(
                 status="available",
+                attempted=True,
+                engine=engine,
                 label_to_display_number=labels,
                 bibliography_key_to_marker=bibliography,
                 had_errors=had_errors,
@@ -714,6 +731,8 @@ def compile_aux(
             "aux_compilation_failed",
             diagnostics[-1] or "AUX compilation produced no usable mappings",
             metadata=metadata,
+            attempted=True,
+            engine=engine,
         )
 
 

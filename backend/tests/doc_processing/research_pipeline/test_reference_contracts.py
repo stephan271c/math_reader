@@ -4,12 +4,13 @@ from dataclasses import replace
 
 import pytest
 
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.tex_source.reference_linking.contracts import (
     ReferenceResolutionResult,
 )
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
-    ProofOwnershipEvidence,
+    ProofOwnershipResolution,
     TexExtractionResult,
     TexProofCandidate,
     TexReferenceMention,
@@ -136,8 +137,8 @@ def _reference_mention(
                         span=TexSourceSpan("main.tex", index, index + 1, 1, 1),
                         source_order=index,
                         title=None,
-                        ownership=ProofOwnershipEvidence(
-                            association_status="unassociated"
+                        ownership=ProofOwnershipResolution(
+                            status="none", claim_kind="none"
                         ),
                     )
                     for index in range(2)
@@ -190,16 +191,54 @@ def test_extraction_result_rejects_linked_mention_without_exactly_one_target() -
 
 
 def test_extraction_result_rejects_associated_proof_without_owner() -> None:
+    with pytest.raises(ValueError, match="requires one owner and method"):
+        ProofOwnershipResolution(
+            status="resolved", claim_kind="structural", method="structural"
+        )
+
+
+def test_proof_ownership_rejects_contradictory_shapes() -> None:
+    with pytest.raises(ValueError, match="cannot carry claim state"):
+        ProofOwnershipResolution(
+            status="none", claim_kind="none", raw_claim="Theorem 1"
+        )
+    with pytest.raises(ValueError, match="exact label evidence"):
+        ProofOwnershipResolution(
+            status="failed",
+            claim_kind="source_label",
+            failure="unresolved",
+            raw_claim=r"\ref{x}",
+        )
+    with pytest.raises(ValueError, match="typed number evidence"):
+        ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+        )
+
+
+def test_extraction_result_rejects_resolved_claim_that_disagrees_with_owner() -> None:
+    owner = replace(_statement(0), latex_label="right", display_number="1")
     proof = TexProofCandidate(
         proof_id="proof-0",
         raw_tex="Proof.",
         span=TexSourceSpan("main.tex", 1, 2, 1, 1),
         source_order=1,
         title=None,
-        ownership=ProofOwnershipEvidence(association_status="associated"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            owner_statement_id=owner.tex_id,
+            method="exact_source_label",
+            raw_claim=r"\ref{wrong}",
+            claim_labels=(SourceLabelKey("wrong"),),
+        ),
     )
-    with pytest.raises(ValueError, match="requires an owner"):
-        _result(proofs=(proof,))
+
+    with pytest.raises(ValueError, match="label claim disagrees"):
+        _result(statements=(owner,), proofs=(proof,))
 
 
 @pytest.mark.parametrize(
@@ -218,7 +257,7 @@ def test_extraction_result_rejects_unknown_mention_enums(
         span=TexSourceSpan("main.tex", 1, 2, 1, 1),
         source_order=1,
         title=None,
-        ownership=ProofOwnershipEvidence(association_status="unassociated"),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
     changes = {"owner_kind": "proof", "resolution_status": "unlinked"}
     changes[field] = value

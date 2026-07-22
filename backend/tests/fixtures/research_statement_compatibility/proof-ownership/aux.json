@@ -1,0 +1,9 @@
+{
+  "engine": "pdflatex",
+  "labels": {
+    "generaltheorem2": "5"
+  },
+  "bibliography": {
+    "fixture-handbook": "1"
+  }
+}

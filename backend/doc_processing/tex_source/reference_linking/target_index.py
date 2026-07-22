@@ -270,14 +270,32 @@ def build_statement_reference_target_index(
 def enrich_tex_reference_target_index(
     index: ReferenceTargetIndex,
     *,
-    equation_targets: Sequence[TexReferenceTarget],
-    bibliography_targets: Sequence[TexReferenceTarget],
+    parser_targets: Sequence[TexReferenceTarget],
     non_math_label_scopes: Mapping[str, str],
-    non_math_targets: Sequence[TexReferenceTarget],
-    label_targets: Sequence[TexReferenceTarget],
-    aux_bibliography_targets: Sequence[TexReferenceTarget],
 ) -> ReferenceTargetIndex:
     """Index canonical source-object targets without rebuilding their fields."""
+
+    equation_targets = [
+        target for target in parser_targets if target.target_kind == "equation"
+    ]
+    label_targets = [
+        target for target in parser_targets if target.target_kind == "label"
+    ]
+    non_math_targets = [
+        target
+        for target in parser_targets
+        if target.target_kind in {"non_math", "figure", "table", "section", "item"}
+    ]
+    bibliography_targets = [
+        target
+        for target in parser_targets
+        if target.target_kind == "bibliography" and target.provenance != "aux_bibcite"
+    ]
+    aux_bibliography_targets = [
+        target
+        for target in parser_targets
+        if target.target_kind == "bibliography" and target.provenance == "aux_bibcite"
+    ]
 
     equation_by_label: dict[str, list[TexReferenceTarget]] = defaultdict(list)
     equation_by_number: dict[str, list[TexReferenceTarget]] = defaultdict(list)

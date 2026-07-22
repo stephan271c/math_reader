@@ -64,13 +64,9 @@ def _statement_equation_facts(
 def build_tex_reference_target_index(
     statements: tuple[TexStatement, ...],
     *,
-    equation_targets: tuple[TexReferenceTarget, ...],
-    bibliography_targets: tuple[TexReferenceTarget, ...],
+    parser_targets: tuple[TexReferenceTarget, ...],
     non_math_label_scopes: Mapping[str, str],
-    non_math_targets: tuple[TexReferenceTarget, ...],
-    label_targets: tuple[TexReferenceTarget, ...],
     aux_label_to_number: Mapping[str, str],
-    aux_bibliography_targets: tuple[TexReferenceTarget, ...],
     statement_label_aliases: Mapping[int, tuple[str, ...]],
     statement_scan_texts: Mapping[int, str],
 ) -> ReferenceTargetIndex:
@@ -82,12 +78,8 @@ def build_tex_reference_target_index(
             statement_label_aliases=statement_label_aliases,
             statement_scan_texts=statement_scan_texts,
         ),
-        equation_targets=equation_targets,
-        bibliography_targets=bibliography_targets,
+        parser_targets=parser_targets,
         non_math_label_scopes=non_math_label_scopes,
-        non_math_targets=non_math_targets,
-        label_targets=label_targets,
-        aux_bibliography_targets=aux_bibliography_targets,
     )
 
 

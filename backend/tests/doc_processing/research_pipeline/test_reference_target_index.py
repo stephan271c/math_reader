@@ -88,7 +88,7 @@ def test_tex_enrichment_accepts_only_canonical_target_collections() -> None:
     parameters = signature(enrich_tex_reference_target_index).parameters
     assert "equation_candidates" not in parameters
     assert "bibliography_registry" not in parameters
-    assert "equation_targets" in parameters
+    assert "parser_targets" in parameters
 
 
 def test_tex_target_index_covers_typed_objects_and_aux_maps() -> None:
@@ -114,16 +114,13 @@ def test_tex_target_index_covers_typed_objects_and_aux_maps() -> None:
         target_kind="bibliography",
         bibliography_key="Aux24",
         citation_marker="13",
+        provenance="aux_bibcite",
     )
 
     result = enrich_tex_reference_target_index(
         base,
-        equation_targets=[equation],
-        bibliography_targets=[bibliography],
+        parser_targets=[equation, bibliography, figure, label, aux_bibliography],
         non_math_label_scopes={"fig:main": "figure"},
-        non_math_targets=[figure],
-        label_targets=[label],
-        aux_bibliography_targets=[aux_bibliography],
     )
 
     assert result is base

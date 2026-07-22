@@ -1,0 +1,155 @@
+{
+  "paper_id": "synthetic-proof-ownership",
+  "source_files": [
+    "synthetic-proof-ownership.tex"
+  ],
+  "source_files_rel": [
+    "synthetic-proof-ownership.tex"
+  ],
+  "statements": [
+    {
+      "index": 0,
+      "type": "theorem",
+      "label": null,
+      "statement": "Every copper token can be placed in a synthetic tray.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 15,
+      "references": []
+    },
+    {
+      "index": 1,
+      "type": "theorem",
+      "label": null,
+      "statement": "Every silver token can be placed in a different synthetic tray.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 19,
+      "references": []
+    },
+    {
+      "index": 2,
+      "type": "theorem",
+      "label": null,
+      "statement": "If a violet token has a prime tray $P$, then $P$ has the mirror property.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 23,
+      "references": []
+    },
+    {
+      "index": 3,
+      "type": "theorem",
+      "label": null,
+      "statement": "Every synthetic tray admits a reversible inspection map.",
+      "proof": "\\begin{proof}\nInspect the tray twice and reverse the two invented steps.\n\\end{proof}",
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 27,
+      "references": []
+    },
+    {
+      "index": 4,
+      "type": "remark",
+      "label": null,
+      "statement": "Theorem 4 is intentionally referenced as visible prose rather than by a label.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 35,
+      "references": [
+        {
+          "raw": "Theorem 4",
+          "kind": "absolute",
+          "citation": null,
+          "target": "4",
+          "candidate_count": 0,
+          "resolution_status": "unlinked",
+          "orphaned": true,
+          "orphan_reason": "not_found",
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "confidence_tier": "medium",
+          "target_collection": null,
+          "target_index": null
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "type": "proposition",
+      "label": null,
+      "statement": "A tray has the mirror property exactly when both synthetic checks pass.",
+      "proof": "\\begin{proof}\nThe forward and reverse checks are stipulated by the fixture.\n\\end{proof}",
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 39,
+      "references": []
+    },
+    {
+      "index": 6,
+      "type": "question",
+      "label": null,
+      "statement": "Can two invented trays share the same mirror token?",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 47,
+      "references": []
+    },
+    {
+      "index": 7,
+      "type": "theorem",
+      "label": "generaltheorem2",
+      "statement": "\\label{generaltheorem2}\nA stable synthetic tray is equivalent to an inspectable synthetic tray.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 51,
+      "references": []
+    },
+    {
+      "index": 8,
+      "type": "remark",
+      "label": null,
+      "statement": "The detached proof above is deliberately separated from its theorem.",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 63,
+      "references": []
+    },
+    {
+      "index": 9,
+      "type": "question",
+      "label": null,
+      "statement": "Should an unresolved visible theorem number override exact source evidence?",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 67,
+      "references": []
+    },
+    {
+      "index": 10,
+      "type": "question",
+      "label": null,
+      "statement": "Does the final synthetic tray preserve ordering?",
+      "proof": null,
+      "source_file": "synthetic-proof-ownership.tex",
+      "source_file_rel": "synthetic-proof-ownership.tex",
+      "line_number": 71,
+      "references": []
+    }
+  ],
+  "ref_objects": [],
+  "aux_compile": {
+    "available": true,
+    "engine": "pdflatex",
+    "attempts": 1,
+    "had_errors": false
+  }
+}

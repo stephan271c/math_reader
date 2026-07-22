@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import math
 from typing import TYPE_CHECKING, Literal
 
+from doc_processing.tex_source.contracts import ProofOwnershipResolution
+
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import FlattenedStatementPayload
 
@@ -183,11 +185,10 @@ class StatementDecision:
 @dataclass(frozen=True, slots=True)
 class ProofDecision:
     proof_id: str
-    owner_tex_id: str | None
+    ownership: ProofOwnershipResolution
     owner_tex_index: int | None
     decision: ProofDecisionKind
     owner_final_index: int | None
-    ownership_method: str | None
     location_method: str | None
     markdown_start_offset: int | None = None
     markdown_end_offset: int | None = None
@@ -198,6 +199,14 @@ class ProofDecision:
     @property
     def accepted(self) -> bool:
         return self.decision in {"attached", "already_complete"}
+
+    @property
+    def owner_tex_id(self) -> str | None:
+        return self.ownership.owner_statement_id
+
+    @property
+    def ownership_method(self) -> str | None:
+        return self.ownership.method
 
     def __post_init__(self) -> None:
         for field_name, value in (
@@ -227,6 +236,8 @@ class ProofDecision:
             or self.markdown_start_offset is None
         ):
             raise ValueError("attached proof requires an admitted owner and OCR span")
+        if (self.ownership.status == "resolved") != (self.owner_tex_index is not None):
+            raise ValueError("resolved proof ownership requires its TeX owner index")
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,14 +339,19 @@ class ReconciliationResult:
                 0 <= proof.owner_final_index < len(self.statements)
             ):
                 raise ValueError("proof decision contains an invalid owner final index")
-            if proof.accepted and (
-                proof.owner_final_index is None
-                or proof.markdown_start_offset is None
-                or proof.markdown_end_offset is None
+            if proof.accepted and proof.owner_final_index is None:
+                raise ValueError("accepted proof requires a mapped owner")
+            if proof.decision == "attached" and (
+                proof.markdown_start_offset is None or proof.markdown_end_offset is None
             ):
-                raise ValueError(
-                    "accepted proof requires a mapped owner and canonical span"
-                )
+                raise ValueError("attached proof requires a canonical OCR span")
+        accepted_owner_indices = [
+            proof.owner_final_index
+            for proof in self.proof_decisions
+            if proof.accepted and proof.owner_final_index is not None
+        ]
+        if len(accepted_owner_indices) != len(set(accepted_owner_indices)):
+            raise ValueError("a final statement can accept at most one TeX proof")
 
     def final_index_for_tex(self, tex_index: int) -> int | None:
         return dict(self.tex_to_final_index).get(tex_index)

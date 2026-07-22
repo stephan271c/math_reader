@@ -1,0 +1,511 @@
+{
+  "paper_id": "synthetic-case-references",
+  "source_files": [
+    "synthetic-case-reference-atlas.tex"
+  ],
+  "source_files_rel": [
+    "synthetic-case-reference-atlas.tex"
+  ],
+  "statements": [
+    {
+      "index": 0,
+      "type": "theorem",
+      "label": "Thm.Mixed",
+      "statement": "\\label{Thm.Mixed}\nEvery amber widget has a synthetic certificate.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 16,
+      "references": []
+    },
+    {
+      "index": 1,
+      "type": "theorem",
+      "label": "thm.mixed",
+      "statement": "\\label{thm.mixed}\nEvery blue widget has a distinct synthetic certificate.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 20,
+      "references": []
+    },
+    {
+      "index": 2,
+      "type": "remark",
+      "label": "rem:exact-upper",
+      "statement": "\\label{rem:exact-upper}\nThe exact references \\ref{Thm.Mixed} and \\ref{thm.mixed} must remain distinct.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 24,
+      "references": [
+        {
+          "raw": "\\ref{Thm.Mixed}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 0
+        },
+        {
+          "raw": "\\ref{thm.mixed}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "2",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 1
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "type": "remark",
+      "label": "rem:missing-case",
+      "statement": "\\label{rem:missing-case}\nThe differently cased key \\ref{THM.MIXED} is intentionally unresolved.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 28,
+      "references": [
+        {
+          "raw": "\\ref{THM.MIXED}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 0,
+          "resolution_status": "unlinked",
+          "orphaned": true,
+          "orphan_reason": "not_found",
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": null,
+          "target_index": null
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "type": "remark",
+      "label": null,
+      "statement": "The synthetic bibliography entries \\cite{SyntheticAlpha,synthetic-alpha} are distinct.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 32,
+      "references": [
+        {
+          "raw": "\\cite{SyntheticAlpha}",
+          "kind": "semantic",
+          "citation": "[SyntheticAlpha]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 0
+        },
+        {
+          "raw": "\\cite{synthetic-alpha}",
+          "kind": "semantic",
+          "citation": "[synthetic-alpha]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 1
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "type": "definition",
+      "label": "Def.SourceOnly",
+      "statement": "\\label{Def.SourceOnly}\nA source-only widget is one whose differently cased AUX key must not supply a number.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 36,
+      "references": []
+    },
+    {
+      "index": 6,
+      "type": "definition",
+      "label": "def:paired",
+      "statement": "\\label{def:paired}\nA paired widget refers to Definition \\ref{Def.SourceOnly} without changing its key.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 40,
+      "references": [
+        {
+          "raw": "\\ref{Def.SourceOnly}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 5
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "type": "theorem",
+      "label": "thm:bridge",
+      "statement": "\\label{thm:bridge}\nThe pair in \\ref{def:paired} determines the value in Equation \\ref{Eq.Value}.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 44,
+      "references": [
+        {
+          "raw": "\\ref{def:paired}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "2",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 6
+        },
+        {
+          "raw": "\\ref{Eq.Value}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 2
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "type": "remark",
+      "label": "rem:bridge",
+      "statement": "\\label{rem:bridge}\nThe lower-case equation key \\ref{eq.value} is intentionally unresolved.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 48,
+      "references": [
+        {
+          "raw": "\\ref{eq.value}",
+          "kind": "absolute",
+          "citation": null,
+          "target": null,
+          "candidate_count": 0,
+          "resolution_status": "unlinked",
+          "orphaned": true,
+          "orphan_reason": "not_found",
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": null,
+          "target_index": null
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "type": "definition",
+      "label": "def:sequence",
+      "statement": "\\label{def:sequence}\nA fixture sequence is a finite list of invented widget names.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 52,
+      "references": []
+    },
+    {
+      "index": 10,
+      "type": "lemma",
+      "label": "lem:one",
+      "statement": "\\label{lem:one}\nEvery fixture sequence has a first synthetic term.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 56,
+      "references": []
+    },
+    {
+      "index": 11,
+      "type": "lemma",
+      "label": "lem:two",
+      "statement": "\\label{lem:two}\nLemma \\ref{lem:one} applies to the sequence from \\ref{def:sequence}.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 60,
+      "references": [
+        {
+          "raw": "\\ref{lem:one}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 10
+        },
+        {
+          "raw": "\\ref{def:sequence}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "3",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 9
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "type": "proposition",
+      "label": "prop:one",
+      "statement": "\\label{prop:one}\nThe bridge theorem \\ref{thm:bridge} yields a synthetic proposition.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 64,
+      "references": [
+        {
+          "raw": "\\ref{thm:bridge}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "3",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 7
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "type": "lemma",
+      "label": "lem:three",
+      "statement": "\\label{lem:three}\nProposition \\ref{prop:one} has a deliberately uncomplicated consequence.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 68,
+      "references": [
+        {
+          "raw": "\\ref{prop:one}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 12
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "type": "proposition",
+      "label": "prop:two",
+      "statement": "\\label{prop:two}\nThe two exact theorem keys remain different after serialization.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 72,
+      "references": []
+    },
+    {
+      "index": 15,
+      "type": "lemma",
+      "label": "lem:four",
+      "statement": "\\label{lem:four}\nThe result cites \\cite{SyntheticAlpha} without relying on external scholarship.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 76,
+      "references": [
+        {
+          "raw": "\\cite{SyntheticAlpha}",
+          "kind": "semantic",
+          "citation": "[SyntheticAlpha]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 0
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "type": "proposition",
+      "label": "prop:three",
+      "statement": "\\label{prop:three}\nThe result cites \\cite{synthetic-alpha} as a separate bibliography object.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 80,
+      "references": [
+        {
+          "raw": "\\cite{synthetic-alpha}",
+          "kind": "semantic",
+          "citation": "[synthetic-alpha]",
+          "target": null,
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "ref_objects",
+          "target_index": 1
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "type": "definition",
+      "label": "def:terminal",
+      "statement": "\\label{def:terminal}\nA terminal fixture is the last definition in this document.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 84,
+      "references": []
+    },
+    {
+      "index": 18,
+      "type": "proposition",
+      "label": "prop:four",
+      "statement": "\\label{prop:four}\nDefinition \\ref{def:terminal} has an exact source target.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 88,
+      "references": [
+        {
+          "raw": "\\ref{def:terminal}",
+          "kind": "absolute",
+          "citation": null,
+          "target": "4",
+          "candidate_count": 1,
+          "resolution_status": "linked",
+          "orphaned": false,
+          "orphan_reason": null,
+          "ref_scope": "math",
+          "out_of_scope_reason": null,
+          "target_collection": "statements",
+          "target_index": 17
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "type": "lemma",
+      "label": "lem:five",
+      "statement": "\\label{lem:five}\nAll twenty statements are synthetic and deterministic.",
+      "proof": null,
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 92,
+      "references": []
+    }
+  ],
+  "ref_objects": [
+    {
+      "index": 0,
+      "object_type": "bibliography",
+      "provenance": "source_registry",
+      "bib_key": "SyntheticAlpha",
+      "citation_marker": "1",
+      "entry_text": "\\bibitem{SyntheticAlpha}\nAda Example.\n\\newblock An invented note about amber widgets.\n\\newblock Synthetic Fixture Press, 2026.",
+      "source_file": "synthetic-case-reference-atlas.bbl",
+      "source_file_rel": "synthetic-case-reference-atlas.bbl"
+    },
+    {
+      "index": 1,
+      "object_type": "bibliography",
+      "provenance": "source_registry",
+      "bib_key": "synthetic-alpha",
+      "citation_marker": "2",
+      "entry_text": "\\bibitem{synthetic-alpha}\nBea Example.\n\\newblock An invented note about blue widgets.\n\\newblock Synthetic Fixture Press, 2026.\n\n\\end{thebibliography}",
+      "source_file": "synthetic-case-reference-atlas.bbl",
+      "source_file_rel": "synthetic-case-reference-atlas.bbl"
+    },
+    {
+      "index": 2,
+      "provenance": "source_registry",
+      "latex_label": "eq.value",
+      "source_file": "synthetic-case-reference-atlas.tex",
+      "source_file_rel": "synthetic-case-reference-atlas.tex",
+      "line_number": 96,
+      "line_context": {
+        "prev": "",
+        "line": "\\begin{equation}\\label{Eq.Value}",
+        "next": "v = 7."
+      },
+      "content_excerpt": "\\label{Eq.Value}\nv = 7.",
+      "object_type": "equation",
+      "display_number": "1"
+    }
+  ],
+  "aux_compile": {
+    "available": true,
+    "engine": "pdflatex",
+    "attempts": 1,
+    "had_errors": false
+  }
+}

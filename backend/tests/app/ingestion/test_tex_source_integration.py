@@ -37,6 +37,8 @@ def _tex_result() -> TexExtractionResult:
         reference_targets=(),
         aux=AuxCompilationResult(
             status="available",
+            attempted=True,
+            engine="pdflatex",
             metadata={
                 "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
                 "runner_policy_version": "trusted-arxiv-local-v3",

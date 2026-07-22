@@ -1,0 +1,16 @@
+{
+  "engine": "pdflatex",
+  "labels": {
+    "eq:recurrence": "1",
+    "lem:generator": "1",
+    "lem:endomorphism": "2",
+    "eq:map-blue": "2",
+    "eq:map-amber": "3",
+    "rem:explicit": "1"
+  },
+  "bibliography": {
+    "Fixture/One:2026": "1",
+    "Fixture/Two:2026": "2",
+    "Fixture/Three:2026": "3"
+  }
+}

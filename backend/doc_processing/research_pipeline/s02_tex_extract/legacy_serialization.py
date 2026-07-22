@@ -1,69 +1,256 @@
-"""Terminal adapter from canonical TeX facts to historical statements.json."""
+"""Explicit terminal projection to the historical ``statements.json`` schema."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+import re
+from typing import Literal, NotRequired, TypedDict
 
-from doc_processing.tex_source.contracts import TexExtractionResult
-
-
-def _target_identity(target) -> tuple[object, ...]:
-    return (
-        target.target_kind,
-        target.latex_label,
-        target.display_number,
-        target.bibliography_key,
-        target.citation_marker,
-        target.source_file_rel,
-        target.line_number,
-    )
+from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical,
+)
+from doc_processing.tex_source.contracts import (
+    AuxCompilationResult,
+    TexExtractionResult,
+    TexReferenceMention,
+    TexReferenceTarget,
+)
 
 
-def _legacy_target_payload(target, *, index: int) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "index": index,
-        "object_type": target.target_kind,
-        "provenance": target.provenance or "source_registry",
-    }
+class LegacyAuxPayload(TypedDict):
+    available: bool
+    engine: str | None
+    attempts: int
+    had_errors: bool
+
+
+class LegacyReferencePayload(TypedDict):
+    raw: str
+    kind: str
+    citation: str | None
+    target: str | None
+    candidate_count: int
+    resolution_status: str
+    orphaned: bool
+    orphan_reason: str | None
+    ref_scope: str
+    out_of_scope_reason: str | None
+    citation_statement_type: NotRequired[str]
+    citation_statement_number: NotRequired[str]
+    citation_locator: NotRequired[str]
+    citation_statement_name: NotRequired[str]
+    citation_items: NotRequired[list[str]]
+    confidence_tier: NotRequired[str]
+    target_collection: NotRequired[str | None]
+    target_index: NotRequired[int | None]
+
+
+class LegacyLineContext(TypedDict, total=False):
+    prev: str
+    line: str
+    next: str
+
+
+class LegacyEquationRefObject(TypedDict):
+    index: int
+    object_type: Literal["equation"]
+    provenance: str
+    display_number: str | None
+    latex_label: str | None
+    source_file: str | None
+    source_file_rel: str | None
+    line_number: int | None
+    line_context: LegacyLineContext | None
+    content_excerpt: str | None
+
+
+class LegacyLabelRefObject(TypedDict):
+    index: int
+    object_type: Literal["label"]
+    provenance: str
+    latex_label: str | None
+    source_file: str | None
+    source_file_rel: str | None
+    line_number: int | None
+    line_context: LegacyLineContext | None
+    content_excerpt: str | None
+
+
+class LegacyBibliographyRefObject(TypedDict):
+    index: int
+    object_type: Literal["bibliography"]
+    provenance: str
+    bib_key: str | None
+    citation_marker: str | None
+    entry_text: str | None
+    source_file: str | None
+    source_file_rel: str | None
+
+
+LegacyRefObject = (
+    LegacyEquationRefObject | LegacyLabelRefObject | LegacyBibliographyRefObject
+)
+
+
+class LegacyStatementPayload(TypedDict):
+    type: str
+    label: str | None
+    statement: str
+    proof: str | None
+    source_file: str
+    source_file_rel: str
+    line_number: int
+    index: int
+    references: list[LegacyReferencePayload]
+
+
+class LegacyPayload(TypedDict):
+    paper_id: str
+    source_files: list[str]
+    source_files_rel: list[str]
+    statements: list[LegacyStatementPayload]
+    ref_objects: list[LegacyRefObject]
+    aux_compile: LegacyAuxPayload
+
+
+LegacyTargetProjection = Literal["statements", "ref_objects", "omit"]
+_COMMAND_ARGUMENT_RE = re.compile(r"\\[A-Za-z]+\*?\s*\{([^{}]*)\}")
+
+
+def _legacy_target_projection(target: TexReferenceTarget) -> LegacyTargetProjection:
+    """Exhaustively map canonical target kinds to historical collections."""
+
+    match target.target_kind:
+        case "statement":
+            return "statements"
+        case "equation":
+            return "statements" if target.statement_id is not None else "ref_objects"
+        case "bibliography" | "label":
+            return "ref_objects"
+        case "non_math" | "figure" | "table" | "section" | "item":
+            return "omit"
+
+
+def _target_identity(target: TexReferenceTarget) -> tuple[object, ...]:
+    source_file = Path(target.source_file_rel).name if target.source_file_rel else None
     if target.target_kind == "bibliography":
-        payload.update(
-            {
-                "bib_key": target.bibliography_key,
-                "citation_marker": target.citation_marker,
-                "entry_text": target.raw_tex,
-                "source_file": (
-                    Path(target.source_file_rel).name
-                    if target.source_file_rel
-                    else None
-                ),
-                "source_file_rel": target.source_file_rel,
-            }
-        )
-        return payload
-    payload.update(
-        {
-            "latex_label": target.latex_label,
-            "source_file": (
-                Path(target.source_file_rel).name if target.source_file_rel else None
-            ),
-            "source_file_rel": target.source_file_rel,
-            "line_number": target.line_number,
-            "line_context": target.line_context,
-            "content_excerpt": target.content_excerpt,
-        }
-    )
+        return ("bibliography", target.bibliography_key)
     if target.target_kind == "equation":
-        payload["display_number"] = target.display_number
-    return payload
+        return (
+            "equation",
+            target.source_file_rel,
+            target.line_number,
+            target.display_number,
+            target.latex_label,
+            source_file,
+        )
+    if target.target_kind == "label":
+        return (
+            "label",
+            target.latex_label,
+            source_file,
+            target.source_file_rel,
+            target.line_number,
+        )
+    raise ValueError(f"target kind {target.target_kind!r} is not a legacy ref_object")
 
 
-def _legacy_mention_payload(mention) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "raw": mention.raw_tex,
+def _line_context(target: TexReferenceTarget) -> LegacyLineContext | None:
+    if target.line_context is None:
+        return None
+    return {
+        key: value
+        for key in ("prev", "line", "next")
+        if isinstance((value := target.line_context.get(key)), str)
+    }
+
+
+def _legacy_target_payload(
+    target: TexReferenceTarget, *, index: int
+) -> LegacyRefObject:
+    provenance = target.provenance or "source_registry"
+    source_file = Path(target.source_file_rel).name if target.source_file_rel else None
+    if target.target_kind == "bibliography":
+        return {
+            "index": index,
+            "object_type": "bibliography",
+            "provenance": provenance,
+            "bib_key": target.bibliography_key,
+            "citation_marker": target.citation_marker,
+            "entry_text": target.raw_tex,
+            "source_file": source_file,
+            "source_file_rel": target.source_file_rel,
+        }
+    common = {
+        "index": index,
+        "provenance": provenance,
+        "latex_label": target.latex_label,
+        "source_file": source_file,
+        "source_file_rel": target.source_file_rel,
+        "line_number": target.line_number,
+        "line_context": _line_context(target),
+        "content_excerpt": target.content_excerpt,
+    }
+    if target.target_kind == "equation":
+        return {
+            **common,
+            "object_type": "equation",
+            "display_number": target.display_number,
+        }
+    if target.target_kind == "label":
+        return {**common, "object_type": "label"}
+    raise ValueError(f"target kind {target.target_kind!r} is not a legacy ref_object")
+
+
+def _legacy_mention_payload(
+    mention: TexReferenceMention,
+) -> LegacyReferencePayload:
+    raw = mention.raw_tex
+    if (
+        len(mention.labels) == 1
+        and mention.command
+        and ("," in raw or mention.citation_items)
+    ):
+        matched_argument = _COMMAND_ARGUMENT_RE.search(raw)
+        raw_label = (
+            next(
+                (
+                    item.strip()
+                    for item in matched_argument.group(1).split(",")
+                    if normalize_reference_label_canonical(item) == mention.labels[0]
+                ),
+                mention.labels[0],
+            )
+            if matched_argument is not None
+            else mention.labels[0]
+        )
+        raw = f"\\{mention.command}{{{raw_label}}}"
+    payload: LegacyReferencePayload = {
+        "raw": raw,
         "kind": mention.kind,
         "citation": mention.citation,
         "target": None,
+        "candidate_count": (
+            0
+            if mention.resolution_status == "out_of_scope"
+            else mention.candidate_count
+        ),
+        "resolution_status": (
+            mention.resolution_status
+            if mention.resolution_status in {"linked", "out_of_scope"}
+            else "unlinked"
+        ),
+        "orphaned": mention.resolution_status != "linked",
+        "orphan_reason": (
+            None
+            if mention.resolution_status == "linked"
+            else "out_of_scope"
+            if mention.resolution_status == "out_of_scope"
+            else mention.resolution_reason
+        ),
+        "ref_scope": "non_math" if mention.scope_reason is not None else "math",
+        "out_of_scope_reason": mention.scope_reason,
     }
     if mention.kind == "semantic":
         if mention.ref_type is not None:
@@ -79,49 +266,82 @@ def _legacy_mention_payload(mention) -> dict[str, Any]:
         payload["target"] = mention.locator
     if mention.confidence_tier is not None:
         payload["confidence_tier"] = mention.confidence_tier
-    payload["candidate_count"] = (
-        0 if mention.resolution_status == "out_of_scope" else mention.candidate_count
-    )
-    payload["resolution_status"] = (
-        mention.resolution_status
-        if mention.resolution_status in {"linked", "out_of_scope"}
-        else "unlinked"
-    )
-    payload["orphaned"] = mention.resolution_status != "linked"
-    payload["orphan_reason"] = (
-        None
-        if mention.resolution_status == "linked"
-        else "out_of_scope"
-        if mention.resolution_status == "out_of_scope"
-        else mention.resolution_reason
-    )
-    if mention.scope_reason is not None:
-        payload["ref_scope"] = "non_math"
-        payload["out_of_scope_reason"] = mention.scope_reason
-    else:
-        payload["ref_scope"] = "math"
-        payload["out_of_scope_reason"] = None
     return payload
+
+
+def _ordered_unique_references(
+    references: list[LegacyReferencePayload],
+) -> list[LegacyReferencePayload]:
+    """Reproduce the historical extractor's command/text/citation phases."""
+
+    unique: list[LegacyReferencePayload] = []
+    seen: set[tuple[object, ...]] = set()
+    for reference in references:
+        identity = (
+            reference.get("raw"),
+            reference.get("kind"),
+            reference.get("citation"),
+            reference.get("target"),
+            reference.get("target_collection"),
+            reference.get("target_index"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique.append(reference)
+
+    def phase(reference: LegacyReferencePayload) -> int:
+        raw = reference.get("raw")
+        if reference.get("citation") is not None:
+            return 2
+        if isinstance(raw, str) and raw.startswith("\\"):
+            return 0
+        return 1
+
+    return sorted(unique, key=phase)
+
+
+def _legacy_aux_payload(aux: AuxCompilationResult) -> LegacyAuxPayload:
+    return {
+        "available": aux.status == "available",
+        "engine": aux.engine if aux.attempted else None,
+        "attempts": 1 if aux.attempted else 0,
+        "had_errors": aux.had_errors,
+    }
 
 
 def legacy_payload_from_result(
     result: TexExtractionResult,
     *,
     paper_id: str,
-) -> dict[str, Any]:
+) -> LegacyPayload:
     proof_owner = {
         proof.proof_id: proof.ownership.owner_statement_id
         for proof in result.proof_candidates
-        if proof.ownership.association_status == "associated"
+        if proof.ownership.status == "resolved"
+        and proof.ownership.claim_kind == "structural"
     }
     statement_position = {
         statement.tex_id: index for index, statement in enumerate(result.statements)
     }
+    aux_labels = {
+        normalized: str(number)
+        for label, number in result.aux.label_to_display_number.items()
+        if (normalized := normalize_reference_label_canonical(label))
+    }
+    legacy_statement_number: dict[str, str | None] = {}
+    for statement in result.statements:
+        number = statement.display_number
+        for raw_label in LABEL_RE.findall(statement.raw_tex):
+            normalized = normalize_reference_label_canonical(raw_label)
+            if normalized in aux_labels:
+                number = aux_labels[normalized]
+        legacy_statement_number[statement.tex_id] = number
     target_by_id = {target.target_id: target for target in result.reference_targets}
-    ref_objects: list[dict[str, Any]] = []
+    ref_objects: list[LegacyRefObject] = []
     ref_object_index_by_identity: dict[tuple[object, ...], int] = {}
 
-    def intern_target(target) -> int:
+    def intern_target(target: TexReferenceTarget) -> int:
         identity = _target_identity(target)
         target_index = ref_object_index_by_identity.get(identity)
         if target_index is None:
@@ -130,9 +350,9 @@ def legacy_payload_from_result(
             ref_objects.append(_legacy_target_payload(target, index=target_index))
         return target_index
 
-    statements: list[dict[str, Any]] = []
+    statements: list[LegacyStatementPayload] = []
     for index, statement in enumerate(result.statements):
-        references: list[dict[str, Any]] = []
+        references: list[LegacyReferencePayload] = []
         for mention in result.reference_mentions:
             owner_statement_id = (
                 proof_owner.get(mention.owner_id)
@@ -144,20 +364,33 @@ def legacy_payload_from_result(
             payload = _legacy_mention_payload(mention)
             if mention.target_ids and mention.resolution_status == "linked":
                 target = target_by_id[mention.target_ids[0]]
-                if target.target_kind == "statement" and target.statement_id:
+                if (
+                    target.statement_id == statement.tex_id
+                    and target.target_kind == "statement"
+                ):
+                    continue
+                projection = _legacy_target_projection(target)
+                if projection == "statements":
+                    if target.statement_id is None:
+                        raise ValueError(
+                            "historical statement projection requires a statement owner"
+                        )
                     payload["target_collection"] = "statements"
                     payload["target_index"] = statement_position[target.statement_id]
-                    payload["target"] = target.display_number
-                else:
+                    payload["target"] = legacy_statement_number[target.statement_id]
+                elif projection == "ref_objects":
                     payload["target_collection"] = "ref_objects"
                     payload["target_index"] = intern_target(target)
                     payload["target"] = None
+                else:
+                    continue
                 payload["orphaned"] = False
                 payload["orphan_reason"] = None
             else:
                 payload["target_collection"] = None
                 payload["target_index"] = None
             references.append(payload)
+        references = _ordered_unique_references(references)
         proof = next(
             (
                 candidate.raw_tex
@@ -171,7 +404,6 @@ def legacy_payload_from_result(
                 "index": index,
                 "type": statement.canonical_type,
                 "label": statement.latex_label,
-                "display_number": statement.display_number,
                 "statement": statement.raw_tex,
                 "proof": proof,
                 "source_file": Path(statement.span.source_file).name,
@@ -186,20 +418,23 @@ def legacy_payload_from_result(
         )
 
     return {
-        "schema_version": result.schema_version,
         "paper_id": paper_id,
-        "selected_root": result.selected_root,
         "source_files": [Path(path).name for path in result.reachable_files],
         "source_files_rel": list(result.reachable_files),
         "statements": statements,
         "ref_objects": ref_objects,
-        "aux_compile": {
-            "available": result.aux.mappings_available,
-            "status": result.aux.status,
-            "had_errors": result.aux.had_errors,
-            **dict(result.aux.metadata),
-        },
+        "aux_compile": _legacy_aux_payload(result.aux),
     }
 
 
-__all__ = ["legacy_payload_from_result"]
+__all__ = [
+    "LegacyAuxPayload",
+    "LegacyBibliographyRefObject",
+    "LegacyEquationRefObject",
+    "LegacyLabelRefObject",
+    "LegacyPayload",
+    "LegacyRefObject",
+    "LegacyReferencePayload",
+    "LegacyStatementPayload",
+    "legacy_payload_from_result",
+]

@@ -50,7 +50,12 @@ def _corpus(tmp_path: Path) -> tuple[Path, Path, Path, tuple[bytes, bytes, bytes
         {
             "paper_id": paper_id,
             "source_files_rel": [f"{paper_id}.tex"],
-            "aux_compile": {"available": True, "engine": "pdflatex"},
+            "aux_compile": {
+                "available": True,
+                "engine": "pdflatex",
+                "attempts": 1,
+                "had_errors": False,
+            },
             "statements": [
                 {
                     "type": "theorem",

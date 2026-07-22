@@ -23,7 +23,7 @@ from doc_processing.references.tex_overlay import (
 )
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
-    ProofOwnershipEvidence,
+    ProofOwnershipResolution,
     TexExtractionResult,
     TexProofCandidate,
     TexReferenceMention,
@@ -85,11 +85,11 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
                     span=_source_span(raw_row, index),
                     source_order=index,
                     title=None,
-                    ownership=ProofOwnershipEvidence(
-                        association_status="associated",
-                        association_method="legacy_structural_attachment",
+                    ownership=ProofOwnershipResolution(
+                        status="resolved",
+                        claim_kind="structural",
                         owner_statement_id=tex_id,
-                        structural_adjacency=True,
+                        method="structural",
                     ),
                 )
             )
@@ -161,6 +161,14 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
     aux_available = (
         isinstance(aux_compile, Mapping) and aux_compile.get("available") is True
     )
+    aux_engine = aux_compile.get("engine") if isinstance(aux_compile, Mapping) else None
+    aux_attempted = (
+        isinstance(aux_engine, str)
+        and bool(aux_engine.strip())
+        and isinstance(aux_compile, Mapping)
+        and isinstance(aux_compile.get("attempts"), int)
+        and aux_compile.get("attempts", 0) > 0
+    )
     return TexExtractionResult(
         schema_version=1,
         status="available",
@@ -175,15 +183,14 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
         reference_targets=tuple(targets[index] for index in sorted(targets)),
         aux=AuxCompilationResult(
             status="available" if aux_available else "unavailable",
+            attempted=aux_attempted,
+            engine=aux_engine if aux_attempted else None,
             had_errors=(
                 bool(aux_compile.get("had_errors"))
                 if isinstance(aux_compile, Mapping)
                 else False
             ),
             metadata={
-                "engine": aux_compile.get("engine")
-                if isinstance(aux_compile, Mapping)
-                else None,
                 "compiler_identity": "historical-aux-adapter-v1",
             },
         ),

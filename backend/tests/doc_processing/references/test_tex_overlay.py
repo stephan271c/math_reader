@@ -17,9 +17,10 @@ from doc_processing.references.tex_overlay import (
     merge_reference_edges,
     project_reconciled_tex_statement_reference_edges,
 )
+from doc_processing.references.resolution_state import ReferenceResolutionState
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
-    ProofOwnershipEvidence,
+    ProofOwnershipResolution,
     ReferenceResolutionStatus,
     ReferenceTargetKind,
     TexExtractionResult,
@@ -88,7 +89,7 @@ def _proof(proof_id: str = "proof-1") -> TexProofCandidate:
         span=_span(80),
         source_order=3,
         title=None,
-        ownership=ProofOwnershipEvidence(association_status="unassociated"),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
 
 
@@ -220,6 +221,66 @@ def test_projects_edge_writes_mention_identity_and_rebuilds_used_by() -> None:
     AppResolvedStatements.from_pipeline_payload({"statements": list(result.statements)})
 
 
+def test_multiple_edges_from_one_source_parse_existing_references_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_target = _target(0)
+    second_target = _target(2)
+    calls: list[str] = []
+    original = ReferenceResolutionState.from_payload
+
+    def spy_from_payload(
+        cls: type[ReferenceResolutionState], reference: dict[str, object]
+    ) -> ReferenceResolutionState:
+        del cls
+        calls.append(str(reference.get("raw")))
+        return original(reference)
+
+    monkeypatch.setattr(
+        ReferenceResolutionState,
+        "from_payload",
+        classmethod(spy_from_payload),
+    )
+    tex_result = _tex_result(
+        _mention(
+            source=1,
+            target=first_target,
+            mention_id="mention-first",
+        ),
+        _mention(
+            source=1,
+            target=second_target,
+            mention_id="mention-second",
+        ),
+        targets=(first_target, second_target),
+    )
+
+    result = _project(
+        tex_result,
+        statements=[
+            _final_statement(0),
+            _final_statement(
+                1,
+                references=[
+                    {
+                        "raw": "Theorem 1",
+                        "kind": "absolute",
+                        "_parsed_type": "theorem",
+                        "_parsed_label": "statement:0",
+                    }
+                ],
+            ),
+            _final_statement(2),
+        ],
+    )
+
+    assert calls == ["Theorem 1"]
+    assert [decision.decision for decision in result.decisions] == [
+        "corrected",
+        "projected",
+    ]
+
+
 def test_existing_target_is_corroborated_and_duplicate_forward_edges_are_removed() -> (
     None
 ):
@@ -244,7 +305,7 @@ def test_existing_target_is_corroborated_and_duplicate_forward_edges_are_removed
     assert result.totals.corroborated_existing_edges == 1
 
 
-def test_list_only_target_is_corroborated_without_appending_duplicate() -> None:
+def test_list_only_multi_target_is_corroborated_without_appending_duplicate() -> None:
     target = _target(0)
     result = _project(
         _tex_result(_mention(source=1, target=target), targets=(target,)),
@@ -256,7 +317,7 @@ def test_list_only_target_is_corroborated_without_appending_duplicate() -> None:
                     {
                         "raw": "Theorem 1",
                         "kind": "absolute",
-                        "resolved_indices": [0],
+                        "resolved_indices": [0, 2],
                     }
                 ],
             ),
@@ -267,8 +328,9 @@ def test_list_only_target_is_corroborated_without_appending_duplicate() -> None:
     assert result.decisions[0].decision == "corroborated"
     assert len(result.statements[1]["references"]) == 1
     assert result.statements[1]["references"][0]["resolved_index"] == 0
-    assert "resolved_indices" not in result.statements[1]["references"][0]
+    assert result.statements[1]["references"][0]["resolved_indices"] == [0, 2]
     assert result.statements[0]["used_by"][0]["statement_index"] == 1
+    assert result.statements[2]["used_by"][0]["statement_index"] == 1
 
 
 def test_duplicate_list_only_targets_are_deduplicated() -> None:
@@ -394,8 +456,6 @@ def test_proof_origin_requires_compatible_reconciliation_decision() -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("source_tex_index", True),
-        ("target_tex_index", 1.0),
         ("source_final_index", True),
         ("target_final_index", "0"),
     ],
@@ -592,11 +652,15 @@ def test_proof_edge_uses_reconciliation_owner_not_extraction_owner() -> None:
     tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
     proof_decision = ProofDecision(
         proof_id=proof.proof_id,
-        owner_tex_id="tex-1",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="structural",
+            owner_statement_id="tex-1",
+            method="structural",
+        ),
         owner_tex_index=1,
         decision="attached",
         owner_final_index=1,
-        ownership_method="nearest_preceding",
         location_method="heading",
         markdown_start_offset=10,
         markdown_end_offset=20,
@@ -635,11 +699,15 @@ def test_rejected_proof_decisions_contribute_no_edge(
     tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
     proof_decision = ProofDecision(
         proof_id=proof.proof_id,
-        owner_tex_id="tex-1",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="structural",
+            owner_statement_id="tex-1",
+            method="structural",
+        ),
         owner_tex_index=1,
         decision=decision_kind,
         owner_final_index=1,
-        ownership_method=None,
         location_method=None,
     )
     result = _project(

@@ -1,0 +1,29 @@
+{
+  "engine": "pdflatex",
+  "labels": {
+    "Thm.Mixed": "1",
+    "thm.mixed": "2",
+    "rem:exact-upper": "1",
+    "rem:missing-case": "2",
+    "def.sourceonly": "99",
+    "def:paired": "2",
+    "thm:bridge": "3",
+    "rem:bridge": "4",
+    "def:sequence": "3",
+    "lem:one": "1",
+    "lem:two": "2",
+    "prop:one": "1",
+    "lem:three": "3",
+    "prop:two": "2",
+    "lem:four": "4",
+    "prop:three": "3",
+    "def:terminal": "4",
+    "prop:four": "4",
+    "lem:five": "5",
+    "Eq.Value": "1"
+  },
+  "bibliography": {
+    "SyntheticAlpha": "1",
+    "synthetic-alpha": "2"
+  }
+}

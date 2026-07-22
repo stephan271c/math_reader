@@ -11,12 +11,32 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
+from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
+    normalize_label_canonical,
+    normalize_source_label_key,
+    normalize_type,
+)
+
 
 ArchiveStatus = Literal["available", "unavailable", "invalid"]
 AuxStatus = Literal["available", "unavailable", "failed", "timed_out"]
 DiagnosticSeverity = Literal["warning", "error"]
-ProofAssociationStatus = Literal[
-    "associated", "unassociated", "ambiguous", "ineligible"
+ProofOwnershipStatus = Literal["none", "resolved", "failed"]
+ProofOwnershipClaimKind = Literal["none", "source_label", "visible", "structural"]
+ProofOwnershipMethod = Literal[
+    "exact_source_label",
+    "tex_visible",
+    "matched_llm_author_label",
+    "structural",
+]
+ProofOwnershipFailure = Literal[
+    "unresolved",
+    "ambiguous",
+    "conflicting",
+    "wrong_type",
+    "duplicate",
+    "forward_owner",
 ]
 ReferenceResolutionStatus = Literal["linked", "unlinked", "ambiguous", "out_of_scope"]
 ReferenceOwnerKind = Literal["statement", "proof"]
@@ -149,11 +169,25 @@ class AuxCompilationResult:
     """Typed best-effort AUX facts for the current extraction only."""
 
     status: AuxStatus = "unavailable"
+    attempted: bool = False
+    engine: str | None = None
     label_to_display_number: Mapping[str, str] = field(default_factory=dict)
     bibliography_key_to_marker: Mapping[str, str] = field(default_factory=dict)
     had_errors: bool = False
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
     metadata: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.engine is not None and not self.engine.strip():
+            raise ValueError("AUX engine must be a non-empty name")
+        if self.attempted != (self.engine is not None):
+            raise ValueError("AUX attempt state and engine must be present together")
+        if (
+            self.status == "available" or self.mappings_available
+        ) and not self.attempted:
+            raise ValueError(
+                "available AUX facts require an explicit compilation attempt"
+            )
 
     @property
     def mappings_available(self) -> bool:
@@ -169,16 +203,124 @@ class AuxCompiler(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class ProofOwnershipEvidence:
-    association_status: ProofAssociationStatus
-    association_method: str | None = None
+class ProofOwnershipResolution:
+    """A coherent proof-owner result with bounded claim and failure state."""
+
+    status: ProofOwnershipStatus
+    claim_kind: ProofOwnershipClaimKind
     owner_statement_id: str | None = None
-    structural_adjacency: bool = False
-    raw_owner_reference: str | None = None
-    resolved_owner_label: str | None = None
-    resolved_visible_number: str | None = None
-    eligible_by_source_order: bool = True
-    candidate_owner_ids: tuple[str, ...] = ()
+    method: ProofOwnershipMethod | None = None
+    failure: ProofOwnershipFailure | None = None
+    raw_claim: str | None = None
+    claim_labels: tuple[SourceLabelKey, ...] = ()
+    claim_type: str | None = None
+    claim_number: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"none", "resolved", "failed"}:
+            raise ValueError(f"unknown proof ownership status: {self.status!r}")
+        if self.claim_kind not in {"none", "source_label", "visible", "structural"}:
+            raise ValueError(f"unknown proof ownership claim: {self.claim_kind!r}")
+        if self.method not in {
+            None,
+            "exact_source_label",
+            "tex_visible",
+            "matched_llm_author_label",
+            "structural",
+        }:
+            raise ValueError(f"unknown proof ownership method: {self.method!r}")
+        if self.failure not in {
+            None,
+            "unresolved",
+            "ambiguous",
+            "conflicting",
+            "wrong_type",
+            "duplicate",
+            "forward_owner",
+        }:
+            raise ValueError(f"unknown proof ownership failure: {self.failure!r}")
+        if self.status == "none":
+            if (
+                self.claim_kind != "none"
+                or any(
+                    value is not None
+                    for value in (
+                        self.owner_statement_id,
+                        self.method,
+                        self.failure,
+                        self.raw_claim,
+                        self.claim_type,
+                        self.claim_number,
+                    )
+                )
+                or self.claim_labels
+            ):
+                raise ValueError("empty proof ownership cannot carry claim state")
+            return
+
+        if self.status == "resolved":
+            if (
+                self.owner_statement_id is None
+                or self.method is None
+                or self.failure is not None
+            ):
+                raise ValueError(
+                    "resolved proof ownership requires one owner and method"
+                )
+        elif (
+            self.owner_statement_id is not None
+            or self.method is not None
+            or self.failure is None
+        ):
+            raise ValueError("failed proof ownership requires only a failure reason")
+
+        if self.claim_kind == "source_label":
+            if not self.claim_labels or self.raw_claim is None:
+                raise ValueError("source-label ownership requires exact label evidence")
+            if any(
+                normalize_source_label_key(label) != label
+                for label in self.claim_labels
+            ):
+                raise ValueError("source-label ownership requires normalized labels")
+            if self.claim_number is not None:
+                raise ValueError("source-label ownership cannot carry a visible number")
+            if self.status == "resolved" and self.method != "exact_source_label":
+                raise ValueError("source-label ownership requires its exact method")
+            return
+
+        if self.claim_kind == "visible":
+            if (
+                self.claim_type is None
+                or self.claim_number is None
+                or self.raw_claim is None
+            ):
+                raise ValueError("visible ownership requires typed number evidence")
+            if self.claim_labels:
+                raise ValueError("visible ownership cannot carry source labels")
+            if normalize_label_canonical(self.claim_number) != self.claim_number:
+                raise ValueError("visible ownership requires a normalized number")
+            if self.status == "resolved" and self.method not in {
+                "tex_visible",
+                "matched_llm_author_label",
+            }:
+                raise ValueError(
+                    "visible ownership requires a visible resolution method"
+                )
+            return
+
+        if self.claim_kind == "structural":
+            if self.status != "resolved" or self.method != "structural":
+                raise ValueError("structural ownership must be resolved structurally")
+            if (
+                self.raw_claim is not None
+                or self.claim_labels
+                or self.claim_type is not None
+                or self.claim_number is not None
+            ):
+                raise ValueError("structural ownership cannot carry explicit evidence")
+            return
+
+        raise ValueError("non-empty proof ownership requires a claim kind")
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +330,7 @@ class TexProofCandidate:
     span: TexSourceSpan
     source_order: int
     title: str | None
-    ownership: ProofOwnershipEvidence
+    ownership: ProofOwnershipResolution
     document_position: TexDocumentPosition | None = None
 
 
@@ -204,6 +346,26 @@ class TexStatement:
     source_order: int
     document_position: TexDocumentPosition | None = None
     environment_span: TexSourceSpan | None = None
+    source_labels: tuple[SourceLabelKey, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.source_labels) != len(set(self.source_labels)):
+            raise ValueError("TeX statement source labels must be unique")
+        if any(
+            normalize_source_label_key(label) != label for label in self.source_labels
+        ):
+            raise ValueError(
+                "TeX statement source labels must use exact normalized keys"
+            )
+        primary_label = normalize_source_label_key(self.latex_label)
+        if (
+            primary_label is not None
+            and self.source_labels
+            and primary_label not in self.source_labels
+        ):
+            raise ValueError(
+                "TeX statement primary label is missing from source labels"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +459,9 @@ class TexExtractionResult:
                 raise ValueError(f"TeX {name} identities must be unique")
 
         known_statements = set(statement_ids)
+        statements_by_id = {
+            statement.tex_id: statement for statement in self.statements
+        }
         known_proofs = set(proof_ids)
         known_targets = set(target_ids)
         for proof in self.proof_candidates:
@@ -306,17 +471,46 @@ class TexExtractionResult:
                 and ownership.owner_statement_id not in known_statements
             ):
                 raise ValueError(f"TeX proof {proof.proof_id!r} names an unknown owner")
-            if set(ownership.candidate_owner_ids) - known_statements:
-                raise ValueError(
-                    f"TeX proof {proof.proof_id!r} has unknown owner candidates"
-                )
-            if (
-                ownership.association_status == "associated"
-                and ownership.owner_statement_id is None
-            ):
+            if ownership.status == "resolved" and ownership.owner_statement_id is None:
                 raise ValueError(
                     f"associated TeX proof {proof.proof_id!r} requires an owner"
                 )
+            owner = statements_by_id.get(ownership.owner_statement_id or "")
+            if owner is not None and ownership.claim_kind == "source_label":
+                owner_labels = owner.source_labels
+                if not owner_labels:
+                    primary_label = normalize_source_label_key(owner.latex_label)
+                    owner_labels = (primary_label,) if primary_label is not None else ()
+                if (
+                    len(ownership.claim_labels) != 1
+                    or ownership.claim_labels[0] not in owner_labels
+                ):
+                    raise ValueError(
+                        f"TeX proof {proof.proof_id!r} label claim disagrees with owner"
+                    )
+                if ownership.claim_type is not None:
+                    claim_type = normalize_type(ownership.claim_type)
+                    compatible_types = (
+                        {"theorem", "claim"}
+                        if claim_type == "theorem"
+                        else {claim_type}
+                    )
+                    if normalize_type(owner.canonical_type) not in compatible_types:
+                        raise ValueError(
+                            f"TeX proof {proof.proof_id!r} type claim disagrees with owner"
+                        )
+            if owner is not None and ownership.claim_kind == "visible":
+                owner_type = normalize_type(owner.canonical_type)
+                claim_type = normalize_type(ownership.claim_type)
+                compatible_types = (
+                    {"theorem", "claim"} if claim_type == "theorem" else {claim_type}
+                )
+                owner_number = normalize_label_canonical(owner.display_number)
+                claim_number = normalize_label_canonical(ownership.claim_number)
+                if owner_type not in compatible_types or owner_number != claim_number:
+                    raise ValueError(
+                        f"TeX proof {proof.proof_id!r} visible claim disagrees with owner"
+                    )
 
         for target in self.reference_targets:
             if (
@@ -375,8 +569,11 @@ __all__ = [
     "ArchiveMaterializationResult",
     "AuxCompilationResult",
     "AuxCompiler",
-    "ProofAssociationStatus",
-    "ProofOwnershipEvidence",
+    "ProofOwnershipClaimKind",
+    "ProofOwnershipFailure",
+    "ProofOwnershipMethod",
+    "ProofOwnershipResolution",
+    "ProofOwnershipStatus",
     "SourceGraph",
     "SourceSegment",
     "TexExtractionResult",

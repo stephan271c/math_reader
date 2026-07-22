@@ -35,7 +35,10 @@ def test_canonical_citation_linking_uses_aux_only_fallback(tmp_path: Path) -> No
     result = extract_tex_directory(
         tmp_path,
         aux_compiler=lambda _root, _selected: AuxCompilationResult(
-            status="available", bibliography_key_to_marker={"key": "7"}
+            status="available",
+            attempted=True,
+            engine="fixture",
+            bibliography_key_to_marker={"key": "7"},
         ),
     )
     mention = next(

@@ -1,0 +1,102 @@
+% Synthetic compatibility document owned by the math_reader project.
+% It deliberately uses case-distinct labels, references, equations, and citations.
+\documentclass{article}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+
+\title{Synthetic Case-Sensitive Reference Atlas}
+\author{Math Reader Test Suite}
+
+\begin{document}
+\maketitle
+
+\begin{theorem}\label{Thm.Mixed}
+Every amber widget has a synthetic certificate.
+\end{theorem}
+
+\begin{theorem}\label{thm.mixed}
+Every blue widget has a distinct synthetic certificate.
+\end{theorem}
+
+\begin{remark}\label{rem:exact-upper}
+The exact references \ref{Thm.Mixed} and \ref{thm.mixed} must remain distinct.
+\end{remark}
+
+\begin{remark}\label{rem:missing-case}
+The differently cased key \ref{THM.MIXED} is intentionally unresolved.
+\end{remark}
+
+\begin{remark}
+The synthetic bibliography entries \cite{SyntheticAlpha,synthetic-alpha} are distinct.
+\end{remark}
+
+\begin{definition}\label{Def.SourceOnly}
+A source-only widget is one whose differently cased AUX key must not supply a number.
+\end{definition}
+
+\begin{definition}\label{def:paired}
+A paired widget refers to Definition \ref{Def.SourceOnly} without changing its key.
+\end{definition}
+
+\begin{theorem}\label{thm:bridge}
+The pair in \ref{def:paired} determines the value in Equation \ref{Eq.Value}.
+\end{theorem}
+
+\begin{remark}\label{rem:bridge}
+The lower-case equation key \ref{eq.value} is intentionally unresolved.
+\end{remark}
+
+\begin{definition}\label{def:sequence}
+A fixture sequence is a finite list of invented widget names.
+\end{definition}
+
+\begin{lemma}\label{lem:one}
+Every fixture sequence has a first synthetic term.
+\end{lemma}
+
+\begin{lemma}\label{lem:two}
+Lemma \ref{lem:one} applies to the sequence from \ref{def:sequence}.
+\end{lemma}
+
+\begin{proposition}\label{prop:one}
+The bridge theorem \ref{thm:bridge} yields a synthetic proposition.
+\end{proposition}
+
+\begin{lemma}\label{lem:three}
+Proposition \ref{prop:one} has a deliberately uncomplicated consequence.
+\end{lemma}
+
+\begin{proposition}\label{prop:two}
+The two exact theorem keys remain different after serialization.
+\end{proposition}
+
+\begin{lemma}\label{lem:four}
+The result cites \cite{SyntheticAlpha} without relying on external scholarship.
+\end{lemma}
+
+\begin{proposition}\label{prop:three}
+The result cites \cite{synthetic-alpha} as a separate bibliography object.
+\end{proposition}
+
+\begin{definition}\label{def:terminal}
+A terminal fixture is the last definition in this document.
+\end{definition}
+
+\begin{proposition}\label{prop:four}
+Definition \ref{def:terminal} has an exact source target.
+\end{proposition}
+
+\begin{lemma}\label{lem:five}
+All twenty statements are synthetic and deterministic.
+\end{lemma}
+
+\begin{equation}\label{Eq.Value}
+v = 7.
+\end{equation}
+
+\bibliographystyle{plain}
+\bibliography{synthetic-case-references}
+\end{document}

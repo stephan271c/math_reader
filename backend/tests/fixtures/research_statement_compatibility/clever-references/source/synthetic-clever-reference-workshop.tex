@@ -1,0 +1,57 @@
+% Synthetic compatibility document owned by the math_reader project.
+% It exercises clever references, equation targets, and bibliography objects.
+\documentclass{article}
+\usepackage{cleveref}
+\newtheorem{lemma}{Lemma}
+\newtheorem{remark}{Remark}
+
+\title{Synthetic Clever-Reference Workshop}
+\author{Math Reader Test Suite}
+
+\begin{document}
+\maketitle
+
+The workshop uses the synthetic recurrence in \cref{eq:recurrence}.
+\begin{equation}\label{eq:recurrence}
+w_{n+1}=w_n+2.
+\end{equation}
+
+\begin{lemma}\label{lem:generator}
+The seed widget generates every widget in the finite synthetic workshop.
+\end{lemma}
+
+\begin{proof}
+Apply \cref{eq:recurrence} repeatedly and stop after the declared finite bound.
+\end{proof}
+
+\begin{lemma}\label{lem:endomorphism}
+The workshop endomorphism is determined by the seed widget.
+\end{lemma}
+
+\begin{proof}
+Combine \cref{lem:generator} with the two maps in
+\cref{eq:map-blue} and \cref{eq:map-amber}.
+\end{proof}
+
+\begin{equation}\label{eq:map-blue}
+B(w_n)=w_{n+2}.
+\end{equation}
+
+\begin{equation}\label{eq:map-amber}
+A(w_n)=w_{n+3}.
+\end{equation}
+
+\begin{remark}\label{rem:explicit}
+The explicit synthetic equivalence follows from \cref{lem:generator} and
+\cref{lem:endomorphism}; compare \cite{Fixture/One:2026}.
+\end{remark}
+
+\begin{remark}
+The grading is intentionally ignored, as noted in \ref{rem:explicit}.
+Further invented context appears in \cite{Fixture/Two:2026} and
+\cite{Fixture/Three:2026}.
+\end{remark}
+
+\bibliographystyle{plain}
+\bibliography{synthetic-clever-references}
+\end{document}
