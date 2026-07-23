@@ -35,11 +35,11 @@ export function initialProjectThreadPageParam(
 
 export function appendProjectThreadPageParam(
   config: ProjectThreadPaginationConfig,
-  renderedThreadCount: number,
+  offset: number,
 ): ProjectThreadPageParam {
   return {
     limit: config.appendLimit,
-    offset: renderedThreadCount,
+    offset,
   };
 }
 

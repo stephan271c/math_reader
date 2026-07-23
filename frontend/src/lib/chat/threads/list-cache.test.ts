@@ -56,10 +56,6 @@ function directorySourcePage(
     hasMore:
       pageIndex + 1 < data.pages.length ||
       projectThreadPageHasContinuation(pagination, page, pageIndex),
-    nextOffset:
-      data.pageParams[pageIndex + 1]?.offset ??
-      (data.pageParams[pageIndex]?.offset ?? 0) +
-        projectThreadPageVisibleCount(pagination, pageIndex),
     pageIndex,
     threads: page,
     visibleCount: projectThreadPageVisibleCount(pagination, pageIndex),
@@ -394,17 +390,81 @@ test("query-backed directory reuses hydrated data and requests only bounded cont
   );
 });
 
-test("canonical refetch after deletion restores overfetched directory continuation", async () => {
+test("project thread directory keeps the replacement sentinel out of the repaired page", async () => {
   const pagination = {
-    appendLimit: 11,
-    appendVisibleCount: 10,
-    initialLimit: 51,
-    initialVisibleCount: 50,
+    appendLimit: 3,
+    appendVisibleCount: 2,
+    initialLimit: 3,
+    initialVisibleCount: 2,
+  };
+  const [first, second, third, fourth] = ["a", "b", "c", "d"].map((id) =>
+    threadFixture(id),
+  );
+  const key = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "replacement-rewind-test",
+  );
+  const queryClient = new QueryClient();
+  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+    pageParams: [{ limit: 3, offset: 0 }],
+    pages: [[first!, second!, third!]],
+  });
+  const readPage = (pageIndex: number) =>
+    directorySourcePage(
+      pagination,
+      queryClient.getQueryData<ProjectThreadInfiniteData>(key),
+      pageIndex,
+    );
+  let continuationRequests = 0;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => {
+      continuationRequests += 1;
+      const current = queryClient.getQueryData<ProjectThreadInfiniteData>(key);
+      assert.ok(current);
+      queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+        pageParams: [...current.pageParams, { limit: 3, offset: 2 }],
+        pages: [...current.pages, [fourth!]],
+      });
+    },
+    readPage,
+  });
+
+  const initial = await directory.list();
+  assert.deepEqual(initial.threads, [first, second]);
+  assert.ok(initial.nextCursor);
+
+  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+    pageParams: [{ limit: 3, offset: 0 }],
+    pages: [[second!, third!, fourth!]],
+  });
+
+  const repaired = await directory.list(initial.nextCursor);
+  assert.deepEqual(repaired.threads, [third]);
+  assert.ok(repaired.nextCursor);
+  assert.equal(continuationRequests, 0);
+
+  const continuation = await directory.list(repaired.nextCursor);
+  assert.deepEqual(continuation.threads, [fourth]);
+  assert.equal(continuation.nextCursor, undefined);
+  assert.equal(continuationRequests, 1);
+});
+
+test("canonical refetch after deletion uses query-owned continuation offsets", async (t) => {
+  const profile = {
+    key: "delete-repair-test",
+    pagination: {
+      appendLimit: 11,
+      appendVisibleCount: 10,
+      initialLimit: 51,
+      initialVisibleCount: 50,
+    },
   };
   const key = queryKeys.projectThreadsInfinite(
     scope.apiUrl,
     scope.projectId,
-    "delete-repair-test",
+    profile.key,
   );
   const serverThreads = Array.from({ length: 62 }, (_, index) =>
     threadFixture(`thread-${index.toString().padStart(2, "0")}`),
@@ -416,55 +476,47 @@ test("canonical refetch after deletion restores overfetched directory continuati
     pageParams: [{ limit: 51, offset: 0 }],
     pages: [serverThreads.slice(0, 51)],
   });
-  const readPage = (pageIndex: number) =>
-    directorySourcePage(
-      pagination,
-      queryClient.getQueryData<ProjectThreadInfiniteData>(key),
-      pageIndex,
-    );
-  let nextOffset = 50;
-  const directory = new ProjectThreadDirectory({
-    ensure: async () => undefined,
-    loadMore: async () => {
-      const current = queryClient.getQueryData<ProjectThreadInfiniteData>(key);
-      assert.ok(current);
-      const page = survivors.slice(nextOffset, nextOffset + 11);
-      queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
-        pageParams: [...current.pageParams, { limit: 11, offset: nextOffset }],
-        pages: [...current.pages, page],
-      });
-      nextOffset += 10;
-    },
-    readPage,
+  const requests: Array<{ limit: number; offset: number }> = [];
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
   });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const limit = Number(url.searchParams.get("limit"));
+    const offset = Number(url.searchParams.get("offset"));
+    requests.push({ limit, offset });
+    return Response.json(survivors.slice(offset, offset + limit));
+  };
+  const directory = projectThreadDirectoryForQuery(queryClient, scope, profile);
 
   const initial = await directory.list();
   assert.equal(initial.threads.length, 50);
   assert.ok(initial.nextCursor);
 
   removeProjectThread(queryClient, scope, deleted.id);
-  assert.equal(readPage(0)?.hasMore, false);
   queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
     pageParams: [{ limit: 51, offset: 0 }],
     pages: [survivors.slice(0, 51)],
   });
-  assert.equal(readPage(0)?.hasMore, true);
 
-  const delivered = initial.threads.filter(
-    (thread) => thread.id !== deleted.id,
-  );
-  let cursor: string | undefined = initial.nextCursor;
-  while (cursor) {
-    const page = await directory.list(cursor);
-    delivered.push(...page.threads);
-    cursor = page.nextCursor;
-  }
+  const repaired = await directory.list(initial.nextCursor);
+  assert.deepEqual(repaired.threads, [survivors[49]]);
+  assert.ok(repaired.nextCursor);
 
-  assert.deepEqual(
-    delivered.map((thread) => thread.id),
-    survivors.map((thread) => thread.id),
-  );
-  assert.equal(new Set(delivered.map((thread) => thread.id)).size, 61);
+  const continuation = await directory.list(repaired.nextCursor);
+  assert.deepEqual(continuation.threads, survivors.slice(50, 60));
+  assert.ok(continuation.nextCursor);
+
+  const finalPage = await directory.list(continuation.nextCursor);
+  assert.deepEqual(finalPage.threads, survivors.slice(60));
+  assert.equal(finalPage.nextCursor, undefined);
+
+  assert.deepEqual(requests, [
+    { limit: 11, offset: 50 },
+    { limit: 11, offset: 60 },
+  ]);
 });
 
 test("project thread directory inspects a linear number of threads across many pages", async () => {
@@ -494,7 +546,6 @@ test("project thread directory inspects a linear number of threads across many p
       assert.ok(page);
       return {
         hasMore: pageIndex + 1 < availablePageCount || page.length > 10,
-        nextOffset: (pageIndex + 1) * 10,
         pageIndex,
         threads: page,
         visibleCount: 10,

@@ -13,7 +13,7 @@ import {
   appendProjectThreadPageParam,
   initialProjectThreadPageParam,
   projectThreadPageHasContinuation,
-  renderedProjectThreadsFromPages,
+  projectThreadPageVisibleCount,
   type ProjectThreadInfiniteData,
   type ProjectThreadPageParam,
   type ProjectThreadPaginationProfile,
@@ -73,7 +73,7 @@ export function projectThreadsInfiniteQueryOptions(
         offset: pageParam.offset,
         signal,
       }),
-    getNextPageParam: (lastPage, allPages) => {
+    getNextPageParam: (lastPage, allPages, lastPageParam) => {
       if (
         !projectThreadPageHasContinuation(
           profile.pagination,
@@ -85,7 +85,11 @@ export function projectThreadsInfiniteQueryOptions(
       }
       return appendProjectThreadPageParam(
         profile.pagination,
-        renderedProjectThreadsFromPages(profile.pagination, allPages).length,
+        lastPageParam.offset +
+          projectThreadPageVisibleCount(
+            profile.pagination,
+            allPages.length - 1,
+          ),
       );
     },
   });
