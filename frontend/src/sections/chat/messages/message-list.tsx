@@ -12,8 +12,8 @@ import {
   createContext,
   use,
   useMemo,
-  type FormEvent,
   type ReactNode,
+  type SubmitEvent,
 } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -85,13 +85,21 @@ export function MessageList(props: MessageListProps) {
           <div
             className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!props.chatStarted ? "pt-24" : ""}`}
           >
-            <ThreadPrimitive.Messages
-              components={{
-                UserMessage: RuntimeHumanMessage,
-                AssistantMessage: RuntimeAssistantMessage,
-                UserEditComposer: RuntimeUserEditComposer,
+            <ThreadPrimitive.Messages>
+              {({ message }) => {
+                if (message.role === "user") {
+                  return message.composer.isEditing ? (
+                    <RuntimeUserEditComposer />
+                  ) : (
+                    <RuntimeHumanMessage />
+                  );
+                }
+                if (message.role === "assistant") {
+                  return <RuntimeAssistantMessage />;
+                }
+                return null;
               }}
-            />
+            </ThreadPrimitive.Messages>
             <RuntimeStatus />
           </div>
           {props.footer}
@@ -213,7 +221,7 @@ function RuntimeUserEditComposer() {
   const aui = useAui();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const prepareEditRunContext = (
-    event: Pick<FormEvent<HTMLFormElement>, "preventDefault">,
+    event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
   ) => {
     event.preventDefault();
     if (aui.thread().getState().isRunning) {

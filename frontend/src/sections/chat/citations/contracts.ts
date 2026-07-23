@@ -59,7 +59,7 @@ export const lineRegionSchema = z
     const hasLineIndex = region.line_index !== undefined;
     if (hasBlockIndex !== hasLineIndex) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "block_index and line_index must be provided together",
         path: hasBlockIndex ? ["line_index"] : ["block_index"],
       });
@@ -70,7 +70,7 @@ export const lineRegionSchema = z
       !hasBlockIndex
     ) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message:
           "line region must include bbox_2d, global_line_index, or block_index/line_index",
       });

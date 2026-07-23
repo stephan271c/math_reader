@@ -18,12 +18,12 @@ import {
   type CitationTarget,
   type StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
-import type { Message } from "@/lib/chat/types";
+import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 
 interface UseStatementCitationTargetsOptions {
   apiUrl: string;
-  messages: Message[];
+  messages: PdfChatMessage[];
 }
 
 export function useStatementCitationTargets(

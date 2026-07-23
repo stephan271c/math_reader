@@ -8,15 +8,15 @@ import { render, waitFor } from "@testing-library/react";
 
 import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import { chunkCitationTarget } from "@/sections/chat/citations/test-fixtures";
-import type { Message } from "@/lib/chat/types";
+import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";
 
-function assistantMessage(documentId: string): Message {
+function assistantMessage(documentId: string): AssistantChatMessage {
   return {
-    id: "assistant-1",
+    id: `assistant-${documentId}`,
     role: "assistant",
     parts: [],
     metadata: {
@@ -24,7 +24,7 @@ function assistantMessage(documentId: string): Message {
         current_pdf_document_id: documentId,
       },
     },
-  } as Message;
+  };
 }
 
 function statementCatalogItem(name: string) {
@@ -96,7 +96,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     return controls;
   }
 
-  function Harness({ messages }: { messages: Message[] }) {
+  function Harness({ messages }: { messages: PdfChatMessage[] }) {
     controls = useStatementCitationTargets({
       apiUrl,
       messages,
@@ -104,7 +104,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     return null;
   }
 
-  function renderHarness(messages: Message[]) {
+  function renderHarness(messages: PdfChatMessage[]) {
     return createElement(
       QueryClientProvider,
       { client: queryClient },
@@ -116,7 +116,8 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     queryClient.clear();
   });
 
-  const view = render(renderHarness([assistantMessage("doc-1")]));
+  const messages = [assistantMessage("doc-1")];
+  const view = render(renderHarness(messages));
 
   await waitFor(() => {
     assert.equal(
@@ -133,7 +134,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
   const initialTargetsByDocument =
     currentControls().statementCitationTargetsByDocument;
 
-  view.rerender(renderHarness([assistantMessage("doc-1")]));
+  view.rerender(renderHarness(messages));
   assert.equal(
     currentControls().statementCitationTargetsByDocument,
     initialTargetsByDocument,

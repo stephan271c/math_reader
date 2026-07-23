@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  getExternalStoreMessages,
-  useAssistantRuntime,
-  useAuiState,
-} from "@assistant-ui/react";
+import { getExternalStoreMessages, useAuiState } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { useCallback, useMemo, useRef } from "react";
@@ -12,10 +8,7 @@ import { toast } from "sonner";
 
 import { setChatThreadDetailCache } from "@/hooks/use-server-state";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import {
-  backendSelectionsForChat,
-  pendingSelectionDocumentTitle,
-} from "@/lib/chat/scope";
+import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
 import { forkChatThreadAtMessageForApi } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
@@ -46,7 +39,6 @@ const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 export function ChatPanel() {
   const queryClient = useQueryClient();
-  const runtime = useAssistantRuntime();
   const {
     activeProjectId: projectId,
     apiUrl,
@@ -54,8 +46,7 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { prepareRun, startNewDraft, workspaceStateForThread } =
-    useMathReaderChatRuntime();
+  const { startNewDraft, submitToLocalThread } = useMathReaderChatRuntime();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -71,7 +62,6 @@ export function ChatPanel() {
   const agentSettings = useAgentSettingsSnapshot();
   const agentSettingsRef = useLatestRef(agentSettings);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
   const threadMessages = useAuiState((state) => state.thread.messages);
   const runtimeMessages = useMemo(
     () =>
@@ -129,85 +119,44 @@ export function ChatPanel() {
     (event: { preventDefault: () => void }) => {
       event.preventDefault();
       void (async () => {
-        const initialThread = runtime.threads.getById(localThreadId);
-        const initialComposer = initialThread.composer;
-        const initialState = initialComposer.getState();
-        const initialPending = pendingSelectionsRef.current;
-        if (
-          initialThread.getState().isRunning ||
-          !initialState.canSend ||
-          initialPending.some((entry) => entry.status === "resolving")
-        ) {
+        const result = await submitToLocalThread({
+          localThreadId,
+          readPendingSelections: () => pendingSelectionsRef.current,
+        });
+        if (result.type === "submitted") {
+          removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
           return;
         }
-        const title = initialState.text.trim();
-        if (!title) return;
-        const actionScope = {
-          apiUrl,
-          projectId,
-          threadId: threadId ?? null,
-        } satisfies VisibleWorkspaceScope;
-        if (!prepareRun(localThreadId, remoteThreadId, title)) {
-          toast.error("Wait for the selected chat to finish opening.");
+        if (result.type === "blocked") {
+          if (result.reason === "opening") {
+            toast.error("Wait for the selected chat to finish opening.");
+          } else if (result.reason === "missing-project") {
+            toast.error(MISSING_PROJECT_MESSAGE);
+          } else {
+            toast.error("The reader workspace is not ready for chat.");
+          }
           return;
         }
-        try {
-          if (!remoteThreadId) {
-            await runtime.threads.getItemById(localThreadId).initialize();
-          }
-
-          const submittingThread = runtime.threads.getById(localThreadId);
-          const submittingComposer = submittingThread.composer;
-          const composerState = submittingComposer.getState();
-          const submittedText = composerState.text.trim();
-          const pending = pendingSelectionsRef.current;
-          if (
-            submittingThread.getState().isRunning ||
-            !composerState.canSend ||
-            pending.some((entry) => entry.status === "resolving") ||
-            !submittedText
-          ) {
-            return;
-          }
-          const context = captureRunContextRef.current(
-            backendSelectionsForChat(pending.map((entry) => entry.selection)),
-            actionScope,
-            workspaceStateForThread(localThreadId),
-          );
-          if (!context) return;
-
-          submittingThread.append({
-            role: "user",
-            content: [{ type: "text", text: submittedText }],
-            runConfig: { custom: { mathReader: context } },
-          });
-          submittingComposer.setText("");
-          removePendingEntries(pending.map(({ id }) => ({ id })));
-        } catch (error) {
+        if (result.type === "failed") {
           toast.error(
-            remoteThreadId
-              ? "Unable to send this message."
-              : "Unable to start this chat.",
+            result.wasDraft
+              ? "Unable to start this chat."
+              : "Unable to send this message.",
             {
               description:
-                error instanceof Error ? error.message : "Please try again.",
+                result.error instanceof Error
+                  ? result.error.message
+                  : "Please try again.",
             },
           );
         }
       })();
     },
     [
-      captureRunContextRef,
-      apiUrl,
       localThreadId,
       pendingSelectionsRef,
-      prepareRun,
-      projectId,
-      remoteThreadId,
       removePendingEntries,
-      runtime,
-      threadId,
-      workspaceStateForThread,
+      submitToLocalThread,
     ],
   );
 

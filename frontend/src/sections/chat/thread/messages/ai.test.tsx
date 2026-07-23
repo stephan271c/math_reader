@@ -1,7 +1,6 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test from "node:test";
 import type { ComponentProps } from "react";
 import { act, render, waitFor } from "@testing-library/react";
@@ -14,25 +13,10 @@ import {
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { AssistantMessageContent } from "./ai";
 
-const cssLoaderSource = `
-export async function load(url, context, nextLoad) {
-  if (url.endsWith(".css")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: "export default {};"
-    };
-  }
-  return nextLoad(url, context);
-}
-`;
-
-register(
-  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
-  import.meta.url,
-);
+ensureCssModuleHooks();
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

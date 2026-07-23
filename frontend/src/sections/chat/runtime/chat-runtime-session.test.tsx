@@ -128,7 +128,7 @@ test(
       initialThreadId: threadA,
     });
     const sessionRuntime = (await waitForRemoteThread(harness, threadA))
-      .runtime;
+      .controller;
     await waitFor(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
@@ -146,7 +146,7 @@ test(
     try {
       await act(async () => {
         try {
-          await sessionRuntime.threads.switchToThread(
+          await sessionRuntime.switchToThread(
             "__LOCALID_untrusted-framework-id",
           );
         } catch (error) {
@@ -160,7 +160,7 @@ test(
     assert.ok(rejection instanceof Error);
     assert.match(rejection.message, /initialization did not settle/);
     assert.deepEqual(backendRequests, []);
-    assert.equal(sessionRuntime.threads.mainItem.getState().remoteId, threadA);
+    assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadA);
   },
 );
 
@@ -202,7 +202,7 @@ test(
       },
       resumeResponse: { body: replayBody, status: 200 },
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
 
     await waitFor(() => {
       assert.ok(harness.events.includes(`messages:${threadA}`));
@@ -215,7 +215,7 @@ test(
       boundedWait,
     );
     await waitFor(() => {
-      const state = runtime.threads.getById(threadA).getState();
+      const state = runtime.getThread(threadA);
       assert.equal(state.isRunning, true);
       assert.deepEqual(
         state.messages.map((message) => ({
@@ -239,10 +239,7 @@ test(
       harness.events.indexOf(`messages:${threadA}`) <
         harness.events.indexOf(`resume:${threadA}:resume-stream-a`),
     );
-    const assistant = runtime.threads
-      .getById(threadA)
-      .getState()
-      .messages.at(-1)!;
+    const assistant = runtime.getThread(threadA).messages.at(-1)!;
     assert.equal(assistant.id, "assistant-stable");
     assert.deepEqual(
       assistant.content.map((part) => part.type),
@@ -260,7 +257,7 @@ test(
     );
     await act(async () => finishReplay());
     await waitFor(() => {
-      const state = runtime.threads.getById(threadA).getState();
+      const state = runtime.getThread(threadA);
       assert.equal(state.isRunning, false);
       assert.deepEqual(
         state.messages.map((message) => ({
@@ -289,7 +286,7 @@ test(
       initialProjectId: projectA,
       initialThreadId: threadA,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await appendRun(runtime, "Current question");
     await waitForStream(harness, threadA);
     await waitForRunning(runtime, [threadA]);
@@ -330,14 +327,13 @@ test(
         status: 204,
       },
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
 
     await waitFor(() => {
       assert.equal(harness.resumeRequests.length, 1);
       assert.deepEqual(
-        runtime.threads
-          .getById(threadA)
-          .getState()
+        runtime
+          .getThread(threadA)
           .messages.map((message) => ({ id: message.id, role: message.role })),
         [
           { id: "human-stable", role: "user" },
@@ -366,16 +362,15 @@ test(
       initialThreadId: threadA,
       resumeResponse: { status: 204 },
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
 
     await waitFor(
       () => assert.equal(harness.resumeRequests.length, 1),
       boundedWait,
     );
     assert.deepEqual(
-      runtime.threads
-        .getById(threadA)
-        .getState()
+      runtime
+        .getThread(threadA)
         .messages.map((message) => ({ id: message.id, role: message.role })),
       [{ id: "human-unanswered", role: "user" }],
     );
@@ -514,7 +509,7 @@ test(
       false,
     );
     await act(async () => harness.stream(initializedId).finish());
-    await waitForStopped(harness.snapshot().runtime, [initializedId]);
+    await waitForStopped(harness.snapshot().controller, [initializedId]);
   },
 );
 
@@ -527,7 +522,7 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await submitComposer(harness, "Stop this run");
     await waitForStream(harness, threadA);
     await waitFor(() => {
@@ -576,18 +571,18 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await submitComposer(harness, "Stop before headers");
     await waitFor(() => {
       assert.equal(harness.postThreadIds.length, 1);
-      assert.equal(runtime.threads.getById(threadA).getState().isRunning, true);
+      assert.equal(runtime.getThread(threadA).isRunning, true);
     }, boundedWait);
 
     fireEvent.click(
       within(harness.container).getByRole("button", { name: "Stop" }),
     );
     assert.deepEqual(harness.stopRequests, []);
-    assert.equal(runtime.threads.getById(threadA).getState().isRunning, true);
+    assert.equal(runtime.getThread(threadA).isRunning, true);
 
     await act(async () => harness.releaseStreamResponse());
     await waitFor(
@@ -622,7 +617,7 @@ test(
         status: 503,
       },
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await submitComposer(harness, "Try to stop this run");
     await waitForStream(harness, threadA);
     const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
@@ -663,7 +658,7 @@ test(
       initialThreadId: threadA,
     });
     const first = await waitForRemoteThread(harness, threadA);
-    const sessionRuntime = first.runtime;
+    const sessionRuntime = first.controller;
 
     await appendRun(sessionRuntime, "Run A");
     await waitForStream(harness, threadA);
@@ -683,19 +678,13 @@ test(
     }, boundedWait);
     await selectHarnessRoute(harness, projectA, threadA);
     await waitFor(() => {
-      assert.equal(
-        sessionRuntime.threads.mainItem.getState().remoteId,
-        threadA,
-      );
+      assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadA);
       assert.match(selectedMessageText(sessionRuntime), /A retained/);
       assert.doesNotMatch(selectedMessageText(sessionRuntime), /B complete/);
     }, boundedWait);
     await selectHarnessRoute(harness, projectA, threadB);
     await waitFor(() => {
-      assert.equal(
-        sessionRuntime.threads.mainItem.getState().remoteId,
-        threadB,
-      );
+      assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadB);
       assert.match(selectedMessageText(sessionRuntime), /B complete/);
       assert.doesNotMatch(selectedMessageText(sessionRuntime), /A retained/);
     }, boundedWait);
@@ -705,7 +694,9 @@ test(
     });
     await waitForStopped(sessionRuntime, [threadA, threadB]);
     assert.ok(
-      harness.runtimeIdentities.every((runtime) => runtime === sessionRuntime),
+      harness.runtimeIdentities.every(
+        (identity) => identity === sessionRuntime.sessionIdentity,
+      ),
     );
   },
 );
@@ -719,17 +710,14 @@ test(
       initialThreadId: threadA,
     });
     const sessionRuntime = (await waitForRemoteThread(harness, threadA))
-      .runtime;
+      .controller;
 
     await appendRun(sessionRuntime, "Run A");
     await waitForStream(harness, threadA);
     await selectHarnessRoute(harness, projectB, threadC);
     await waitFor(() => {
       assert.equal(harness.snapshot().projectId, projectB);
-      assert.equal(
-        sessionRuntime.threads.mainItem.getState().remoteId,
-        threadC,
-      );
+      assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadC);
     }, boundedWait);
     await appendRun(sessionRuntime, "Run C");
     await waitForStream(harness, threadC);
@@ -756,19 +744,13 @@ test(
     }, boundedWait);
     await selectHarnessRoute(harness, projectA, threadA);
     await waitFor(() => {
-      assert.equal(
-        sessionRuntime.threads.mainItem.getState().remoteId,
-        threadA,
-      );
+      assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadA);
       assert.match(selectedMessageText(sessionRuntime), /A across projects/);
       assert.doesNotMatch(selectedMessageText(sessionRuntime), /C complete/);
     }, boundedWait);
     await selectHarnessRoute(harness, projectB, threadC);
     await waitFor(() => {
-      assert.equal(
-        sessionRuntime.threads.mainItem.getState().remoteId,
-        threadC,
-      );
+      assert.equal(sessionRuntime.getSelectedThread().remoteThreadId, threadC);
       assert.match(selectedMessageText(sessionRuntime), /C complete/);
       assert.doesNotMatch(
         selectedMessageText(sessionRuntime),
@@ -790,7 +772,7 @@ test(
     };
     try {
       await act(async () => {
-        await sessionRuntime.threads.getItemById(threadA).delete();
+        await sessionRuntime.deleteThreadItem(threadA);
       });
     } finally {
       globalThis.fetch = harnessFetch;
@@ -799,7 +781,9 @@ test(
       `${apiUrl}/api/v1/projects/${projectA}/chat/threads/${threadA}`,
     ]);
     assert.ok(
-      harness.runtimeIdentities.every((runtime) => runtime === sessionRuntime),
+      harness.runtimeIdentities.every(
+        (identity) => identity === sessionRuntime.sessionIdentity,
+      ),
     );
   },
 );
@@ -813,7 +797,7 @@ test(
       initialThreadId: threadA,
     });
     const sessionRuntime = (await waitForRemoteThread(harness, threadA))
-      .runtime;
+      .controller;
 
     await appendRun(sessionRuntime, "Run A");
     await waitForStream(harness, threadA);
@@ -831,10 +815,7 @@ test(
       });
     });
     await waitForStopped(sessionRuntime, [threadA]);
-    assert.equal(
-      sessionRuntime.threads.getById(threadB).getState().isRunning,
-      true,
-    );
+    assert.equal(sessionRuntime.getThread(threadB).isRunning, true);
     assert.deepEqual(harness.aborted, new Set([threadA]));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
@@ -863,7 +844,7 @@ test(
       initialThreadId: threadA,
     });
     const sessionRuntime = (await waitForRemoteThread(harness, threadA))
-      .runtime;
+      .controller;
 
     await appendRun(sessionRuntime, "Run A");
     await waitForStream(harness, threadA);
@@ -877,10 +858,7 @@ test(
       current.actions.detachProjectReaders({ apiUrl, projectId: projectA });
     });
     await waitForStopped(sessionRuntime, [threadA]);
-    assert.equal(
-      sessionRuntime.threads.getById(threadC).getState().isRunning,
-      true,
-    );
+    assert.equal(sessionRuntime.getThread(threadC).isRunning, true);
     assert.deepEqual(harness.aborted, new Set([threadA]));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
@@ -946,7 +924,7 @@ test(
       assert.equal(chatsTab.getAttribute("aria-pressed"), "false");
       assert.notEqual(harness.snapshot().localThreadId, localA);
       assert.equal(
-        first.runtime.threads.mainItem.getState().remoteId,
+        first.controller.getSelectedThread().remoteThreadId,
         undefined,
       );
     }, boundedWait);
@@ -968,9 +946,9 @@ test(
       harness.stream(canonicalB).pushText("B visible");
     });
     await waitFor(() => {
-      assert.match(selectedMessageText(first.runtime), /B visible/);
+      assert.match(selectedMessageText(first.controller), /B visible/);
       assert.doesNotMatch(
-        selectedMessageText(first.runtime),
+        selectedMessageText(first.controller),
         /A retained offscreen/,
       );
     }, boundedWait);
@@ -982,16 +960,19 @@ test(
     fireEvent.click(await controls.findByRole("button", { name: canonicalA }));
     await waitFor(() => {
       assert.equal(
-        first.runtime.threads.mainItem.getState().remoteId,
+        first.controller.getSelectedThread().remoteThreadId,
         canonicalA,
       );
-      assert.match(selectedMessageText(first.runtime), /A retained offscreen/);
+      assert.match(
+        selectedMessageText(first.controller),
+        /A retained offscreen/,
+      );
     }, boundedWait);
     await act(async () => {
       harness.stream(canonicalA).finish();
       harness.stream(canonicalB).finish();
     });
-    await waitForStopped(first.runtime, [canonicalA, canonicalB]);
+    await waitForStopped(first.controller, [canonicalA, canonicalB]);
   },
 );
 
@@ -1012,17 +993,9 @@ test(
       renderToaster: true,
     });
     const initial = await waitForRemoteThread(harness, threadA);
-    const originalSwitchToNewThread = initial.runtime.threads.switchToNewThread;
-    Object.defineProperty(initial.runtime.threads, "switchToNewThread", {
-      configurable: true,
-      value: () => Promise.reject(new Error("Synthetic draft rejection")),
-    });
-    t.after(() => {
-      Object.defineProperty(initial.runtime.threads, "switchToNewThread", {
-        configurable: true,
-        value: originalSwitchToNewThread,
-      });
-    });
+    initial.controller.failNextSwitchToNewThread(
+      new Error("Synthetic draft rejection"),
+    );
 
     fireEvent.click(
       within(harness.container).getByRole("button", { name: "New chat" }),
@@ -1033,7 +1006,10 @@ test(
       assert.equal(reportedErrors.length, 1);
       assert.equal(reportedErrors[0]?.[0], "Failed to select a new chat draft");
     }, boundedWait);
-    assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadA);
+    assert.equal(
+      initial.controller.getSelectedThread().remoteThreadId,
+      threadA,
+    );
     assert.deepEqual(harness.routeUpdates, []);
     assert.deepEqual(harness.navigationAttempts, []);
   },
@@ -1102,7 +1078,7 @@ test(
       assert.equal(harness.snapshot().projectId, projectB);
       assert.notEqual(harness.snapshot().localThreadId, localA);
       assert.equal(
-        first.runtime.threads.mainItem.getState().remoteId,
+        first.controller.getSelectedThread().remoteThreadId,
         undefined,
       );
     }, boundedWait);
@@ -1174,7 +1150,7 @@ test(
       harness.stream(canonicalA).finish();
       harness.stream(canonicalB).finish();
     });
-    await waitForStopped(first.runtime, [canonicalA, canonicalB]);
+    await waitForStopped(first.controller, [canonicalA, canonicalB]);
   },
 );
 
@@ -1211,7 +1187,7 @@ test(
     const canonicalB = harness.putRequests[0]!.threadId;
     await waitForStream(harness, canonicalB);
     await act(async () => harness.stream(canonicalB).finish());
-    await waitForStopped(draft.runtime, [canonicalB]);
+    await waitForStopped(draft.controller, [canonicalB]);
   },
 );
 
@@ -1249,7 +1225,7 @@ test(
     });
     await within(document.body).findByText("Unable to start this chat.");
     assert.equal(harness.snapshot().localThreadId, localA);
-    assert.equal(first.runtime.threads.getState().newThreadId, localA);
+    assert.equal(first.controller.getThreadList().newThreadId, localA);
     assert.equal(harness.putRequests.length, 1);
     assert.deepEqual(harness.postThreadIds, []);
     assert.deepEqual(harness.navigationAttempts, []);
@@ -1286,7 +1262,7 @@ test(
     await waitFor(() => {
       assert.equal(harness.snapshot().projectId, projectA);
       assert.equal(
-        harness.snapshot().runtime.threads.mainItem.getState().remoteId,
+        harness.snapshot().controller.getSelectedThread().remoteThreadId,
         initialization.threadId,
       );
     }, boundedWait);
@@ -1326,7 +1302,7 @@ test(
     await act(async () => {
       harness.stream(initialization.threadId).finish();
     });
-    await waitForStopped(initial.runtime, [initialization.threadId]);
+    await waitForStopped(initial.controller, [initialization.threadId]);
     assert.deepEqual(harness.navigationAttempts, [initialization.threadId]);
   },
 );
@@ -1369,7 +1345,7 @@ test(
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
-    await waitForStopped(draft.runtime, [canonicalThreadId]);
+    await waitForStopped(draft.controller, [canonicalThreadId]);
     await waitFor(() => {
       assert.deepEqual(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
@@ -1406,17 +1382,50 @@ test(
       threadB,
     );
     await waitForRemoteThread(harness, threadB);
+    const localThreadB = harness.snapshot().localThreadId;
+    await act(async () => {
+      initial.controller.setComposerText(localThreadB, "B composer sentinel");
+    });
     await act(async () => {
       harness.releaseInitialization();
     });
     await waitForStream(harness, canonicalThreadId);
 
+    const observedText = (threadId: string) =>
+      initial.controller
+        .getThread(threadId)
+        .messages.map((message) =>
+          message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join(""),
+        )
+        .join("|");
+    const threadAState = initial.controller.getThread(canonicalThreadId);
+    const threadBState = initial.controller.getThread(localThreadB);
     assert.equal(harness.snapshot().projectId, projectA);
-    assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadB);
+    assert.equal(
+      initial.controller.getSelectedThread().remoteThreadId,
+      threadB,
+    );
+    assert.deepEqual(harness.postThreadIds, [canonicalThreadId]);
+    const request = harness.streamBodies[0]!;
+    assert.equal(request.trigger, "submit-message");
+    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assert.equal(
+      request.message.parts[0]?.text,
+      "Initialize A before selecting B",
+    );
+    assert.equal(threadAState.composer.text, "");
+    assert.doesNotMatch(
+      observedText(localThreadB),
+      /Initialize A before selecting B/,
+    );
+    assert.equal(threadBState.composer.text, "B composer sentinel");
+    assert.equal(threadBState.isRunning, false);
     assert.deepEqual(harness.navigationAttempts, []);
     assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), threadB);
     assert.equal(
-      initial.runtime.threads.getById(canonicalThreadId).getState().isRunning,
+      initial.controller.getThread(canonicalThreadId).isRunning,
       true,
     );
     assert.equal(harness.aborted.has(canonicalThreadId), false);
@@ -1424,7 +1433,15 @@ test(
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
-    await waitForStopped(initial.runtime, [canonicalThreadId]);
+    await waitForStopped(initial.controller, [canonicalThreadId]);
+    assert.equal(
+      initial.controller.getSelectedThread().remoteThreadId,
+      threadB,
+    );
+    assert.equal(
+      initial.controller.getThread(localThreadB).composer.text,
+      "B composer sentinel",
+    );
   },
 );
 
@@ -1462,7 +1479,10 @@ test(
     await within(document.body).findByText("Unable to start this chat.");
 
     assert.equal(harness.snapshot().projectId, projectB);
-    assert.equal(initial.runtime.threads.mainItem.getState().remoteId, threadC);
+    assert.equal(
+      initial.controller.getSelectedThread().remoteThreadId,
+      threadC,
+    );
     assert.deepEqual(harness.navigationAttempts, []);
     assert.equal(harness.routeUpdates.at(-1)?.get("projectId"), projectB);
     assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), threadC);
@@ -1544,7 +1564,7 @@ test(
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
-    await waitForStopped(initial.runtime, [canonicalThreadId]);
+    await waitForStopped(initial.controller, [canonicalThreadId]);
     assert.deepEqual(harness.navigationAttempts, [canonicalThreadId]);
   },
 );
@@ -1581,7 +1601,7 @@ for (const failure of [
           },
         },
       });
-      const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+      const runtime = (await waitForRemoteThread(harness, threadA)).controller;
       const invalidationsBeforeError = harness.invalidatedQueryKeys.length;
 
       await appendRun(runtime, `Trigger ${failure.code}`);

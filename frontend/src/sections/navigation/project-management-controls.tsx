@@ -5,9 +5,9 @@ import {
   useEffect,
   useRef,
   type FocusEvent,
-  type FormEvent,
   type KeyboardEvent,
   type RefObject,
+  type SubmitEvent,
 } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,9 @@ interface CreateProjectInlineFormProps {
   onCancel: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   onNameChange: (name: string) => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (
+    event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
+  ) => void;
 }
 
 export function CreateProjectInlineForm({
@@ -126,7 +128,7 @@ export function RenameProjectInlineForm({
     onSubmit();
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     submitOrCancel();
   };

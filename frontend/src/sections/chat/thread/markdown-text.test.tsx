@@ -1,7 +1,6 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test from "node:test";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,43 +10,12 @@ import type {
   ChunkCitationTarget,
   CitationTarget,
 } from "@/sections/chat/citations/targets";
+import {
+  ensureCssModuleHooks,
+  registerTestModuleStubs,
+} from "@/test/module-hooks";
 
-const cssLoaderSource = `
-export async function load(url, context, nextLoad) {
-  if (url.endsWith(".css")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: "export default {};"
-    };
-  }
-  if (url.endsWith("/sections/chat/thread/syntax-highlighter.tsx")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: \`import { createElement } from "react";
-        export function SyntaxHighlighter({ children, className, language }) {
-          return createElement(
-            "code",
-            {
-              className,
-              "data-language": language,
-              "data-syntax-highlighter": "loaded"
-            },
-            children
-          );
-        }\`
-    };
-  }
-
-  return nextLoad(url, context);
-}
-`;
-
-register(
-  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
-  import.meta.url,
-);
+ensureCssModuleHooks();
 
 type MarkdownTextComponent = ComponentType<{
   children: string;
@@ -160,7 +128,9 @@ test("citation-free Markdown keeps its link renderer stable across unrelated rer
   assert.equal(await view.findByRole("link", { name: "paper" }), initialLink);
 });
 
-test("MarkdownText preserves GFM, math, KaTeX, and lazy code highlighting", async () => {
+test("MarkdownText preserves GFM, math, KaTeX, and lazy code highlighting", async (t) => {
+  const hooks = registerTestModuleStubs({ syntaxHighlighter: true });
+  t.after(() => hooks.deregister());
   const MarkdownText = await loadMarkdownText();
   const originalClipboard = Object.getOwnPropertyDescriptor(
     navigator,

@@ -2,7 +2,6 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { FormEvent } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 
@@ -45,7 +44,7 @@ test("project create draft closes declaratively and ignores stale API failure", 
   act(() => {
     submission = hook.result.current.submit({
       preventDefault: () => undefined,
-    } as FormEvent<HTMLFormElement>);
+    });
   });
   hook.rerender({ apiUrl: "http://api-b.test" });
   assert.equal(hook.result.current.showingCreate, false);
@@ -244,7 +243,7 @@ test("project create completion does not close a newer same-scope draft", async 
   act(() => {
     submission = hook.result.current.submit({
       preventDefault: () => undefined,
-    } as FormEvent<HTMLFormElement>);
+    });
   });
   act(() => {
     hook.result.current.openDraft();

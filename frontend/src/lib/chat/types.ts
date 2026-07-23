@@ -206,6 +206,3 @@ export type SystemChatMessage = BasePdfChatMessage & { role: "system" };
 
 export type PdfChatMessage =
   AssistantChatMessage | HumanChatMessage | SystemChatMessage;
-
-/** @deprecated Use PdfChatMessage directly. */
-export type Message = PdfChatMessage;

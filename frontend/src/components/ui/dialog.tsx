@@ -28,7 +28,7 @@ const DialogClose = DialogPrimitive.Close;
 type DialogOverlayProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Overlay
 > & {
-  ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Overlay>>;
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Overlay>>;
 };
 
 const DialogOverlay = Object.assign(
@@ -50,7 +50,7 @@ const DialogOverlay = Object.assign(
 type DialogContentProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Content
 > & {
-  ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Content>>;
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Content>>;
 };
 
 const DialogContent = Object.assign(
@@ -86,7 +86,7 @@ const DialogContent = Object.assign(
 type DialogTitleProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Title
 > & {
-  ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Title>>;
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Title>>;
 };
 
 const DialogTitle = Object.assign(
@@ -108,7 +108,7 @@ const DialogTitle = Object.assign(
 type DialogDescriptionProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Description
 > & {
-  ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Description>>;
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Description>>;
 };
 
 const DialogDescription = Object.assign(

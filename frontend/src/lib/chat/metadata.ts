@@ -151,8 +151,8 @@ const statementSearchResultSchema = z
 
 function persistedToolPartSchema<
   Type extends `tool-${string}`,
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends z.ZodType,
+  Output extends z.ZodType,
 >(type: Type, inputSchema: Input, outputSchema: Output) {
   // Backend persisted ui_parts store completed input and output states only;
   // live stream-only states such as input-streaming are intentionally dropped.

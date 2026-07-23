@@ -18,10 +18,16 @@ export default defineConfig([
   ]),
   {
     files: ["**/*.{ts,tsx}"],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+      },
+    },
     plugins: {
       "react-refresh": reactRefresh,
     },
     rules: {
+      "@typescript-eslint/no-deprecated": "error",
       "@typescript-eslint/no-explicit-any": 0,
       "@typescript-eslint/no-unused-vars": [
         "warn",

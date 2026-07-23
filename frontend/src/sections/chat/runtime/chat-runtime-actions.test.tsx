@@ -17,7 +17,6 @@ import {
   appendRuntimeUserEdit,
   canonicalAssistantRetryTarget,
 } from "@/sections/chat/messages/assistant-action-admission";
-import { runThreadActionIfIdle } from "@/sections/chat/messages/message-list";
 import {
   applyAgentSettings,
   assertRequestSettings,
@@ -144,7 +143,7 @@ for (const regenerationCase of regenerationCases) {
         initialThreadId: threadA,
         renderChatPanel: true,
       });
-      const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+      const runtime = (await waitForRemoteThread(harness, threadA)).controller;
       const panel = within(harness.container);
 
       fireEvent.click(await panel.findByRole("button", { name: "Edit" }));
@@ -190,7 +189,7 @@ for (const regenerationCase of regenerationCases) {
         initialThreadId: threadA,
         renderChatPanel: true,
       });
-      const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+      const runtime = (await waitForRemoteThread(harness, threadA)).controller;
       const panel = within(harness.container);
       const retainedAction = await panel.findByRole("button", {
         name: regenerationCase.actionName,
@@ -259,7 +258,7 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
 
     fireEvent.click(
@@ -311,7 +310,7 @@ test(
       pendingSelectionText: "Retained no-op selection",
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const composer = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
@@ -332,20 +331,21 @@ test(
     await waitForRunning(runtime, [threadA]);
 
     await applyAgentSettings(newSettings);
-    const composerRuntime = runtime.threads.getById(
-      harness.snapshot().localThreadId,
-    ).composer;
-    composerRuntime.setText("   ");
-    composerRuntime.send();
+    const localThreadId = harness.snapshot().localThreadId;
+    runtime.setComposerText(localThreadId, "   ");
+    runtime.sendComposer(localThreadId);
     await act(async () => Promise.resolve());
-    assert.equal(composerRuntime.getState().text, "   ");
-    composerRuntime.setText("Blocked follow-up");
+    assert.equal(runtime.getThread(localThreadId).composer.text, "   ");
+    runtime.setComposerText(localThreadId, "Blocked follow-up");
     fireEvent.submit(retainedForm);
     await act(async () => Promise.resolve());
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 1);
-    assert.deepEqual(composerRuntime.getState().runConfig, {});
-    assert.equal(composerRuntime.getState().text, "Blocked follow-up");
+    assert.deepEqual(runtime.getThread(localThreadId).composer.runConfig, {});
+    assert.equal(
+      runtime.getThread(localThreadId).composer.text,
+      "Blocked follow-up",
+    );
     assert.ok(
       panel.getByRole("group", {
         name: "Pending selection: Retained no-op selection",
@@ -399,54 +399,34 @@ test(
       pendingSelectionText: "Retained failed selection",
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
     await userEvent.setup().type(input, "This send will fail");
-    const composer = runtime.threads.getById(
-      harness.snapshot().localThreadId,
-    ).composer;
+    const localThreadId = harness.snapshot().localThreadId;
     await waitFor(
-      () => assert.equal(composer.getState().canSend, true),
+      () =>
+        assert.equal(runtime.getThread(localThreadId).composer.canSend, true),
       boundedWait,
     );
-    const originalGetById = runtime.threads.getById;
-    Object.defineProperty(runtime.threads, "getById", {
-      configurable: true,
-      value: (id: string) => {
-        const thread = originalGetById(id);
-        if (id !== harness.snapshot().localThreadId) return thread;
-        return new Proxy(thread, {
-          get(target, property, receiver) {
-            if (property === "append") {
-              return () => {
-                throw new Error("Synthetic pre-transport failure");
-              };
-            }
-            return Reflect.get(target, property, receiver);
-          },
-        });
-      },
-    });
+    runtime.failNextSubmitAppend(new Error("Synthetic pre-transport failure"));
 
     fireEvent.submit(input.closest("form")!);
     await act(async () => Promise.resolve());
     assert.equal(harness.workspaceCaptureCount(), 1);
     assert.equal(harness.streamBodies.length, 0);
-    assert.deepEqual(composer.getState().runConfig, {});
-    assert.equal(composer.getState().text, "This send will fail");
+    assert.deepEqual(runtime.getThread(localThreadId).composer.runConfig, {});
+    assert.equal(
+      runtime.getThread(localThreadId).composer.text,
+      "This send will fail",
+    );
     assert.ok(
       panel.getByRole("group", {
         name: "Pending selection: Retained failed selection",
       }),
     );
-    Object.defineProperty(runtime.threads, "getById", {
-      configurable: true,
-      value: originalGetById,
-    });
-
     await applyAgentSettings(newSettings);
     fireEvent.click(
       await panel.findByRole("button", { name: "Regenerate response" }),
@@ -495,7 +475,7 @@ test(
         message: "Synthetic post-append transport failure",
       },
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
@@ -553,7 +533,7 @@ test(
       pendingSelectionText: "Transferred selection",
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
@@ -688,7 +668,7 @@ test(
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
-    await waitForStopped(harness.snapshot().runtime, [canonicalThreadId]);
+    await waitForStopped(harness.snapshot().controller, [canonicalThreadId]);
   },
 );
 
@@ -709,14 +689,13 @@ test(
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
-    const composer = harness
-      .snapshot()
-      .runtime.threads.getById(harness.snapshot().localThreadId).composer;
-    composer.setText("  \n\t  ");
+    const controller = harness.snapshot().controller;
+    const localThreadId = harness.snapshot().localThreadId;
+    controller.setComposerText(localThreadId, "  \n\t  ");
     fireEvent.submit(input.closest("form")!);
     await act(async () => Promise.resolve());
 
-    assert.equal(composer.getState().text, "  \n\t  ");
+    assert.equal(controller.getThread(localThreadId).composer.text, "  \n\t  ");
     assert.equal(harness.putRequests.length, 0);
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
@@ -737,7 +716,7 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
@@ -753,9 +732,8 @@ test(
     assert.equal(request.trigger, "submit-message");
     if (request.trigger !== "submit-message") assert.fail("Expected submit");
     assert.equal(request.message.parts[0]?.text, "normalized message");
-    const accepted = runtime.threads
-      .getById(harness.snapshot().localThreadId)
-      .getState()
+    const accepted = runtime
+      .getThread(harness.snapshot().localThreadId)
       .messages.at(-2);
     assert.equal(accepted?.content[0]?.type, "text");
     if (accepted?.content[0]?.type !== "text") {
@@ -861,13 +839,16 @@ test(
     });
 
     const draft = harness.snapshot();
-    const composer = draft.runtime.threads.getById(
-      draft.localThreadId,
-    ).composer;
     assert.equal(harness.workspaceCaptureCount(), 1);
     assert.equal(harness.streamBodies.length, 0);
-    assert.deepEqual(composer.getState().runConfig, {});
-    assert.equal(composer.getState().text, "First initialization attempt");
+    assert.deepEqual(
+      draft.controller.getThread(draft.localThreadId).composer.runConfig,
+      {},
+    );
+    assert.equal(
+      draft.controller.getThread(draft.localThreadId).composer.text,
+      "First initialization attempt",
+    );
     assert.ok(
       panel.getByRole("group", {
         name: "Pending selection: Selection retained across initialization",
@@ -912,7 +893,7 @@ test(
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
-    await waitForStopped(draft.runtime, [canonicalThreadId]);
+    await waitForStopped(draft.controller, [canonicalThreadId]);
   },
 );
 
@@ -943,7 +924,7 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const user = userEvent.setup();
 
@@ -1070,15 +1051,13 @@ test(
       initialThreadId: threadA,
       renderChatPanel: true,
     });
-    const runtime = (await waitForRemoteThread(harness, threadA)).runtime;
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const reload = await within(harness.container).findByRole("button", {
       name: "Regenerate response",
     });
 
     const retainedReload = () =>
-      runThreadActionIfIdle(runtime.thread, () => {
-        runtime.thread.getMessageById(assistantMessageId).reload();
-      });
+      runtime.reloadSelectedMessageIfIdle(assistantMessageId);
     fireEvent.click(reload);
     await waitFor(
       () => assert.equal(harness.streamBodies.length, 1),

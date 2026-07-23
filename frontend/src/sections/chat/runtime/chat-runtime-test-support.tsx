@@ -3,7 +3,6 @@ import "@/test/dom-test-setup";
 /* eslint-disable react-refresh/only-export-components -- test support intentionally exports harness helpers beside its mounted fixture components. */
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import type { TestContext } from "node:test";
 import {
   Fragment,
@@ -19,11 +18,7 @@ import {
 } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  useAssistantRuntime,
-  useAuiState,
-  type AssistantRuntime,
-} from "@assistant-ui/react";
+import { useAuiState } from "@assistant-ui/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -39,6 +34,10 @@ import type { ChatThread } from "@/lib/chat/types";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { Toaster } from "@/components/ui/sonner";
+import {
+  ensureCssModuleHooks,
+  registerTestModuleStubs,
+} from "@/test/module-hooks";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
@@ -55,6 +54,7 @@ import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selecti
 import { useSelection } from "@/providers/selection";
 import {
   ChatRuntimeProvider,
+  type ChatRuntimeTestController,
   type MathReaderRunContext,
 } from "./chat-runtime-provider";
 import {
@@ -62,32 +62,15 @@ import {
   type SessionChatRuntimeDestructiveActions,
 } from "./session-chat-runtime";
 
-const nextImageModuleUrl = `data:text/javascript,${encodeURIComponent(
-  "export default function TestImage() { return null; }",
-)}`;
-const nextImageLoaderSource = `
-export async function resolve(specifier, context, nextResolve) {
-  if (specifier === "next/image") {
-    return { shortCircuit: true, url: ${JSON.stringify(nextImageModuleUrl)} };
+ensureCssModuleHooks();
+const { ChatPanel } = await (async () => {
+  const hooks = registerTestModuleStubs({ nextImage: true });
+  try {
+    return await import("@/sections/chat/chat-panel");
+  } finally {
+    hooks.deregister();
   }
-  return nextResolve(specifier, context);
-}
-export async function load(url, context, nextLoad) {
-  if (url.endsWith(".css")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: "export default {};"
-    };
-  }
-  return nextLoad(url, context);
-}
-`;
-register(
-  `data:text/javascript,${encodeURIComponent(nextImageLoaderSource)}`,
-  import.meta.url,
-);
-const { ChatPanel } = await import("@/sections/chat/chat-panel");
+})();
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,
@@ -275,9 +258,12 @@ function createControlledStream(
   };
 }
 
-export function selectedMessageText(runtime: AssistantRuntime): string {
-  return runtime.thread
-    .getState()
+export function selectedMessageText(
+  controller: ChatRuntimeTestController,
+): string {
+  const selected = controller.getSelectedThread();
+  return controller
+    .getThread(selected.localThreadId)
     .messages.flatMap(
       (message) =>
         message.content as readonly { type: string; text?: string }[],
@@ -289,18 +275,15 @@ export function selectedMessageText(runtime: AssistantRuntime): string {
 
 export type RuntimeSnapshot = Readonly<{
   actions: SessionChatRuntimeDestructiveActions;
+  controller: ChatRuntimeTestController;
   deleteThread: ReturnType<typeof useThreadDelete>["deleteThread"];
   localThreadId: string;
   projectId: string;
-  runtime: AssistantRuntime;
 }>;
 
-function Probe({
-  onSnapshot,
-}: {
-  onSnapshot: (value: RuntimeSnapshot) => void;
-}) {
-  const runtime = useAssistantRuntime();
+type ProbeSnapshot = Omit<RuntimeSnapshot, "controller">;
+
+function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
   const actions = useSessionChatRuntimeDestructiveActions();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const {
@@ -322,23 +305,15 @@ function Probe({
       deleteThread,
       localThreadId,
       projectId: activeProjectId,
-      runtime,
     });
-  }, [
-    actions,
-    activeProjectId,
-    deleteThread,
-    localThreadId,
-    onSnapshot,
-    runtime,
-  ]);
+  }, [actions, activeProjectId, deleteThread, localThreadId, onSnapshot]);
   return null;
 }
 
 function ProjectKeyedProbe({
   onSnapshot,
 }: {
-  onSnapshot: (value: RuntimeSnapshot) => void;
+  onSnapshot: (value: ProbeSnapshot) => void;
 }) {
   const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
   return (
@@ -539,7 +514,7 @@ export type RuntimeHarness = Readonly<{
   releaseStreamResponse: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
-  runtimeIdentities: AssistantRuntime[];
+  runtimeIdentities: object[];
   selectRoute: (projectId: string, threadId?: string) => void;
   snapshot: () => RuntimeSnapshot;
   stream: (threadId: string) => ControlledStream;
@@ -631,7 +606,7 @@ export function renderRuntimeHarness(
     }>
   > = [];
   const routeUpdates: URLSearchParams[] = [];
-  const runtimeIdentities: AssistantRuntime[] = [];
+  const runtimeIdentities: object[] = [];
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
@@ -646,6 +621,7 @@ export function renderRuntimeHarness(
     return invalidateQueries(filters, options);
   }) as typeof queryClient.invalidateQueries;
   let latest: RuntimeSnapshot | undefined;
+  let testController: ChatRuntimeTestController | null = null;
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
   let replaceWorkspaceCapture: (() => void) | undefined;
   let selectionControls: SelectionFixtureControls | null = null;
@@ -729,9 +705,19 @@ export function renderRuntimeHarness(
         removeListener: () => undefined,
       }) satisfies MediaQueryList;
   }
-  const handleSnapshot = (snapshot: RuntimeSnapshot) => {
-    latest = snapshot;
-    runtimeIdentities.push(snapshot.runtime);
+  const handleSnapshot = (snapshot: ProbeSnapshot) => {
+    assert.ok(testController);
+    latest = { ...snapshot, controller: testController };
+    runtimeIdentities.push(testController.sessionIdentity);
+  };
+  const handleTestController = (
+    controller: ChatRuntimeTestController | null,
+  ) => {
+    testController = controller;
+    if (controller && latest) {
+      latest = { ...latest, controller };
+      runtimeIdentities.push(controller.sessionIdentity);
+    }
   };
   const handleSelectionControls = (
     controls: SelectionFixtureControls | null,
@@ -833,9 +819,9 @@ export function renderRuntimeHarness(
       resumeRequests.push({ streamId, threadId });
       const messages = (() => {
         try {
-          return (
-            latest?.runtime.threads.getById(threadId).getState().messages ?? []
-          ).map((message) => ({ id: message.id, role: message.role }));
+          return (latest?.controller.getThread(threadId).messages ?? []).map(
+            (message) => ({ id: message.id, role: message.role }),
+          );
         } catch {
           return [];
         }
@@ -1002,7 +988,7 @@ export function renderRuntimeHarness(
               { onChatThreadNavigation },
               createElement(
                 ChatRuntimeProvider,
-                null,
+                { onTestController: handleTestController },
                 createElement(
                   Fragment,
                   null,
@@ -1048,9 +1034,9 @@ export function renderRuntimeHarness(
     if (cleanupStarted) return;
     cleanupStarted = true;
     const cancelKnownRuns = () => {
-      const runtime = latest?.runtime;
-      if (!runtime) return;
-      const state = runtime.threads.getState();
+      const controller = latest?.controller;
+      if (!controller) return;
+      const state = controller.getThreadList();
       const threadIds = new Set([
         state.mainThreadId,
         state.newThreadId,
@@ -1060,7 +1046,7 @@ export function renderRuntimeHarness(
       for (const threadId of threadIds) {
         if (!threadId) continue;
         try {
-          runtime.threads.getById(threadId).cancelRun();
+          controller.cancelThread(threadId);
         } catch {
           // A concurrent delete may remove a runtime between the state read and cancel.
         }
@@ -1173,7 +1159,7 @@ export async function waitForRemoteThread(
 ): Promise<RuntimeSnapshot> {
   await waitFor(() => {
     assert.equal(
-      harness.snapshot().runtime.threads.mainItem.getState().remoteId,
+      harness.snapshot().controller.getSelectedThread().remoteThreadId,
       threadId,
     );
   }, boundedWait);
@@ -1188,43 +1174,33 @@ export async function waitForStream(
 }
 
 export async function waitForRunning(
-  runtime: AssistantRuntime,
+  controller: ChatRuntimeTestController,
   threadIds: readonly string[],
 ): Promise<void> {
   await waitFor(() => {
     for (const threadId of threadIds) {
-      assert.equal(
-        runtime.threads.getById(threadId).getState().isRunning,
-        true,
-      );
+      assert.equal(controller.getThread(threadId).isRunning, true);
     }
   }, boundedWait);
 }
 
 export async function waitForStopped(
-  runtime: AssistantRuntime,
+  controller: ChatRuntimeTestController,
   threadIds: readonly string[],
 ): Promise<void> {
   await waitFor(() => {
     for (const threadId of threadIds) {
-      assert.equal(
-        runtime.threads.getById(threadId).getState().isRunning,
-        false,
-      );
+      assert.equal(controller.getThread(threadId).isRunning, false);
     }
   }, boundedWait);
 }
 
 export async function appendRun(
-  runtime: AssistantRuntime,
+  controller: ChatRuntimeTestController,
   prompt: string,
 ): Promise<void> {
   await act(async () => {
-    runtime.thread.append({
-      role: "user",
-      content: [{ type: "text", text: prompt }],
-      runConfig,
-    });
+    controller.appendRunToSelected(prompt, runConfig.custom.mathReader);
   });
 }
 

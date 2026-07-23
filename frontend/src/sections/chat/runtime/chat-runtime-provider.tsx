@@ -6,7 +6,9 @@ import {
   AssistantRuntimeProvider,
   type AppendMessage,
   type AssistantRuntime,
+  type ComposerState,
   type RemoteThreadListAdapter,
+  type ThreadMessage,
   useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
@@ -38,13 +40,18 @@ import {
   updateChatThreadTitleForApi,
 } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { backendSelectionsForChat } from "@/lib/chat/scope";
 import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
+import {
+  sameVisibleWorkspaceScope,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
+import type { PendingSelectionEntry } from "@/providers/selection";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -55,6 +62,7 @@ import {
   mathReaderRunContext,
   prepareMathReaderStreamRequest,
   type AgentSettingsInput,
+  type MathReaderRunContext,
 } from "./stream-request";
 import {
   beginThreadInitialization,
@@ -95,19 +103,70 @@ type PendingThreadNavigation = ThreadRouteOwner &
   }>;
 
 type ChatRuntimeContextValue = Readonly<{
-  prepareRun: (
-    localThreadId: string,
-    remoteThreadId: string | undefined,
-    title: string,
-  ) => boolean;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
-  workspaceStateForThread: (
-    localThreadId: string,
-  ) => ThreadWorkspacePayload | null;
+  submitToLocalThread: (
+    input: SubmitToLocalThreadInput,
+  ) => Promise<SubmitToLocalThreadResult>;
 }>;
 
 export type DraftTransitionOutcome = "ready" | "superseded" | "failed";
+
+export type SubmitToLocalThreadInput = Readonly<{
+  localThreadId: string;
+  readPendingSelections: () => readonly PendingSelectionEntry[];
+}>;
+
+export type SubmitToLocalThreadResult =
+  | Readonly<{
+      type: "submitted";
+      pendingEntryIds: readonly string[];
+    }>
+  | Readonly<{ type: "ignored" }>
+  | Readonly<{
+      type: "blocked";
+      reason: "opening" | "missing-project" | "workspace-not-ready";
+    }>
+  | Readonly<{
+      type: "failed";
+      error: unknown;
+      wasDraft: boolean;
+    }>;
+
+export type ChatRuntimeObservedThread = Readonly<{
+  composer: Pick<ComposerState, "canSend" | "runConfig" | "text">;
+  isRunning: boolean;
+  messages: readonly ThreadMessage[];
+}>;
+
+export type ChatRuntimeTestController = Readonly<{
+  appendRunToSelected: (prompt: string, context: MathReaderRunContext) => void;
+  cancelThread: (threadId: string) => void;
+  deleteThreadItem: (threadId: string) => Promise<void>;
+  failNextSubmitAppend: (error: Error) => void;
+  failNextSwitchToNewThread: (error: Error) => void;
+  getSelectedThread: () => Readonly<{
+    localThreadId: string;
+    remoteThreadId: string | undefined;
+  }>;
+  getThread: (threadId: string) => ChatRuntimeObservedThread;
+  getThreadList: () => Readonly<{
+    archivedThreadIds: readonly string[];
+    mainThreadId: string;
+    newThreadId: string | undefined;
+    threadIds: readonly string[];
+  }>;
+  reloadSelectedMessageIfIdle: (messageId: string) => boolean;
+  sendComposer: (threadId: string) => void;
+  sessionIdentity: object;
+  setComposerText: (threadId: string, text: string) => void;
+  switchToThread: (threadId: string) => Promise<void>;
+}>;
+
+type ChatRuntimeProviderProps = Readonly<{
+  children?: ReactNode;
+  onTestController?: (controller: ChatRuntimeTestController | null) => void;
+}>;
 
 type RegisterStopHandler = (
   localThreadId: string,
@@ -139,7 +198,10 @@ export function useMathReaderChatRuntime(): ChatRuntimeContextValue {
   return value;
 }
 
-export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
+export function ChatRuntimeProvider({
+  children,
+  onTestController,
+}: ChatRuntimeProviderProps) {
   const queryClient = useQueryClient();
   const {
     apiUrl,
@@ -169,6 +231,10 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     new Map<string, () => Promise<ChatStopOutcome>>(),
   );
   const runtimeRef = useRef<AssistantRuntime | null>(null);
+  const testFaultsRef = useRef<{
+    submitAppend?: Error;
+    switchToNewThread?: Error;
+  }>({});
 
   const registerStopHandler = useCallback<RegisterStopHandler>(
     (localThreadId, handler) => {
@@ -241,8 +307,8 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       localThreadId: string,
       remoteThreadId: string | undefined,
       title: string,
+      scope: VisibleWorkspaceScope,
     ) => {
-      const scope = scopeRef.current;
       const canonicalId = remoteThreadId
         ? canonicalThreadId(remoteThreadId)
         : null;
@@ -283,7 +349,117 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       );
       return true;
     },
-    [claimOwnership, ownershipForCanonical, scopeRef, threadOwnerships],
+    [claimOwnership, ownershipForCanonical, threadOwnerships],
+  );
+
+  const submitToLocalThread = useCallback(
+    async ({
+      localThreadId,
+      readPendingSelections,
+    }: SubmitToLocalThreadInput): Promise<SubmitToLocalThreadResult> => {
+      const runtime = runtimeRef.current;
+      if (!runtime) return { type: "blocked", reason: "opening" };
+
+      const actionScope = {
+        apiUrl: scopeRef.current.apiUrl,
+        projectId: scopeRef.current.projectId,
+        threadId: scopeRef.current.threadId,
+      } satisfies VisibleWorkspaceScope;
+      if (!actionScope.projectId) {
+        return { type: "blocked", reason: "missing-project" };
+      }
+
+      let remoteThreadId: string | undefined;
+      try {
+        const initialThread = runtime.threads.getById(localThreadId);
+        const initialComposerState = initialThread.composer.getState();
+        const initialPending = readPendingSelections();
+        if (
+          initialThread.getState().isRunning ||
+          !initialComposerState.canSend ||
+          initialPending.some((entry) => entry.status === "resolving")
+        ) {
+          return { type: "ignored" };
+        }
+
+        const title = initialComposerState.text.trim();
+        if (!title) return { type: "ignored" };
+
+        remoteThreadId = runtime.threads
+          .getItemById(localThreadId)
+          .getState().remoteId;
+        if (!prepareRun(localThreadId, remoteThreadId, title, actionScope)) {
+          return { type: "blocked", reason: "opening" };
+        }
+
+        if (!remoteThreadId) {
+          await runtime.threads.getItemById(localThreadId).initialize();
+        }
+
+        // The route may have switched while initialization was pending. The
+        // local ID remains a stable alias after initialization, so always
+        // reacquire the exact thread that began this transaction.
+        const submittingThread = runtime.threads.getById(localThreadId);
+        const submittingComposer = submittingThread.composer;
+        const composerState = submittingComposer.getState();
+        const submittedText = composerState.text.trim();
+        const pending = readPendingSelections();
+        if (
+          submittingThread.getState().isRunning ||
+          !composerState.canSend ||
+          pending.some((entry) => entry.status === "resolving") ||
+          !submittedText
+        ) {
+          return { type: "ignored" };
+        }
+
+        const liveWorkspaceCapture = captureWorkspaceRef.current?.() ?? null;
+        const ownership = threadOwnerships.get(localThreadId);
+        const acknowledgedWorkspaceState =
+          ownership?.lifecycle.state === "ready"
+            ? ownership.lifecycle.workspaceState
+            : null;
+        const workspaceState =
+          liveWorkspaceCapture &&
+          sameVisibleWorkspaceScope(liveWorkspaceCapture.scope, actionScope)
+            ? liveWorkspaceCapture.payload
+            : acknowledgedWorkspaceState;
+        if (!workspaceState) {
+          return { type: "blocked", reason: "workspace-not-ready" };
+        }
+
+        const context: MathReaderRunContext = {
+          selections: backendSelectionsForChat(
+            pending.map((entry) => entry.selection),
+          ),
+          settings: agentSettingsRef.current,
+          workspaceState,
+        };
+        const injectedAppendFailure = testFaultsRef.current.submitAppend;
+        delete testFaultsRef.current.submitAppend;
+        if (injectedAppendFailure) throw injectedAppendFailure;
+
+        submittingThread.append({
+          role: "user",
+          content: [{ type: "text", text: submittedText }],
+          runConfig: { custom: { mathReader: context } },
+        });
+        submittingComposer.setText("");
+        return {
+          type: "submitted",
+          pendingEntryIds: pending.map((entry) => entry.id),
+        };
+      } catch (error) {
+        return { type: "failed", error, wasDraft: !remoteThreadId };
+      }
+    },
+    [
+      agentSettingsRef,
+      captureWorkspaceRef,
+      prepareRun,
+      scopeRef,
+      threadOwnerships,
+    ],
   );
 
   const navigateToOwnedThread = useCallback(
@@ -545,15 +721,88 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, [runtime]);
   const [initialThreadId] = useState(threadId);
-  const workspaceStateForThread = useCallback(
-    (localThreadId: string) => {
-      const ownership = threadOwnerships.get(localThreadId);
-      return ownership?.lifecycle.state === "ready"
-        ? ownership.lifecycle.workspaceState
-        : null;
-    },
-    [threadOwnerships],
-  );
+
+  const switchToNewThread = useCallback(async () => {
+    const injectedFailure = testFaultsRef.current.switchToNewThread;
+    delete testFaultsRef.current.switchToNewThread;
+    if (injectedFailure) throw injectedFailure;
+    await runtime.threads.switchToNewThread();
+  }, [runtime]);
+
+  const testController = useMemo<ChatRuntimeTestController>(() => {
+    const observeThread = (threadId: string): ChatRuntimeObservedThread => {
+      const thread = runtime.threads.getById(threadId);
+      const state = thread.getState();
+      const composer = thread.composer.getState();
+      return {
+        composer: {
+          canSend: composer.canSend,
+          runConfig: composer.runConfig,
+          text: composer.text,
+        },
+        isRunning: state.isRunning,
+        messages: state.messages,
+      };
+    };
+    return {
+      appendRunToSelected(prompt, context) {
+        runtime.thread.append({
+          role: "user",
+          content: [{ type: "text", text: prompt }],
+          runConfig: { custom: { mathReader: context } },
+        });
+      },
+      cancelThread(threadId) {
+        runtime.threads.getById(threadId).cancelRun();
+      },
+      deleteThreadItem(threadId) {
+        return runtime.threads.getItemById(threadId).delete();
+      },
+      failNextSubmitAppend(error) {
+        testFaultsRef.current.submitAppend = error;
+      },
+      failNextSwitchToNewThread(error) {
+        testFaultsRef.current.switchToNewThread = error;
+      },
+      getSelectedThread() {
+        const state = runtime.threads.mainItem.getState();
+        return {
+          localThreadId: state.id,
+          remoteThreadId: state.remoteId,
+        };
+      },
+      getThread: observeThread,
+      getThreadList() {
+        const state = runtime.threads.getState();
+        return {
+          archivedThreadIds: state.archivedThreadIds,
+          mainThreadId: state.mainThreadId,
+          newThreadId: state.newThreadId,
+          threadIds: state.threadIds,
+        };
+      },
+      reloadSelectedMessageIfIdle(messageId) {
+        if (runtime.thread.getState().isRunning) return false;
+        runtime.thread.getMessageById(messageId).reload();
+        return true;
+      },
+      sendComposer(threadId) {
+        runtime.threads.getById(threadId).composer.send();
+      },
+      sessionIdentity: {},
+      setComposerText(threadId, text) {
+        runtime.threads.getById(threadId).composer.setText(text);
+      },
+      switchToThread(threadId) {
+        return runtime.threads.switchToThread(threadId);
+      },
+    };
+  }, [runtime]);
+
+  useLayoutEffect(() => {
+    onTestController?.(testController);
+    return () => onTestController?.(null);
+  }, [onTestController, testController]);
 
   useEffect(() => {
     if (!initialThreadId) return;
@@ -569,7 +818,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         previous = runtime.threads.mainItem.getState();
       } catch {
         try {
-          await runtime.threads.switchToNewThread();
+          await switchToNewThread();
           previous = runtime.threads.mainItem.getState();
         } catch (switchError) {
           logApiError("Failed to select a new chat draft", switchError);
@@ -589,7 +838,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         !previousThreadState.isRunning;
 
       try {
-        await runtime.threads.switchToNewThread();
+        await switchToNewThread();
       } catch (error) {
         logApiError("Failed to select a new chat draft", error);
         return "failed";
@@ -627,6 +876,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       ownershipForCanonical,
       runtime,
       scopeRef,
+      switchToNewThread,
       threadOwnerships,
     ],
   );
@@ -682,7 +932,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatRuntimeContext.Provider
-      value={{ prepareRun, startNewDraft, stopRun, workspaceStateForThread }}
+      value={{ startNewDraft, stopRun, submitToLocalThread }}
     >
       <SessionChatRuntimeDestructiveActionsProvider
         actions={sessionRuntimeCleanupIndex}

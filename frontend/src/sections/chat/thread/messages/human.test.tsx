@@ -1,7 +1,6 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
@@ -14,7 +13,10 @@ import {
 } from "@assistant-ui/react";
 
 import type { HumanChatMessage } from "@/lib/chat/types";
+import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { HumanMessage } from "./human";
+
+ensureCssModuleHooks();
 
 const inertChatModel = {
   async run() {
@@ -38,6 +40,13 @@ function HumanMessageHarness({ message }: { message: HumanChatMessage }) {
       message,
       messageId: message.id,
     });
+  const RuntimeMessages = () => (
+    <ThreadPrimitive.Messages>
+      {({ message }) =>
+        message.role === "user" ? <RuntimeHumanMessage /> : null
+      }
+    </ThreadPrimitive.Messages>
+  );
 
   return createElement(
     AssistantRuntimeProvider,
@@ -48,35 +57,11 @@ function HumanMessageHarness({ message }: { message: HumanChatMessage }) {
       createElement(
         ThreadPrimitive.Viewport,
         null,
-        createElement(ThreadPrimitive.Messages, {
-          components: {
-            AssistantMessage: () => null,
-            UserMessage: RuntimeHumanMessage,
-          },
-        }),
+        createElement(RuntimeMessages),
       ),
     ),
   );
 }
-
-const cssLoaderSource = `
-export async function load(url, context, nextLoad) {
-  if (url.endsWith(".css")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: "export default {};"
-    };
-  }
-
-  return nextLoad(url, context);
-}
-`;
-
-register(
-  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
-  import.meta.url,
-);
 
 test("persisted human messages render one immutable sent card per plural selection", async () => {
   const message: HumanChatMessage = {
