@@ -76,7 +76,7 @@ def _assistant_metadata(
     citation_context: CitationContextMetadata | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
 ) -> ChatMessageMetadata | None:
-    """Build stored metadata for stream-only details that survive rehydration."""
+    """Build canonical metadata before the repository detaches it for the ORM."""
 
     metadata: ChatMessageMetadata = {}
     if persisted_ui_parts:

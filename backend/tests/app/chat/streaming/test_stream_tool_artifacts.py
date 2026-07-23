@@ -221,6 +221,37 @@ def test_rag_sources_data_part_persistence() -> None:
     ]
 
 
+def test_non_string_tool_output_is_detached_at_message_boundary() -> None:
+    message = ToolMessage(
+        content=[{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
+        name="list_project_documents",
+        tool_call_id="call-list",
+    )
+    output_result = tool_output_result(message)
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-list",
+        tool_name="list_project_documents",
+        tool_input={},
+        title="Listing documents",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-list",
+        output_result=output_result,
+        data_chunks=(),
+    )
+
+    message_content = message.content
+    assert isinstance(message_content, list)
+    provider_part = message_content[0]
+    assert isinstance(provider_part, dict)
+    provider_part["title"] = "Mutated provider value"
+
+    assert state.completed().persisted_ui_parts[1]["output"] == [
+        {"id": "doc-1", "title": "Notes", "status": "fully_indexed"}
+    ]
+
+
 @pytest.mark.parametrize(
     ("message", "artifact_type", "tool_call_id"),
     [

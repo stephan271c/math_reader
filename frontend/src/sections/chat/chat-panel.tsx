@@ -11,6 +11,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
 import { forkChatThreadAtMessageForApi } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { upsertProjectThread } from "@/lib/chat/threads/list-cache";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -204,6 +205,7 @@ export function ChatPanel() {
 
         try {
           setChatThreadDetailCache(queryClient, apiUrl, forked);
+          upsertProjectThread(queryClient, { apiUrl, projectId }, forked);
         } catch (error) {
           logApiError("Failed to publish the created chat fork", error);
         }

@@ -5,8 +5,8 @@ import {
   decodePdfRegions,
 } from "@/sections/chat/citations/contracts";
 import type {
+  AssistantChatMessage,
   RagSourceData,
-  RagSourcesData,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
 import {
@@ -325,52 +325,27 @@ function statementCitationSourceFromStatementSearchSource(
 }
 
 export function citationTargetsFromMessageParts(
-  parts: readonly unknown[],
+  parts: AssistantChatMessage["parts"],
 ): CitationTarget[] {
   const targets: CitationTarget[] = [];
   for (const part of parts) {
-    const ragData = ragSourcesDataFromPart(part);
-    if (ragData) {
-      for (const source of ragData.sources) {
+    if (part.type === "data-rag-sources") {
+      for (const source of part.data.sources) {
         const target = ragSourceTarget(source);
         if (target) targets.push(target);
       }
       continue;
     }
 
-    const statementData = statementSearchDataFromPart(part);
-    if (statementData) {
-      const source =
-        statementCitationSourceFromStatementSearchSource(statementData);
+    if (part.type === "data-statement-search-source") {
+      const source = statementCitationSourceFromStatementSearchSource(
+        part.data,
+      );
       if (source) targets.push(statementCitationTarget(source));
     }
   }
 
   return uniqueCitationTargets(targets);
-}
-
-function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
-  if (
-    !isObject(part) ||
-    part.type !== "data-rag-sources" ||
-    !("data" in part)
-  ) {
-    return null;
-  }
-  return part.data as RagSourcesData;
-}
-
-function statementSearchDataFromPart(
-  part: unknown,
-): StatementSearchSourceData | null {
-  if (
-    !isObject(part) ||
-    part.type !== "data-statement-search-source" ||
-    !("data" in part)
-  ) {
-    return null;
-  }
-  return part.data as StatementSearchSourceData;
 }
 
 function uniquePageIndicesFromRegions(

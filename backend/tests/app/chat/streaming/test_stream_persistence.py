@@ -10,6 +10,7 @@ from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.context.message_metadata_types import PersistedToolPart
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
+from app.chat.public_metadata import project_public_chat_message_metadata
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
 from app.chat.streaming.mapper import AssistantStreamState
@@ -195,6 +196,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         ),
     )
 
+    completed_tool = cast(PersistedToolPart, completed.persisted_ui_parts[1])
+    completed_tool["output"][0]["title"] = "Completed-state mutation"
+
     async with session_factory() as session:
         stored = await ChatRepository(session).get_message(
             thread_id,
@@ -203,10 +207,19 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         assert stored is not None
         assert stored.metadata_json is not None
         stored_tool = cast(PersistedToolPart, stored.metadata_json["ui_parts"][1])
+        assert stored_tool["output"][0]["title"] == "Notes"
+        projected = project_public_chat_message_metadata(
+            role=stored.role,
+            metadata=stored.metadata_json,
+        )
+        assert projected is not None
+        assert (
+            projected.model_dump(mode="json")["ui_parts"][1]["output"][0]["title"]
+            == "Notes"
+        )
         stored_tool["output"][0]["title"] = "ORM mutation"
 
-    completed_tool = cast(PersistedToolPart, completed.persisted_ui_parts[1])
-    assert completed_tool["output"][0]["title"] == "Notes"
+    assert completed_tool["output"][0]["title"] == "Completed-state mutation"
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(

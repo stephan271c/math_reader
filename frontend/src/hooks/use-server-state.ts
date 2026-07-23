@@ -23,7 +23,6 @@ import {
 import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
-  listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -79,20 +78,6 @@ export function useProjectDocuments(
   return useQuery<DocumentRead[], Error>({
     ...options,
     ...projectDocumentsQueryOptions(apiUrl, projectId),
-    enabled: queryEnabled([apiUrl, projectId], options?.enabled),
-  });
-}
-
-export function useProjectThreads(
-  apiUrl: string,
-  projectId: string,
-  options?: ServerQueryOptions<ChatThread[]>,
-) {
-  return useQuery<ChatThread[], Error>({
-    ...options,
-    queryKey: queryKeys.projectThreads(apiUrl, projectId),
-    queryFn: ({ signal }) =>
-      listProjectChatThreadsForApi(apiUrl, projectId, { signal }),
     enabled: queryEnabled([apiUrl, projectId], options?.enabled),
   });
 }

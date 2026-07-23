@@ -21,7 +21,6 @@ import {
   useChatThread,
   useProjectDocuments,
   useProjects,
-  useProjectThreads,
   useProjectThreadsInfinite,
   useThreadMessages,
 } from "./use-server-state";
@@ -48,17 +47,6 @@ function QueryHarness({
   queryClient?: QueryClient;
 }) {
   return createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
-function ProjectThreadsProbe({
-  apiUrl,
-  projectId,
-}: {
-  apiUrl: string;
-  projectId: string;
-}) {
-  useProjectThreads(apiUrl, projectId);
-  return null;
 }
 
 function ProjectsProbe({ apiUrl }: { apiUrl: string }) {
@@ -316,41 +304,6 @@ test("useChatThread waits for an after-mount update when detail data is already 
   });
 });
 
-test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let fetchCalls = 0;
-
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async () => {
-    fetchCalls += 1;
-    return Response.json([]);
-  };
-
-  render(
-    createElement(
-      QueryHarness,
-      null,
-      createElement(
-        TestFragment,
-        null,
-        createElement(ProjectThreadsProbe, {
-          apiUrl: "",
-          projectId: "project-1",
-        }),
-        createElement(ProjectThreadsProbe, {
-          apiUrl: "http://api.test",
-          projectId: "",
-        }),
-      ),
-    ),
-  );
-
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(fetchCalls, 0);
-});
-
 test("useProjectThreadsInfinite folder profile fetches 6 then appends 10 from rendered offset", async (t) => {
   await assertProjectThreadsInfiniteProfile(t, {
     appendLimit: 11,
@@ -527,8 +480,10 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
       createElement(
         TestFragment,
         null,
-        createElement(ProjectThreadsProbe, {
+        createElement(ProjectThreadsInfiniteProbe, {
           apiUrl: "http://api.test",
+          onSnapshot: () => undefined,
+          profile: PROJECT_FOLDER_THREAD_PREVIEW_PROFILE,
           projectId: "project-1",
         }),
         createElement(ThreadMessagesProbe, {

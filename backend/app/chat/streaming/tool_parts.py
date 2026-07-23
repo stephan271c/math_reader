@@ -7,6 +7,7 @@ create structured source events unless a contract is defined in this module.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn, cast
@@ -205,7 +206,7 @@ ParsedToolArtifact = StatementSearchSourcesArtifact | RagSourcesArtifact | ToolA
 
 @dataclass(frozen=True, slots=True)
 class ToolOutputResult:
-    """Normalized final state for a LangChain tool message."""
+    """Application-owned final state normalized from a LangChain tool message."""
 
     status: Literal["success", "error"]
     output: Any
@@ -370,9 +371,9 @@ def _required_rag_sources_artifact(
 
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
-    """Normalize a LangChain tool message before streaming or persistence."""
+    """Normalize and take ownership of tool output before stream persistence."""
 
-    output = _parse_tool_output(message.content)
+    output = _owned_tool_output(message.content)
     tool_name = required_tool_name(
         getattr(message, "name", None),
         context=f"Tool message for {str(message.tool_call_id)!r}",
@@ -480,13 +481,15 @@ def _raise_artifact_contract(message: str) -> NoReturn:
     raise ChatStreamArtifactContractError(message)
 
 
-def _parse_tool_output(content: object) -> Any:
+def _owned_tool_output(content: object) -> Any:
+    """Return output detached exactly once from its integration-owned message."""
+
     if isinstance(content, str):
         try:
             return json.loads(content)
         except json.JSONDecodeError:
             return content
-    return content
+    return deepcopy(content)
 
 
 def tool_step_title(tool_name: str) -> str:

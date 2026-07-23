@@ -114,12 +114,11 @@ def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None
     assert state.completed() is completed
 
 
-def test_completed_assistant_owns_detached_tool_values_and_seals_state() -> None:
+def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> None:
     tool_input: dict[str, Any] = {
         "query": "theorem",
         "filters": {"documents": ["doc-1"]},
     }
-    tool_output: list[dict[str, Any]] = [{"chunk_id": "chunk-1", "scores": [0.9]}]
     state = AssistantStreamState()
 
     assert state.start_tool_call(
@@ -133,12 +132,11 @@ def test_completed_assistant_owns_detached_tool_values_and_seals_state() -> None
         tool_call_id="call-1",
         output_result=ToolOutputResult(
             status="success",
-            output=tool_output,
+            output=[{"chunk_id": "chunk-1", "scores": [0.9]}],
             tool_name="retrieve_project_context",
         ),
         data_chunks=(),
     )
-    tool_output[0]["scores"].append(0.1)
 
     completed = state.completed()
 

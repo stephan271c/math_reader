@@ -10,7 +10,7 @@ type CanonicalOwnershipLookup = (
   canonicalThreadId: CanonicalThreadId,
 ) => CanonicalThreadOwner | null;
 
-export async function renameCanonicalThread(
+export async function renameCanonicalThread<TResult>(
   remoteId: CanonicalThreadId,
   title: string,
   ownershipForCanonical: CanonicalOwnershipLookup,
@@ -18,15 +18,15 @@ export async function renameCanonicalThread(
     apiUrl: string,
     remoteId: CanonicalThreadId,
     title: string,
-  ) => Promise<unknown>,
-): Promise<void> {
+  ) => Promise<TResult>,
+): Promise<TResult> {
   const owner = ownershipForCanonical(remoteId);
   if (!owner) {
     throw new Error(
       "Cannot rename a chat thread before its canonical owner is registered.",
     );
   }
-  await rename(owner.apiUrl, remoteId, title);
+  return rename(owner.apiUrl, remoteId, title);
 }
 
 export async function deleteCanonicalThread(

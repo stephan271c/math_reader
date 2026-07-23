@@ -176,7 +176,7 @@ class AssistantStreamState:
         if output_result.status == "error":
             updated["errorText"] = output_result.error_text or ""
         else:
-            updated["output"] = deepcopy(output_result.output)
+            updated["output"] = output_result.output
         self._persisted_ui_parts[index] = updated
 
         for chunk in data_chunks:

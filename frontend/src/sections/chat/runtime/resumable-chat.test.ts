@@ -199,15 +199,9 @@ test("only the newest completed record is parsed", (t) => {
   assert.deepEqual(parsed, ['{"type":"finish"}']);
 });
 
-test("a prior nested error record is not reparsed by later token records", (t) => {
-  const originalParse = JSON.parse;
-  const parsed: string[] = [];
-  t.mock.method(JSON, "parse", (source: string) => {
-    parsed.push(source);
-    return originalParse(source) as unknown;
-  });
+test("a prior nested error remains nonterminal after a multibyte token", () => {
   const prior = 'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n';
-  const current = 'data: {"type":"text-delta","delta":"next"}\n\n';
+  const current = 'data: {"type":"text-delta","delta":"π"}\n\n';
 
   assert.equal(
     isTerminalUiMessageStreamEvent(
@@ -216,7 +210,6 @@ test("a prior nested error record is not reparsed by later token records", (t) =
     ),
     false,
   );
-  assert.deepEqual(parsed, []);
 });
 
 test("terminal records support LF, CRLF, and multiline data fields", () => {
@@ -251,6 +244,7 @@ test("installed transport decodes split UTF-8 and clears only on the real termin
     'data: {"type":"text-delta","id":"text-1","delta":"π","tool":{"type":"error"}}',
     'data: {"type":"text-end","id":"text-1"}',
     'data: {"type":"finish","finishReason":"stop"}',
+    "data: [DONE]",
     "",
   ].join("\n\n");
   const bytes = new TextEncoder().encode(streamText);
@@ -258,12 +252,19 @@ test("installed transport decodes split UTF-8 and clears only on the real termin
   const piStart = bytes.findIndex((byte, index) =>
     pi.every((part, offset) => bytes[index + offset] === part),
   );
-  const finishStart = streamText.indexOf('"finish"');
+  const finish = new TextEncoder().encode('"finish"');
+  const finishStart = bytes.findIndex((byte, index) =>
+    finish.every((part, offset) => bytes[index + offset] === part),
+  );
+  const done = new TextEncoder().encode("data: [DONE]");
+  const doneStart = bytes.findIndex((byte, index) =>
+    done.every((part, offset) => bytes[index + offset] === part),
+  );
   const chunks = splitEncodedText(streamText, [
     piStart + 1,
     piStart + pi.length,
     finishStart + 3,
-    bytes.length - 1,
+    doneStart,
   ]);
   const transport = new AssistantChatTransport<PdfChatMessage>({
     api: `${apiUrl}/unused`,

@@ -106,7 +106,11 @@ test("generated thread responses reject assistant-ui local ids", async () => {
   await assert.rejects(
     withMockFetch(
       async () => jsonResponse([threadResponse("__LOCALID_0")]),
-      () => listProjectChatThreadsForApi(apiUrl, "project-1"),
+      () =>
+        listProjectChatThreadsForApi(apiUrl, "project-1", {
+          limit: 1,
+          offset: 0,
+        }),
     ),
     /initialization did not settle/,
   );

@@ -111,7 +111,10 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
   readNavigationIntent: () => ChatNavigationIntent;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
-  threadOwnerships: Map<string, ThreadOwnership>;
+  threadOwnerships: Readonly<{
+    get: (localThreadId: string) => ThreadOwnership | undefined;
+    set: (localThreadId: string, ownership: ThreadOwnership) => unknown;
+  }>;
 }>;
 
 function sameNavigationIntent(

@@ -7,6 +7,7 @@ import {
   claimThreadOwnership,
   completeThreadInitialization,
   consumeThreadNavigationIntent,
+  ThreadOwnershipDirectory,
 } from "./thread-ownership";
 
 const owner = { apiUrl: "http://owner.test", projectId: "project-a" };
@@ -133,4 +134,100 @@ test("ownership claims cannot bypass the initializing-to-ready transition", () =
     () => claimThreadOwnership(localThreadId, owner, candidate, initializing),
     /must complete through their candidate ID/,
   );
+});
+
+test("canonical ownership lookup performs one indexed operation for a large directory", () => {
+  let lookupOperations = 0;
+  const directory = new ThreadOwnershipDirectory({
+    onCanonicalLookup: () => {
+      lookupOperations += 1;
+    },
+  });
+  for (let index = 0; index < 2_000; index += 1) {
+    const canonicalId = canonicalThreadId(`canonical-thread-${index}`);
+    directory.claim(canonicalId, owner, canonicalId);
+  }
+
+  lookupOperations = 0;
+  const target = directory.getCanonical(
+    owner,
+    canonicalThreadId("canonical-thread-1999"),
+  );
+
+  assert.equal(target?.localThreadId, "canonical-thread-1999");
+  assert.equal(lookupOperations, 1);
+});
+
+test("directory promotion makes local and canonical keys resolve one ownership", () => {
+  const directory = new ThreadOwnershipDirectory();
+  const draft = directory.claim(localThreadId, owner, null);
+  const initializing = beginThreadInitialization(
+    draft,
+    candidate,
+    navigationIntent,
+    "Chat title",
+  );
+  directory.set(initializing);
+  const ready = completeThreadInitialization(
+    initializing,
+    candidate,
+    workspaceState,
+  );
+  directory.set(ready);
+
+  assert.equal(directory.get(localThreadId), ready);
+  assert.equal(directory.getCanonical(owner, candidate), ready);
+
+  const consumed = consumeThreadNavigationIntent(ready);
+  directory.set(consumed);
+  assert.equal(directory.getCanonical(owner, candidate), consumed);
+});
+
+test("directory rejects conflicting local claims without corrupting either index", () => {
+  const directory = new ThreadOwnershipDirectory();
+  const first = directory.claim("local-a", owner, candidate);
+  assert.throws(
+    () => directory.claim("local-without-draft", owner, candidate),
+    /incompatible local owner/,
+  );
+  const secondInitializing = beginThreadInitialization(
+    directory.claim("local-b", owner, null),
+    candidate,
+    navigationIntent,
+    "Conflicting title",
+  );
+  directory.set(secondInitializing);
+  const conflictingReady = completeThreadInitialization(
+    secondInitializing,
+    candidate,
+    workspaceState,
+  );
+
+  assert.throws(
+    () => directory.set(conflictingReady),
+    /incompatible local owner/,
+  );
+  assert.equal(directory.getCanonical(owner, candidate), first);
+  assert.equal(directory.get("local-b"), secondInitializing);
+});
+
+test("directory scopes canonical identity and removes both indexes on deletion and disposal", () => {
+  const directory = new ThreadOwnershipDirectory();
+  const otherOwner = {
+    apiUrl: "http://other-owner.test",
+    projectId: "project-b",
+  };
+  const first = directory.claim("local-a", owner, candidate);
+  const second = directory.claim("local-b", otherOwner, candidate);
+
+  assert.equal(directory.getCanonical(owner, candidate), first);
+  assert.equal(directory.getCanonical(otherOwner, candidate), second);
+  assert.equal(directory.delete("local-a"), true);
+  assert.equal(directory.get("local-a"), undefined);
+  assert.equal(directory.getCanonical(owner, candidate), null);
+  assert.equal(directory.getCanonical(otherOwner, candidate), second);
+
+  directory.clear();
+  assert.equal(directory.size, 0);
+  assert.equal(directory.getCanonical(otherOwner, candidate), null);
 });

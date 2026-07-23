@@ -216,15 +216,10 @@ export function isTerminalUiMessageStreamEvent(
     return false;
   }
   const candidate = newestCompletedTerminalCandidateRecord(accumulator);
-  if (
-    candidate === null ||
-    candidate.completedAt <= accumulator.length - chunk.byteLength
-  ) {
-    return false;
-  }
+  if (candidate === null) return false;
 
   const dataLines: string[] = [];
-  for (const line of candidate.record.split(/\r?\n/)) {
+  for (const line of candidate.split(/\r?\n/)) {
     if (line.startsWith("data:")) {
       dataLines.push(line.slice(5).trimStart());
     }
@@ -247,7 +242,7 @@ export function isTerminalUiMessageStreamEvent(
 
 function newestCompletedTerminalCandidateRecord(
   accumulator: string,
-): Readonly<{ completedAt: number; record: string }> | null {
+): string | null {
   const lastCompletedSeparator = Math.max(
     accumulator.lastIndexOf("\n\n"),
     accumulator.lastIndexOf("\r\n\r\n"),
@@ -264,7 +259,6 @@ function newestCompletedTerminalCandidateRecord(
   const recordEnd =
     nextLf < 0 ? nextCrlf : nextCrlf < 0 ? nextLf : Math.min(nextLf, nextCrlf);
   if (recordEnd < 0) return null;
-  const separatorLength = recordEnd === nextCrlf ? "\r\n\r\n".length : 2;
   const previousLf = accumulator.lastIndexOf("\n\n", discriminator);
   const previousCrlf = accumulator.lastIndexOf("\r\n\r\n", discriminator);
   const previousSeparator = Math.max(previousLf, previousCrlf);
@@ -273,10 +267,7 @@ function newestCompletedTerminalCandidateRecord(
       ? 0
       : previousSeparator +
         (previousSeparator === previousCrlf ? "\r\n\r\n".length : 2);
-  return {
-    completedAt: recordEnd + separatorLength,
-    record: accumulator.slice(recordStart, recordEnd),
-  };
+  return accumulator.slice(recordStart, recordEnd);
 }
 
 export function createCanonicalHydrationBarrier(): CanonicalHydrationBarrier {

@@ -24,6 +24,8 @@ class PersistedContentPart(TypedDict):
 
 
 class PersistedToolPart(TypedDict):
+    """Canonical tool value owned by completed assistant stream state."""
+
     type: str
     toolCallId: str
     state: Literal["input-available", "output-available", "output-error"]
@@ -34,6 +36,8 @@ class PersistedToolPart(TypedDict):
 
 
 class PersistedDataPart(TypedDict):
+    """Fresh protocol-model dump owned by completed assistant stream state."""
+
     type: str
     id: NotRequired[str]
     data: Any

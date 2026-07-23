@@ -398,10 +398,13 @@ def project_public_chat_message_metadata(
     role: ChatMessageRole,
     metadata: object,
 ) -> PublicChatMessageMetadata | None:
-    """Project the public allowlist and omit malformed members from legacy rows.
+    """Project the privacy allowlist and omit malformed members from legacy rows.
 
     This is the sole compatibility boundary for pre-contract stored metadata.
-    Canonical application-written rows are validated before persistence instead.
+    Current writers construct canonical parts at tool and stream boundaries;
+    repository persistence only detaches those values for ORM ownership. This
+    projector remains closed so canonical internal fields are never exposed by
+    default.
     """
 
     if not isinstance(metadata, Mapping):

@@ -1218,7 +1218,12 @@ def _normalize_thread_title(text: str) -> str:
 def _metadata_json_to_dict(
     metadata_json: ChatMetadataJson | None,
 ) -> dict[str, Any] | None:
-    """Validate metadata and detach its graph at the sole ORM ownership boundary."""
+    """Check allowed metadata keys and detach canonical values for ORM ownership.
+
+    Nested semantic contracts are established by their application writers and
+    trusted after SQL hydration; this boundary does not recursively revalidate
+    them.
+    """
 
     if metadata_json is None:
         return None
