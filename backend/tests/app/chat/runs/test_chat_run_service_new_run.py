@@ -24,7 +24,7 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.replacement import apply_replacement_plan
-from app.chat.runs.commands import EditSelectionRequest
+from app.chat.runs.commands import ExplicitEditSelections
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
@@ -482,9 +482,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
             human_message_id=admitted.human_message_id,
             payload=chat_edit_command(
                 message="edited question",
-                selection_request=EditSelectionRequest.explicit(
-                    selection_requests(selection)
-                ),
+                selection_intent=ExplicitEditSelections(selection_requests(selection)),
             ),
         )
         await apply_replacement_plan(

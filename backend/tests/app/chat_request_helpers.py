@@ -11,7 +11,8 @@ from app.chat.runs.commands import (
     ChatRegenerateCommand,
     ChatSubmitCommand,
     ChatWorkspaceInput,
-    EditSelectionRequest,
+    EditSelectionIntent,
+    OmittedEditSelections,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ActiveSelectionRequest
@@ -108,7 +109,9 @@ def chat_submit_command(
 def chat_edit_command(
     *,
     message: str,
-    selection_request: EditSelectionRequest = EditSelectionRequest.omitted(),
+    selection_intent: EditSelectionIntent[
+        ActiveSelectionRequest
+    ] = OmittedEditSelections(),
     workspace_state: ChatWorkspaceInput | None = None,
     agent_runtime_override: AgentRuntimeOverride | None = None,
 ) -> ChatEditCommand:
@@ -116,7 +119,7 @@ def chat_edit_command(
 
     return ChatEditCommand(
         message=message,
-        selection_request=selection_request,
+        selection_intent=selection_intent,
         workspace_state=workspace_state or chat_workspace_input(),
         agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
     )

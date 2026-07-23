@@ -18,7 +18,11 @@ from app.chat.runs.replacement import (
     EditReplacementPlan,
     apply_replacement_plan,
 )
-from app.chat.runs.message_metadata import EditSelectionCollectionKind
+from app.chat.runs.commands import (
+    EditSelectionIntent,
+    ExplicitEditSelections,
+    OmittedEditSelections,
+)
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
@@ -92,14 +96,16 @@ def _edit_replacement_plan(
     *,
     human_message_id: UUID,
     metadata_json: ChatMessageMetadata | None,
-    selection_collection_kind: EditSelectionCollectionKind = EditSelectionCollectionKind.OMITTED,
+    selection_intent: EditSelectionIntent[
+        ChatSelectionSnapshot
+    ] = OmittedEditSelections(),
 ) -> EditReplacementPlan:
     turn_id = uuid4()
     return EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
         delete_message_ids=(),
-        selection_collection_kind=selection_collection_kind,
+        selection_intent=selection_intent,
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
             metadata_json=metadata_json,
@@ -131,7 +137,7 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         human_message_id=human_message_id,
         turn_id=turn_id,
         delete_message_ids=(uuid4(),),
-        selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+        selection_intent=ExplicitEditSelections(selections),
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
             metadata_json=source_metadata,
@@ -153,9 +159,8 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
     restored = prepared.replacement_plan
 
     assert isinstance(restored, EditReplacementPlan)
-    assert restored.selection_collection_kind is (
-        EditSelectionCollectionKind.EXPLICIT_NONEMPTY
-    )
+    assert isinstance(restored.selection_intent, ExplicitEditSelections)
+    assert restored.selection_intent.selections == tuple(selections)
     assert restored.human_message_update.metadata_json == {
         "selections": [selection.to_metadata() for selection in selections],
         "empty_response": False,
@@ -267,7 +272,7 @@ async def test_edit_replacement_explicit_empty_removes_only_submitted_anchors(
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
                 metadata_json=None,
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
+                selection_intent=ExplicitEditSelections(()),
             ),
         )
         anchors = list(
@@ -328,7 +333,7 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
                 metadata_json={
                     "selections": [selection.to_metadata() for selection in grown]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(grown),
             ),
         )
         grown_anchors = await DocumentChatAnchorRepository(
@@ -375,7 +380,7 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
                         selection.to_metadata() for selection in reordered_and_shrunk
                     ]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(reordered_and_shrunk),
             ),
         )
         final_anchors = await DocumentChatAnchorRepository(
@@ -440,7 +445,7 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
                         selection.to_metadata() for selection in replacement_selections
                     ]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(replacement_selections),
             ),
         )
         staged = await DocumentChatAnchorRepository(

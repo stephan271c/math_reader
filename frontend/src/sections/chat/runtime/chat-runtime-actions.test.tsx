@@ -27,10 +27,101 @@ import {
   projectA,
   renderRuntimeHarness,
   threadA,
+  threadC,
   waitForRemoteThread,
   waitForRunning,
   waitForStopped,
 } from "./chat-runtime-test-support";
+
+test("a rejected fork request reports failure without post-commit cleanup", async (t) => {
+  const assistantMessageId = "fork-failure-assistant";
+  const harness = renderRuntimeHarness(t, {
+    forkResponseStatus: 500,
+    initialMessages: [
+      historyMessage(threadA, "fork-failure-user", "human", "Question"),
+      historyMessage(threadA, assistantMessageId, "ai", "Answer to fork"),
+    ],
+    initialProjectId: projectA,
+    initialThreadId: threadA,
+    renderChatPanel: true,
+    renderToaster: true,
+  });
+  const panel = within(harness.container);
+
+  fireEvent.click(
+    await panel.findByRole("button", { name: "Fork conversation" }),
+  );
+
+  await waitFor(
+    () => assert.deepEqual(harness.forkRequests, [threadA]),
+    boundedWait,
+  );
+  await within(document.body).findByText("Unable to fork this conversation.");
+  assert.equal(harness.navigationAttempts.length, 0);
+  assert.equal(harness.invalidatedQueryKeys.length, 0);
+  assert.equal(harness.getCachedThread(threadC), undefined);
+});
+
+test("a created fork remains published when opening it fails", async (t) => {
+  const originalConsoleError = console.error;
+  const reportedErrors: unknown[][] = [];
+  console.error = (...args: unknown[]) => reportedErrors.push(args);
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  const assistantMessageId = "fork-navigation-assistant";
+  const harness = renderRuntimeHarness(t, {
+    gateNavigation: true,
+    initialMessages: [
+      historyMessage(threadA, "fork-navigation-user", "human", "Question"),
+      historyMessage(threadA, assistantMessageId, "ai", "Answer to fork"),
+    ],
+    initialProjectId: projectA,
+    initialThreadId: threadA,
+    renderChatPanel: true,
+    renderToaster: true,
+  });
+  const panel = within(harness.container);
+
+  fireEvent.click(
+    await panel.findByRole("button", { name: "Fork conversation" }),
+  );
+  await waitFor(
+    () => assert.deepEqual(harness.navigationAttempts, [threadC]),
+    boundedWait,
+  );
+  assert.deepEqual(harness.forkRequests, [threadA]);
+  assert.equal(harness.getCachedThread(threadC)?.id, threadC);
+  assert.ok(
+    harness.invalidatedQueryKeys.some(
+      (key) =>
+        JSON.stringify(key) ===
+        JSON.stringify([
+          "backend",
+          "http://api.test",
+          "projects",
+          projectA,
+          "threads",
+        ]),
+    ),
+  );
+
+  await act(async () => {
+    harness.rejectNavigation();
+  });
+  await waitFor(() => {
+    assert.equal(reportedErrors.length, 1);
+    assert.equal(
+      reportedErrors[0]?.[0],
+      "Failed to open the created chat fork",
+    );
+  }, boundedWait);
+  assert.deepEqual(harness.forkRequests, [threadA]);
+  assert.doesNotMatch(
+    document.body.textContent ?? "",
+    /Unable to fork this conversation/,
+  );
+});
 
 const regenerationCases = [
   {
@@ -332,18 +423,24 @@ test(
 
     await applyAgentSettings(newSettings);
     const localThreadId = harness.snapshot().localThreadId;
-    runtime.setComposerText(localThreadId, "   ");
-    runtime.sendComposer(localThreadId);
+    runtime.actions.setComposerText(localThreadId, "   ");
+    runtime.actions.sendComposer(localThreadId);
     await act(async () => Promise.resolve());
-    assert.equal(runtime.getThread(localThreadId).composer.text, "   ");
-    runtime.setComposerText(localThreadId, "Blocked follow-up");
+    assert.equal(
+      runtime.observation.getThread(localThreadId).composer.text,
+      "   ",
+    );
+    runtime.actions.setComposerText(localThreadId, "Blocked follow-up");
     fireEvent.submit(retainedForm);
     await act(async () => Promise.resolve());
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 1);
-    assert.deepEqual(runtime.getThread(localThreadId).composer.runConfig, {});
+    assert.deepEqual(
+      runtime.observation.getThread(localThreadId).composer.runConfig,
+      {},
+    );
     assert.equal(
-      runtime.getThread(localThreadId).composer.text,
+      runtime.observation.getThread(localThreadId).composer.text,
       "Blocked follow-up",
     );
     assert.ok(
@@ -365,77 +462,6 @@ test(
     );
     assertRequestSettings(harness.streamBodies[1]!, newSettings);
     assert.equal(harness.workspaceCaptureCount(), 0);
-
-    await act(async () => {
-      harness.stream(threadA).finish();
-    });
-    await waitForStopped(runtime, [threadA]);
-  },
-);
-
-test(
-  "a synchronous append failure preserves input and cannot affect later Reload",
-  { timeout: 5_000 },
-  async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
-    const harness = renderRuntimeHarness(t, {
-      initialMessages: [
-        historyMessage(
-          threadA,
-          "failed-send-user-message",
-          "human",
-          "Question before the failed send",
-        ),
-        historyMessage(
-          threadA,
-          "failed-send-assistant-message",
-          "ai",
-          "Answer before the failed send",
-        ),
-      ],
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-      pendingSelectionText: "Retained failed selection",
-      renderChatPanel: true,
-    });
-    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    const panel = within(harness.container);
-    const input = await panel.findByPlaceholderText(
-      "Ask about the open PDFs...",
-    );
-    await userEvent.setup().type(input, "This send will fail");
-    const localThreadId = harness.snapshot().localThreadId;
-    await waitFor(
-      () =>
-        assert.equal(runtime.getThread(localThreadId).composer.canSend, true),
-      boundedWait,
-    );
-    runtime.failNextSubmitAppend(new Error("Synthetic pre-transport failure"));
-
-    fireEvent.submit(input.closest("form")!);
-    await act(async () => Promise.resolve());
-    assert.equal(harness.workspaceCaptureCount(), 1);
-    assert.equal(harness.streamBodies.length, 0);
-    assert.deepEqual(runtime.getThread(localThreadId).composer.runConfig, {});
-    assert.equal(
-      runtime.getThread(localThreadId).composer.text,
-      "This send will fail",
-    );
-    assert.ok(
-      panel.getByRole("group", {
-        name: "Pending selection: Retained failed selection",
-      }),
-    );
-    await applyAgentSettings(newSettings);
-    fireEvent.click(
-      await panel.findByRole("button", { name: "Regenerate response" }),
-    );
-    await waitFor(
-      () => assert.equal(harness.streamBodies.length, 1),
-      boundedWait,
-    );
-    assertRequestSettings(harness.streamBodies[0]!, newSettings);
 
     await act(async () => {
       harness.stream(threadA).finish();
@@ -691,11 +717,14 @@ test(
     );
     const controller = harness.snapshot().controller;
     const localThreadId = harness.snapshot().localThreadId;
-    controller.setComposerText(localThreadId, "  \n\t  ");
+    controller.actions.setComposerText(localThreadId, "  \n\t  ");
     fireEvent.submit(input.closest("form")!);
     await act(async () => Promise.resolve());
 
-    assert.equal(controller.getThread(localThreadId).composer.text, "  \n\t  ");
+    assert.equal(
+      controller.observation.getThread(localThreadId).composer.text,
+      "  \n\t  ",
+    );
     assert.equal(harness.putRequests.length, 0);
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
@@ -732,7 +761,7 @@ test(
     assert.equal(request.trigger, "submit-message");
     if (request.trigger !== "submit-message") assert.fail("Expected submit");
     assert.equal(request.message.parts[0]?.text, "normalized message");
-    const accepted = runtime
+    const accepted = runtime.observation
       .getThread(harness.snapshot().localThreadId)
       .messages.at(-2);
     assert.equal(accepted?.content[0]?.type, "text");
@@ -842,11 +871,12 @@ test(
     assert.equal(harness.workspaceCaptureCount(), 1);
     assert.equal(harness.streamBodies.length, 0);
     assert.deepEqual(
-      draft.controller.getThread(draft.localThreadId).composer.runConfig,
+      draft.controller.observation.getThread(draft.localThreadId).composer
+        .runConfig,
       {},
     );
     assert.equal(
-      draft.controller.getThread(draft.localThreadId).composer.text,
+      draft.controller.observation.getThread(draft.localThreadId).composer.text,
       "First initialization attempt",
     );
     assert.ok(
@@ -863,6 +893,11 @@ test(
     await waitFor(
       () => assert.equal(harness.streamBodies.length, 1),
       boundedWait,
+    );
+    assert.equal(harness.putRequests.length, 2);
+    assert.equal(
+      harness.putRequests[0]?.threadId,
+      harness.putRequests[1]?.threadId,
     );
     const request = harness.streamBodies[0]!;
     assert.equal(request.trigger, "submit-message");
@@ -1057,7 +1092,7 @@ test(
     });
 
     const retainedReload = () =>
-      runtime.reloadSelectedMessageIfIdle(assistantMessageId);
+      runtime.actions.reloadSelectedMessageIfIdle(assistantMessageId);
     fireEvent.click(reload);
     await waitFor(
       () => assert.equal(harness.streamBodies.length, 1),

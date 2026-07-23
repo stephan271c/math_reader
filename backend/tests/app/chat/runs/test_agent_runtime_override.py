@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from app.chat.routes import (
     _project_edit_stream_command,
-    _project_regenerate_stream_command,
     _project_submit_stream_command,
 )
 from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
@@ -80,7 +79,9 @@ def _command(
         _request_body(variant, runtime_fields)
     ).root
     if isinstance(request, ChatStreamRegenerateRequest):
-        return _project_regenerate_stream_command(request)
+        return ChatRegenerateCommand(
+            agent_runtime_override=request.agent_runtime_override
+        )
     assert isinstance(request, ChatStreamSubmitRequest)
     if variant == "edit":
         return _project_edit_stream_command(request)

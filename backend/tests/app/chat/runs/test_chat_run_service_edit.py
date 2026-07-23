@@ -22,8 +22,6 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
     ChatSelectionsMetadataInvalidError,
-    EditSelectionCollectionKind,
-    EditSelectionCollectionState,
     coerce_chat_message_metadata,
     edited_message_metadata,
     stored_message_selections,
@@ -33,7 +31,7 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
-from app.chat.runs.commands import EditSelectionRequest, EditSelectionRequestKind
+from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.chat.schemas import ChatStreamRequest
 from app.projects.models import ProjectDocument
 
@@ -109,7 +107,9 @@ def test_public_edit_request_rejects_invalid_selection_collection_member(
         )
 
 
-def test_edit_selection_request_enforces_command_intent_invariants() -> None:
+def test_explicit_edit_selection_intent_is_immutable_and_distinct_from_omission() -> (
+    None
+):
     [selection] = selection_requests(
         {
             "document_id": str(uuid4()),
@@ -123,13 +123,18 @@ def test_edit_selection_request_enforces_command_intent_invariants() -> None:
         }
     )
 
-    with pytest.raises(ValueError, match="requires values"):
-        EditSelectionRequest(EditSelectionRequestKind.EXPLICIT_NONEMPTY)
-    with pytest.raises(ValueError, match="cannot carry values"):
-        EditSelectionRequest(EditSelectionRequestKind.OMITTED, (selection,))
+    source = [selection]
+    explicit = ExplicitEditSelections(source)
+
+    source.clear()
+
+    assert explicit.selections == (selection,)
+    assert isinstance(explicit.selections, tuple)
+    assert not isinstance(explicit, OmittedEditSelections)
+    assert ExplicitEditSelections([]).selections == ()
 
 
-def test_edit_selection_collection_state_controls_next_metadata() -> None:
+def test_edit_selection_intent_controls_next_metadata() -> None:
     selection_metadata = {
         "document_id": str(uuid4()),
         "text": "selected text",
@@ -160,25 +165,17 @@ def test_edit_selection_collection_state_controls_next_metadata() -> None:
     )
 
     assert edited_message_metadata(
-        selection_collection_state=EditSelectionCollectionState.omitted(),
+        selection_intent=OmittedEditSelections(),
         human_message=human_message,
     ) == {"other": "metadata", "selections": [selection.to_metadata()]}
     assert edited_message_metadata(
-        selection_collection_state=EditSelectionCollectionState.explicit_empty(),
+        selection_intent=ExplicitEditSelections([]),
         human_message=human_message,
     ) == {"other": "metadata"}
     assert edited_message_metadata(
-        selection_collection_state=EditSelectionCollectionState.explicit_nonempty(
-            [explicit_selection]
-        ),
+        selection_intent=ExplicitEditSelections([explicit_selection]),
         human_message=human_message,
     ) == {"other": "metadata", "selections": [explicit_selection.to_metadata()]}
-
-    with pytest.raises(ValueError, match="cannot carry selections"):
-        EditSelectionCollectionState(
-            kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
-            selections=[selection],
-        )
 
 
 @pytest.mark.parametrize(
@@ -218,17 +215,15 @@ def test_selection_metadata_helpers_reject_present_non_object_with_identity() ->
         lambda: stored_message_selections(message),
         lambda: coerce_chat_message_metadata(message),
         lambda: edited_message_metadata(
-            selection_collection_state=EditSelectionCollectionState.omitted(),
+            selection_intent=OmittedEditSelections(),
             human_message=message,
         ),
         lambda: edited_message_metadata(
-            selection_collection_state=EditSelectionCollectionState.explicit_empty(),
+            selection_intent=ExplicitEditSelections([]),
             human_message=message,
         ),
         lambda: edited_message_metadata(
-            selection_collection_state=EditSelectionCollectionState.explicit_nonempty(
-                [selection]
-            ),
+            selection_intent=ExplicitEditSelections([selection]),
             human_message=message,
         ),
     )
@@ -580,7 +575,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
                     human_message_id=human_id,
                     payload=chat_edit_command(
                         message="rejected replacement",
-                        selection_request=EditSelectionRequest.explicit(
+                        selection_intent=ExplicitEditSelections(
                             selection_requests(*selections)
                         ),
                         workspace_state=chat_workspace_input(
@@ -776,9 +771,7 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         "second historical excerpt",
     ]
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.selection_collection_kind is (
-        EditSelectionCollectionKind.OMITTED
-    )
+    assert isinstance(prepared.replacement_plan.selection_intent, OmittedEditSelections)
     assert prepared.replacement_plan.human_message_update.metadata_json == {
         "selections": historical_selections
     }
@@ -808,7 +801,7 @@ async def test_prepare_edit_clears_selection_in_human_update(
             human_message_id=human_id,
             payload=chat_edit_command(
                 message="new question",
-                selection_request=EditSelectionRequest.explicit(()),
+                selection_intent=ExplicitEditSelections(()),
             ),
         )
 
@@ -860,7 +853,7 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
             human_message_id=human_id,
             payload=chat_edit_command(
                 message="new question",
-                selection_request=EditSelectionRequest.explicit(
+                selection_intent=ExplicitEditSelections(
                     selection_requests(*replacement_selections)
                 ),
             ),
@@ -874,8 +867,8 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
         item.to_metadata() for item in prepared.context.selections
     ] == admitted_replacement_selections
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.selection_collection_kind is (
-        EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+    assert isinstance(
+        prepared.replacement_plan.selection_intent, ExplicitEditSelections
     )
     assert prepared.replacement_plan.human_message_update.metadata_json == {
         "empty_response": False,
@@ -914,7 +907,7 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
             human_message_id=human_id,
             payload=chat_edit_command(
                 message="new question",
-                selection_request=EditSelectionRequest.explicit(()),
+                selection_intent=ExplicitEditSelections(()),
             ),
         )
 
@@ -987,7 +980,7 @@ async def test_prepare_edit_rejects_present_non_object_message_metadata(
     payload = (
         chat_edit_command(
             message="new question",
-            selection_request=EditSelectionRequest.explicit(()),
+            selection_intent=ExplicitEditSelections(()),
         )
         if explicit_empty
         else chat_edit_command(message="new question")

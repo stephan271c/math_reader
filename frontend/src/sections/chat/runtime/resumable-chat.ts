@@ -41,6 +41,16 @@ type StreamStorageOwner = Readonly<{
   scope: ResumableChatScope;
 }>;
 
+type StreamCaptureState =
+  | Readonly<{ state: "idle" }>
+  | Readonly<{ state: "capturing"; owner: StreamStorageOwner }>
+  | Readonly<{ state: "headerless"; owner: StreamStorageOwner }>
+  | Readonly<{
+      state: "active";
+      owner: StreamStorageOwner;
+      identity: ResumableChatStreamIdentity;
+    }>;
+
 function sessionStorageOrNull(): Storage | null {
   if (typeof window === "undefined") return null;
   try {
@@ -59,11 +69,9 @@ export function createThreadResumableStorage(
   getScope: () => ResumableChatScope | null,
 ): ThreadResumableStorage {
   const memoryByKey = new Map<string, string>();
-  let activeStream: ResumableChatStreamIdentity | null = null;
-  let captureOwner: StreamStorageOwner | null = null;
+  let captureState: StreamCaptureState = { state: "idle" };
   let refreshCandidate: ResumableChatStreamIdentity | null = null;
   let refreshRecoveryArmed = false;
-  let streamIdCapturePending = false;
   const streamWaiters = new Set<
     (identity: ResumableChatStreamIdentity | null) => void
   >();
@@ -76,7 +84,6 @@ export function createThreadResumableStorage(
   const settleStreamWaiters = (
     identity: ResumableChatStreamIdentity | null,
   ) => {
-    streamIdCapturePending = false;
     for (const resolve of streamWaiters) resolve(identity);
     streamWaiters.clear();
   };
@@ -99,12 +106,14 @@ export function createThreadResumableStorage(
   };
 
   const readCurrent = (): ResumableChatStreamIdentity | null => {
-    if (activeStream) return activeStream;
-    if (captureOwner) return null;
+    if (captureState.state === "active") return captureState.identity;
+    if (captureState.state !== "idle") return null;
     const scope = getScope();
     if (!scope) return null;
-    activeStream = readOwner(ownerForScope(scope));
-    return activeStream;
+    const owner = ownerForScope(scope);
+    const identity = readOwner(owner);
+    if (identity) captureState = { state: "active", owner, identity };
+    return identity;
   };
 
   return {
@@ -113,11 +122,10 @@ export function createThreadResumableStorage(
       refreshRecoveryArmed = true;
     },
     beginStreamIdCapture(scope) {
-      if (captureOwner || activeStream) {
+      if (captureState.state !== "idle") {
         throw new Error("A resumable stream ID capture is already active.");
       }
-      captureOwner = ownerForScope(scope);
-      streamIdCapturePending = true;
+      captureState = { state: "capturing", owner: ownerForScope(scope) };
     },
     getActiveStream() {
       return readCurrent();
@@ -126,7 +134,7 @@ export function createThreadResumableStorage(
       return readCurrent()?.streamId ?? null;
     },
     getSubmissionScope() {
-      return captureOwner?.scope ?? activeStream?.scope ?? null;
+      return captureState.state === "idle" ? null : captureState.owner.scope;
     },
     hasRefreshRecoveryCandidate() {
       return refreshCandidate !== null;
@@ -138,15 +146,16 @@ export function createThreadResumableStorage(
       );
     },
     setStreamId(streamId) {
-      if (!streamIdCapturePending || !captureOwner) {
+      if (captureState.state !== "capturing") {
         throw new Error(
           "Resumable stream ID arrived without a submission scope.",
         );
       }
-      const owner = captureOwner;
-      activeStream = { scope: owner.scope, streamId };
+      const owner = captureState.owner;
+      const identity = { scope: owner.scope, streamId };
+      captureState = { state: "active", owner, identity };
       memoryByKey.set(owner.key, streamId);
-      settleStreamWaiters(activeStream);
+      settleStreamWaiters(identity);
       const storage = sessionStorageOrNull();
       if (!storage) return;
       try {
@@ -156,13 +165,10 @@ export function createThreadResumableStorage(
       }
     },
     clear() {
-      const owner = activeStream
-        ? ownerForScope(activeStream.scope)
-        : captureOwner;
+      const owner = captureState.state === "idle" ? null : captureState.owner;
       refreshCandidate = null;
+      captureState = { state: "idle" };
       settleStreamWaiters(null);
-      activeStream = null;
-      captureOwner = null;
       if (!owner) return;
       memoryByKey.delete(owner.key);
       const storage = sessionStorageOrNull();
@@ -174,11 +180,17 @@ export function createThreadResumableStorage(
       }
     },
     settleStreamIdCapture() {
+      if (captureState.state === "capturing") {
+        captureState = {
+          state: "headerless",
+          owner: captureState.owner,
+        };
+      }
       settleStreamWaiters(null);
     },
     waitForActiveStream(signal) {
       const current = readCurrent();
-      if (current || !streamIdCapturePending || signal.aborted) {
+      if (current || captureState.state !== "capturing" || signal.aborted) {
         return Promise.resolve(current);
       }
       return new Promise((resolve) => {

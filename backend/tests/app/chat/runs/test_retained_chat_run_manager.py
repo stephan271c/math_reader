@@ -589,7 +589,6 @@ async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
         run.byte_count,
         run.delivery_outcome,
         run.settled_at,
-        run.indexed,
         manager._runs_by_stream.get(run.stream_id),
         manager._active_by_thread.get(run.thread_id),
         run.settled.result(),
@@ -618,7 +617,6 @@ async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
         run.byte_count,
         run.delivery_outcome,
         run.settled_at,
-        run.indexed,
         manager._runs_by_stream.get(run.stream_id),
         manager._active_by_thread.get(run.thread_id),
         run.settled.result(),
@@ -669,13 +667,13 @@ async def test_cancellation_reports_completion_when_stream_commit_won() -> None:
 async def test_immediate_stop_awaits_run_settlement_before_producer_starts() -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     prepared = _prepared(uuid4())
-    producer_started = False
+    producer_entered = False
 
     async def stream(
         _prepared: PreparedChatRun,
     ) -> AsyncGenerator[StreamChunk, None]:
-        nonlocal producer_started
-        producer_started = True
+        nonlocal producer_entered
+        producer_entered = True
         yield StartChunk(messageId=str(uuid4()))
 
     admitted = await _start(manager, prepared, stream)
@@ -687,7 +685,7 @@ async def test_immediate_stop_awaits_run_settlement_before_producer_starts() -> 
         )
         is RetainedChatRunOutcome.CANCELLED
     )
-    assert not producer_started
+    assert not producer_entered
     assert await _bytes(admitted.reader) == b""
     await manager.shutdown()
 
@@ -841,13 +839,13 @@ async def test_immediate_thread_quiescence_settles_prestart_cancellation() -> No
     manager = RetainedChatRunManager(_PreparationAuthority())
     project_id = uuid4()
     prepared = _prepared(uuid4(), project_id=project_id)
-    producer_started = False
+    producer_entered = False
 
     async def stream(
         _prepared: PreparedChatRun,
     ) -> AsyncGenerator[StreamChunk, None]:
-        nonlocal producer_started
-        producer_started = True
+        nonlocal producer_entered
+        producer_entered = True
         yield StartChunk(messageId=str(uuid4()))
 
     admission = await _start(manager, prepared, stream)
@@ -857,7 +855,7 @@ async def test_immediate_thread_quiescence_settles_prestart_cancellation() -> No
         thread_id=prepared.thread_id,
         project_id=project_id,
     ):
-        assert not producer_started
+        assert not producer_entered
         assert not await manager.is_thread_active(prepared.thread_id)
         await manager.remove_thread_lifecycle((prepared.thread_id,))
 

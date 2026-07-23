@@ -4,6 +4,7 @@
 
 import { createContext, use, type ReactNode } from "react";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { logApiError } from "@/lib/frontend-logger";
 
 export type SessionChatRuntimeTarget = Readonly<{
   apiUrl: string;
@@ -52,8 +53,8 @@ export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestruc
     for (const registered of matches) {
       try {
         registered.detach();
-      } catch {
-        // Confirmed backend deletion must not be reported as a failed command.
+      } catch (error) {
+        logApiError("Failed to detach the deleted chat thread reader", error);
       } finally {
         const key = runtimeKey(registered.target);
         if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);
@@ -70,8 +71,8 @@ export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestruc
     for (const registered of matches) {
       try {
         registered.detach();
-      } catch {
-        // Continue detaching the project's remaining readers.
+      } catch (error) {
+        logApiError("Failed to detach a deleted project chat reader", error);
       } finally {
         const key = runtimeKey(registered.target);
         if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);

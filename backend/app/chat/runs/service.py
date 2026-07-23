@@ -28,8 +28,6 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
-    EditSelectionCollectionKind,
-    EditSelectionCollectionState,
     edit_selections_or_message_selections as _edit_selections_or_message_selections,
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
@@ -40,7 +38,9 @@ from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    EditSelectionRequestKind,
+    EditSelectionIntent,
+    ExplicitEditSelections,
+    OmittedEditSelections,
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
@@ -55,6 +55,7 @@ from app.chat.runs.regeneration import (
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
+from app.chat.schemas import ActiveSelectionRequest
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
 )
@@ -233,7 +234,7 @@ def _copy_replacement_plan(
             human_message_id=plan.human_message_id,
             turn_id=plan.turn_id,
             delete_message_ids=plan.delete_message_ids,
-            selection_collection_kind=plan.selection_collection_kind,
+            selection_intent=plan.selection_intent,
             human_message_update=ChatMessageUpdatePlan(
                 content=plan.human_message_update.content,
                 metadata_json=deepcopy(plan.human_message_update.metadata_json),
@@ -462,25 +463,25 @@ class ChatRunService:
             session=self.session,
             project_id=thread.project_id,
         )
-        selection_collection_state = await _edit_selection_collection_state(
-            payload,
+        selection_intent = await _admit_edit_selection_intent(
+            payload.selection_intent,
             document_loader=document_loader,
         )
         selections = _edit_selections_or_message_selections(
-            selection_collection_state=selection_collection_state,
+            selection_intent=selection_intent,
             human_message=human_message,
         )
         if (
-            selection_collection_state.kind
-            is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+            isinstance(payload.selection_intent, ExplicitEditSelections)
+            and payload.selection_intent.selections
         ):
             _log_selection_debug_metrics(
-                selections=payload.selections,
+                selections=payload.selection_intent.selections,
                 thread_id=thread_id,
                 human_message_id=human_message_id,
             )
         next_metadata = _edited_message_metadata(
-            selection_collection_state=selection_collection_state,
+            selection_intent=selection_intent,
             human_message=human_message,
         )
         following_messages = await self.repository.list_visible_messages_after(
@@ -525,7 +526,7 @@ class ChatRunService:
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
-                selection_collection_kind=selection_collection_state.kind,
+                selection_intent=selection_intent,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     metadata_json=next_metadata,
@@ -698,24 +699,18 @@ def _require_latest_human_message(
     return target
 
 
-async def _edit_selection_collection_state(
-    payload: ChatEditCommand,
+async def _admit_edit_selection_intent(
+    selection_intent: EditSelectionIntent[ActiveSelectionRequest],
     *,
     document_loader: CachedProjectDocumentLoader,
-) -> EditSelectionCollectionState:
-    """Preserve omitted/empty/non-empty collection semantics from the payload."""
+) -> EditSelectionIntent[ChatSelectionSnapshot]:
+    """Admit explicit selections while preserving omission as domain state."""
 
-    if payload.selection_request.kind is EditSelectionRequestKind.OMITTED:
-        return EditSelectionCollectionState.omitted()
-    if payload.selection_request.kind is EditSelectionRequestKind.EXPLICIT_EMPTY:
-        return EditSelectionCollectionState.explicit_empty()
-    if payload.selection_request.kind is EditSelectionRequestKind.EXPLICIT_NONEMPTY:
-        return EditSelectionCollectionState.explicit_nonempty(
-            await admit_chat_selections(
-                requests=payload.selection_request.selections,
-                document_loader=document_loader,
-            )
+    if isinstance(selection_intent, OmittedEditSelections):
+        return selection_intent
+    return ExplicitEditSelections(
+        await admit_chat_selections(
+            requests=selection_intent.selections,
+            document_loader=document_loader,
         )
-    raise AssertionError(
-        f"unreachable edit selection request kind: {payload.selection_request.kind!r}"
     )

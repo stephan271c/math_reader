@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from enum import StrEnum
+from dataclasses import dataclass
 from types import MappingProxyType
 from uuid import UUID
 
@@ -39,45 +38,22 @@ class ChatWorkspaceInput:
         )
 
 
-class EditSelectionRequestKind(StrEnum):
-    """Selection intent preserved between HTTP validation and DB admission."""
-
-    OMITTED = "omitted"
-    EXPLICIT_EMPTY = "explicit_empty"
-    EXPLICIT_NONEMPTY = "explicit_nonempty"
-
-
 @dataclass(frozen=True, slots=True)
-class EditSelectionRequest:
-    kind: EditSelectionRequestKind
-    selections: tuple[ActiveSelectionRequest, ...] = field(default_factory=tuple)
+class OmittedEditSelections:
+    """An edit that preserves the human message's stored selections."""
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.kind, EditSelectionRequestKind):
-            raise ValueError(f"unknown edit selection request kind: {self.kind!r}")
-        selections = tuple(self.selections)
-        object.__setattr__(self, "selections", selections)
-        if self.kind is EditSelectionRequestKind.EXPLICIT_NONEMPTY:
-            if not selections:
-                raise ValueError("explicit non-empty selection intent requires values")
-        elif selections:
-            raise ValueError(f"{self.kind.value} selection intent cannot carry values")
 
-    @classmethod
-    def omitted(cls) -> EditSelectionRequest:
-        return cls(EditSelectionRequestKind.OMITTED)
+@dataclass(frozen=True, slots=True, init=False)
+class ExplicitEditSelections[T]:
+    """An edit that replaces stored selections with this immutable collection."""
 
-    @classmethod
-    def explicit(
-        cls, selections: Sequence[ActiveSelectionRequest]
-    ) -> EditSelectionRequest:
-        values = tuple(selections)
-        return cls(
-            EditSelectionRequestKind.EXPLICIT_NONEMPTY
-            if values
-            else EditSelectionRequestKind.EXPLICIT_EMPTY,
-            values,
-        )
+    selections: tuple[T, ...]
+
+    def __init__(self, selections: Sequence[T]) -> None:
+        object.__setattr__(self, "selections", tuple(selections))
+
+
+type EditSelectionIntent[T] = OmittedEditSelections | ExplicitEditSelections[T]
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,10 +76,6 @@ class ChatRegenerateCommand:
 @dataclass(frozen=True, slots=True)
 class ChatEditCommand:
     message: str
-    selection_request: EditSelectionRequest
+    selection_intent: EditSelectionIntent[ActiveSelectionRequest]
     workspace_state: ChatWorkspaceInput
     agent_runtime_override: AgentRuntimeOverride
-
-    @property
-    def selections(self) -> tuple[ActiveSelectionRequest, ...]:
-        return self.selection_request.selections

@@ -28,7 +28,7 @@ from app.chat.routes import (
     resume_chat_response_stream,
     stream_chat_response,
 )
-from app.chat.runs.commands import EditSelectionRequestKind
+from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.db.session import get_session_factory
 from app.observability.models import ObservabilityEvent
 from app.chat.runs.retained import (
@@ -736,14 +736,13 @@ def test_stream_projection_preserves_submit_and_edit_selection_intent() -> None:
     assert isinstance(omitted, ChatStreamSubmitRequest)
     assert isinstance(explicit_empty, ChatStreamSubmitRequest)
     assert isinstance(submit, ChatStreamSubmitRequest)
-    assert (
-        _project_edit_stream_command(omitted).selection_request.kind
-        is EditSelectionRequestKind.OMITTED
-    )
-    assert (
-        _project_edit_stream_command(explicit_empty).selection_request.kind
-        is EditSelectionRequestKind.EXPLICIT_EMPTY
-    )
+    omitted_intent = _project_edit_stream_command(omitted).selection_intent
+    explicit_empty_intent = _project_edit_stream_command(
+        explicit_empty
+    ).selection_intent
+    assert isinstance(omitted_intent, OmittedEditSelections)
+    assert isinstance(explicit_empty_intent, ExplicitEditSelections)
+    assert explicit_empty_intent.selections == ()
     assert _project_submit_stream_command(submit).selections == ()
 
 
@@ -793,11 +792,8 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
     submit_command = _project_submit_stream_command(submit)
     edit_command = _project_edit_stream_command(edit)
     assert submit_command.selections == tuple(submit.selections)
-    assert (
-        edit_command.selection_request.kind
-        is EditSelectionRequestKind.EXPLICIT_NONEMPTY
-    )
-    assert edit_command.selections == tuple(edit.selections)
+    assert isinstance(edit_command.selection_intent, ExplicitEditSelections)
+    assert edit_command.selection_intent.selections == tuple(edit.selections)
     assert [selection.document_id for selection in submit_command.selections] == [
         first_document_id,
         second_document_id,

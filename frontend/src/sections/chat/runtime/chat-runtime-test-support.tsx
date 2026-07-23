@@ -31,6 +31,7 @@ import type {
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
+import { queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { Toaster } from "@/components/ui/sonner";
@@ -53,16 +54,21 @@ import {
 import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
 import { useSelection } from "@/providers/selection";
 import {
-  ChatRuntimeProvider,
-  type ChatRuntimeTestController,
+  ChatRuntimeProviderTestBoundary,
   type MathReaderRunContext,
 } from "./chat-runtime-provider";
+import {
+  createChatRuntimeTestController,
+  type ChatRuntimeTestController,
+} from "./chat-runtime-test-controller";
 import {
   useSessionChatRuntimeDestructiveActions,
   type SessionChatRuntimeDestructiveActions,
 } from "./session-chat-runtime";
 
 ensureCssModuleHooks();
+const TestChatRuntimeProvider =
+  ChatRuntimeProviderTestBoundary<ChatRuntimeTestController>;
 const { ChatPanel } = await (async () => {
   const hooks = registerTestModuleStubs({ nextImage: true });
   try {
@@ -261,8 +267,8 @@ function createControlledStream(
 export function selectedMessageText(
   controller: ChatRuntimeTestController,
 ): string {
-  const selected = controller.getSelectedThread();
-  return controller
+  const selected = controller.observation.getSelectedThread();
+  return controller.observation
     .getThread(selected.localThreadId)
     .messages.flatMap(
       (message) =>
@@ -484,6 +490,8 @@ export type RuntimeHarness = Readonly<{
   aborted: Set<string>;
   completePendingSelection: (id: string) => void;
   container: HTMLElement;
+  forkRequests: string[];
+  getCachedThread: (threadId: string) => ChatThread | undefined;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
   pendingQueryCount: () => number;
@@ -531,6 +539,7 @@ export function renderRuntimeHarness(
     delayMessages?: boolean;
     delayStreamResponse?: boolean;
     failInitialization?: boolean;
+    forkResponseStatus?: number;
     gateNavigation?: boolean;
     initialProjectId: string;
     initialThreadId?: string;
@@ -579,6 +588,7 @@ export function renderRuntimeHarness(
   const deletedThreads = new Set<string>();
   const ensuredThreads: ChatThread[] = [];
   const events: string[] = [];
+  const forkRequests: string[] = [];
   const invalidatedQueryKeys: unknown[][] = [];
   const navigationAttempts: string[] = [];
   const postThreadIds: string[] = [];
@@ -708,7 +718,7 @@ export function renderRuntimeHarness(
   const handleSnapshot = (snapshot: ProbeSnapshot) => {
     assert.ok(testController);
     latest = { ...snapshot, controller: testController };
-    runtimeIdentities.push(testController.sessionIdentity);
+    runtimeIdentities.push(testController.observation.sessionIdentity);
   };
   const handleTestController = (
     controller: ChatRuntimeTestController | null,
@@ -716,7 +726,7 @@ export function renderRuntimeHarness(
     testController = controller;
     if (controller && latest) {
       latest = { ...latest, controller };
-      runtimeIdentities.push(controller.sessionIdentity);
+      runtimeIdentities.push(controller.observation.sessionIdentity);
     }
   };
   const handleSelectionControls = (
@@ -735,6 +745,9 @@ export function renderRuntimeHarness(
     );
     const retainedStreamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/,
+    );
+    const forkMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/fork$/,
     );
     const knownThread = threads.find((candidate) =>
       url.pathname.includes(candidate.id),
@@ -819,9 +832,9 @@ export function renderRuntimeHarness(
       resumeRequests.push({ streamId, threadId });
       const messages = (() => {
         try {
-          return (latest?.controller.getThread(threadId).messages ?? []).map(
-            (message) => ({ id: message.id, role: message.role }),
-          );
+          return (
+            latest?.controller.observation.getThread(threadId).messages ?? []
+          ).map((message) => ({ id: message.id, role: message.role }));
         } catch {
           return [];
         }
@@ -862,6 +875,22 @@ export function renderRuntimeHarness(
         headers: configured.headers,
         status: configured.status,
       });
+    }
+    if (request.method === "POST" && forkMatch) {
+      const [, sourceThreadId] = forkMatch;
+      forkRequests.push(sourceThreadId);
+      if (options.forkResponseStatus && options.forkResponseStatus >= 400) {
+        return Response.json(
+          {
+            error: {
+              code: "fork_failed",
+              message: "Synthetic fork failure.",
+            },
+          },
+          { status: options.forkResponseStatus },
+        );
+      }
+      return Response.json(threadFixture(threadC, projectA));
     }
     if (request.method === "GET" && knownThread) {
       return Response.json(knownThread);
@@ -987,8 +1016,11 @@ export function renderRuntimeHarness(
               WorkspaceNavigationProvider,
               { onChatThreadNavigation },
               createElement(
-                ChatRuntimeProvider,
-                { onTestController: handleTestController },
+                TestChatRuntimeProvider,
+                {
+                  createController: createChatRuntimeTestController,
+                  onController: handleTestController,
+                },
                 createElement(
                   Fragment,
                   null,
@@ -1036,7 +1068,7 @@ export function renderRuntimeHarness(
     const cancelKnownRuns = () => {
       const controller = latest?.controller;
       if (!controller) return;
-      const state = controller.getThreadList();
+      const state = controller.observation.getThreadList();
       const threadIds = new Set([
         state.mainThreadId,
         state.newThreadId,
@@ -1046,7 +1078,7 @@ export function renderRuntimeHarness(
       for (const threadId of threadIds) {
         if (!threadId) continue;
         try {
-          controller.cancelThread(threadId);
+          controller.actions.cancelThread(threadId);
         } catch {
           // A concurrent delete may remove a runtime between the state read and cancel.
         }
@@ -1107,6 +1139,11 @@ export function renderRuntimeHarness(
     },
     container: view.container,
     events,
+    forkRequests,
+    getCachedThread: (threadId) =>
+      queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
+      ),
     invalidatedQueryKeys,
     pendingQueryCount: () => queryClient.isFetching(),
     navigationAttempts,
@@ -1159,7 +1196,8 @@ export async function waitForRemoteThread(
 ): Promise<RuntimeSnapshot> {
   await waitFor(() => {
     assert.equal(
-      harness.snapshot().controller.getSelectedThread().remoteThreadId,
+      harness.snapshot().controller.observation.getSelectedThread()
+        .remoteThreadId,
       threadId,
     );
   }, boundedWait);
@@ -1179,7 +1217,7 @@ export async function waitForRunning(
 ): Promise<void> {
   await waitFor(() => {
     for (const threadId of threadIds) {
-      assert.equal(controller.getThread(threadId).isRunning, true);
+      assert.equal(controller.observation.getThread(threadId).isRunning, true);
     }
   }, boundedWait);
 }
@@ -1190,7 +1228,7 @@ export async function waitForStopped(
 ): Promise<void> {
   await waitFor(() => {
     for (const threadId of threadIds) {
-      assert.equal(controller.getThread(threadId).isRunning, false);
+      assert.equal(controller.observation.getThread(threadId).isRunning, false);
     }
   }, boundedWait);
 }
@@ -1200,7 +1238,7 @@ export async function appendRun(
   prompt: string,
 ): Promise<void> {
   await act(async () => {
-    controller.appendRunToSelected(prompt, runConfig.custom.mathReader);
+    controller.actions.appendRunToSelected(prompt, runConfig.custom.mathReader);
   });
 }
 

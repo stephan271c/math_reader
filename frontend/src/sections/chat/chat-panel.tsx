@@ -11,6 +11,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
 import { forkChatThreadAtMessageForApi } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
   sameVisibleWorkspaceScope,
@@ -185,23 +186,38 @@ export function ChatPanel() {
         return;
       }
       void (async () => {
+        let forked;
         try {
-          const forked = await forkChatThreadAtMessageForApi(
+          forked = await forkChatThreadAtMessageForApi(
             apiUrl,
             threadId,
             assistantMessageId,
             workspaceCapture.payload,
           );
-          setChatThreadDetailCache(queryClient, apiUrl, forked);
-          await queryClient.invalidateQueries({
-            queryKey: queryKeys.projectThreadsRoot(apiUrl, projectId),
-          });
-          await navigation.selectCreatedChatThread(projectId, forked.id);
         } catch (error) {
           toast.error("Unable to fork this conversation.", {
             description:
               error instanceof Error ? error.message : "Please try again.",
           });
+          return;
+        }
+
+        try {
+          setChatThreadDetailCache(queryClient, apiUrl, forked);
+        } catch (error) {
+          logApiError("Failed to publish the created chat fork", error);
+        }
+        try {
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.projectThreadsRoot(apiUrl, projectId),
+          });
+        } catch (error) {
+          logApiError("Failed to refresh chats after creating a fork", error);
+        }
+        try {
+          await navigation.selectCreatedChatThread(projectId, forked.id);
+        } catch (error) {
+          logApiError("Failed to open the created chat fork", error);
         }
       })();
     },

@@ -1,0 +1,445 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { createPendingSelection } from "@/lib/chat/scope";
+import type { PendingSelectionEntry } from "@/providers/selection";
+import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { claimThreadOwnership, type ThreadOwnership } from "./thread-ownership";
+import {
+  createChatRuntimeCoordinator,
+  type ChatNavigationIntent,
+  type ChatRuntimeAppendMessage,
+  type ChatRuntimeCoordinatorRuntimePort,
+  type ChatRuntimeThreadPort,
+} from "./chat-runtime-coordinator";
+
+const apiUrl = "http://api.test";
+const projectId = "project-1";
+const localThreadId = "local-1";
+const remoteThreadId = canonicalThreadId(
+  "11111111-1111-4111-8111-111111111111",
+);
+const candidateThreadId = canonicalThreadId(
+  "22222222-2222-4222-8222-222222222222",
+);
+const workspaceState = {
+  activeDocumentId: "document-1",
+  openDocumentIds: ["document-1"],
+  pageByDocumentId: { "document-1": 3 },
+};
+
+function pendingSelection(
+  id: string,
+  status: PendingSelectionEntry["status"] = "ready",
+): PendingSelectionEntry {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: "document-1",
+      viewerDocumentId: "viewer-document-1",
+    },
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+      },
+    ],
+    text: `Selection ${id}`,
+  });
+  return {
+    backendDocumentId: "document-1",
+    highlightOwner: pendingSelectionHighlightOwnerKey(id),
+    highlightRegions: [],
+    id,
+    rawSelection: selection,
+    selection,
+    status,
+    viewerDocumentId: "viewer-document-1",
+  };
+}
+
+type ThreadFixture = Readonly<{
+  appended: ChatRuntimeAppendMessage[];
+  port: ChatRuntimeThreadPort;
+  readText: () => string;
+}>;
+
+function threadFixture(
+  initialText: string,
+  options: Readonly<{
+    appendError?: Error;
+    canSend?: boolean;
+    isRunning?: boolean;
+  }> = {},
+): ThreadFixture {
+  let text = initialText;
+  const appended: ChatRuntimeAppendMessage[] = [];
+  return {
+    appended,
+    port: {
+      append(message) {
+        if (options.appendError) throw options.appendError;
+        appended.push(message);
+      },
+      composer: {
+        getState: () => ({
+          canSend: options.canSend ?? true,
+          runConfig: {},
+          text,
+        }),
+        setText(nextText) {
+          text = nextText;
+        },
+      },
+      getState: () => ({ isRunning: options.isRunning ?? false }),
+    },
+    readText: () => text,
+  };
+}
+
+function coordinatorFixture(
+  options: Readonly<{
+    initialize?: () => Promise<void>;
+    projectId?: string;
+    remoteThreadId?: string;
+    runtime?: ChatRuntimeCoordinatorRuntimePort | null;
+    switchToNewThread?: () => Promise<void>;
+    thread?: ThreadFixture;
+    workspaceReady?: boolean;
+  }> = {},
+) {
+  const thread = options.thread ?? threadFixture("Question");
+  const ownerships = new Map<string, ThreadOwnership>();
+  const scope = {
+    apiUrl,
+    projectId: options.projectId ?? projectId,
+    threadId: options.remoteThreadId ?? null,
+  };
+  if (options.remoteThreadId) {
+    ownerships.set(
+      localThreadId,
+      claimThreadOwnership(
+        localThreadId,
+        scope,
+        canonicalThreadId(options.remoteThreadId),
+      ),
+    );
+  }
+  let mainItem = {
+    id: localThreadId,
+    remoteId: options.remoteThreadId,
+    status: options.remoteThreadId ? "regular" : "new",
+  };
+  const runtime =
+    options.runtime === undefined
+      ? ({
+          getMainItemState: () => mainItem,
+          getSelectedThreadState: () => ({
+            isRunning: false,
+            messages: [],
+          }),
+          getThread: () => thread.port,
+          getThreadItem: () => ({
+            getState: () => mainItem,
+            initialize:
+              options.initialize ??
+              (async () => {
+                mainItem = { ...mainItem, remoteId: candidateThreadId };
+              }),
+          }),
+          switchToNewThread:
+            options.switchToNewThread ??
+            (async () => {
+              mainItem = {
+                id: "local-2",
+                remoteId: undefined,
+                status: "new",
+              };
+            }),
+          switchToThread: async () => undefined,
+        } satisfies ChatRuntimeCoordinatorRuntimePort)
+      : options.runtime;
+  const errors: Array<Readonly<{ message: string; error: unknown }>> = [];
+  const claimOwnership = (
+    targetLocalThreadId: string,
+    owner: Readonly<{ apiUrl: string; projectId: string }>,
+    canonicalId: ReturnType<typeof canonicalThreadId> | null,
+  ) => {
+    const ownership = claimThreadOwnership(
+      targetLocalThreadId,
+      owner,
+      canonicalId,
+      ownerships.get(targetLocalThreadId),
+    );
+    ownerships.set(targetLocalThreadId, ownership);
+    return ownership;
+  };
+  const navigationIntent = {
+    ...scope,
+    generation: 0,
+    threadId: scope.threadId ? canonicalThreadId(scope.threadId) : null,
+  } satisfies ChatNavigationIntent;
+  const coordinator = createChatRuntimeCoordinator({
+    claimOwnership,
+    createThreadId: () => candidateThreadId,
+    getRuntime: () => runtime,
+    logError: (message, error) => errors.push({ message, error }),
+    ownershipForCanonical: (canonicalId) =>
+      [...ownerships.values()].find(
+        (ownership) =>
+          ownership.lifecycle.state === "ready" &&
+          ownership.lifecycle.canonicalThreadId === canonicalId,
+      ) ?? null,
+    readAgentSettings: () => ({ agentModel: "model-final" }),
+    readNavigationIntent: () => navigationIntent,
+    readScope: () => scope,
+    readWorkspaceCapture: () =>
+      options.workspaceReady === false
+        ? null
+        : { scope, payload: workspaceState },
+    threadOwnerships: ownerships,
+  });
+  return { coordinator, errors, ownerships, runtime, thread };
+}
+
+test("submission captures final state and clears only after append", async () => {
+  const fixture = coordinatorFixture({ remoteThreadId });
+  const initialPending = [pendingSelection("initial")];
+  const finalPending = [pendingSelection("final")];
+  let pendingReads = 0;
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () =>
+      pendingReads++ === 0 ? initialPending : finalPending,
+  });
+
+  assert.deepEqual(result, {
+    type: "submitted",
+    pendingEntryIds: ["final"],
+  });
+  assert.equal(pendingReads, 2);
+  assert.equal(fixture.thread.readText(), "");
+  assert.equal(fixture.thread.appended.length, 1);
+  assert.equal(fixture.thread.appended[0]?.content[0].text, "Question");
+  assert.equal(
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.settings.agentModel,
+    "model-final",
+  );
+  assert.equal(
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[0]?.text,
+    "Selection final",
+  );
+});
+
+test("submission preserves admission failures without appending", async (t) => {
+  await t.test("runtime opening", async () => {
+    const fixture = coordinatorFixture({ runtime: null });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "blocked", reason: "opening" },
+    );
+  });
+  await t.test("missing project", async () => {
+    const fixture = coordinatorFixture({ projectId: "" });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "blocked", reason: "missing-project" },
+    );
+  });
+  await t.test("whitespace prompt", async () => {
+    const fixture = coordinatorFixture({ thread: threadFixture("  \n ") });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "ignored" },
+    );
+  });
+  await t.test("resolving selection", async () => {
+    const fixture = coordinatorFixture();
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [pendingSelection("pending", "resolving")],
+      }),
+      { type: "ignored" },
+    );
+  });
+  await t.test("workspace not ready", async () => {
+    const fixture = coordinatorFixture({
+      remoteThreadId,
+      workspaceReady: false,
+    });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "blocked", reason: "workspace-not-ready" },
+    );
+  });
+});
+
+test("initialization failure remains a retryable draft and does not append", async () => {
+  const initializationError = new Error("Initialization failed");
+  const fixture = coordinatorFixture({
+    initialize: () => Promise.reject(initializationError),
+  });
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+
+  assert.deepEqual(result, {
+    type: "failed",
+    error: initializationError,
+    wasDraft: true,
+  });
+  assert.equal(fixture.thread.appended.length, 0);
+  assert.equal(fixture.thread.readText(), "Question");
+  assert.equal(
+    fixture.ownerships.get(localThreadId)?.lifecycle.state,
+    "initializing",
+  );
+});
+
+test("submission reacquires the initiating local thread after initialization", async () => {
+  const initialThread = threadFixture("Initial question");
+  const finalThread = threadFixture("Final question");
+  let initialized = false;
+  let mainItem: { id: string; remoteId?: string; status: string } = {
+    id: localThreadId,
+    remoteId: undefined,
+    status: "new",
+  };
+  const runtime = {
+    getMainItemState: () => mainItem,
+    getSelectedThreadState: () => ({ isRunning: false, messages: [] }),
+    getThread: () => (initialized ? finalThread.port : initialThread.port),
+    getThreadItem: () => ({
+      getState: () => mainItem,
+      async initialize() {
+        initialized = true;
+        mainItem = { ...mainItem, remoteId: candidateThreadId };
+      },
+    }),
+    switchToNewThread: async () => undefined,
+    switchToThread: async () => undefined,
+  } satisfies ChatRuntimeCoordinatorRuntimePort;
+  const fixture = coordinatorFixture({ runtime });
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+
+  assert.equal(result.type, "submitted");
+  assert.equal(initialThread.appended.length, 0);
+  assert.equal(initialThread.readText(), "Initial question");
+  assert.equal(finalThread.appended[0]?.content[0].text, "Final question");
+  assert.equal(finalThread.readText(), "");
+});
+
+test("submission revalidates admission after initialization", async (t) => {
+  async function submitWithFinalState(
+    finalThread: ThreadFixture,
+    readPendingSelections: () => readonly PendingSelectionEntry[] = () => [],
+  ) {
+    const initialThread = threadFixture("Initial question");
+    let initialized = false;
+    let mainItem: { id: string; remoteId?: string; status: string } = {
+      id: localThreadId,
+      remoteId: undefined,
+      status: "new",
+    };
+    const runtime = {
+      getMainItemState: () => mainItem,
+      getSelectedThreadState: () => ({ isRunning: false, messages: [] }),
+      getThread: () => (initialized ? finalThread.port : initialThread.port),
+      getThreadItem: () => ({
+        getState: () => mainItem,
+        async initialize() {
+          initialized = true;
+          mainItem = { ...mainItem, remoteId: candidateThreadId };
+        },
+      }),
+      switchToNewThread: async () => undefined,
+      switchToThread: async () => undefined,
+    } satisfies ChatRuntimeCoordinatorRuntimePort;
+    const fixture = coordinatorFixture({ runtime });
+    const result = await fixture.coordinator.submitToLocalThread({
+      localThreadId,
+      readPendingSelections,
+    });
+    assert.deepEqual(result, { type: "ignored" });
+    assert.equal(initialThread.appended.length, 0);
+    assert.equal(finalThread.appended.length, 0);
+    assert.notEqual(finalThread.readText(), "");
+  }
+
+  await t.test("running thread", () =>
+    submitWithFinalState(threadFixture("Final question", { isRunning: true })),
+  );
+  await t.test("composer cannot send", () =>
+    submitWithFinalState(threadFixture("Final question", { canSend: false })),
+  );
+  await t.test("blank final prompt", () =>
+    submitWithFinalState(threadFixture("   ")),
+  );
+  await t.test("resolving final selection", () => {
+    let pendingReads = 0;
+    return submitWithFinalState(threadFixture("Final question"), () =>
+      pendingReads++ === 0 ? [] : [pendingSelection("final", "resolving")],
+    );
+  });
+});
+
+test("append failure preserves the composer and reports the original thread kind", async () => {
+  const appendError = new Error("Append failed");
+  const fixture = coordinatorFixture({
+    remoteThreadId,
+    thread: threadFixture("Question", { appendError }),
+  });
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+
+  assert.deepEqual(result, {
+    type: "failed",
+    error: appendError,
+    wasDraft: false,
+  });
+  assert.equal(fixture.thread.readText(), "Question");
+  assert.equal(fixture.thread.appended.length, 0);
+});
+
+test("draft navigation reports a controlled switch failure", async () => {
+  const switchError = new Error("Switch failed");
+  const fixture = coordinatorFixture({
+    remoteThreadId,
+    switchToNewThread: () => Promise.reject(switchError),
+  });
+  const intent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: remoteThreadId,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(await fixture.coordinator.transitionToDraft(intent), "failed");
+  assert.deepEqual(fixture.errors, [
+    { message: "Failed to select a new chat draft", error: switchError },
+  ]);
+});

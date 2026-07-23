@@ -134,6 +134,18 @@ class RetainedChatReaderKind(StrEnum):
     RESUME = "resume"
 
 
+class _RetainedChatRunPhase(StrEnum):
+    """Process-local execution phase, independent of replay retention."""
+
+    PREPARING = "preparing"
+    SCHEDULED = "scheduled"
+    PRODUCING = "producing"
+    SETTLING = "settling"
+    TERMINAL = "terminal"
+    REJECTED = "rejected"
+    BROKEN = "broken"
+
+
 @dataclass(frozen=True, slots=True)
 class RetainedChatRunLimits:
     """Fixed in-memory limits for the trusted single-process topology."""
@@ -174,15 +186,198 @@ class _RetainedChatRun:
     execution: RetainedChatRunExecution
     settled: asyncio.Future[RetainedChatRunOutcome]
     admission_task: asyncio.Task[object] | None
+    phase: _RetainedChatRunPhase = _RetainedChatRunPhase.PREPARING
     chunks: list[bytes] = field(default_factory=list)
     byte_count: int = 0
     reader_count: int = 0
     task: asyncio.Task[None] | None = None
-    producer_started: bool = False
     cancellation_reason: RetainedChatRunSettlementReason | None = None
     delivery_outcome: RetainedChatRunOutcome | None = None
     settled_at: float | None = None
-    indexed: bool = True
+
+    def promote(self, task: asyncio.Task[None]) -> None:
+        """Install the sole producer after canonical preparation commits."""
+
+        if (
+            self.phase is not _RetainedChatRunPhase.PREPARING
+            or self.admission_task is None
+            or self.task is not None
+            or self.delivery_outcome is not None
+            or self.settled_at is not None
+            or self.settled.done()
+        ):
+            raise RetainedChatRunInvariantError(
+                "Cannot promote a retained chat run outside preparation."
+            )
+        self.task = task
+        self.admission_task = None
+        self.phase = _RetainedChatRunPhase.SCHEDULED
+
+    def enter_producer(self) -> None:
+        """Distinguish producer entry from cancellation before scheduling."""
+
+        if (
+            self.phase is not _RetainedChatRunPhase.SCHEDULED
+            or self.task is not asyncio.current_task()
+            or self.admission_task is not None
+            or self.delivery_outcome is not None
+            or self.settled_at is not None
+            or self.settled.done()
+        ):
+            raise RetainedChatRunInvariantError(
+                "Cannot enter retained chat production from the current phase."
+            )
+        self.phase = _RetainedChatRunPhase.PRODUCING
+
+    def append_chunk(self, chunk: bytes) -> None:
+        if (
+            self.phase is not _RetainedChatRunPhase.PRODUCING
+            or self.delivery_outcome is not None
+            or self.settled.done()
+        ):
+            if self.phase is _RetainedChatRunPhase.TERMINAL:
+                raise RetainedChatRunInvariantError(
+                    "Cannot append to a settled retained chat run."
+                )
+            raise RetainedChatRunInvariantError(
+                "Cannot append outside retained chat production."
+            )
+        self.chunks.append(chunk)
+        self.byte_count += len(chunk)
+
+    def begin_terminal_settlement(
+        self,
+        outcome: RetainedChatRunOutcome,
+        *,
+        settled_at: float,
+    ) -> None:
+        """Select terminal state before manager accounting is finalized."""
+
+        self.validate_terminal_settlement()
+        self.delivery_outcome = outcome
+        self.settled_at = settled_at
+        self.phase = _RetainedChatRunPhase.SETTLING
+
+    def validate_terminal_settlement(self) -> None:
+        if self.phase not in {
+            _RetainedChatRunPhase.SCHEDULED,
+            _RetainedChatRunPhase.PRODUCING,
+        }:
+            raise RetainedChatRunInvariantError(
+                "Cannot settle a retained chat run more than once."
+            )
+        if (
+            self.admission_task is not None
+            or self.task is None
+            or self.delivery_outcome is not None
+            or self.settled_at is not None
+            or self.settled.done()
+        ):
+            raise RetainedChatRunInvariantError(
+                "Cannot settle a retained chat run more than once."
+            )
+
+    def validate_terminal_publication(self) -> RetainedChatRunOutcome:
+        if (
+            self.phase is not _RetainedChatRunPhase.SETTLING
+            or self.delivery_outcome is None
+            or self.settled_at is None
+            or self.task is None
+            or self.settled.done()
+        ):
+            raise RetainedChatRunInvariantError(
+                "Cannot publish an incomplete retained chat settlement."
+            )
+        return self.delivery_outcome
+
+    def publish_terminal_settlement(self, outcome: RetainedChatRunOutcome) -> None:
+        """Wake waiters after validation and manager-owned settlement work."""
+
+        # The manager validates immediately before calling this method while
+        # holding its mutex, with no intervening await or user code.
+        self.task = None
+        self.phase = _RetainedChatRunPhase.TERMINAL
+        self.settled.set_result(outcome)
+
+    def reject(self) -> None:
+        """Release a reservation that never promoted a producer."""
+
+        if (
+            self.phase is not _RetainedChatRunPhase.PREPARING
+            or self.task is not None
+            or self.delivery_outcome is not None
+            or self.settled_at is not None
+            or self.settled.done()
+        ):
+            raise RetainedChatRunInvariantError(
+                "Cannot reject a retained chat run after promotion."
+            )
+        self.admission_task = None
+        self.phase = _RetainedChatRunPhase.REJECTED
+        self.settled.set_result(RetainedChatRunOutcome.CANCELLED)
+
+    def fail_closed(self, exc: Exception) -> None:
+        """Wake waiters but retain active ownership after settlement breaks."""
+
+        if self.settled.done():
+            raise RetainedChatRunInvariantError(
+                "Cannot fail-close the retained chat run from the current phase."
+            )
+        self.delivery_outcome = None
+        self.settled_at = None
+        self.phase = _RetainedChatRunPhase.BROKEN
+        self.settled.set_exception(exc)
+        # Manager-owned waiters may never attach after an invariant break.
+        # Retrieve now to prevent a detached-future warning; later awaits still
+        # raise the original exception.
+        self.settled.exception()
+
+    def request_cancellation(
+        self,
+        reason: RetainedChatRunSettlementReason,
+        *,
+        include_preparation: bool,
+    ) -> None:
+        """Cancel the task mechanically owned by the current active phase."""
+
+        if self.phase is _RetainedChatRunPhase.PREPARING:
+            task = self.admission_task if include_preparation else None
+        elif self.phase in {
+            _RetainedChatRunPhase.SCHEDULED,
+            _RetainedChatRunPhase.PRODUCING,
+            _RetainedChatRunPhase.SETTLING,
+        }:
+            task = self.task
+        elif self.phase in {
+            _RetainedChatRunPhase.TERMINAL,
+            _RetainedChatRunPhase.REJECTED,
+            _RetainedChatRunPhase.BROKEN,
+        }:
+            return
+        else:
+            raise RetainedChatRunInvariantError(
+                "Retained chat run has an unknown cancellation phase."
+            )
+        if (
+            task is not None
+            and not task.done()
+            and task.cancelling() == 0
+            and not self.execution.durable_commit_won
+        ):
+            self.cancellation_reason = reason
+            task.cancel()
+
+    @property
+    def has_active_producer_task(self) -> bool:
+        return (
+            self.phase
+            in {
+                _RetainedChatRunPhase.SCHEDULED,
+                _RetainedChatRunPhase.PRODUCING,
+            }
+            and self.task is not None
+            and not self.task.done()
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,14 +536,12 @@ class RetainedChatRunManager:
                     RetainedChatReaderKind.INITIAL,
                     run.request_id,
                 )
-                run.task = asyncio.create_task(
+                task = asyncio.create_task(
                     self._produce(run, prepared, stream_factory),
                     name=f"retained-chat-run:{thread_id}:{run.stream_id}",
                 )
-                run.task.add_done_callback(
-                    lambda task: self._producer_task_done(run, task)
-                )
-                run.admission_task = None
+                run.promote(task)
+                task.add_done_callback(lambda task: self._producer_task_done(run, task))
                 promoted = True
                 lifecycle_metrics = self._lifecycle_metrics_locked()
                 self._changed.notify_all()
@@ -386,10 +579,15 @@ class RetainedChatRunManager:
             elif run.thread_id != thread_id:
                 miss_reason = "thread_mismatch"
                 run = None
-            elif run.delivery_outcome is not None:
+            elif run.phase is _RetainedChatRunPhase.TERMINAL:
                 miss_reason = "terminal"
                 missed_run = run
                 run = None
+            elif run.phase is _RetainedChatRunPhase.BROKEN:
+                run.settled.result()
+                raise RetainedChatRunInvariantError(
+                    "Broken retained chat run has a successful settlement."
+                )
             elif run.settled.done():
                 run.settled.result()
                 raise RetainedChatRunInvariantError(
@@ -448,23 +646,14 @@ class RetainedChatRunManager:
             if run is None or run.thread_id != thread_id:
                 run = None
                 outcome = None
-                task = None
-            elif run.delivery_outcome is not None:
+            elif run.phase is _RetainedChatRunPhase.TERMINAL:
                 outcome = run.delivery_outcome
-                task = None
             else:
                 outcome = None
-                task = run.task
-                if (
-                    task is not None
-                    and not task.done()
-                    and task.cancelling() == 0
-                    and not run.execution.durable_commit_won
-                ):
-                    run.cancellation_reason = (
-                        RetainedChatRunSettlementReason.EXPLICIT_STOP
-                    )
-                    task.cancel()
+                run.request_cancellation(
+                    RetainedChatRunSettlementReason.EXPLICIT_STOP,
+                    include_preparation=False,
+                )
                 settlement = run.settled
             if run is None or outcome is not None:
                 settlement = None
@@ -617,7 +806,7 @@ class RetainedChatRunManager:
                 raise RuntimeError("Cannot remove active retained chat lifecycle.")
             for run in tuple(self._runs_by_stream.values()):
                 if run.thread_id in unique_ids:
-                    if run.delivery_outcome is None:
+                    if run.phase is not _RetainedChatRunPhase.TERMINAL:
                         raise RuntimeError(
                             "Cannot remove unsettled retained chat lifecycle."
                         )
@@ -669,7 +858,7 @@ class RetainedChatRunManager:
         prepared: PreparedChatRun,
         stream_factory: ChatRunStreamFactory,
     ) -> None:
-        run.producer_started = True
+        run.enter_producer()
         try:
             stream = stream_factory(prepared, run.execution)
             async with aclosing(stream):
@@ -769,9 +958,15 @@ class RetainedChatRunManager:
 
     async def _append(self, run: _RetainedChatRun, chunk: bytes) -> None:
         async with self._changed:
-            if run.delivery_outcome is not None or run.settled.done():
+            if (
+                run.phase is not _RetainedChatRunPhase.PRODUCING
+                or run.delivery_outcome is not None
+                or run.settled.done()
+            ):
+                run.append_chunk(chunk)
+            if self._active_by_thread.get(run.thread_id) is not run:
                 raise RetainedChatRunInvariantError(
-                    "Cannot append to a settled retained chat run."
+                    "Cannot append from an inactive retained chat run."
                 )
             if (
                 run.byte_count + len(chunk) + len(_FAILURE_BYTES)
@@ -785,8 +980,7 @@ class RetainedChatRunManager:
                     error_type=type(failure).__name__,
                 )
                 raise failure
-            run.chunks.append(chunk)
-            run.byte_count += len(chunk)
+            run.append_chunk(chunk)
             self._retained_bytes += len(chunk)
             self._changed.notify_all()
 
@@ -798,7 +992,7 @@ class RetainedChatRunManager:
         _consume_task_exception(task)
         if run.settled.done():
             return
-        if run.producer_started:
+        if run.phase is _RetainedChatRunPhase.PRODUCING:
             if task.cancelled():
                 exc: Exception = RetainedChatRunInvariantError(
                     "Retained chat producer exited without resolving settlement."
@@ -814,6 +1008,20 @@ class RetainedChatRunManager:
                 )
             fatal = asyncio.create_task(
                 self._fail_settlement(run, exc),
+                name=(
+                    f"retained-chat-fatal-settlement:{run.thread_id}:{run.stream_id}"
+                ),
+            )
+            fatal.add_done_callback(_consume_task_exception)
+            return
+        if run.phase is not _RetainedChatRunPhase.SCHEDULED:
+            fatal = asyncio.create_task(
+                self._fail_settlement(
+                    run,
+                    RetainedChatRunInvariantError(
+                        "Retained chat producer exited from an impossible phase."
+                    ),
+                ),
                 name=(
                     f"retained-chat-fatal-settlement:{run.thread_id}:{run.stream_id}"
                 ),
@@ -859,31 +1067,30 @@ class RetainedChatRunManager:
         settlement_reason: RetainedChatRunSettlementReason,
     ) -> None:
         async with self._changed:
-            if run.delivery_outcome is not None or run.settled.done():
-                raise RetainedChatRunInvariantError(
-                    "Cannot settle a retained chat run more than once."
-                )
+            settled_at = monotonic()
+            run.validate_terminal_settlement()
             if len(terminal_bytes) > len(_FAILURE_BYTES):
                 raise RuntimeError("Terminal chat stream contract exceeds its reserve.")
             if run.byte_count + len(terminal_bytes) > self._limits.max_stream_bytes:
                 raise RuntimeError(
                     "Terminal chat stream contract exceeds stream limit."
                 )
+            if self._active_by_thread.get(run.thread_id) is not run:
+                raise RetainedChatRunInvariantError(
+                    "Cannot settle an inactive retained chat run."
+                )
+            run.begin_terminal_settlement(outcome, settled_at=settled_at)
             self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
             if terminal_bytes:
                 run.chunks.append(terminal_bytes)
                 run.byte_count += len(terminal_bytes)
                 self._retained_bytes += len(terminal_bytes)
-            run.delivery_outcome = outcome
-            run.settled_at = monotonic()
-            run.task = None
-            if self._active_by_thread.get(run.thread_id) is run:
-                del self._active_by_thread[run.thread_id]
             if run.reader_count == 0:
                 self._release_buffer_locked(run)
-            self._prune_locked(run.settled_at)
-            if not run.settled.done():
-                run.settled.set_result(outcome)
+            self._prune_locked(settled_at)
+            published_outcome = run.validate_terminal_publication()
+            del self._active_by_thread[run.thread_id]
+            run.publish_terminal_settlement(published_outcome)
             lifecycle_metrics = self._lifecycle_metrics_locked()
             self._changed.notify_all()
 
@@ -906,11 +1113,7 @@ class RetainedChatRunManager:
 
         async with self._changed:
             if not run.settled.done():
-                run.settled.set_exception(exc)
-                # Manager-owned waiters may never attach after an invariant break.
-                # Retrieve now to prevent a detached-future warning; later awaits
-                # still raise the original exception.
-                run.settled.exception()
+                run.fail_closed(exc)
             self._changed.notify_all()
 
     async def _next_chunk(
@@ -967,15 +1170,7 @@ class RetainedChatRunManager:
         reason: RetainedChatRunSettlementReason,
     ) -> None:
         for run in runs:
-            task = run.task or run.admission_task
-            if (
-                task is not None
-                and not task.done()
-                and task.cancelling() == 0
-                and not run.execution.durable_commit_won
-            ):
-                run.cancellation_reason = reason
-                task.cancel()
+            run.request_cancellation(reason, include_preparation=True)
 
     async def _await_quiescence(
         self,
@@ -1032,22 +1227,24 @@ class RetainedChatRunManager:
 
     async def _release_rejected_reservation(self, run: _RetainedChatRun) -> None:
         async with self._changed:
+            run.reject()
             if self._active_by_thread.get(run.thread_id) is run:
                 del self._active_by_thread[run.thread_id]
                 self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
             if self._runs_by_stream.get(run.stream_id) is run:
                 del self._runs_by_stream[run.stream_id]
-            run.indexed = False
-            run.admission_task = None
-            if not run.settled.done():
-                run.settled.set_result(RetainedChatRunOutcome.CANCELLED)
             self._changed.notify_all()
 
     def _prune_locked(self, now: float) -> None:
         terminal = [
             run
             for run in self._runs_by_stream.values()
-            if run.delivery_outcome is not None and run.settled_at is not None
+            if run.phase
+            in {
+                _RetainedChatRunPhase.SETTLING,
+                _RetainedChatRunPhase.TERMINAL,
+            }
+            and run.settled_at is not None
         ]
         terminal.sort(key=lambda run: run.settled_at or 0.0)
         expired = {
@@ -1075,7 +1272,6 @@ class RetainedChatRunManager:
         if self._runs_by_stream.get(run.stream_id) is not run:
             return
         del self._runs_by_stream[run.stream_id]
-        run.indexed = False
         if run.reader_count == 0:
             self._release_buffer_locked(run)
         _log_retained_lifecycle(
@@ -1097,10 +1293,7 @@ class RetainedChatRunManager:
         return {
             "active_run_count": len(self._active_by_thread),
             "active_producer_count": sum(
-                run.task is not None
-                and not run.task.done()
-                and run.delivery_outcome is None
-                for run in self._active_by_thread.values()
+                run.has_active_producer_task for run in self._active_by_thread.values()
             ),
             "retained_stream_count": len(self._runs_by_stream),
             "retained_bytes": self._retained_bytes,

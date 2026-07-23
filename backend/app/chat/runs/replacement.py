@@ -9,10 +9,12 @@ from uuid import UUID
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import (
-    EditSelectionCollectionKind,
-    stored_message_selections,
+from app.chat.runs.commands import (
+    EditSelectionIntent,
+    ExplicitEditSelections,
 )
+from app.chat.runs.message_metadata import stored_message_selections
+from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.runs.regeneration import require_regeneration_eligibility
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
@@ -52,7 +54,7 @@ class EditReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...]
     human_message_update: ChatMessageUpdatePlan
-    selection_collection_kind: EditSelectionCollectionKind
+    selection_intent: EditSelectionIntent[ChatSelectionSnapshot]
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
 
 
@@ -95,13 +97,7 @@ async def apply_replacement_plan(
             metadata_json=replacement_plan.human_message_update.metadata_json,
             turn_id=replacement_plan.turn_id,
         )
-        selection_collection_kind = replacement_plan.selection_collection_kind
-        if selection_collection_kind is not EditSelectionCollectionKind.OMITTED:
-            if selection_collection_kind not in (
-                EditSelectionCollectionKind.EXPLICIT_EMPTY,
-                EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
-            ):
-                raise ValueError("Unknown edit selection collection kind.")
+        if isinstance(replacement_plan.selection_intent, ExplicitEditSelections):
             await DocumentChatAnchorService(
                 DocumentsRepository(repository.session),
                 DocumentChatAnchorRepository(repository.session),

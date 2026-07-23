@@ -28,7 +28,8 @@ from app.chat.runs.commands import (
     ChatRegenerateCommand,
     ChatSubmitCommand,
     ChatWorkspaceInput,
-    EditSelectionRequest,
+    ExplicitEditSelections,
+    OmittedEditSelections,
 )
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.runs.retained import (
@@ -487,7 +488,9 @@ async def _prepare_stream_run(
         return await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=payload.message_id,
-            payload=_project_regenerate_stream_command(payload),
+            payload=ChatRegenerateCommand(
+                agent_runtime_override=payload.agent_runtime_override,
+            ),
         )
 
     if payload.action is None:
@@ -516,22 +519,14 @@ def _project_submit_stream_command(
     )
 
 
-def _project_regenerate_stream_command(
-    payload: ChatStreamRegenerateRequest,
-) -> ChatRegenerateCommand:
-    return ChatRegenerateCommand(
-        agent_runtime_override=payload.agent_runtime_override,
-    )
-
-
 def _project_edit_stream_command(payload: ChatStreamSubmitRequest) -> ChatEditCommand:
     return ChatEditCommand(
         message=payload.message.text,
         workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
-        selection_request=(
-            EditSelectionRequest.explicit(payload.selections)
+        selection_intent=(
+            ExplicitEditSelections(payload.selections)
             if "selections" in payload.model_fields_set
-            else EditSelectionRequest.omitted()
+            else OmittedEditSelections()
         ),
         agent_runtime_override=payload.agent_runtime_override,
     )
