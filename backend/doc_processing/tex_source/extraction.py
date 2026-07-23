@@ -1033,7 +1033,7 @@ def extract_tex_directory(
         proofs=proofs,
         target_index=target_index,
         reference_policy=effective_policy,
-        aux_compile_available=aux.status == "available" or aux.mappings_available,
+        aux_compile_available=aux.mappings_available,
         source_texts=source_texts,
         graph=graph,
     )

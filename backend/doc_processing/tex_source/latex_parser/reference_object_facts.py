@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 from ..contracts import ReferenceTargetKind
 
@@ -19,6 +20,9 @@ _PARSER_TARGET_KINDS: frozenset[ReferenceTargetKind] = frozenset(
         "item",
     }
 )
+
+ReferenceObjectProvenance = Literal["source_registry", "aux_bibcite"]
+_REFERENCE_OBJECT_PROVENANCE = frozenset({"source_registry", "aux_bibcite"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,11 +45,15 @@ class ParsedReferenceObjectFact:
     bibliography_key: str | None = None
     citation_marker: str | None = None
     bibliography_resolution_id: str | None = None
-    provenance: str = "source_registry"
+    provenance: ReferenceObjectProvenance = "source_registry"
     line_context: Mapping[str, str] | None = None
     content_excerpt: str | None = None
 
     def __post_init__(self) -> None:
+        if self.provenance not in _REFERENCE_OBJECT_PROVENANCE:
+            raise ValueError(
+                f"unknown parser reference-object provenance: {self.provenance!r}"
+            )
         if self.target_kind not in _PARSER_TARGET_KINDS:
             raise ValueError(
                 f"unknown parser reference-object kind: {self.target_kind!r}"
@@ -98,7 +106,7 @@ class ParsedReferenceObjectFact:
                 or self.bibliography_resolution_id is not None
             ):
                 raise ValueError("equation facts cannot carry bibliography fields")
-            self._validate_source_provenance()
+            self._validate_provenance()
             return
 
         if self.target_kind == "bibliography":
@@ -110,7 +118,7 @@ class ParsedReferenceObjectFact:
                 )
             if self.latex_labels or self.display_numbers:
                 raise ValueError("bibliography facts cannot carry labels or numbers")
-            self._validate_source_provenance()
+            self._validate_provenance()
             return
 
         if len(self.latex_labels) != 1:
@@ -123,17 +131,34 @@ class ParsedReferenceObjectFact:
             or self.bibliography_resolution_id is not None
         ):
             raise ValueError("label-object facts cannot carry bibliography fields")
-        self._validate_source_provenance()
+        self._validate_provenance()
 
-    def _validate_source_provenance(self) -> None:
-        if self.char_span is None and self.line_context is not None:
+    def _validate_provenance(self) -> None:
+        if self.provenance == "source_registry":
+            if self.char_span is None:
+                raise ValueError(
+                    "source-registry reference-object facts require an exact source span"
+                )
+            return
+
+        if not (
+            self.target_kind == "bibliography"
+            and self.char_span is None
+            and self.line_span is None
+            and self.line_context is None
+            and self.content_excerpt is None
+            and self.source_file_rel == "_aux"
+            and self.bibliography_key is not None
+            and bool(self.citation_marker)
+            and self.semantic_id == f"aux-bibliography:{self.bibliography_key}"
+            and self.raw_tex == f"@aux{{{self.bibliography_key}}}"
+            and self.bibliography_resolution_id
+            == f"bibliography-key:{self.bibliography_key}"
+        ):
             raise ValueError(
-                "spanless reference-object facts cannot carry source line context"
-            )
-        if self.char_span is None and self.provenance == "source_registry":
-            raise ValueError(
-                "source-registry reference-object facts require an exact source span"
+                "aux-bibcite provenance is reserved for an exact spanless "
+                "AUX-only bibliography fact"
             )
 
 
-__all__ = ["ParsedReferenceObjectFact"]
+__all__ = ["ParsedReferenceObjectFact", "ReferenceObjectProvenance"]

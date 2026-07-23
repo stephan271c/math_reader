@@ -579,6 +579,27 @@ def test_secondary_statement_label_resolves_to_canonical_statement_target(
     assert target.statement_id == result.statements[0].tex_id
 
 
+def test_starred_ref_retains_full_span_and_exact_linkage(tmp_path: Path) -> None:
+    raw = (
+        "\\documentclass{article}"
+        "\\begin{theorem}\\label{Exact:Key}Owner.\\end{theorem}"
+        "\\begin{remark}Use \\ref*{Exact:Key}.\\end{remark}"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex.startswith(r"\ref*")
+    )
+
+    assert mention.command == "ref"
+    assert mention.labels == ("Exact:Key",)
+    assert mention.resolution_status == "linked"
+    assert raw[mention.span.char_start : mention.span.char_end] == r"\ref*{Exact:Key}"
+
+
 def test_distinct_labels_and_byte_identical_source_copies_are_retained(
     tmp_path: Path,
 ) -> None:
@@ -871,7 +892,7 @@ def test_compatible_bibliography_representations_share_one_resolution_identity(
     bbl_source = r"\bibitem{same}Compiled reference."
     bib_source = "@article{same,\n  title={Originating reference},\n}\n"
     (tmp_path / "main.tex").write_text(main_source, encoding="utf-8")
-    (tmp_path / "paper.bbl").write_text(bbl_source, encoding="utf-8")
+    (tmp_path / "main.bbl").write_text(bbl_source, encoding="utf-8")
     (tmp_path / "refs.bib").write_text(bib_source, encoding="utf-8")
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
@@ -897,7 +918,7 @@ def test_compatible_bibliography_representations_share_one_resolution_identity(
     assert len(targets) == 3
     assert {target.source_file_rel for target in targets} == {
         "main.tex",
-        "paper.bbl",
+        "main.bbl",
         "refs.bib",
     }
     assert len({target.semantic_id for target in targets}) == 3
@@ -911,10 +932,47 @@ def test_compatible_bibliography_representations_share_one_resolution_identity(
         assert target.line_number == target.span.line_start
         source = {
             "main.tex": main_source,
-            "paper.bbl": bbl_source,
+            "main.bbl": bbl_source,
             "refs.bib": bib_source,
         }[target.source_file_rel or ""]
         assert source[target.span.char_start : target.span.char_end] == target.raw_tex
+
+
+def test_inline_and_referenced_bib_without_compiled_edge_remain_ambiguous(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\documentclass{article}"
+        r"\begin{thebibliography}{1}"
+        r"\bibitem{same}Completely different inline work."
+        r"\end{thebibliography}"
+        r"\bibliography{refs}"
+        r"\begin{remark}Use \cite{same}.\end{remark}",
+        encoding="utf-8",
+    )
+    (tmp_path / "refs.bib").write_text(
+        "@article{same, title={Unrelated database work}}\n", encoding="utf-8"
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == r"\cite{same}"
+    )
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "same"
+    ]
+
+    assert mention.resolution_status == "ambiguous"
+    assert mention.candidate_count == 2
+    assert [target.source_file_rel for target in targets] == [
+        "main.tex",
+        "refs.bib",
+    ]
+    assert [target.bibliography_resolution_id for target in targets] == [
+        target.semantic_id for target in targets
+    ]
 
 
 def test_duplicate_bibtex_declarations_remain_deterministically_ambiguous(

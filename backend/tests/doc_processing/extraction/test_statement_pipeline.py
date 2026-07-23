@@ -48,6 +48,7 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
 
 
@@ -1102,6 +1103,60 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     assert statement["proof"] != second_proof.raw_tex
     assert proof_counts["attached"] == 1
     assert proof_counts["abstained"] == 1
+
+
+async def test_statement_pipeline_matches_aux_rendered_reference_body(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"""
+\documentclass{article}
+\newtheorem{lemma}{Lemma}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{lemma}\label{[lemma]}The auxiliary lemma.\end{lemma}
+\begin{theorem}\label{owner}By Lemma~\ref{[lemma]}, the conclusion follows.\end{theorem}
+\end{document}
+""",
+        encoding="utf-8",
+    )
+
+    def compile_aux(_source_root: Path) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
+        )
+
+    tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
+    raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
+    rendered = "By Lemma 4.2, the conclusion follows."
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=rendered,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=rendered,
+            ocr_blocks=[[_ocr_block(0, rendered)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=rendered)],
+            )
+        ],
+        tex_result=tex_result,
+    )
+
+    summary = result["resolved_statements"]["summary"]["reconciliation"]
+    assert summary["statement_counts"]["matched"] == 1
+    assert result["resolved_statements"]["statements"][0]["statement"] == rendered
+    assert (
+        tuple(statement.raw_tex for statement in tex_result.statements)
+        == raw_statements
+    )
 
 
 async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:

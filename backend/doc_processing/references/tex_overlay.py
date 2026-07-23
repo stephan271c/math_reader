@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -122,66 +123,153 @@ class TexReferenceProjectionResult:
     totals: TexReferenceProjectionTotals
 
 
-@dataclass(slots=True)
-class _ReferenceEntry:
-    """One overlay payload coupled to its parsed lifecycle facts."""
+_ReferenceClassification = Literal["citation", "equation", "merge_eligible"]
 
+
+@dataclass(frozen=True, slots=True)
+class _ReferenceSnapshot:
     payload: ResolverReferencePayload
-    classification: Literal["citation", "equation", "merge_eligible"]
     state: ReferenceResolutionState | None
     identity: AbsoluteReferenceIdentity | None
 
-    def __post_init__(self) -> None:
-        expected = {
-            "citation": (False, False),
-            "equation": (True, False),
-            "merge_eligible": (True, True),
-        }.get(self.classification)
-        if (
-            expected is None
-            or (
-                self.state is not None,
-                self.identity is not None,
-            )
-            != expected
-        ):
-            raise ValueError(f"invalid {self.classification} entry lifecycle")
+
+class _ReferenceEntry:
+    """One encapsulated overlay payload and its coherent parsed lifecycle facts."""
+
+    __slots__ = ("__snapshot",)
+
+    def __init__(self, payload: ResolverReferencePayload) -> None:
+        owned_payload = deepcopy(payload)
+        if is_citation_reference(owned_payload):
+            self.__snapshot = _ReferenceSnapshot(owned_payload, None, None)
+            return
+
+        state = ReferenceResolutionState.from_payload(owned_payload)
+        identity = (
+            None
+            if owned_payload.get("equation_reference") is True
+            else AbsoluteReferenceIdentity.from_reference_payload(owned_payload)
+        )
+        self.__snapshot = _ReferenceSnapshot(owned_payload, state, identity)
 
     @classmethod
     def from_payload(cls, payload: ResolverReferencePayload) -> "_ReferenceEntry":
-        if is_citation_reference(payload):
-            return cls(payload, "citation", None, None)
-        state = ReferenceResolutionState.from_payload(payload)
-        is_equation = payload.get("equation_reference") is True
-        return cls(
+        return cls(payload)
+
+    @classmethod
+    def for_statement_target(
+        cls,
+        *,
+        edge: TexReferenceEdge,
+        target_statement: InternalReferenceResolverStatementPayload,
+        method: str,
+    ) -> "_ReferenceEntry":
+        payload: ResolverReferencePayload = {
+            "raw": edge.raw_tex,
+            "kind": "absolute",
+            "citation": None,
+        }
+        snapshot = cls._statement_target_snapshot(
             payload,
-            "equation" if is_equation else "merge_eligible",
-            state,
-            None
-            if is_equation
-            else AbsoluteReferenceIdentity.from_reference_payload(payload),
+            edge=edge,
+            target_statement=target_statement,
+            method=method,
         )
+        entry = cls.__new__(cls)
+        entry.__snapshot = snapshot
+        return entry
+
+    @property
+    def payload(self) -> ResolverReferencePayload:
+        """Return a detached payload so callers cannot change lifecycle facts."""
+
+        return deepcopy(self.__snapshot.payload)
+
+    @property
+    def state(self) -> ReferenceResolutionState | None:
+        return self.__snapshot.state
+
+    @property
+    def identity(self) -> AbsoluteReferenceIdentity | None:
+        return self.__snapshot.identity
+
+    @property
+    def classification(self) -> _ReferenceClassification:
+        if self.state is None:
+            return "citation"
+        if self.identity is None:
+            return "equation"
+        return "merge_eligible"
+
+    @staticmethod
+    def _statement_target_snapshot(
+        payload: ResolverReferencePayload,
+        *,
+        edge: TexReferenceEdge,
+        target_statement: InternalReferenceResolverStatementPayload,
+        method: str,
+    ) -> _ReferenceSnapshot:
+        if is_citation_reference(payload) or payload.get("equation_reference") is True:
+            raise ValueError("only merge-eligible entries can target a statement")
+
+        updated_payload = deepcopy(payload)
+        target = edge.target_display_number or edge.target_label
+        locator = normalize_reference_label_canonical(
+            edge.target_label
+        ) or normalize_reference_label_canonical(edge.target_display_number)
+        normalized_target = normalize_reference_label_canonical(target)
+        state = ReferenceResolutionState.for_statement_target(
+            index=edge.target_final_index,
+            statement=target_statement,
+            method=method,
+            confidence="high",
+        )
+        identity = AbsoluteReferenceIdentity(
+            edge.target_type,
+            locator,
+            normalized_target,
+        )
+        state.apply_to_payload(updated_payload)
+        updated_payload["target"] = target
+        updated_payload["_parsed_type"] = edge.target_type
+        if locator is None:
+            updated_payload.pop("_parsed_label", None)
+        else:
+            updated_payload["_parsed_label"] = locator
+        updated_payload["tex_mention_id"] = edge.mention_id
+        updated_payload["analysis_status"] = "success"
+        return _ReferenceSnapshot(updated_payload, state, identity)
 
     def resolve_to_statement(
         self,
-        state: ReferenceResolutionState,
-        identity: AbsoluteReferenceIdentity,
+        *,
+        edge: TexReferenceEdge,
+        target_statement: InternalReferenceResolverStatementPayload,
+        method: str,
     ) -> None:
         if self.classification != "merge_eligible":
             raise ValueError("only merge-eligible entries can target a statement")
-        state.apply_to_payload(self.payload)
-        self.state = state
-        self.identity = identity
+        snapshot = self._statement_target_snapshot(
+            self.__snapshot.payload,
+            edge=edge,
+            target_statement=target_statement,
+            method=method,
+        )
+        self.__snapshot = snapshot
 
     def retain_indices(self, indices: tuple[int, ...]) -> None:
         state = self.state
         if state is None:
             raise ValueError("citation entries have no resolution state")
-        original_indices = state.indices
         retained = state.retaining_indices(indices)
-        if retained.indices != original_indices or "resolved_index" not in self.payload:
-            retained.apply_to_payload(self.payload)
-        self.state = retained
+        updated_payload = deepcopy(self.__snapshot.payload)
+        if retained.indices != state.indices or "resolved_index" not in updated_payload:
+            retained.apply_to_payload(updated_payload)
+        self.__snapshot = _ReferenceSnapshot(
+            updated_payload,
+            retained,
+            self.identity,
+        )
 
 
 def _mention_order_key(mention: TexReferenceMention) -> tuple[int, int, int, str]:
@@ -385,27 +473,11 @@ def _apply_target(
     target_statement: InternalReferenceResolverStatementPayload,
     method: str,
 ) -> None:
-    locator = normalize_reference_label_canonical(
-        edge.target_label
-    ) or normalize_reference_label_canonical(edge.target_display_number)
-    state = ReferenceResolutionState.for_statement_target(
-        index=edge.target_final_index,
-        statement=target_statement,
-        method=method,
-        confidence="high",
-    )
     entry.resolve_to_statement(
-        state,
-        AbsoluteReferenceIdentity(
-            edge.target_type,
-            locator,
-            normalize_reference_label_canonical(
-                edge.target_display_number or edge.target_label
-            ),
-        ),
+        edge=edge,
+        target_statement=target_statement,
+        method=method,
     )
-    entry.payload["tex_mention_id"] = edge.mention_id
-    entry.payload["analysis_status"] = "success"
 
 
 def _appended_entry(
@@ -413,39 +485,11 @@ def _appended_entry(
     edge: TexReferenceEdge,
     target_statement: InternalReferenceResolverStatementPayload,
 ) -> _ReferenceEntry:
-    locator = normalize_reference_label_canonical(
-        edge.target_label
-    ) or normalize_reference_label_canonical(edge.target_display_number)
-    reference: ResolverReferencePayload = {
-        "raw": edge.raw_tex,
-        "kind": "absolute",
-        "citation": None,
-        "target": edge.target_display_number or edge.target_label,
-        "_parsed_type": edge.target_type,
-        "tex_mention_id": edge.mention_id,
-    }
-    if locator is not None:
-        reference["_parsed_label"] = locator
-    state = ReferenceResolutionState.for_statement_target(
-        index=edge.target_final_index,
-        statement=target_statement,
+    return _ReferenceEntry.for_statement_target(
+        edge=edge,
+        target_statement=target_statement,
         method="tex_source_graph",
-        confidence="high",
     )
-    state.apply_to_payload(reference)
-    entry = _ReferenceEntry(
-        reference,
-        "merge_eligible",
-        state,
-        AbsoluteReferenceIdentity(
-            edge.target_type,
-            locator,
-            normalize_reference_label_canonical(reference["target"]),
-        ),
-    )
-    entry.payload["tex_mention_id"] = edge.mention_id
-    entry.payload["analysis_status"] = "success"
-    return entry
 
 
 def _edge_decision(

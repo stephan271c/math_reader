@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import hashlib
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -15,11 +16,13 @@ from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex
 from app.ingestion.tex_observability import tex_aux_payload
 from app.observability.models import ObservabilityEvent
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.reconciliation import reconcile_statements
 from doc_processing.tex_source import (
     AuxCompilationResult,
     HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
     TexExtractionResult,
+    extract_tex_directory,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -40,11 +43,12 @@ def _tex_result() -> TexExtractionResult:
             status="available",
             attempt_count=1,
             engine="pdflatex",
+            label_to_display_number={"fixture": "1"},
             metadata={
                 "compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
                 "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
                 "runner_policy_version": "trusted-arxiv-local-v4",
-                "aux_parser_version": "aux-parser-v3",
+                "aux_parser_version": "aux-parser-v4",
             },
         ),
     )
@@ -294,7 +298,7 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
         "aux_attempt_count": 1,
         "aux_successful_engine": "pdflatex",
         "aux_had_errors": False,
-        "aux_label_mapping_count": 0,
+        "aux_label_mapping_count": 1,
         "aux_bibliography_mapping_count": 0,
         "aux_runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
         "aux_runner_policy_version": "trusted-arxiv-local-v4",
@@ -308,7 +312,7 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
         "aux_attempt_count": 1,
         "aux_successful_engine": "pdflatex",
         "aux_had_errors": False,
-        "aux_label_mapping_count": 0,
+        "aux_label_mapping_count": 1,
         "aux_bibliography_mapping_count": 0,
         "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
     }
@@ -542,6 +546,124 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         assert "raw-tex-secret" not in persisted_payloads
         assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
         assert "pdflatex" in persisted_payloads
+
+
+async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    rendered = "Result 4.2."
+    proof = "Proof. The result is immediate."
+    markdown = f"{rendered}\n\n{proof}"
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    (tmp_path / "paper.tex").write_text(
+        r"""
+\documentclass{article}
+\newtheorem{lemma}{Lemma}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{lemma}\label{[lemma]}The auxiliary lemma.\end{lemma}
+\begin{theorem}\label{owner}Result~\ref{[lemma]}.\end{theorem}
+\end{document}
+""",
+        encoding="utf-8",
+    )
+
+    def compile_aux(_source_root: Path) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
+        )
+
+    fallback = extract_tex_directory(tmp_path)
+    fallback_reconciliation = reconcile_statements(
+        [
+            {
+                "type": "Theorem",
+                "author_label": "4.3",
+                "system_number": "1",
+                "inferred": False,
+                "statement": rendered,
+                "proof": proof,
+                "references": [],
+                "equations": [],
+                "index": 0,
+                "part_file": "chunk_001.md",
+                "part_statement_index": 0,
+            }
+        ],
+        markdown_text=markdown,
+        tex_result=fallback,
+        llm_spans={0: (0, len(rendered))},
+    )
+    fallback_theorem = next(
+        decision
+        for decision in fallback_reconciliation.statement_decisions
+        if fallback.statements[decision.tex_index].canonical_type == "theorem"
+    )
+    assert fallback_theorem.decision == "unmatched"
+
+    tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
+    raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
+
+    async def fake_load(*args, **kwargs):
+        return tex_result
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    extraction_payloads = [
+        {
+            "source_file": "chunk_001.md",
+            "model": "fixture-model",
+            "usage": {},
+            "finish_reason": None,
+            "reasoning": [],
+            "raw_response_chars": 0,
+            "response": [
+                {
+                    "type": "Theorem",
+                    "author_label": "4.3",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": rendered,
+                    "proof": proof,
+                    "references": [],
+                    "equations": [],
+                }
+            ],
+        }
+    ]
+
+    response = await StatementExtractionService(
+        session_factory,
+        settings=Settings(_env_file=None),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+        extraction_payloads=extraction_payloads,
+    )
+
+    assert response["resolved_statements"]["statements"][0]["statement"] == rendered
+    assert (
+        tuple(statement.raw_tex for statement in tex_result.statements)
+        == raw_statements
+    )
+    async with session_factory() as session:
+        reconciliation_event = await session.scalar(
+            select(ObservabilityEvent).where(
+                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.event_type
+                == "document_pipeline.statement_extraction.tex_reconcile.completed",
+            )
+        )
+    assert reconciliation_event is not None
+    assert reconciliation_event.payload_json["matched_statement_count"] == 1
 
 
 async def test_tex_extraction_failure_is_bounded_and_fatal(

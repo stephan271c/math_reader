@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +23,7 @@ from doc_processing.references.tex_overlay import (
 )
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
+    AuxCompilationSummary,
     ProofOwnershipResolution,
     TexExtractionResult,
     TexProofCandidate,
@@ -36,6 +37,19 @@ from doc_processing.tex_source.contracts import (
 EVALUATION_SCHEMA_VERSION = 1
 EVALUATION_POLICY_VERSION = "reconciliation-corpus-gate-v1"
 MIN_REVIEWED_PRECISION = 0.99
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalTexExtraction:
+    """Reconstructed canonical targets plus the mapping-free legacy AUX posture.
+
+    Reconciliation consumes ``result``. Re-serialization and audits consume
+    ``aux_summary``; the historical artifact does not contain the mappings
+    required to construct an available live :class:`AuxCompilationResult`.
+    """
+
+    result: TexExtractionResult
+    aux_summary: AuxCompilationSummary
 
 
 def _load_object(path: Path) -> dict[str, Any]:
@@ -62,7 +76,34 @@ def _source_span(row: Mapping[str, Any], index: int) -> TexSourceSpan:
     )
 
 
-def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
+def _historical_aux_summary(payload: Mapping[str, Any]) -> AuxCompilationSummary:
+    aux_compile = payload.get("aux_compile")
+    if not isinstance(aux_compile, Mapping):
+        return AuxCompilationSummary()
+    raw_attempts = aux_compile.get("attempts")
+    attempts = (
+        raw_attempts
+        if isinstance(raw_attempts, int)
+        and not isinstance(raw_attempts, bool)
+        and raw_attempts >= 0
+        else 0
+    )
+    available = aux_compile.get("available") is True and attempts > 0
+    raw_engine = aux_compile.get("engine")
+    engine = (
+        raw_engine
+        if available and isinstance(raw_engine, str) and bool(raw_engine.strip())
+        else None
+    )
+    return AuxCompilationSummary(
+        available=available,
+        engine=engine,
+        attempts=attempts,
+        had_errors=aux_compile.get("had_errors") is True,
+    )
+
+
+def _legacy_tex_result(payload: Mapping[str, Any]) -> HistoricalTexExtraction:
     rows = payload.get("statements")
     if not isinstance(rows, list):
         raise ValueError("historical TeX artifact requires a statements array")
@@ -157,62 +198,24 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
 
     source_files = payload.get("source_files_rel") or payload.get("source_files") or []
     source_files = [str(item) for item in source_files if isinstance(item, str)]
-    aux_compile = payload.get("aux_compile")
-    aux_available = (
-        isinstance(aux_compile, Mapping) and aux_compile.get("available") is True
-    )
-    aux_engine = aux_compile.get("engine") if isinstance(aux_compile, Mapping) else None
-    raw_attempts = (
-        aux_compile.get("attempts") if isinstance(aux_compile, Mapping) else 0
-    )
-    aux_attempts = (
-        raw_attempts
-        if isinstance(raw_attempts, int)
-        and not isinstance(raw_attempts, bool)
-        and raw_attempts >= 0
-        else 0
-    )
-    semantic_aux_available = aux_available and aux_attempts > 0
-    successful_engine = (
-        aux_engine
-        if semantic_aux_available
-        and isinstance(aux_engine, str)
-        and bool(aux_engine.strip())
-        else None
-    )
-    aux_had_errors = (
-        bool(aux_compile.get("had_errors"))
-        if isinstance(aux_compile, Mapping)
-        else False
-    )
-    aux_status = (
-        "available"
-        if semantic_aux_available
-        else "failed"
-        if aux_attempts > 0
-        else "unavailable"
-    )
-    return TexExtractionResult(
-        schema_version=1,
-        status="available",
-        selected_root=source_files[0] if source_files else None,
-        reachable_files=tuple(source_files),
-        # Historical artifacts record the source graph, not rejected root candidates.
-        alternative_roots=(),
-        source_tree_hash=canonical_json_sha256(payload),
-        statements=tuple(statements),
-        proof_candidates=tuple(proofs),
-        reference_mentions=tuple(mentions),
-        reference_targets=tuple(targets[index] for index in sorted(targets)),
-        aux=AuxCompilationResult(
-            status=aux_status,
-            attempt_count=aux_attempts,
-            engine=successful_engine,
-            had_errors=aux_had_errors,
-            metadata={
-                "compiler_identity": "historical-aux-adapter-v1",
-            },
+    return HistoricalTexExtraction(
+        result=TexExtractionResult(
+            schema_version=1,
+            status="available",
+            selected_root=source_files[0] if source_files else None,
+            reachable_files=tuple(source_files),
+            # Historical artifacts record the source graph, not rejected roots.
+            alternative_roots=(),
+            source_tree_hash=canonical_json_sha256(payload),
+            statements=tuple(statements),
+            proof_candidates=tuple(proofs),
+            reference_mentions=tuple(mentions),
+            reference_targets=tuple(targets[index] for index in sorted(targets)),
+            # The artifact carries no live mapping dictionaries. Its historical
+            # compiler posture remains adjacent in ``aux_summary`` below.
+            aux=AuxCompilationResult(),
         ),
+        aux_summary=_historical_aux_summary(payload),
     )
 
 
@@ -277,7 +280,7 @@ def _evaluate_paper(
     tex_payload = _load_object(tex_path)
     llm_payload = _load_object(resolved_path)
     markdown = markdown_path.read_text(encoding="utf-8")
-    tex_result = _legacy_tex_result(tex_payload)
+    tex_result = _legacy_tex_result(tex_payload).result
     llm = _llm_statements(llm_payload)
     reconciliation = reconcile_statements(
         llm,

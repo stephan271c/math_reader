@@ -60,7 +60,12 @@ RE = {
     "latex_cite": re.compile(r"\\cite[a-zA-Z*]*\{[^}]*\}"),
     "bracket_cite": re.compile(r"\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]"),
     "latex_ref": re.compile(
-        r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref)\{[^}]*\}"
+        r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref|Vref)"
+        r"\*?\s*\{[^}]*\}"
+    ),
+    "latex_ref_range": re.compile(
+        r"\\(?:crefrange|Crefrange|refrange|cpagerefrange|Cpagerefrange)"
+        r"\*?\s*\{[^}]*\}\s*\{[^}]*\}"
     ),
     "generic_cmd": re.compile(r"\\([a-zA-Z]+)\*?"),
 }
@@ -95,7 +100,7 @@ def strip_latex_comments(text: str) -> str:
 
 
 def strip_citations_and_refs(text: str) -> str:
-    for key in ("latex_cite", "bracket_cite", "latex_ref"):
+    for key in ("latex_cite", "bracket_cite", "latex_ref_range", "latex_ref"):
         text = RE[key].sub(" ", text)
     return text
 

@@ -184,6 +184,21 @@ def _project(
     )
 
 
+def _entry_edge(target_index: int) -> TexReferenceEdge:
+    return TexReferenceEdge(
+        mention_id=f"mention-{target_index}",
+        owner_kind="statement",
+        source_tex_index=1,
+        target_tex_index=target_index,
+        source_final_index=1,
+        target_final_index=target_index,
+        raw_tex=rf"\ref{{statement:{target_index}}}",
+        target_type="theorem",
+        target_label=f"statement:{target_index}",
+        target_display_number=str(target_index + 1),
+    )
+
+
 def test_builds_one_typed_edge_from_reconciliation_mapping() -> None:
     target = _target(0)
     tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
@@ -298,29 +313,60 @@ def test_multiple_edges_from_one_source_parse_existing_references_once(
     ]
 
 
-def test_reference_entry_rejects_mismatched_classification_state() -> None:
+def test_reference_entry_has_no_independent_lifecycle_constructor() -> None:
     state = ReferenceResolutionState.from_payload({"resolved_index": 0})
     identity = AbsoluteReferenceIdentity("theorem", "1", "1")
 
-    with pytest.raises(ValueError, match="invalid citation entry lifecycle"):
-        tex_overlay._ReferenceEntry(
-            {"raw": "Theorem 1", "kind": "absolute"},
-            "citation",
+    with pytest.raises(TypeError):
+        tex_overlay._ReferenceEntry(  # type: ignore[call-arg]
+            {"raw": "Equation (1)", "equation_reference": True},
+            "merge_eligible",
             state,
             identity,
         )
 
 
-def test_reference_entry_rejects_unknown_runtime_classification() -> None:
-    state = ReferenceResolutionState.from_payload({"resolved_index": 0})
+def test_reference_entry_lifecycle_properties_cannot_be_reassigned() -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {"raw": "Theorem 1", "kind": "absolute", "target": "1"}
+    )
 
-    with pytest.raises(ValueError, match="invalid unknown entry lifecycle"):
-        tex_overlay._ReferenceEntry(
-            {"raw": "Theorem 1", "kind": "absolute"},
-            "unknown",  # type: ignore[arg-type]
-            state,
-            None,
-        )
+    with pytest.raises(AttributeError):
+        entry.classification = "equation"  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        entry.state = None  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        entry.identity = None  # type: ignore[misc]
+
+
+def test_payload_only_construction_derives_coherent_variants() -> None:
+    citation = tex_overlay._ReferenceEntry.from_payload(
+        {"raw": "[AB12]", "citation_items": ["AB12"], "resolved_index": 1}
+    )
+    equation = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Equation (1)",
+            "equation_reference": True,
+            "resolved_index": 1,
+            "_parsed_type": "theorem",
+            "_parsed_label": "1",
+        }
+    )
+    eligible = tex_overlay._ReferenceEntry.from_payload(
+        {"raw": "Theorem 1", "target": "1", "resolved_index": 1}
+    )
+
+    assert (citation.classification, citation.state, citation.identity) == (
+        "citation",
+        None,
+        None,
+    )
+    assert equation.classification == "equation"
+    assert equation.state is not None
+    assert equation.identity is None
+    assert eligible.classification == "merge_eligible"
+    assert eligible.state is not None
+    assert eligible.identity is not None
 
 
 def test_overlay_entry_classifications_parse_only_their_owned_facts(
@@ -396,13 +442,9 @@ def test_equation_entry_rejects_statement_correction_before_mutation() -> None:
 
     with pytest.raises(ValueError, match="only merge-eligible"):
         entry.resolve_to_statement(
-            ReferenceResolutionState.for_statement_target(
-                index=0,
-                statement=_final_statement(0),
-                method="tex_source_graph_override",
-                confidence="high",
-            ),
-            AbsoluteReferenceIdentity("theorem", "1", "1"),
+            edge=_entry_edge(0),
+            target_statement=_final_statement(0),  # type: ignore[arg-type]
+            method="tex_source_graph_override",
         )
 
     assert entry.payload == original_payload
@@ -419,20 +461,22 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
         "resolved_index": 2,
     }
     entry = tex_overlay._ReferenceEntry.from_payload(payload)
-    corrected_state = ReferenceResolutionState.for_statement_target(
-        index=3,
-        statement=_final_statement(3),
-        method="tex_source_graph_override",
-        confidence="high",
-    )
-    corrected_identity = AbsoluteReferenceIdentity("theorem", "3", "3")
 
-    entry.resolve_to_statement(corrected_state, corrected_identity)
+    entry.resolve_to_statement(
+        edge=_entry_edge(3),
+        target_statement=_final_statement(3),  # type: ignore[arg-type]
+        method="tex_source_graph_override",
+    )
 
     assert entry.classification == "merge_eligible"
     assert entry.payload["resolved_index"] == 3
-    assert entry.state is corrected_state
-    assert entry.identity is corrected_identity
+    assert entry.payload["target"] == "4"
+    assert entry.payload["_parsed_type"] == "theorem"
+    assert entry.payload["_parsed_label"] == "statement:3"
+    assert entry.state == ReferenceResolutionState.from_payload(entry.payload)
+    assert entry.identity == AbsoluteReferenceIdentity.from_reference_payload(
+        entry.payload
+    )
 
     multi_payload = {
         "raw": "Theorem 3 or 4",
@@ -451,6 +495,91 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
     assert retained_entry.state is not None
     assert retained_entry.state.indices == (4,)
     assert retained_entry.identity is retained_identity
+
+
+def test_exposed_payload_cannot_change_entry_classification() -> None:
+    equation = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Equation (1)",
+            "equation_reference": True,
+            "equation_labels": ["1"],
+        }
+    )
+    citation = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "[AB12]",
+            "citation_items": ["AB12"],
+        }
+    )
+
+    equation_payload = equation.payload
+    equation_payload["equation_reference"] = False
+    citation_payload = citation.payload
+    citation_payload["citation_items"].clear()
+
+    assert equation.classification == "equation"
+    assert equation.payload["equation_reference"] is True
+    assert citation.classification == "citation"
+    assert citation.payload["citation_items"] == ["AB12"]
+
+
+def test_retaining_equation_indices_never_adds_statement_identity() -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Equations (1) and (2)",
+            "equation_reference": True,
+            "resolved_indices": [1, 2],
+        }
+    )
+
+    entry.retain_indices((2,))
+
+    assert entry.classification == "equation"
+    assert entry.state is not None
+    assert entry.state.indices == (2,)
+    assert entry.identity is None
+    assert entry.payload["resolved_index"] == 2
+
+
+def test_failed_statement_correction_keeps_original_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Theorem 1",
+            "kind": "absolute",
+            "target": "1",
+            "resolved_index": 2,
+        }
+    )
+    original_payload = entry.payload
+    original_state = entry.state
+    original_identity = entry.identity
+
+    def fail_payload_application(
+        state: ReferenceResolutionState,
+        payload: dict[str, object],
+    ) -> None:
+        del state
+        payload["resolved_index"] = 999
+        raise RuntimeError("simulated construction failure")
+
+    monkeypatch.setattr(
+        ReferenceResolutionState,
+        "apply_to_payload",
+        fail_payload_application,
+    )
+
+    with pytest.raises(RuntimeError, match="simulated construction failure"):
+        entry.resolve_to_statement(
+            edge=_entry_edge(0),
+            target_statement=_final_statement(0),  # type: ignore[arg-type]
+            method="tex_source_graph_override",
+        )
+
+    assert entry.payload == original_payload
+    assert entry.state is original_state
+    assert entry.identity is original_identity
 
 
 def test_exact_mention_match_skips_locator_scans(

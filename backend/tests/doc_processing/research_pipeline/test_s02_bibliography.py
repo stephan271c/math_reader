@@ -63,6 +63,28 @@ class BibliographyRegistryTests(unittest.TestCase):
 
             self.assertEqual(list(registry), [])
 
+    def test_literal_quote_in_braced_value_does_not_suppress_later_entry(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            bib_text = (
+                '@article{floppy, title={A 5" floppy {disk} @ home}}\n'
+                '@book{later, title="A structurally \\"quoted\\" value"}\n'
+            )
+            (source_dir / "refs.bib").write_text(bib_text, encoding="utf-8")
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["floppy", "later"])
+            for fact in registry.values():
+                assert fact.char_span is not None
+                self.assertEqual(bib_text[slice(*fact.char_span)], fact.raw_tex)
+
     def test_bbl_discovery_is_sorted_by_source_relative_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)
@@ -226,6 +248,80 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertEqual(list(registry), ["smith24", "doe25"])
             self.assertEqual(registry["smith24"].source_file_rel, "refs.bib")
             self.assertEqual(registry["doe25"].source_file_rel, "extra.bib")
+
+    def test_mixed_bibliography_commands_preserve_source_offset_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            for name in ("first", "second", "third", "fallback"):
+                (source_dir / f"{name}.bib").write_text(
+                    f"@article{{{name}, title={{{name}}}}}\n", encoding="utf-8"
+                )
+
+            forward = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": (
+                        r"\addbibresource{first.bib}"
+                        r"\bibliography{second,third,first}"
+                    )
+                },
+                aux_bib_key_to_marker={},
+            )
+            inverse = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": (
+                        r"\bibliography{second,third}"
+                        r"\addbibresource{first.bib}"
+                    )
+                },
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(forward), ["first", "second", "third", "fallback"])
+            self.assertEqual(list(inverse), ["second", "third", "first", "fallback"])
+
+    def test_bbl_and_bib_require_a_proven_compilation_resource_edge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={Source}}\n", encoding="utf-8"
+            )
+            (source_dir / "paper.bbl").write_text(
+                r"\bibitem{same}Compiled", encoding="utf-8"
+            )
+
+            unrelated = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+            (source_dir / "main.bbl").write_text(
+                r"\bibitem{same}Compiled", encoding="utf-8"
+            )
+            linked = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            unrelated_facts = unrelated.candidates_by_key["same"]
+            self.assertEqual(len(unrelated_facts), 2)
+            self.assertEqual(
+                [fact.bibliography_resolution_id for fact in unrelated_facts],
+                [fact.semantic_id for fact in unrelated_facts],
+            )
+            linked_facts = linked.candidates_by_key["same"]
+            main_bbl = next(
+                fact for fact in linked_facts if fact.source_file_rel == "main.bbl"
+            )
+            bib = next(
+                fact for fact in linked_facts if fact.source_file_rel == "refs.bib"
+            )
+            self.assertEqual(
+                main_bbl.bibliography_resolution_id,
+                bib.bibliography_resolution_id,
+            )
 
     def test_duplicate_bib_keys_keep_first_registered_entry(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

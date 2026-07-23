@@ -30,6 +30,10 @@ from .contracts import (
     StatementDecision,
 )
 from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
+from .rendered_text import (
+    RenderedTexMatchingProjection,
+    build_rendered_tex_matching_projection,
+)
 from .scoring import NormalizedContent, passes_completeness_gate, score_content
 
 
@@ -47,6 +51,7 @@ class _LlmRow:
 class _TexRow:
     position: int
     statement: TexStatement
+    matching_text: str
     normalized: NormalizedContent
     decision: StatementDecision
     recovery_span: tuple[int, int] | None = None
@@ -165,8 +170,11 @@ def _validated_llm_rows(
     return rows, diagnostics
 
 
-def _base_statement_decision(index: int, statement: TexStatement) -> StatementDecision:
-    normalized = NormalizedContent.from_text(statement.raw_tex)
+def _base_statement_decision(
+    index: int,
+    statement: TexStatement,
+    normalized: NormalizedContent,
+) -> StatementDecision:
     return StatementDecision(
         tex_index=index,
         tex_id=statement.tex_id,
@@ -437,7 +445,7 @@ def _plan_recoveries(
             continue
         decision = locate_ocr_content(
             markdown_text,
-            row.statement.raw_tex,
+            row.matching_text,
             kind="statement",
             canonical_type=row.statement.canonical_type,
             display_number=row.statement.display_number,
@@ -680,6 +688,7 @@ def _proof_decisions(
     markdown_text: str,
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
+    matching_projection: RenderedTexMatchingProjection,
 ) -> tuple[list[ProofDecision], list[FlattenedStatementPayload]]:
     decisions: list[ProofDecision] = []
     finalized_spans = [row.span for row in llm_rows if row.span is not None]
@@ -691,6 +700,7 @@ def _proof_decisions(
     for proof in sorted(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
+        proof_matching_text = matching_projection.proof_text(proof)
         ownership = _proof_owner(proof, tex_rows, llm_rows)
         if ownership.status != "resolved":
             decisions.append(
@@ -764,7 +774,7 @@ def _proof_decisions(
         )
         if isinstance(existing, str) and existing.strip():
             existing_score = score_content(
-                NormalizedContent.from_text(proof.raw_tex),
+                NormalizedContent.from_text(proof_matching_text),
                 NormalizedContent.from_text(existing),
             )
             compatible = passes_completeness_gate(
@@ -812,7 +822,7 @@ def _proof_decisions(
             continue
         location = locate_ocr_content(
             markdown_text,
-            proof.raw_tex,
+            proof_matching_text,
             start=owner_span[1],
             kind="proof",
             display_number=owner.display_number,
@@ -896,15 +906,20 @@ def reconcile_statements(
         union, _ = _build_union([], llm_rows, markdown_text, False)
         return ReconciliationResult(tuple(union), (), (), (), tuple(diagnostics))
 
-    tex_rows = [
-        _TexRow(
-            position=index,
-            statement=statement,
-            normalized=NormalizedContent.from_text(statement.raw_tex),
-            decision=_base_statement_decision(index, statement),
+    matching_projection = build_rendered_tex_matching_projection(tex_result)
+    tex_rows: list[_TexRow] = []
+    for index, statement in enumerate(tex_result.statements):
+        matching_text = matching_projection.statement_text(statement)
+        normalized = NormalizedContent.from_text(matching_text)
+        tex_rows.append(
+            _TexRow(
+                position=index,
+                statement=statement,
+                matching_text=matching_text,
+                normalized=normalized,
+                decision=_base_statement_decision(index, statement, normalized),
+            )
         )
-        for index, statement in enumerate(tex_result.statements)
-    ]
     _claim_exact_matches(tex_rows, llm_rows)
     _claim_fuzzy_matches(tex_rows, llm_rows, selected_policy)
     location_index = build_ocr_location_index(markdown_text)
@@ -924,6 +939,7 @@ def reconcile_statements(
         markdown_text=markdown_text,
         policy=selected_policy,
         location_index=location_index,
+        matching_projection=matching_projection,
     )
     final_decisions = [
         replace(row.decision, final_index=mapping.get(row.position)) for row in tex_rows

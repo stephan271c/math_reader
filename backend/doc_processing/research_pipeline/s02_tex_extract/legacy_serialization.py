@@ -12,7 +12,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
 )
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
+    AuxCompilationSummary,
     TexExtractionResult,
     TexReferenceMention,
     TexReferenceTarget,
@@ -302,12 +302,12 @@ def _ordered_unique_references(
     return sorted(unique, key=phase)
 
 
-def _legacy_aux_payload(aux: AuxCompilationResult) -> LegacyAuxPayload:
+def _legacy_aux_payload(summary: AuxCompilationSummary) -> LegacyAuxPayload:
     return {
-        "available": aux.mappings_available,
-        "engine": aux.engine,
-        "attempts": aux.attempt_count,
-        "had_errors": aux.had_errors,
+        "available": summary.available,
+        "engine": summary.engine,
+        "attempts": summary.attempts,
+        "had_errors": summary.had_errors,
     }
 
 
@@ -315,6 +315,7 @@ def legacy_payload_from_result(
     result: TexExtractionResult,
     *,
     paper_id: str,
+    aux_summary: AuxCompilationSummary | None = None,
 ) -> LegacyPayload:
     proof_owner = {
         proof.proof_id: proof.ownership.owner_statement_id
@@ -424,7 +425,9 @@ def legacy_payload_from_result(
         "source_files_rel": list(result.reachable_files),
         "statements": statements,
         "ref_objects": ref_objects,
-        "aux_compile": _legacy_aux_payload(result.aux),
+        "aux_compile": _legacy_aux_payload(
+            aux_summary or AuxCompilationSummary.from_result(result.aux)
+        ),
     }
 
 

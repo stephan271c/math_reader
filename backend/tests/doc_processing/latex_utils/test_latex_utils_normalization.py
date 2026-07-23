@@ -111,9 +111,23 @@ def test_normalize_statement_text_handles_font_macros_and_dropped_refs() -> None
     assert normalize_statement_text(text) == "for each x x let v y in normal form see"
 
 
+def test_reference_fallback_drops_starred_spaced_and_unsupported_ranges() -> None:
+    text = (
+        r"Use \ref* {Secret:One}, \Vref{Secret:Two}, and "
+        r"\Crefrange{Secret:Three}{Secret:Four}."
+    )
+
+    assert normalize_statement_text(text) == "use and"
+
+
 def test_shared_latex_command_patterns_match_optional_spacing() -> None:
     assert LABEL_RE.search(r"\label {thm:1}").group(1) == "thm:1"
     assert REF_COMMAND_RE.search(r"\eqref {eq:main}").group("labels") == "eq:main"
+    starred = REF_COMMAND_RE.search(r"\ref* {Exact:Key}")
+    assert starred is not None
+    assert starred.group("cmd") == "ref"
+    assert starred.group("star") == "*"
+    assert starred.group("labels") == "Exact:Key"
     assert (
         CITE_COMMAND_RE.search(r"\cite [p. 1] {AB12, CD34}").group("keys")
         == "AB12, CD34"

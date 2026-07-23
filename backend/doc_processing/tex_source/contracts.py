@@ -172,8 +172,47 @@ class SourceGraph:
 
 
 @dataclass(frozen=True, slots=True)
+class AuxCompilationSummary:
+    """Historical AUX attempt posture without reconstructed live mappings."""
+
+    available: bool = False
+    engine: str | None = None
+    attempts: int = 0
+    had_errors: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.available, bool) or not isinstance(
+            self.had_errors, bool
+        ):
+            raise TypeError("AUX summary flags must be booleans")
+        if isinstance(self.attempts, bool) or not isinstance(self.attempts, int):
+            raise TypeError("AUX summary attempt count must be a strict integer")
+        if self.attempts < 0:
+            raise ValueError("AUX summary attempt count must be non-negative")
+        if self.available and self.attempts == 0:
+            raise ValueError("historical AUX availability requires attempted work")
+        if self.engine is not None and not self.engine.strip():
+            raise ValueError("AUX summary engine must be a non-empty name")
+        if self.engine is not None and (not self.available or self.attempts == 0):
+            raise ValueError(
+                "a historical successful AUX engine requires available attempted work"
+            )
+
+    @classmethod
+    def from_result(cls, result: AuxCompilationResult) -> AuxCompilationSummary:
+        """Project a mapping-bearing live result to its compact posture."""
+
+        return cls(
+            available=result.mappings_available,
+            engine=result.engine,
+            attempts=result.attempt_count,
+            had_errors=result.had_errors,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class AuxCompilationResult:
-    """Typed best-effort AUX facts for the current extraction only."""
+    """Typed mapping evidence recovered by the current AUX compilation only."""
 
     status: AuxStatus = "unavailable"
     attempt_count: int = 0
@@ -191,29 +230,49 @@ class AuxCompilationResult:
             raise TypeError("AUX attempt count must be a strict integer")
         if self.attempt_count < 0:
             raise ValueError("AUX attempt count must be non-negative")
+        mappings_present = bool(
+            self.label_to_display_number or self.bibliography_key_to_marker
+        )
+        if (self.status == "available") != mappings_present:
+            raise ValueError(
+                "available AUX status requires usable mappings and vice versa"
+            )
         if self.engine is not None and not self.engine.strip():
             raise ValueError("AUX engine must be a non-empty name")
         if self.engine is not None and (
-            self.attempt_count == 0 or self.status != "available"
+            self.attempt_count == 0
+            or self.status != "available"
+            or not mappings_present
         ):
             raise ValueError(
                 "a successful AUX engine requires attempts and available mappings"
             )
         if self.status == "available" and self.attempt_count == 0:
             raise ValueError("available AUX mappings require attempted work")
-        if (
-            self.label_to_display_number or self.bibliography_key_to_marker
-        ) and self.status != "available":
-            raise ValueError("recovered AUX mappings require available status")
         if any(
-            normalize_source_label_key(label) != label
+            not isinstance(label, str) or normalize_source_label_key(label) != label
             for label in self.label_to_display_number
         ):
             raise ValueError("AUX labels must use exact source-label keys")
+        if any(
+            not isinstance(value, str) or not value.strip()
+            for value in self.label_to_display_number.values()
+        ):
+            raise ValueError("AUX label mappings require non-empty display values")
+        if any(
+            not isinstance(key, str)
+            or not key.strip()
+            or not isinstance(value, str)
+            or not value.strip()
+            for key, value in self.bibliography_key_to_marker.items()
+        ):
+            raise ValueError(
+                "AUX bibliography mappings require non-empty keys and markers"
+            )
 
     @property
     def mappings_available(self) -> bool:
-        return self.status == "available"
+        return bool(self.label_to_display_number or self.bibliography_key_to_marker)
 
 
 class AuxCompiler(Protocol):
@@ -608,6 +667,7 @@ __all__ = [
     "ArchiveLimits",
     "ArchiveMaterializationResult",
     "AuxCompilationResult",
+    "AuxCompilationSummary",
     "AuxCompiler",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",

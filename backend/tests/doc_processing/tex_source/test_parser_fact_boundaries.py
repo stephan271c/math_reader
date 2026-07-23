@@ -22,6 +22,7 @@ from doc_processing.tex_source.latex_parser.non_math_labels import (
 )
 from doc_processing.tex_source.latex_parser.reference_object_facts import (
     ParsedReferenceObjectFact,
+    ReferenceObjectProvenance,
 )
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
@@ -199,11 +200,45 @@ def test_only_explicitly_synthetic_facts_can_be_spanless() -> None:
         source_file_rel="_aux",
         raw_tex="@aux{missing}",
         bibliography_key="missing",
+        citation_marker="7",
         bibliography_resolution_id="bibliography-key:missing",
         provenance="aux_bibcite",
     )
     assert fact.char_span is None
     assert fact.line_span is None
+
+
+def test_reference_fact_provenance_is_closed_and_cannot_bypass_spans() -> None:
+    with pytest.raises(ValueError, match="unknown parser reference-object provenance"):
+        ParsedReferenceObjectFact(
+            target_kind="bibliography",
+            semantic_id="bibliography:refs.bib:fake:0:12",
+            source_file_rel="refs.bib",
+            raw_tex="@entry{fake}",
+            bibliography_key="fake",
+            bibliography_resolution_id="bibliography-key:fake",
+            provenance=cast(ReferenceObjectProvenance, "source_regsitry"),
+        )
+
+    for changed in (
+        {"source_file_rel": "refs.bib"},
+        {"semantic_id": "bibliography:refs.bib:fake:0:12"},
+        {"raw_tex": "@entry{fake}"},
+        {"bibliography_resolution_id": "bibliography:refs.bib:fake:0:12"},
+    ):
+        values = {
+            "target_kind": "bibliography",
+            "semantic_id": "aux-bibliography:fake",
+            "source_file_rel": "_aux",
+            "raw_tex": "@aux{fake}",
+            "bibliography_key": "fake",
+            "citation_marker": "7",
+            "bibliography_resolution_id": "bibliography-key:fake",
+            "provenance": "aux_bibcite",
+            **changed,
+        }
+        with pytest.raises(ValueError, match="AUX-only bibliography fact"):
+            ParsedReferenceObjectFact(**values)
 
 
 def test_spanned_target_line_number_must_come_from_canonical_span() -> None:

@@ -47,7 +47,7 @@ from .contracts import (
 TRUSTED_ARXIV_LOCAL_PROFILE = "trusted_arxiv_local_profile"
 HISTORICAL_AUX_COMPILATION_PROFILE = "historical-aux-v1"
 _RUNNER_POLICY_VERSION = "trusted-arxiv-local-v4"
-_AUX_PARSER_VERSION = "aux-parser-v3"
+_AUX_PARSER_VERSION = "aux-parser-v4"
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 _HISTORICAL_ENGINES = ("pdflatex", "lualatex")
 _MAX_COMPILE_TARGETS = 3
@@ -490,15 +490,23 @@ def _parse_aux_files(
             value = raw_value.strip()
             if len(key) > 256 or len(value) > 128:
                 raise AuxOutputError("AUX output contains an oversized mapping")
-            if not key or not value:
+            if not key:
                 raise AuxOutputError("AUX output contains an invalid mapping")
             if kind == "newlabel":
                 label = normalize_source_label_key(key)
                 if not label:
                     raise AuxOutputError("AUX output contains an invalid label mapping")
+                # An ordinary TeX run may emit a balanced newlabel whose first
+                # field is empty (for example a figure with no printable number).
+                # It contributes no display evidence but does not invalidate
+                # independent mappings elsewhere in the bounded AUX tree.
+                if not value:
+                    continue
                 if label not in labels:
                     labels[label] = value
                     check_mapping_limit()
+            elif not value:
+                raise AuxOutputError("AUX output contains an invalid mapping")
             elif key not in bibliography:
                 bibliography[key] = value
                 check_mapping_limit()
