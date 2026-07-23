@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -19,14 +19,9 @@ from doc_processing.latex_utils.references.normalization import (
 from ..contracts import TexDocumentPosition, TexReferenceTarget, TexStatement
 
 
-StatementEquationFactProvider = Callable[
-    [str, Mapping[SourceLabelKey, str]], tuple[Sequence[str], Sequence[str]]
-]
-
-
 @dataclass(frozen=True, slots=True)
 class StatementReferenceFacts:
-    """Extra lookup aliases which are not fields of a statement target."""
+    """Complete statement-owned facts used to construct reference targets."""
 
     statement_index: int
     statement_type: str | None = None
@@ -172,7 +167,7 @@ class ReferenceTargetIndex:
     """Resolver lookups containing only canonical target objects."""
 
     statements: tuple[TexStatement, ...]
-    targets: list[TexReferenceTarget]
+    _targets: tuple[TexReferenceTarget, ...]
     by_label: dict[SourceLabelKey, list[TexReferenceTarget]]
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]]
     by_type_label_suffix: dict[tuple[str, str], list[TexReferenceTarget]]
@@ -198,15 +193,71 @@ class ReferenceTargetIndex:
     marker_to_bib_keys: dict[str, list[str]] = field(default_factory=dict)
     aux_label_to_number: dict[SourceLabelKey, str] = field(default_factory=dict)
     aux_number_to_labels: dict[str, list[SourceLabelKey]] = field(default_factory=dict)
-    occurrences_by_semantic: dict[_TargetOccurrenceKey, _TargetOccurrences] = field(
-        default_factory=dict
+    _targets_by_id: dict[str, TexReferenceTarget] = field(init=False, repr=False)
+    _occurrences_by_semantic: dict[_TargetOccurrenceKey, _TargetOccurrences] = field(
+        init=False, repr=False
     )
 
-    def rebuild_occurrence_index(self) -> None:
-        self.occurrences_by_semantic = _build_target_occurrences(self.targets)
+    def __post_init__(self) -> None:
+        self._targets_by_id = {target.target_id: target for target in self._targets}
+        self._occurrences_by_semantic = _build_target_occurrences(self._targets)
 
-    def extend_occurrence_index(self, targets: Sequence[TexReferenceTarget]) -> None:
-        _extend_target_occurrences(self.occurrences_by_semantic, targets)
+    @property
+    def targets(self) -> tuple[TexReferenceTarget, ...]:
+        return self._targets
+
+    def add_target(self, target: TexReferenceTarget) -> TexReferenceTarget:
+        """Install one target and its derived occurrence state before returning."""
+
+        existing = self._targets_by_id.get(target.target_id)
+        if existing is not None:
+            return existing
+
+        next_targets = (*self._targets, target)
+        next_targets_by_id = {**self._targets_by_id, target.target_id: target}
+        next_occurrences = dict(self._occurrences_by_semantic)
+        _extend_target_occurrences(next_occurrences, (target,))
+
+        self._targets = next_targets
+        self._targets_by_id = next_targets_by_id
+        self._occurrences_by_semantic = next_occurrences
+        return target
+
+    def _install_enrichment(
+        self,
+        *,
+        added_targets: Sequence[TexReferenceTarget],
+        equation_by_label: dict[SourceLabelKey, list[TexReferenceTarget]],
+        equation_by_number: dict[str, list[TexReferenceTarget]],
+        label_objects_by_label: dict[SourceLabelKey, list[TexReferenceTarget]],
+        non_math_objects_by_label: dict[SourceLabelKey, list[TexReferenceTarget]],
+        non_math_label_scopes: dict[SourceLabelKey, str],
+        bibliography_by_key: dict[str, list[TexReferenceTarget]],
+        aux_bibliography_by_key: dict[str, TexReferenceTarget],
+        marker_to_bib_keys: dict[str, list[str]],
+    ) -> None:
+        """Publish one completed parser-target enrichment transition."""
+
+        canonical_added = tuple(added_targets)
+        next_targets = (*self._targets, *canonical_added)
+        next_targets_by_id = {
+            **self._targets_by_id,
+            **{target.target_id: target for target in canonical_added},
+        }
+        next_occurrences = dict(self._occurrences_by_semantic)
+        _extend_target_occurrences(next_occurrences, canonical_added)
+
+        self._targets = next_targets
+        self._targets_by_id = next_targets_by_id
+        self._occurrences_by_semantic = next_occurrences
+        self.equation_by_label = equation_by_label
+        self.equation_by_number = equation_by_number
+        self.label_objects_by_label = label_objects_by_label
+        self.non_math_objects_by_label = non_math_objects_by_label
+        self.non_math_label_scopes = non_math_label_scopes
+        self.bibliography_by_key = bibliography_by_key
+        self.aux_bibliography_by_key = aux_bibliography_by_key
+        self.marker_to_bib_keys = marker_to_bib_keys
 
     def target_for_occurrence(
         self,
@@ -218,7 +269,7 @@ class ReferenceTargetIndex:
     ) -> TexReferenceTarget:
         """Choose the concrete occurrence using the established precedence."""
 
-        occurrences = self.occurrences_by_semantic.get(
+        occurrences = self._occurrences_by_semantic.get(
             _target_occurrence_key(linked_target)
         )
         if occurrences is None:
@@ -405,7 +456,7 @@ def build_statement_reference_target_index_from_facts(
 
     index = ReferenceTargetIndex(
         statements=canonical_statements,
-        targets=targets,
+        _targets=tuple(targets),
         by_label=dict(by_label),
         by_type_number=dict(by_type_number),
         by_type_label_suffix=dict(by_type_label_suffix),
@@ -414,7 +465,6 @@ def build_statement_reference_target_index_from_facts(
         aux_label_to_number=aux_map,
         aux_number_to_labels=_aux_number_to_labels(aux_map),
     )
-    index.rebuild_occurrence_index()
     return index
 
 
@@ -422,40 +472,23 @@ def build_statement_reference_target_index(
     statements: Sequence[TexStatement],
     *,
     aux_label_to_number: Mapping[SourceLabelKey, str] | None = None,
-    equation_fact_provider: StatementEquationFactProvider | None = None,
-    statement_label_aliases: Mapping[int, Sequence[str]] | None = None,
-    statement_scan_texts: Mapping[int, str] | None = None,
-    statement_equation_labels: Mapping[int, Sequence[str]] | None = None,
 ) -> ReferenceTargetIndex:
-    aux_map = _source_aux_label_map(aux_label_to_number or {})
-    facts: list[StatementReferenceFacts] = []
-    for index, statement in enumerate(statements):
-        equation_labels: Sequence[str] = ()
-        equation_numbers: Sequence[str] = ()
-        if equation_fact_provider is not None:
-            provider_labels, equation_numbers = equation_fact_provider(
-                (statement_scan_texts or {}).get(index, statement.raw_tex), aux_map
-            )
-            equation_labels = provider_labels
-        if statement_equation_labels is not None:
-            equation_labels = statement_equation_labels.get(index, ())
-        facts.append(
-            StatementReferenceFacts(
-                statement_index=index,
-                statement_type=statement.canonical_type,
-                locator=statement.display_number,
-                labels=tuple(
-                    (statement_label_aliases or {}).get(
-                        index,
-                        (statement.latex_label,) if statement.latex_label else (),
-                    )
-                ),
-                equation_labels=tuple(equation_labels),
-                equation_numbers=tuple(equation_numbers),
-            )
+    facts = [
+        StatementReferenceFacts(
+            statement_index=index,
+            statement_type=statement.canonical_type,
+            locator=statement.display_number,
+            labels=(
+                statement.source_labels
+                or ((statement.latex_label,) if statement.latex_label else ())
+            ),
         )
+        for index, statement in enumerate(statements)
+    ]
     return build_statement_reference_target_index_from_facts(
-        statements, facts, aux_label_to_number=aux_map
+        statements,
+        facts,
+        aux_label_to_number=aux_label_to_number,
     )
 
 
@@ -543,20 +576,21 @@ def enrich_tex_reference_target_index(
         *bibliography_targets,
         *aux_bibliography_targets,
     ]
-    index.targets.extend(added_targets)
-    index.equation_by_label = dict(equation_by_label)
-    index.equation_by_number = dict(equation_by_number)
-    index.label_objects_by_label = dict(label_objects)
-    index.non_math_objects_by_label = dict(non_math_objects)
-    index.non_math_label_scopes = {
-        normalized: str(reason)
-        for label, reason in non_math_label_scopes.items()
-        if (normalized := normalize_source_label_key(label))
-    }
-    index.bibliography_by_key = dict(bibliography)
-    index.aux_bibliography_by_key = aux_bibliography
-    index.marker_to_bib_keys = dict(marker_to_keys)
-    index.extend_occurrence_index(added_targets)
+    index._install_enrichment(
+        added_targets=added_targets,
+        equation_by_label=dict(equation_by_label),
+        equation_by_number=dict(equation_by_number),
+        label_objects_by_label=dict(label_objects),
+        non_math_objects_by_label=dict(non_math_objects),
+        non_math_label_scopes={
+            normalized: str(reason)
+            for label, reason in non_math_label_scopes.items()
+            if (normalized := normalize_source_label_key(label))
+        },
+        bibliography_by_key=dict(bibliography),
+        aux_bibliography_by_key=aux_bibliography,
+        marker_to_bib_keys=dict(marker_to_keys),
+    )
     return index
 
 

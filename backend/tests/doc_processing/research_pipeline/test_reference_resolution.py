@@ -102,15 +102,14 @@ def test_resolver_preserves_command_target_precedence() -> None:
 
 def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
     targets = _targets()
-    aux_result = resolve_reference_mention(
-        ReferenceMention(
-            raw_text=r"\eqref{eq:aux}",
-            kind="absolute",
-            label="eq:aux",
-            command="eqref",
-        ),
-        targets,
+    aux_mention = ReferenceMention(
+        raw_text=r"\eqref{eq:aux}",
+        kind="absolute",
+        label="eq:aux",
+        command="eqref",
     )
+    aux_result = resolve_reference_mention(aux_mention, targets)
+    repeated_result = resolve_reference_mention(aux_mention, targets)
     missing_result = resolve_reference_mention(
         ReferenceMention(
             raw_text=r"\ref{missing}",
@@ -122,8 +121,14 @@ def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
         policy=ReferenceResolutionPolicy(aux_compile_available=False),
     )
     assert aux_result.target is not None
+    assert repeated_result.target is aux_result.target
+    assert aux_result.target.target_id == "tex-target-aux-equation-eq:aux"
     assert aux_result.target.provenance == "aux_label"
-    assert aux_result.target in targets.targets
+    assert [
+        target.target_id
+        for target in targets.targets
+        if target.target_id == aux_result.target.target_id
+    ] == ["tex-target-aux-equation-eq:aux"]
     assert missing_result.reason == "compile_unavailable"
 
 

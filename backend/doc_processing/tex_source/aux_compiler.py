@@ -7,7 +7,9 @@ limits, and AUX output limits are pragmatic safeguards, not a sandbox.
 
 The shared profile ranks at most three candidate roots and tries ``pdflatex``
 then ``lualatex`` exactly once per root.  All attempts share one private source
-copy and each completed process is followed by a bounded AUX parse.  The modern
+copy and each completed process is followed by a bounded AUX parse.  Expected
+launch, runtime, timeout, resource, exit, and parse failures belong to this
+attempt loop and do not prevent a later engine/root from succeeding.  The modern
 runner safety extensions can intentionally differ from the old research
 subprocess for arbitrary TeX, so parity is claimed only for the supported
 trusted-arXiv profile.
@@ -53,6 +55,7 @@ _HISTORICAL_ENGINES = ("pdflatex", "lualatex")
 _MAX_COMPILE_TARGETS = 3
 _MAX_TEX_FILE_BYTES = 64 * 1024 * 1024
 _MAX_RESULT_DIAGNOSTICS = 24
+_MAX_DIAGNOSTIC_TARGET_CHARS = 256
 _AUX_DIRECTIVE_RE = re.compile(
     r"^[ \t]*\\(newlabel|bibcite)(?![A-Za-z@])",
     re.MULTILINE,
@@ -520,6 +523,19 @@ def _sanitize_diagnostic(text: str, workspace: Path, limit: int) -> str:
     return printable.replace(str(workspace), "<workspace>")[:limit]
 
 
+def _attempt_diagnostic_message(
+    *,
+    ordinal: int,
+    engine: str,
+    relative_target: Path,
+    message: str,
+) -> str:
+    target = relative_target.as_posix().encode("unicode_escape").decode("ascii")
+    if len(target) > _MAX_DIAGNOSTIC_TARGET_CHARS:
+        target = f"{target[: _MAX_DIAGNOSTIC_TARGET_CHARS - 3]}..."
+    return f"attempt {ordinal} (engine={engine}, target={target}): {message}"
+
+
 def _metadata(*, timeout_seconds: float, duration_ms: int) -> dict[str, object]:
     profile = HISTORICAL_AUX_COMPILATION_PROFILE
     if timeout_seconds != 45.0:
@@ -565,7 +581,14 @@ def compile_aux(
     runner: AuxProcessRunner | None = None,
     cancellation_event: Event | None = None,
 ) -> AuxCompilationResult:
-    """Run the fixed historical root/engine strategy in one safe workspace."""
+    """Run the fixed, best-effort root/engine strategy in one safe workspace.
+
+    At most three ranked roots use one ``pdflatex`` and one ``lualatex`` attempt
+    each. Any attempt that yields a usable bounded label or bibliography mapping
+    wins immediately; earlier diagnostics and ``had_errors`` preserve degraded
+    history. A final bounded parse may recover source-supplied/generated mappings
+    without assigning a successful engine. Cancellation remains terminal.
+    """
 
     selected_limits = limits or AuxCompilationLimits()
     selected_runner = runner or _default_runner
@@ -670,6 +693,15 @@ def compile_aux(
                     )
                     return result("cancelled")
                 attempt_count += 1
+
+                def attempt_message(message: str) -> str:
+                    return _attempt_diagnostic_message(
+                        ordinal=attempt_count,
+                        engine=engine,
+                        relative_target=relative_target,
+                        message=message,
+                    )
+
                 try:
                     outcome = selected_runner(
                         args=(
@@ -694,7 +726,9 @@ def compile_aux(
                     error_kinds.append("launch")
                     record(
                         "aux_compilation_failed",
-                        f"compiler launch failed: {exc.__class__.__name__}",
+                        attempt_message(
+                            f"compiler launch failed: {exc.__class__.__name__}"
+                        ),
                     )
                     continue
 
@@ -707,7 +741,7 @@ def compile_aux(
                     had_errors = True
                     record(
                         "aux_compilation_cancelled",
-                        diagnostic or "AUX compilation was cancelled",
+                        attempt_message(diagnostic or "AUX compilation was cancelled"),
                     )
                     return result("cancelled")
                 if outcome.runtime_unavailable:
@@ -715,7 +749,7 @@ def compile_aux(
                     error_kinds.append("unavailable")
                     record(
                         "aux_compiler_unavailable",
-                        diagnostic or f"{engine} is unavailable",
+                        attempt_message(diagnostic or "compiler is unavailable"),
                     )
                     continue
                 if outcome.timed_out:
@@ -723,7 +757,7 @@ def compile_aux(
                     error_kinds.append("timeout")
                     record(
                         "aux_compilation_timed_out",
-                        diagnostic or f"{engine} compilation timed out",
+                        attempt_message(diagnostic or "compilation timed out"),
                     )
                     continue
                 if outcome.resource_limit is not None:
@@ -731,7 +765,9 @@ def compile_aux(
                     error_kinds.append("resource")
                     record(
                         "aux_compilation_resource_limited",
-                        diagnostic or "AUX compiler exceeded an output limit",
+                        attempt_message(
+                            diagnostic or "AUX compiler exceeded an output limit"
+                        ),
                     )
                     continue
                 if outcome.return_code is None:
@@ -739,7 +775,7 @@ def compile_aux(
                     error_kinds.append("launch")
                     record(
                         "aux_compilation_failed",
-                        diagnostic or "AUX compiler launch failed",
+                        attempt_message(diagnostic or "AUX compiler launch failed"),
                     )
                     continue
 
@@ -748,7 +784,7 @@ def compile_aux(
                     error_kinds.append("nonzero")
                     record(
                         "aux_compilation_partial",
-                        diagnostic or "AUX compiler exited nonzero",
+                        attempt_message(diagnostic or "AUX compiler exited nonzero"),
                     )
                 try:
                     labels, bibliography = _parse_aux_files(
@@ -757,7 +793,16 @@ def compile_aux(
                 except (OSError, ValueError) as exc:
                     had_errors = True
                     error_kinds.append("output")
-                    record("aux_output_invalid", str(exc), severity="error")
+                    detail = _sanitize_diagnostic(
+                        str(exc),
+                        workspace,
+                        selected_limits.max_diagnostic_chars,
+                    )
+                    record(
+                        "aux_output_invalid",
+                        attempt_message(detail or "AUX output parsing failed"),
+                        severity="error",
+                    )
                     continue
                 if labels or bibliography:
                     return result(
@@ -775,7 +820,16 @@ def compile_aux(
         except (OSError, ValueError) as exc:
             had_errors = True
             error_kinds.append("output")
-            record("aux_output_invalid", str(exc), severity="error")
+            detail = _sanitize_diagnostic(
+                str(exc),
+                workspace,
+                selected_limits.max_diagnostic_chars,
+            )
+            record(
+                "aux_output_invalid",
+                detail or "final AUX output parsing failed",
+                severity="error",
+            )
             return result("failed")
         if labels or bibliography:
             return result("available", labels=labels, bibliography=bibliography)

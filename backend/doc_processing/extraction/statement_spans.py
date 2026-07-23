@@ -28,7 +28,6 @@ from doc_processing.statement_span_validation import (
 
 from .extraction_runner import ExtractionPart
 from .statement_offsets import (
-    find_statement_recovery_span,
     find_statement_recovery_span_match,
 )
 
@@ -559,41 +558,6 @@ def build_next_statement_boundary_index(
             start=candidate_span[0] if candidate_span is not None else None,
         )
     return NextStatementBoundaryIndex(tuple(boundaries))
-
-
-def next_statement_boundary_after(
-    *,
-    statements: Sequence[Mapping[str, object]],
-    current_index: int,
-    document_markdown: str,
-    start_at: int | None,
-    boundary_index: NextStatementBoundaryIndex | None = None,
-) -> _NextStatementBoundary:
-    if boundary_index is not None:
-        return boundary_index.after(current_index, start_at=start_at)
-    if start_at is None:
-        return _NextStatementBoundary(has_later_statement=False, start=None)
-
-    for candidate in statements[current_index + 1 :]:
-        candidate_text = candidate.get("statement")
-        if not isinstance(candidate_text, str) or not candidate_text.strip():
-            continue
-        candidate_span = find_statement_recovery_span(
-            document_markdown,
-            candidate_text,
-            start_at=start_at,
-        )
-        if candidate_span is None:
-            return _NextStatementBoundary(has_later_statement=True, start=None)
-        candidate_start, _candidate_end = candidate_span
-        if candidate_start < start_at:
-            return _NextStatementBoundary(has_later_statement=True, start=None)
-        return _NextStatementBoundary(
-            has_later_statement=True,
-            start=candidate_start,
-        )
-
-    return _NextStatementBoundary(has_later_statement=False, start=None)
 
 
 def _partial_statement_recovery_window(

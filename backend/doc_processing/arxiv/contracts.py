@@ -63,69 +63,37 @@ class ArxivSourceFetch:
     sha256: str | None = None
     magic_type: ArxivSourceMagicType | None = None
 
-    def __init__(
-        self,
+    def __init__(self) -> None:
+        raise TypeError("use a named arXiv source outcome factory")
+
+    @classmethod
+    def _create(
+        cls,
+        *,
         status: ArxivSourceStatus,
         diagnostic: str,
         payload: bytes | None = None,
         size_bytes: int | None = None,
         sha256: str | None = None,
         magic_type: ArxivSourceMagicType | None = None,
-    ) -> None:
-        self._initialize(
-            status=status,
-            diagnostic=diagnostic,
-            payload=payload,
-            size_bytes=size_bytes,
-            sha256=sha256,
-            magic_type=magic_type,
-        )
-        self._validate(hash_payload=True)
-
-    def _initialize(
-        self,
-        *,
-        status: ArxivSourceStatus,
-        diagnostic: str,
-        payload: bytes | None,
-        size_bytes: int | None,
-        sha256: str | None,
-        magic_type: ArxivSourceMagicType | None,
-    ) -> None:
-        object.__setattr__(self, "status", status)
-        object.__setattr__(self, "diagnostic", diagnostic)
-        object.__setattr__(self, "payload", payload)
-        object.__setattr__(self, "size_bytes", size_bytes)
-        object.__setattr__(self, "sha256", sha256)
-        object.__setattr__(self, "magic_type", magic_type)
-
-    def _validate(self, *, hash_payload: bool) -> None:
-        facts = (self.payload, self.size_bytes, self.sha256, self.magic_type)
-        if self.status is ArxivSourceStatus.downloaded:
-            if any(value is None for value in facts):
-                raise ValueError(
-                    "downloaded arXiv source requires complete payload facts"
-                )
-            assert self.payload is not None
-            if (
-                self.size_bytes != len(self.payload)
-                or (
-                    hash_payload
-                    and self.sha256 != hashlib.sha256(self.payload).hexdigest()
-                )
-                or self.magic_type not in _DOWNLOADED_MAGIC
-            ):
-                raise ValueError("downloaded arXiv source facts are inconsistent")
-        elif any(value is not None for value in facts):
-            raise ValueError("non-downloaded arXiv source cannot carry payload facts")
+    ) -> ArxivSourceFetch:
+        result = object.__new__(cls)
+        object.__setattr__(result, "status", status)
+        object.__setattr__(result, "diagnostic", diagnostic)
+        object.__setattr__(result, "payload", payload)
+        object.__setattr__(result, "size_bytes", size_bytes)
+        object.__setattr__(result, "sha256", sha256)
+        object.__setattr__(result, "magic_type", magic_type)
+        return result
 
     @classmethod
     def downloaded(
         cls, payload: bytes, *, magic_type: ArxivSourceMagicType
     ) -> ArxivSourceFetch:
+        if magic_type not in _DOWNLOADED_MAGIC:
+            raise ValueError("downloaded arXiv source requires compilable TeX content")
         digest = hashlib.sha256(payload).hexdigest()
-        result = object.__new__(cls)
-        result._initialize(
+        return cls._create(
             status=ArxivSourceStatus.downloaded,
             diagnostic="source_downloaded",
             payload=payload,
@@ -133,16 +101,20 @@ class ArxivSourceFetch:
             sha256=digest,
             magic_type=magic_type,
         )
-        result._validate(hash_payload=False)
-        return result
 
     @classmethod
     def unavailable(cls, diagnostic: str) -> ArxivSourceFetch:
-        return cls(status=ArxivSourceStatus.unavailable, diagnostic=diagnostic)
+        return cls._create(
+            status=ArxivSourceStatus.unavailable,
+            diagnostic=diagnostic,
+        )
 
     @classmethod
     def transient(cls, diagnostic: str) -> ArxivSourceFetch:
-        return cls(status=ArxivSourceStatus.transient_failure, diagnostic=diagnostic)
+        return cls._create(
+            status=ArxivSourceStatus.transient_failure,
+            diagnostic=diagnostic,
+        )
 
 
 @dataclass(frozen=True, slots=True)

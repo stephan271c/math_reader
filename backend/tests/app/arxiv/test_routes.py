@@ -16,7 +16,6 @@ from doc_processing.arxiv import (
     ArxivReference,
     ArxivSourceFetch,
     ArxivSourceMagicType,
-    ArxivSourceStatus,
     ResolvedArxivMetadata,
 )
 from app.arxiv.models import ArxivDocumentSource
@@ -79,12 +78,8 @@ def _acquired(
         ),
         pdf_bytes=pdf_bytes,
         source=source
-        or ArxivSourceFetch(
-            status=ArxivSourceStatus.downloaded,
-            diagnostic="source_downloaded",
-            payload=source_payload,
-            size_bytes=len(source_payload),
-            sha256=hashlib.sha256(source_payload).hexdigest(),
+        or ArxivSourceFetch.downloaded(
+            source_payload,
             magic_type=ArxivSourceMagicType.tex,
         ),
     )
@@ -363,10 +358,7 @@ async def test_arxiv_import_succeeds_when_source_is_unavailable(
     pdf_bytes: bytes,
 ) -> None:
     project_id = await _create_project(client)
-    source = ArxivSourceFetch(
-        status=ArxivSourceStatus.unavailable,
-        diagnostic="source_http_404",
-    )
+    source = ArxivSourceFetch.unavailable("source_http_404")
     app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes, source=source))
 
     response = await client.post(

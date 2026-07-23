@@ -204,6 +204,25 @@ def _entry_edge(target_index: int) -> TexReferenceEdge:
     )
 
 
+def _correct_entry(
+    source: resolved_graph.SourceReferenceEntries,
+    entry: tex_overlay._ReferenceEntry,
+    *,
+    edge: TexReferenceEdge,
+    target_statement: dict[str, object],
+) -> None:
+    target_fact = resolved_graph.CanonicalStatementTarget.from_edge_and_statement(
+        edge,
+        target_statement,  # type: ignore[arg-type]
+    )
+    source.correct_to_statement(
+        entry,
+        edge=edge,
+        target_fact=target_fact,
+        method="tex_source_graph_override",
+    )
+
+
 def test_tex_reference_edge_rejects_noncanonical_or_unknown_target_type() -> None:
     with pytest.raises(ValueError, match="must be canonical"):
         replace(_entry_edge(0), target_type="Theorem")
@@ -849,14 +868,16 @@ def test_equation_entry_rejects_statement_correction_before_mutation() -> None:
         "resolved_index": 2,
     }
     entry = tex_overlay._ReferenceEntry.from_payload(payload)
+    source = resolved_graph.SourceReferenceEntries([entry])
     original_payload = dict(payload)
     original_state = entry.state
 
     with pytest.raises(ValueError, match="only merge-eligible"):
-        entry.resolve_to_statement(
+        _correct_entry(
+            source,
+            entry,
             edge=_entry_edge(0),
-            target_statement=_final_statement(0),  # type: ignore[arg-type]
-            method="tex_source_graph_override",
+            target_statement=_final_statement(0),
         )
 
     assert entry.payload == original_payload
@@ -873,14 +894,16 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
         "resolved_index": 2,
     }
     entry = tex_overlay._ReferenceEntry.from_payload(payload)
+    source = resolved_graph.SourceReferenceEntries([entry])
 
-    entry.resolve_to_statement(
+    _correct_entry(
+        source,
+        entry,
         edge=_entry_edge(3),
-        target_statement=_final_statement(  # type: ignore[arg-type]
+        target_statement=_final_statement(
             3,
             statement_type="Theorem",
         ),
-        method="tex_source_graph_override",
     )
 
     assert entry.classification == "merge_eligible"
@@ -901,9 +924,10 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
         "resolved_indices": [3, 4],
     }
     retained_entry = tex_overlay._ReferenceEntry.from_payload(multi_payload)
+    retained_source = resolved_graph.SourceReferenceEntries([retained_entry])
     retained_identity = retained_entry.identity
 
-    retained_entry.retain_indices((4,))
+    retained_source.retain_indices(retained_entry, (4,))
 
     assert retained_entry.payload["resolved_index"] == 4
     assert "resolved_indices" not in retained_entry.payload
@@ -921,39 +945,46 @@ def test_statement_target_disagreement_rejects_correction_atomically() -> None:
             "resolved_index": 2,
         }
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
     original_payload = entry.payload
     original_state = entry.state
     original_identity = entry.identity
+    assert source.target_matches(2) == (entry,)
 
     with pytest.raises(ValueError, match="target type disagrees"):
-        entry.resolve_to_statement(
+        _correct_entry(
+            source,
+            entry,
             edge=_entry_edge(0),
-            target_statement=_final_statement(  # type: ignore[arg-type]
+            target_statement=_final_statement(
                 0,
                 statement_type="Proposition",
             ),
-            method="tex_source_graph_override",
         )
 
     assert entry.payload == original_payload
     assert entry.state == original_state
     assert entry.identity is original_identity
+    assert source.target_matches(2) == (entry,)
+    assert source.target_matches(0) == ()
 
 
 def test_statement_target_index_disagreement_rejects_correction_atomically() -> None:
     entry = tex_overlay._ReferenceEntry.from_payload(
         {"raw": "Theorem 1", "kind": "absolute", "target": "1"}
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
     original_payload = entry.payload
 
     with pytest.raises(ValueError, match="target index disagrees"):
-        entry.resolve_to_statement(
+        _correct_entry(
+            source,
+            entry,
             edge=_entry_edge(0),
-            target_statement=_final_statement(  # type: ignore[arg-type]
+            target_statement=_final_statement(
                 1,
                 statement_type="Theorem",
             ),
-            method="tex_source_graph_override",
         )
 
     assert entry.payload == original_payload
@@ -1032,8 +1063,9 @@ def test_retain_indices_does_not_alias_candidate_state_and_payload() -> None:
             "candidate_resolutions": [{"index": 2, "labels": ["2"]}],
         }
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
 
-    entry.retain_indices((2,))
+    source.retain_indices(entry, (2,))
     state_view = entry.state
     assert state_view is not None
     state_view.candidate_resolutions[0]["labels"].append("changed")
@@ -1075,8 +1107,9 @@ def test_retaining_equation_indices_never_adds_statement_identity() -> None:
             "resolved_indices": [1, 2],
         }
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
 
-    entry.retain_indices((2,))
+    source.retain_indices(entry, (2,))
 
     assert entry.classification == "equation"
     assert entry.state is not None
@@ -1096,9 +1129,11 @@ def test_failed_statement_correction_keeps_original_snapshot(
             "resolved_index": 2,
         }
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
     original_payload = entry.payload
     original_state = entry.state
     original_identity = entry.identity
+    assert source.target_matches(2) == (entry,)
 
     def fail_payload_application(
         state: ReferenceResolutionState,
@@ -1115,15 +1150,18 @@ def test_failed_statement_correction_keeps_original_snapshot(
     )
 
     with pytest.raises(RuntimeError, match="simulated construction failure"):
-        entry.resolve_to_statement(
+        _correct_entry(
+            source,
+            entry,
             edge=_entry_edge(0),
-            target_statement=_final_statement(0),  # type: ignore[arg-type]
-            method="tex_source_graph_override",
+            target_statement=_final_statement(0),
         )
 
     assert entry.payload == original_payload
     assert entry.state == original_state
     assert entry.identity is original_identity
+    assert source.target_matches(2) == (entry,)
+    assert source.target_matches(0) == ()
 
 
 def test_canonical_correction_does_not_reparse_absolute_identity(
@@ -1137,6 +1175,7 @@ def test_canonical_correction_does_not_reparse_absolute_identity(
             "resolved_index": 2,
         }
     )
+    source = resolved_graph.SourceReferenceEntries([entry])
 
     def unexpected_identity_reparse(*args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -1148,10 +1187,11 @@ def test_canonical_correction_does_not_reparse_absolute_identity(
         classmethod(unexpected_identity_reparse),
     )
 
-    entry.resolve_to_statement(
+    _correct_entry(
+        source,
+        entry,
         edge=_entry_edge(0),
-        target_statement=_final_statement(0),  # type: ignore[arg-type]
-        method="tex_source_graph_override",
+        target_statement=_final_statement(0),
     )
 
     assert entry.payload["resolved_index"] == 0
@@ -1270,18 +1310,17 @@ def test_source_indexes_follow_retain_correction_and_append_mutations() -> None:
 
     assert source.target_matches(0) == (entry,)
     assert source.target_matches(2) == (entry,)
-    entry.retain_indices((2,))
-    source.refresh(entry)
+    source.retain_indices(entry, (2,))
     assert source.target_matches(0) == ()
     assert source.target_matches(2) == (entry,)
 
     correction = _entry_edge(0)
-    entry.resolve_to_statement(
+    _correct_entry(
+        source,
+        entry,
         edge=correction,
         target_statement=graph.statement(0),
-        method="tex_source_graph_override",
     )
-    source.refresh(entry)
     assert source.target_matches(2) == ()
     assert source.target_matches(0) == (entry,)
     assert source.mention_matches(correction.mention_id) == (entry,)
@@ -1295,6 +1334,39 @@ def test_source_indexes_follow_retain_correction_and_append_mutations() -> None:
     source.append(appended)
     assert source.target_matches(2) == (appended,)
     assert source.mention_matches(appended_edge.mention_id) == (appended,)
+
+
+def test_unique_forward_cleanup_is_a_noop_for_canonical_owned_state() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [
+            _final_statement(0),
+            _final_statement(
+                1,
+                references=[
+                    {
+                        "raw": "Theorem 1",
+                        "target": "1",
+                        "kind": "absolute",
+                        "resolved_index": 0,
+                        "candidate_resolutions": [
+                            {"index": 0, "evidence": {"labels": ["1"]}}
+                        ],
+                    }
+                ],
+            ),
+            _final_statement(2),
+        ]
+    )
+    entry = graph.source(1).entries[0]
+    owned_payload = entry._owned_payload
+    owned_state = entry._owned_state
+    before = graph.publish()
+
+    graph.retain_unique_forward_targets()
+
+    assert entry._owned_payload is owned_payload
+    assert entry._owned_state is owned_state
+    assert graph.publish() == before
 
 
 def test_existing_target_is_corroborated_and_duplicate_forward_edges_are_removed() -> (

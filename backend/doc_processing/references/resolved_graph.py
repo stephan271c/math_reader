@@ -275,6 +275,10 @@ class ResolvedReferenceEntry:
         return self.__snapshot.state
 
     @property
+    def _owned_snapshot(self) -> ReferenceSnapshot:
+        return self.__snapshot
+
+    @property
     def identity(self) -> AbsoluteReferenceIdentity | None:
         return self.__snapshot.identity
 
@@ -317,51 +321,28 @@ class ResolvedReferenceEntry:
             )
         return ReferenceSnapshot(updated_payload, state, identity, "merge_eligible")
 
-    def resolve_to_statement(
-        self,
-        *,
-        edge: StatementTargetEdge,
-        target_statement: InternalReferenceResolverStatementPayload,
-        method: str,
-    ) -> None:
-        if self.classification != "merge_eligible":
-            raise ValueError("only merge-eligible entries can target a statement")
-        target_fact = CanonicalStatementTarget.from_edge_and_statement(
-            edge,
-            target_statement,
-        )
-        self._resolve_to_canonical_statement(
-            edge=edge,
-            target_fact=target_fact,
-            method=method,
-        )
-
-    def _resolve_to_canonical_statement(
-        self,
-        *,
-        edge: StatementTargetEdge,
-        target_fact: CanonicalStatementTarget,
-        method: str,
-    ) -> None:
-        if self.classification != "merge_eligible":
-            raise ValueError("only merge-eligible entries can target a statement")
-        snapshot = self._statement_target_snapshot(
-            self.__snapshot.payload,
-            edge=edge,
-            target_fact=target_fact,
-            method=method,
-        )
+    def _install_snapshot(self, snapshot: ReferenceSnapshot) -> None:
         self.__snapshot = snapshot
 
-    def retain_indices(self, indices: tuple[int, ...]) -> None:
+    def _retained_snapshot(self, indices: tuple[int, ...]) -> ReferenceSnapshot | None:
         state = self.__snapshot.state
         if state is None:
             raise ValueError("citation entries have no resolution state")
         retained = state.retaining_indices(indices)
+        payload = self.__snapshot.payload
+        indices_are_canonical = payload.get(
+            "resolved_index"
+        ) == state.primary_index and (
+            payload.get("resolved_indices") == list(state.indices)
+            if len(state.indices) > 1
+            else "resolved_indices" not in payload
+        )
+        if retained == state and indices_are_canonical:
+            return None
+
         updated_payload = deepcopy(self.__snapshot.payload)
-        if retained.indices != state.indices or "resolved_index" not in updated_payload:
-            retained.apply_to_payload(updated_payload)
-        self.__snapshot = ReferenceSnapshot(
+        retained.apply_to_payload(updated_payload)
+        return ReferenceSnapshot(
             updated_payload,
             retained,
             self.__snapshot.identity,
@@ -411,12 +392,12 @@ class SourceReferenceEntries:
         return tuple(self._entries)
 
     @staticmethod
-    def _keys(entry: ResolvedReferenceEntry) -> _EntryIndexKeys:
-        state = entry._owned_state
-        payload = entry._owned_payload
+    def _keys(snapshot: ReferenceSnapshot) -> _EntryIndexKeys:
+        state = snapshot.state
+        payload = snapshot.payload
         mention_id = payload.get("tex_mention_id")
-        identity = entry.identity
-        merge_eligible = entry.classification == "merge_eligible"
+        identity = snapshot.identity
+        merge_eligible = snapshot.classification == "merge_eligible"
         identities: set[tuple[str, str]] = set()
         if identity is not None and identity.statement_type is not None:
             for locator in (identity.target_label, identity.parsed_label):
@@ -462,17 +443,55 @@ class SourceReferenceEntries:
         self._order[entry] = self._next_order
         self._next_order += 1
         self._entries.append(entry)
-        self._add_keys(entry, self._keys(entry))
+        self._add_keys(entry, self._keys(entry._owned_snapshot))
 
-    def refresh(self, entry: ResolvedReferenceEntry) -> None:
+    def _replace_snapshot(
+        self,
+        entry: ResolvedReferenceEntry,
+        snapshot: ReferenceSnapshot,
+    ) -> None:
         old = self._keys_by_entry[entry]
-        for target in old.targets:
+        new = self._keys(snapshot)
+
+        entry._install_snapshot(snapshot)
+        for target in old.targets - new.targets:
             self._remove_from_group(self._target_entries, target, entry)
-        if old.mention_id is not None:
+        for target in new.targets - old.targets:
+            self._target_entries[target].append(entry)
+        if old.mention_id != new.mention_id and old.mention_id is not None:
             self._remove_from_group(self._mention_entries, old.mention_id, entry)
-        for identity in old.identities:
+        if old.mention_id != new.mention_id and new.mention_id is not None:
+            self._mention_entries[new.mention_id].append(entry)
+        for identity in old.identities - new.identities:
             self._remove_from_group(self._identity_entries, identity, entry)
-        self._add_keys(entry, self._keys(entry))
+        for identity in new.identities - old.identities:
+            self._identity_entries[identity].append(entry)
+        self._keys_by_entry[entry] = new
+
+    def correct_to_statement(
+        self,
+        entry: ResolvedReferenceEntry,
+        *,
+        edge: StatementTargetEdge,
+        target_fact: CanonicalStatementTarget,
+        method: str,
+    ) -> None:
+        snapshot = entry._statement_target_snapshot(
+            entry._owned_payload,
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+        self._replace_snapshot(entry, snapshot)
+
+    def retain_indices(
+        self,
+        entry: ResolvedReferenceEntry,
+        indices: tuple[int, ...],
+    ) -> None:
+        snapshot = entry._retained_snapshot(indices)
+        if snapshot is not None:
+            self._replace_snapshot(entry, snapshot)
 
     def remove(self, entry: ResolvedReferenceEntry) -> None:
         old = self._keys_by_entry.pop(entry)
@@ -575,8 +594,7 @@ class ResolvedReferenceGraph:
                 if not retained:
                     source.remove(entry)
                     continue
-                entry.retain_indices(retained)
-                source.refresh(entry)
+                source.retain_indices(entry, retained)
                 retained_state = entry._owned_state
                 if retained_state is None:
                     raise AssertionError("retained non-citation entry lost its state")

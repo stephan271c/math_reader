@@ -4,49 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from doc_processing.latex_utils.references.commands import LABEL_RE
-from doc_processing.latex_utils.references.normalization import (
-    SourceLabelKey,
-    normalize_reference_label_canonical,
-    normalize_source_label_key,
-)
-from doc_processing.latex_utils.references.parsing import TAG_RE
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
 
 from ..contracts import TexReferenceTarget, TexStatement
 from ..reference_linking.target_index import (
     ReferenceTargetIndex,
-    build_statement_reference_target_index,
+    StatementReferenceFacts,
+    build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
-
-
-def _extract_statement_equation_numbers(
-    scan_text: str,
-    aux_label_to_number: Mapping[SourceLabelKey, str],
-) -> list[str]:
-    numbers: list[str] = []
-    for raw_tag in TAG_RE.findall(scan_text):
-        normalized = normalize_reference_label_canonical(raw_tag)
-        if normalized and normalized not in numbers:
-            numbers.append(normalized)
-    for raw_label in LABEL_RE.findall(scan_text):
-        normalized_label = normalize_source_label_key(raw_label)
-        if not normalized_label:
-            continue
-        mapped = aux_label_to_number.get(normalized_label)
-        if mapped and mapped not in numbers:
-            numbers.append(mapped)
-    return numbers
-
-
-def _statement_equation_facts(
-    scan_text: str,
-    aux_label_to_number: Mapping[SourceLabelKey, str],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return (
-        (),
-        tuple(_extract_statement_equation_numbers(scan_text, aux_label_to_number)),
-    )
 
 
 def build_tex_reference_target_index(
@@ -55,18 +21,13 @@ def build_tex_reference_target_index(
     parser_targets: tuple[TexReferenceTarget, ...],
     non_math_label_scopes: Mapping[str, str],
     aux_label_to_number: Mapping[SourceLabelKey, str],
-    statement_label_aliases: Mapping[int, tuple[str, ...]],
-    statement_scan_texts: Mapping[int, str],
-    statement_equation_labels: Mapping[int, tuple[str, ...]],
+    statement_reference_facts: tuple[StatementReferenceFacts, ...],
 ) -> ReferenceTargetIndex:
     return enrich_tex_reference_target_index(
-        build_statement_reference_target_index(
+        build_statement_reference_target_index_from_facts(
             statements,
+            statement_reference_facts,
             aux_label_to_number=aux_label_to_number,
-            equation_fact_provider=_statement_equation_facts,
-            statement_label_aliases=statement_label_aliases,
-            statement_scan_texts=statement_scan_texts,
-            statement_equation_labels=statement_equation_labels,
         ),
         parser_targets=parser_targets,
         non_math_label_scopes=non_math_label_scopes,

@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from doc_processing.tex_source import (
-    TEX_EXTRACTION_SCHEMA_VERSION,
     TexExtractionResult,
     compile_aux,
     extract_tex_source,
@@ -36,10 +35,6 @@ class OptionalTexSourceFailure(RuntimeError):
 _COMPILABLE_SOURCE_MAGIC_TYPES = frozenset({"gzip_tar", "tar", "gzip_tex", "tex"})
 _SHA256_LENGTH = 64
 _TEX_RESULT_CACHE_MAX_ENTRIES = 32
-# These identities deliberately version the parser and fixed AUX policy represented
-# by a cached result. A deployment restart naturally discards older entries.
-_TEX_PARSER_IDENTITY = "canonical-tex-parser-v1"
-_AUX_POLICY_IDENTITY = "trusted-arxiv-local-v4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,9 +42,6 @@ class _TexResultCacheKey:
     document_id: UUID
     aux_compilation_enabled: bool
     aux_timeout_seconds: float | None
-    schema_version: int
-    parser_identity: str
-    aux_policy_identity: str | None
 
 
 _TEX_RESULT_CACHE: OrderedDict[_TexResultCacheKey, TexExtractionResult] = OrderedDict()
@@ -65,9 +57,6 @@ def _cache_key(
         document_id=document_id,
         aux_compilation_enabled=aux_compilation_enabled,
         aux_timeout_seconds=aux_timeout_seconds if aux_compilation_enabled else None,
-        schema_version=TEX_EXTRACTION_SCHEMA_VERSION,
-        parser_identity=_TEX_PARSER_IDENTITY,
-        aux_policy_identity=(_AUX_POLICY_IDENTITY if aux_compilation_enabled else None),
     )
 
 
@@ -98,8 +87,12 @@ def _remember_tex_result(key: _TexResultCacheKey, result: TexExtractionResult) -
 def _canonical_downloaded_source_archive(source: ArxivDocumentSource) -> bytes | None:
     """Return bytes only for complete, exact-version canonical arXiv provenance."""
 
-    if source.source_fetch_status != "downloaded":
+    if source.source_fetch_status in {"unavailable", "transient_failure"}:
         return None
+    if source.source_fetch_status != "downloaded":
+        raise PersistedTexSourceInvariantError(
+            "Persisted arXiv source has an unsupported fetch status."
+        )
 
     try:
         exact = normalize_arxiv_reference(f"{source.base_id}v{source.resolved_version}")

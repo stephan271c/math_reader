@@ -43,7 +43,6 @@ from doc_processing.extraction.statement_spans import (
     _exact_suffix_anchor_candidates,
     _partial_statement_recovery_window,
     build_next_statement_boundary_index,
-    next_statement_boundary_after,
 )
 from doc_processing.layout.bbox_index import (
     OcrTextBlock,
@@ -59,7 +58,6 @@ from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_in
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.reconciliation.contracts import (
     RECONCILIATION_POLICY_VERSION,
-    _CanonicalStatementLocation,
 )
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
@@ -67,8 +65,6 @@ from doc_processing.reconciliation.observability import (
     StatementDecisionCounts,
 )
 from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
-from doc_processing.statement_span_validation import classify_statement_span_offsets
-from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
 
@@ -219,12 +215,9 @@ def test_indexed_next_statement_boundary_keeps_unlocated_later_blocker() -> None
         statement_spans=spans,
     )
 
-    boundary = next_statement_boundary_after(
-        statements=statements,
-        current_index=0,
-        document_markdown="First statement",
+    boundary = boundary_index.after(
+        0,
         start_at=15,
-        boundary_index=boundary_index,
     )
 
     assert boundary.has_later_statement is True
@@ -1342,7 +1335,9 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
     )
 
 
-async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:
+async def test_real_2101_fixture_enriches_accepted_proof_exactly_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fixture_root = Path(__file__).parents[2] / "fixtures"
     fixture = json.loads(
         (fixture_root / "reconciliation" / "2012.40046_theorem3.json").read_text(
@@ -1353,6 +1348,15 @@ async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:
         fixture_root / "research_statement_compatibility" / "2012.40046" / "source"
     )
     markdown = fixture["markdown"]
+
+    def reject_proof_relocation(**_kwargs: object) -> LocatedSpan:
+        raise AssertionError("region enrichment relocated a canonical proof span")
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_proof_span",
+        reject_proof_relocation,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="2012.40046",
@@ -1384,6 +1388,7 @@ async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:
     assert statements[0]["proof"] == markdown[slice(*fixture["proof_span"])]
     assert statements[0]["proof_markdown_start_offset"] == fixture["proof_span"][0]
     assert statements[0]["proof_markdown_end_offset"] == fixture["proof_span"][1]
+    assert statements[0]["proof_pdf_regions"]
 
 
 async def test_statement_pipeline_rejects_statement_text_from_another_chunk() -> None:
@@ -1686,40 +1691,60 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
     assert statement["proof_line_regions"] == []
 
 
-def test_recovered_canonical_location_is_authoritative_for_regions() -> None:
-    markdown = "Every compact group is bounded."
-    statement_text = "Every unrelated algebraic presentation has another property."
-    validation = classify_statement_span_offsets(
-        document_markdown=markdown,
-        statement_text=statement_text,
-        start=0,
-        end=len(markdown),
+async def test_recovered_reconciliation_location_is_authoritative_for_regions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement_text = "Every compact group is bounded."
+    heading = "Results"
+    markdown = "\n".join([heading, statement_text])
+    (tmp_path / "paper.tex").write_text(
+        rf"\begin{{theorem}}{statement_text}\end{{theorem}}",
+        encoding="utf-8",
     )
-    assert validation.accepted is False
-    statement = _statement_payload(statement=statement_text)
-    statement["index"] = 0
-
-    _, span_counts = _attach_statement_regions(
-        [statement],
-        document_markdown=markdown,
-        statement_part_contexts={},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
+    tex_result = extract_tex_directory(tmp_path)
+    source_pdf = _build_pdf([heading, statement_text])
+    layout_context = build_document_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[[heading, statement_text]],
+            source_pdf=source_pdf,
         ),
-        config=EnrichmentConfig(),
-        trusted_statement_locations={
-            0: _CanonicalStatementLocation(
-                span=TextSpan(0, len(markdown)),
-                validation=validation,
-            )
-        },
+        pdf_line_index=build_pdf_line_index(source_pdf),
     )
 
-    assert statement["markdown_start_offset"] == 0
-    assert statement["markdown_end_offset"] == len(markdown)
-    assert span_counts[validation.kind] == 1
+    def reject_statement_relocation(**_kwargs: object) -> LocatedSpan:
+        raise AssertionError("region enrichment relocated a recovered statement")
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_statement_span",
+        reject_statement_relocation,
+    )
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=layout_context,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(source_file="chunk_001.md", response=[])
+        ],
+        tex_result=tex_result,
+        reconciliation_policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
+    summary = payload["resolved_statements"]["summary"]["reconciliation"]
+    statement_start = markdown.index(statement_text)
+
+    assert summary["statement_counts"]["recovered"] == 1
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["markdown_end_offset"] == statement_start + len(statement_text)
+    assert statement["pdf_regions"]
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [1]
 
 
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:

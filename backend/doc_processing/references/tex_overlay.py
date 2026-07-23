@@ -507,12 +507,12 @@ def merge_reference_graph_edges(
                     )
             if len(matches) == 1:
                 match = matches[0]
-                match._resolve_to_canonical_statement(
+                source.correct_to_statement(
+                    match,
                     edge=edge,
                     target_fact=target_fact,
                     method="tex_source_graph_override",
                 )
-                source.refresh(match)
                 decisions_by_mention[edge.mention_id] = _edge_decision(
                     edge, "corrected"
                 )

@@ -43,7 +43,6 @@ from .statement_spans import (
     build_next_statement_boundary_index,
     locate_proof_span,
     locate_statement_span,
-    next_statement_boundary_after,
     recover_partial_statement_span,
     statement_span_needs_recovery,
     statement_span_has_canonical_offsets,
@@ -347,16 +346,13 @@ def _attach_statement_regions(
             if trusted_statement_location is not None
             else None
         )
-        next_statement_boundary = next_statement_boundary_after(
-            statements=statements,
-            current_index=statement_index,
-            document_markdown=document_markdown,
+        next_statement_boundary = boundary_index.after(
+            statement_index,
             start_at=(
                 statement_span.document_span[1]
                 if statement_span.document_span is not None
                 else None
             ),
-            boundary_index=boundary_index,
         )
 
         proof_text = statement.get("proof")

@@ -691,6 +691,31 @@ def test_aux_failure_preserves_structural_statements(
     assert first.statements[0].display_number is None
 
 
+def test_unexpected_aux_adapter_failure_is_coarse_and_nonfatal(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"\begin{theorem}Structural theorem.\end{theorem}", encoding="utf-8"
+    )
+
+    def crashing_compiler(_source_root: Path) -> AuxCompilationResult:
+        raise RuntimeError("private compiler detail")
+
+    result = extract_tex_directory(tmp_path, aux_compiler=crashing_compiler)
+
+    assert len(result.statements) == 1
+    assert result.statements[0].raw_tex == "Structural theorem."
+    assert result.aux.status == "failed"
+    assert result.aux.attempt_count == 0
+    assert result.aux.had_errors is True
+    assert result.aux.diagnostics == (
+        TexSourceDiagnostic(
+            code="aux_compiler_contract_failure",
+            message="AUX compiler adapter failed: RuntimeError",
+        ),
+    )
+
+
 def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     tmp_path: Path,
 ) -> None:
@@ -849,6 +874,69 @@ def test_statement_local_equation_retains_equation_kind_and_owner_metadata(
         row.target_kind == "label" and row.latex_label == "eq:inside"
         for row in result.reference_targets
     )
+
+
+def test_aliased_equations_retain_established_reference_target_identity(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\newcommand{\\be}{\\begin{equation}}\n"
+        "\\newcommand{\\ee}{\\end{equation}}\n"
+        "\\begin{theorem}\\label{thm:owner}Owner "
+        "\\be\\label{eq:alias}x=y\\ee\\end{theorem}\n"
+        "\\begin{remark}Use \\eqref{eq:alias}.\\end{remark}\n",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        item
+        for item in result.reference_mentions
+        if item.raw_tex == r"\eqref{eq:alias}"
+    )
+    target = next(
+        item
+        for item in result.reference_targets
+        if item.target_id in mention.target_ids
+    )
+
+    assert target.target_id == "tex-target-statement-0"
+    assert target.target_kind == "statement"
+    assert target.statement_id == result.statements[0].tex_id == "tex-statement-0"
+    assert mention.target_ids == (target.target_id,)
+
+
+def test_proof_contained_aliased_equation_retains_generic_label_target(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\newcommand{\\be}{\\begin{equation}}\n"
+        "\\newcommand{\\ee}{\\end{equation}}\n"
+        "\\begin{theorem}\\label{thm:owner}Owner.\\end{theorem}\n"
+        "\\begin{proof}\\be\\label{eq:proof-alias}x=y\\ee\\end{proof}\n"
+        "\\begin{remark}Use \\eqref{eq:proof-alias}.\\end{remark}\n",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        item
+        for item in result.reference_mentions
+        if item.raw_tex == r"\eqref{eq:proof-alias}"
+    )
+    target = next(
+        item
+        for item in result.reference_targets
+        if item.target_id in mention.target_ids
+    )
+
+    assert target.target_id == "tex-target-label:main.tex:160:182"
+    assert target.target_kind == "label"
+    assert target.statement_id is None
+    assert result.proof_candidates[0].ownership.owner_statement_id == "tex-statement-0"
+    assert mention.target_ids == (target.target_id,)
 
 
 def test_secondary_statement_label_resolves_to_canonical_statement_target(

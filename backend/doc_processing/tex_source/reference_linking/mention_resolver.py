@@ -87,18 +87,17 @@ def _aux_equation_target(
     display_number: str,
 ) -> TexReferenceTarget:
     """Create an equation target backed only by aux label-number data."""
-    target = TexReferenceTarget(
-        target_id=f"tex-target-aux-equation-{label_key}",
-        target_kind="equation",
-        semantic_id=f"tex-target-aux-equation-{label_key}",
-        latex_label=label_key,
-        display_number=display_number,
-        provenance="aux_label",
-        source_file_rel="_aux",
+    return targets.add_target(
+        TexReferenceTarget(
+            target_id=f"tex-target-aux-equation-{label_key}",
+            target_kind="equation",
+            semantic_id=f"tex-target-aux-equation-{label_key}",
+            latex_label=label_key,
+            display_number=display_number,
+            provenance="aux_label",
+            source_file_rel="_aux",
+        )
     )
-    if all(existing.target_id != target.target_id for existing in targets.targets):
-        targets.targets.append(target)
-    return target
 
 
 def _bib_candidate_keys(

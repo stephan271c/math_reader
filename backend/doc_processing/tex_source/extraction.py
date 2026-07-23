@@ -13,10 +13,12 @@ from typing import Literal, cast
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
     normalize_label_canonical,
+    normalize_reference_label_canonical,
     normalize_source_label_key,
     normalize_type,
 )
 from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from .archive import materialize_source_archive
 from .contracts import (
@@ -63,7 +65,10 @@ from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
-from .reference_linking.target_index import ReferenceTargetIndex
+from .reference_linking.target_index import (
+    ReferenceTargetIndex,
+    StatementReferenceFacts,
+)
 from .source_graph import SourceCoordinateIndex, _analyze_source_tree, _line_starts
 
 
@@ -215,29 +220,83 @@ def _canonical_statements(
     return tuple(statements)
 
 
-def _statement_equation_labels(
+def _statement_reference_facts(
     facts: list[ParsedStatementFact],
-    normalized_texts: Mapping[str, str],
+    statements: tuple[TexStatement, ...],
+    source_texts: Mapping[str, str],
+    normalized_sources: Mapping[str, NormalizedLatexSource],
     structural_scans: Mapping[str, LatexDocumentScan],
-) -> dict[int, tuple[str, ...]]:
-    result: dict[int, tuple[str, ...]] = {}
-    for index, fact in enumerate(facts):
+    aux_label_to_number: Mapping[SourceLabelKey, str],
+) -> tuple[StatementReferenceFacts, ...]:
+    result: list[StatementReferenceFacts] = []
+    for index, (fact, statement) in enumerate(zip(facts, statements, strict=True)):
         ranges = [fact.normalized_statement_span]
         if fact.normalized_proof_span is not None:
             ranges.append(fact.normalized_proof_span)
-        text = normalized_texts[fact.source_file_rel]
+
+        source_file = fact.source_file_rel
+        raw_text = source_texts[source_file]
+        normalized_source = normalized_sources[source_file]
         labels: list[str] = []
-        for environment in structural_scans[fact.source_file_rel].environments:
+        for environment in structural_scans[source_file].environments:
             if environment.base_name not in EQUATION_ENV_NAMES or not any(
                 start <= environment.start and environment.end <= end
                 for start, end in ranges
             ):
                 continue
-            for label in LABEL_RE.findall(environment.body(text)):
+            raw_environment_start = normalized_source.raw_boundaries[environment.start]
+            raw_environment_end_start = normalized_source.raw_boundaries[
+                environment.body_end
+            ]
+            canonical_begin = re.escape(rf"\begin{{{environment.name}}}")
+            canonical_end = re.escape(rf"\end{{{environment.name}}}")
+            if (
+                re.match(
+                    canonical_begin,
+                    raw_text[raw_environment_start:],
+                    flags=re.IGNORECASE,
+                )
+                is None
+                or re.match(
+                    canonical_end,
+                    raw_text[raw_environment_end_start:],
+                    flags=re.IGNORECASE,
+                )
+                is None
+            ):
+                continue
+            raw_body_start, raw_body_end = normalized_source.raw_span(
+                environment.body_start, environment.body_end
+            )
+            for label in LABEL_RE.findall(raw_text[raw_body_start:raw_body_end]):
                 if label and label not in labels:
                     labels.append(label)
-        result[index] = tuple(labels)
-    return result
+
+        scan_text = "\n".join(value for value in (fact.statement, fact.proof) if value)
+        equation_numbers: list[str] = []
+        for raw_tag in TAG_RE.findall(scan_text):
+            normalized = normalize_reference_label_canonical(raw_tag)
+            if normalized and normalized not in equation_numbers:
+                equation_numbers.append(normalized)
+        for raw_label in LABEL_RE.findall(scan_text):
+            normalized_label = normalize_source_label_key(raw_label)
+            if normalized_label is None:
+                continue
+            mapped = aux_label_to_number.get(normalized_label)
+            if mapped and mapped not in equation_numbers:
+                equation_numbers.append(mapped)
+
+        result.append(
+            StatementReferenceFacts(
+                statement_index=index,
+                statement_type=statement.canonical_type,
+                locator=statement.display_number,
+                labels=fact.all_labels,
+                equation_labels=tuple(labels),
+                equation_numbers=tuple(equation_numbers),
+            )
+        )
+    return tuple(result)
 
 
 def _owner_label_index(
@@ -875,7 +934,10 @@ def extract_tex_directory(
     AUX enrichment, when configured, gets the full materialized source tree.
     Its typed failure or partial result never prevents structural TeX
     extraction; source-selection diagnostics are observability, not control
-    state for the compiler.
+    state for the compiler. The compiler owns detailed normal attempt failures;
+    this outer boundary intentionally contains an unexpected optional-adapter
+    exception as one coarse contract diagnostic so structural extraction remains
+    available without pretending the failed adapter returned attempt history.
     """
 
     analysis = _analyze_source_tree(source_root)
@@ -960,6 +1022,8 @@ def extract_tex_directory(
         try:
             aux = aux_compiler(source_root)
         except Exception as exc:
+            # Optional adapter containment: there is no typed per-attempt state to
+            # recover when a custom compiler raises instead of returning a result.
             aux = AuxCompilationResult(
                 status="failed",
                 had_errors=True,
@@ -1062,17 +1126,13 @@ def extract_tex_directory(
         parser_targets=parser_targets,
         non_math_label_scopes=non_math_label_scopes,
         aux_label_to_number=aux.label_to_display_number,
-        statement_label_aliases={
-            index: fact.all_labels for index, fact in enumerate(statement_facts)
-        },
-        statement_scan_texts={
-            index: "\n".join(value for value in (fact.statement, fact.proof) if value)
-            for index, fact in enumerate(statement_facts)
-        },
-        statement_equation_labels=_statement_equation_labels(
+        statement_reference_facts=_statement_reference_facts(
             statement_facts,
-            normalized_texts,
+            statements,
+            source_texts,
+            normalized_sources,
             structural_scans,
+            aux.label_to_display_number,
         ),
     )
     mentions, targets = _resolve_owner_mentions(

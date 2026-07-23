@@ -477,14 +477,39 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
         await load_document_tex_result(
             session_factory,
             document_id=document_id,
+            aux_timeout_seconds=8.0,
+        )
+        is expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_timeout_seconds=8.0,
+        )
+        is expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
             aux_compilation_enabled=False,
             aux_timeout_seconds=8.0,
         )
         is expected
     )
-    assert received == [b"archive-bytes", b"archive-bytes"]
-    assert aux_modes == [True, False]
-    assert aux_timeouts == [45.0, 8.0]
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+            aux_timeout_seconds=99.0,
+        )
+        is expected
+    )
+    assert received == [b"archive-bytes", b"archive-bytes", b"archive-bytes"]
+    assert aux_modes == [True, True, False]
+    assert aux_timeouts == [45.0, 8.0, 8.0]
 
 
 async def test_persisted_source_hydration_trusts_stored_digest(

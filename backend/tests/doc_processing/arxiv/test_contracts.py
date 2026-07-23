@@ -7,7 +7,6 @@ import pytest
 from doc_processing.arxiv import (
     ArxivSourceFetch,
     ArxivSourceMagicType,
-    ArxivSourceStatus,
 )
 
 
@@ -18,14 +17,8 @@ _SHA256 = hashlib.sha256(_PAYLOAD).hexdigest()
 @pytest.mark.parametrize(
     "source",
     [
-        ArxivSourceFetch(
-            status=ArxivSourceStatus.unavailable,
-            diagnostic="source_http_404",
-        ),
-        ArxivSourceFetch(
-            status=ArxivSourceStatus.transient_failure,
-            diagnostic="source_http_503",
-        ),
+        ArxivSourceFetch.unavailable("source_http_404"),
+        ArxivSourceFetch.transient("source_http_503"),
         ArxivSourceFetch.downloaded(
             _PAYLOAD,
             magic_type=ArxivSourceMagicType.tex,
@@ -58,51 +51,17 @@ def test_downloaded_source_factory_hashes_payload_once(monkeypatch) -> None:
     assert calls == 1
 
 
+def test_source_outcomes_require_named_factories() -> None:
+    with pytest.raises(TypeError, match="named arXiv source outcome factory"):
+        ArxivSourceFetch()
+
+
 @pytest.mark.parametrize(
-    "kwargs",
-    [
-        {
-            "status": ArxivSourceStatus.downloaded,
-            "diagnostic": "source_downloaded",
-        },
-        {
-            "status": ArxivSourceStatus.downloaded,
-            "diagnostic": "source_downloaded",
-            "payload": _PAYLOAD,
-            "size_bytes": len(_PAYLOAD) + 1,
-            "sha256": _SHA256,
-            "magic_type": ArxivSourceMagicType.tex,
-        },
-        {
-            "status": ArxivSourceStatus.downloaded,
-            "diagnostic": "source_downloaded",
-            "payload": _PAYLOAD,
-            "size_bytes": len(_PAYLOAD),
-            "sha256": "0" * 64,
-            "magic_type": ArxivSourceMagicType.tex,
-        },
-        {
-            "status": ArxivSourceStatus.downloaded,
-            "diagnostic": "source_downloaded",
-            "payload": _PAYLOAD,
-            "size_bytes": len(_PAYLOAD),
-            "sha256": _SHA256,
-            "magic_type": ArxivSourceMagicType.unknown,
-        },
-        {
-            "status": ArxivSourceStatus.unavailable,
-            "diagnostic": "source_http_404",
-            "payload": _PAYLOAD,
-        },
-        {
-            "status": ArxivSourceStatus.transient_failure,
-            "diagnostic": "source_http_503",
-            "sha256": _SHA256,
-        },
-    ],
+    "magic_type",
+    [ArxivSourceMagicType.pdf, ArxivSourceMagicType.unknown],
 )
-def test_invalid_source_outcomes_are_rejected_before_persistence(
-    kwargs: dict[str, object],
+def test_downloaded_source_factory_rejects_non_tex_artifacts(
+    magic_type: ArxivSourceMagicType,
 ) -> None:
-    with pytest.raises(ValueError):
-        ArxivSourceFetch(**kwargs)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="compilable TeX"):
+        ArxivSourceFetch.downloaded(_PAYLOAD, magic_type=magic_type)
