@@ -976,6 +976,19 @@ def _contract_stream_bytes(chunks: list[StreamChunk]) -> bytes:
     ).encode()
 
 
+def test_typed_chunk_encoder_preserves_wire_shape_and_rejects_raw_mappings() -> None:
+    assert (
+        encode_ui_sse_chunk(
+            StartChunk(messageId="assistant-stable", messageMetadata=None)
+        )
+        == 'data: {"type":"start","messageId":"assistant-stable"}\n\n'
+    )
+
+    raw_chunk: Any = {"type": "finish", "finishReason": "stop"}
+    with pytest.raises(AttributeError, match="model_dump_json"):
+        encode_ui_sse_chunk(raw_chunk)
+
+
 def _replayed_contract_chunks() -> list[StreamChunk]:
     return [
         StartChunk(

@@ -134,72 +134,45 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
   }
 });
 
-test("ordinary token chunks remain nonterminal", () => {
+test("ordinary content remains nonterminal without the backend done record", () => {
   assert.deepEqual(
     terminalResults(
       splitEncodedText(
-        'data: {"type":"text-delta","delta":"ordinary token"}\n\n',
-        [8, 24, 41],
+        'data: {"type":"text-delta","delta":"finish error [DONE]"}\n\n',
+        [8, 31, 48],
       ),
     ),
     [false, false, false, false],
   );
 });
 
-for (const terminalType of ["finish", "error"] as const) {
-  test(`${terminalType} is detected when its discriminator and delimiter are fragmented`, () => {
-    const event = `data: {"type":"${terminalType}"}\n\n`;
-    const discriminator = new TextEncoder().encode(terminalType);
-    const encoded = new TextEncoder().encode(event);
-    const discriminatorStart = encoded.findIndex((byte, index) =>
-      discriminator.every((part, offset) => encoded[index + offset] === part),
-    );
-
-    assert.deepEqual(
-      terminalResults(
-        splitEncodedText(event, [
-          discriminatorStart + 2,
-          discriminatorStart + discriminator.length - 1,
-          encoded.length - 1,
-        ]),
-      ),
-      [false, false, false, true],
-    );
-  });
-}
-
-test("all terminal-looking records completed by the current chunk are inspected", () => {
-  const accumulator = [
-    'data: {"type":"text-delta","delta":"error is only text"}',
-    'data: {"type":"finish"}',
-    "",
-  ].join("\n\n");
-
+test("the backend done record settles success and failure streams", () => {
   assert.equal(
-    isTerminalUiMessageStreamEvent(
-      new TextEncoder().encode(accumulator),
-      accumulator,
-    ),
+    isTerminalText('data: {"type":"finish"}\n\ndata: [DONE]\n\n'),
+    true,
+  );
+  assert.equal(
+    isTerminalText('data: {"type":"error"}\n\ndata: [DONE]\n\n'),
     true,
   );
 });
 
-test("a prior nested error stays nonterminal after a multibyte token", () => {
-  const prior = 'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n';
-  const current = 'data: {"type":"text-delta","delta":"π"}\n\n';
+test("the backend done record is detected across chunk boundaries", () => {
+  const stream = 'data: {"type":"finish"}\n\ndata: [DONE]\n\n';
+  const doneStart = stream.indexOf("[DONE]");
 
-  assert.equal(
-    isTerminalUiMessageStreamEvent(
-      new TextEncoder().encode(current),
-      prior + current,
+  assert.deepEqual(
+    terminalResults(
+      splitEncodedText(stream, [doneStart + 2, stream.length - 1]),
     ),
-    false,
+    [false, false, true],
   );
 });
 
-test("a terminal record is detected before later ordinary records in one chunk", () => {
+test("the backend done record is detected among multiple records", () => {
   const text = [
     'data: {"type":"finish"}',
+    "data: [DONE]",
     'data: {"type":"text-delta","delta":"later"}',
     "",
   ].join("\n\n");
@@ -207,26 +180,16 @@ test("a terminal record is detected before later ordinary records in one chunk",
   assert.equal(isTerminalText(text), true);
 });
 
-test("terminal records support LF, CRLF, and multiline data fields", () => {
-  assert.equal(isTerminalText('data: {"type":"finish"}\n\n'), true);
-  assert.equal(isTerminalText('data: {"type":"error"}\r\n\r\n'), true);
+test("JSON terminal events and marker-like prose remain nonterminal", () => {
+  assert.equal(isTerminalText('data: {"type":"finish"}\n\n'), false);
+  assert.equal(isTerminalText('data: {"type":"error"}\n\n'), false);
   assert.equal(
-    isTerminalText('data: {"type":\r\ndata: "finish"}\r\n\r\n'),
-    true,
-  );
-});
-
-test("malformed and nested terminal-looking records remain nonterminal", () => {
-  assert.equal(isTerminalText('data: {"type":"finish"\n\n'), false);
-  assert.equal(
-    isTerminalText(
-      'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n',
-    ),
+    isTerminalText('data: {"type":"text-delta","delta":"data: [DONE]"}\n\n'),
     false,
   );
   assert.equal(
-    isTerminalText('data: {"type":"finish"\n\ndata: {"type":"finish"}\n\n'),
-    true,
+    isTerminalText('data: {"type":"text-delta","delta":"[DONE]"}\n\n'),
+    false,
   );
 });
 

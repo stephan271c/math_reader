@@ -3,7 +3,7 @@ import type { ResumableClientStorage } from "@assistant-ui/react-ai-sdk";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 const RESUMABLE_STORAGE_PREFIX = "math-reader:chat-stream";
-const TERMINAL_UI_MESSAGE_TYPES = new Set(["finish", "error"]);
+const TERMINAL_UI_MESSAGE_STREAM_RECORD = "data: [DONE]\n\n";
 
 export type ResumableChatScope = Readonly<{
   apiUrl: string;
@@ -208,64 +208,10 @@ export function createThreadResumableStorage(
 }
 
 export function isTerminalUiMessageStreamEvent(
-  chunk: Uint8Array,
+  _chunk: Uint8Array,
   accumulator: string,
 ): boolean {
-  if (!chunk.includes(10)) return false;
-  if (!accumulator.includes("finish") && !accumulator.includes("error")) {
-    return false;
-  }
-  let currentChunkLineFeeds = 0;
-  for (const byte of chunk) {
-    if (byte === 10) currentChunkLineFeeds += 1;
-  }
-  let firstCurrentLineFeed = accumulator.length;
-  for (let index = 0; index < currentChunkLineFeeds; index += 1) {
-    firstCurrentLineFeed = accumulator.lastIndexOf(
-      "\n",
-      firstCurrentLineFeed - 1,
-    );
-  }
-
-  const separator = /\r?\n\r?\n/g;
-  let recordStart = 0;
-  for (const match of accumulator.matchAll(separator)) {
-    const separatorText = match[0];
-    const recordEnd = match.index;
-    const completedAt = recordEnd + separatorText.length;
-    const record = accumulator.slice(recordStart, recordEnd);
-    recordStart = completedAt;
-    if (
-      completedAt <= firstCurrentLineFeed ||
-      (!record.includes("finish") && !record.includes("error"))
-    ) {
-      continue;
-    }
-
-    const dataLines: string[] = [];
-    for (const line of record.split(/\r?\n/)) {
-      if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) continue;
-
-    try {
-      const event: unknown = JSON.parse(dataLines.join("\n"));
-      if (
-        typeof event === "object" &&
-        event !== null &&
-        "type" in event &&
-        typeof event.type === "string" &&
-        TERMINAL_UI_MESSAGE_TYPES.has(event.type)
-      ) {
-        return true;
-      }
-    } catch {
-      // Malformed provider records are not terminal.
-    }
-  }
-  return false;
+  return accumulator.includes(TERMINAL_UI_MESSAGE_STREAM_RECORD);
 }
 
 export function createCanonicalHydrationBarrier(): CanonicalHydrationBarrier {

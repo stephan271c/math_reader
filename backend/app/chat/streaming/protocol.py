@@ -304,14 +304,11 @@ StreamChunk = Annotated[
     Field(discriminator="type"),
 ]
 
-stream_chunk_adapter = TypeAdapter(StreamChunk)
-
 
 def encode_ui_sse_chunk(chunk: StreamChunk) -> str:
-    """Serialize one validated UI message stream chunk as an SSE data frame."""
+    """Serialize one typed UI message stream chunk as an SSE data frame."""
 
-    validated = stream_chunk_adapter.validate_python(chunk)
-    payload = validated.model_dump_json(by_alias=True, exclude_none=True)
+    payload = chunk.model_dump_json(by_alias=True, exclude_none=True)
     return f"data: {payload}\n\n"
 
 
