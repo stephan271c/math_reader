@@ -237,6 +237,141 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertIn("smith24", registry)
             self.assertEqual(registry["smith24"].source_file_rel, "chapter1/refs.bib")
 
+    def test_missing_local_bibliography_falls_back_to_root_resource(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            chapter_dir = source_dir / "chapters"
+            chapter_dir.mkdir()
+            main_source = r"\documentclass{article}\input{chapters/chapter}"
+            chapter_source = r"\bibliography{refs}"
+            (source_dir / "main.tex").write_text(main_source, encoding="utf-8")
+            (chapter_dir / "chapter.tex").write_text(chapter_source, encoding="utf-8")
+            (source_dir / "main.bbl").write_text(
+                r"\bibitem{same}Compiled", encoding="utf-8"
+            )
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={Root resource}}\n", encoding="utf-8"
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": main_source,
+                    "chapters/chapter.tex": chapter_source,
+                },
+                aux_bib_key_to_marker={},
+                source_graph=source_graph,
+            )
+
+            facts = registry.candidates_by_key["same"]
+            self.assertEqual(
+                [fact.source_file_rel for fact in facts], ["main.bbl", "refs.bib"]
+            )
+            self.assertEqual(
+                {fact.bibliography_resolution_id for fact in facts},
+                {"bibliography-key:same"},
+            )
+
+    def test_contained_local_bibliography_wins_before_root_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            chapter_dir = source_dir / "chapters"
+            chapter_dir.mkdir()
+            main_source = r"\documentclass{article}\input{chapters/chapter}"
+            chapter_source = r"\bibliography{refs}"
+            (source_dir / "main.tex").write_text(main_source, encoding="utf-8")
+            (chapter_dir / "chapter.tex").write_text(chapter_source, encoding="utf-8")
+            (source_dir / "main.bbl").write_text(
+                r"\bibitem{same}Compiled", encoding="utf-8"
+            )
+            (chapter_dir / "refs.bib").write_text(
+                "@article{same, title={Local resource}}\n", encoding="utf-8"
+            )
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={Root fallback}}\n", encoding="utf-8"
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": main_source,
+                    "chapters/chapter.tex": chapter_source,
+                },
+                aux_bib_key_to_marker={},
+                source_graph=source_graph,
+            )
+
+            facts = registry.candidates_by_key["same"]
+            self.assertEqual(
+                [fact.source_file_rel for fact in facts],
+                ["main.bbl", "chapters/refs.bib", "refs.bib"],
+            )
+            self.assertEqual(
+                facts[0].bibliography_resolution_id,
+                facts[1].bibliography_resolution_id,
+            )
+            self.assertEqual(facts[2].bibliography_resolution_id, facts[2].semantic_id)
+
+    def test_broken_local_symlink_does_not_fall_back_and_later_token_continues(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            chapter_dir = source_dir / "chapters"
+            chapter_dir.mkdir()
+            main_source = r"\documentclass{article}\input{chapters/chapter}"
+            chapter_source = r"\bibliography{refs,valid}"
+            (source_dir / "main.tex").write_text(main_source, encoding="utf-8")
+            (chapter_dir / "chapter.tex").write_text(chapter_source, encoding="utf-8")
+            (chapter_dir / "refs.bib").symlink_to(source_dir / "missing.bib")
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={Rejected-token fallback}}\n",
+                encoding="utf-8",
+            )
+            (source_dir / "valid.bib").write_text(
+                "@article{valid, title={Later token}}\n", encoding="utf-8"
+            )
+            (source_dir / "main.bbl").write_text(
+                r"\bibitem{same}Compiled same\bibitem{valid}Compiled valid",
+                encoding="utf-8",
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": main_source,
+                    "chapters/chapter.tex": chapter_source,
+                },
+                aux_bib_key_to_marker={},
+                source_graph=source_graph,
+            )
+
+            same_facts = registry.candidates_by_key["same"]
+            self.assertEqual(
+                [fact.source_file_rel for fact in same_facts],
+                ["main.bbl", "refs.bib"],
+            )
+            self.assertEqual(
+                [fact.bibliography_resolution_id for fact in same_facts],
+                [fact.semantic_id for fact in same_facts],
+            )
+            valid_facts = registry.candidates_by_key["valid"]
+            self.assertEqual(
+                [fact.source_file_rel for fact in valid_facts],
+                ["main.bbl", "valid.bib"],
+            )
+            self.assertEqual(
+                {fact.bibliography_resolution_id for fact in valid_facts},
+                {"bibliography-key:valid"},
+            )
+            self.assertNotIn("chapters/refs.bib", registry.source_texts)
+
     def test_explicit_bibliography_does_not_suppress_other_bib_fallback_files(
         self,
     ) -> None:

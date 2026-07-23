@@ -1128,6 +1128,79 @@ def test_bibliography_resources_resolving_outside_source_root_are_not_read(
     assert targets == []
 
 
+@pytest.mark.parametrize("escape_kind", ["final_symlink", "intermediate_symlink"])
+def test_unsafe_included_bibliography_does_not_link_root_fallback_to_bbl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    escape_kind: str,
+) -> None:
+    source_root = tmp_path / "source"
+    chapters = source_root / "chapters"
+    chapters.mkdir(parents=True)
+    outside_text = "@article{same, title={Outside sentinel reference}}\n"
+    outside_path = tmp_path / "outside.bib"
+    outside_path.write_text(outside_text, encoding="utf-8")
+    if escape_kind == "final_symlink":
+        bibliography_token = "refs"
+        (chapters / "refs.bib").symlink_to(outside_path)
+    else:
+        bibliography_token = "bridge/../source/refs"
+        outside_dir = tmp_path / "outside"
+        outside_dir.mkdir()
+        (chapters / "bridge").symlink_to(outside_dir, target_is_directory=True)
+    (source_root / "main.tex").write_text(
+        r"\documentclass{article}\input{chapters/chapter}", encoding="utf-8"
+    )
+    (chapters / "chapter.tex").write_text(
+        rf"\bibliography{{{bibliography_token}}}"
+        r"\begin{remark}Use \cite{same}.\end{remark}",
+        encoding="utf-8",
+    )
+    (source_root / "main.bbl").write_text(
+        r"\bibitem{same}Compiled reference.", encoding="utf-8"
+    )
+    root_bib_text = "@article{same, title={Unrelated root fallback}}\n"
+    (source_root / "refs.bib").write_text(root_bib_text, encoding="utf-8")
+
+    real_read_text = Path.read_text
+
+    def reject_outside_read(
+        path: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        if path.resolve() == outside_path:
+            pytest.fail("bibliography extraction read an out-of-root resource")
+        return real_read_text(path, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", reject_outside_read)
+    result = extract_tex_directory(source_root)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == r"\cite{same}"
+    )
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "same"
+    ]
+
+    assert result.selected_root == "main.tex"
+    assert result.reachable_files == ("main.tex", "chapters/chapter.tex")
+    assert mention.resolution_status == "ambiguous"
+    assert mention.candidate_count == 2
+    assert [target.source_file_rel for target in targets] == ["main.bbl", "refs.bib"]
+    assert [target.bibliography_resolution_id for target in targets] == [
+        target.semantic_id for target in targets
+    ]
+    root_target = targets[1]
+    assert root_target.raw_tex == root_bib_text.rstrip()
+    assert root_target.span is not None
+    assert root_target.span.source_file == "refs.bib"
+    assert root_target.semantic_id == (
+        f"bibliography:refs.bib:same:0:{len(root_bib_text.rstrip())}"
+    )
+    assert all("Outside sentinel" not in (target.raw_tex or "") for target in targets)
+    assert all(target.source_file_rel != "chapters/refs.bib" for target in targets)
+
+
 def test_selected_bbl_symlink_keeps_compatibility_with_canonical_source_identity(
     tmp_path: Path,
 ) -> None:

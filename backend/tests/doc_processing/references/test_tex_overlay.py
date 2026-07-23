@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 
 import pytest
@@ -282,6 +283,23 @@ def test_edge_builder_fills_omitted_locator_facts_from_linked_statement() -> Non
     assert edge.target_display_number == "1"
 
 
+@pytest.mark.parametrize("omitted_label", [None, "", " \t"])
+def test_edge_builder_treats_whitespace_only_target_label_as_omitted(
+    omitted_label: str | None,
+) -> None:
+    target = replace(_target(0), latex_label=omitted_label)
+    tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
+
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    edge = built[0]
+    assert isinstance(edge, TexReferenceEdge)
+    assert edge.target_label == "statement:0"
+
+
 @pytest.mark.parametrize(
     ("target_changes", "message"),
     [
@@ -303,6 +321,138 @@ def test_edge_builder_rejects_duplicate_locator_disagreement(
         )
 
 
+@pytest.mark.parametrize(
+    ("target_label", "statement_label"),
+    [
+        ("Thm:A", "thm:a"),
+        ("{thm:a}", "thm:a"),
+        ("thm: a", "thm:a"),
+        ("thm:a(a)(i)", "thm:a(b)(ii)"),
+    ],
+)
+def test_edge_builder_compares_authoritative_source_labels_exactly(
+    target_label: str,
+    statement_label: str,
+) -> None:
+    target = replace(_target(0), latex_label=target_label)
+    statements = (
+        replace(_tex_statement(0), latex_label=statement_label),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=statements,
+    )
+
+    with pytest.raises(ValueError, match="target label disagrees"):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result),
+        )
+
+
+@pytest.mark.parametrize(
+    ("target_display", "statement_display"),
+    [("1(a)", "1(b)"), ("1(a)(i)", "1(b)(ii)")],
+)
+def test_edge_builder_preserves_display_subitems_when_comparing_facts(
+    target_display: str,
+    statement_display: str,
+) -> None:
+    target = replace(_target(0), display_number=target_display)
+    statements = (
+        replace(_tex_statement(0), display_number=statement_display),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=statements,
+    )
+
+    with pytest.raises(ValueError, match="display number disagrees"):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result),
+        )
+
+
+def test_edge_builder_accepts_equal_authoritative_facts() -> None:
+    target = replace(
+        _target(0),
+        latex_label="Thm:{A}(i)",
+        display_number=" 1 (A) ",
+    )
+    statements = (
+        replace(
+            _tex_statement(0),
+            latex_label="Thm:{A}(i)",
+            display_number="1(a)",
+        ),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=statements,
+    )
+
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    edge = built[0]
+    assert isinstance(edge, TexReferenceEdge)
+    assert edge.target_label == "Thm:{A}(i)"
+    assert edge.target_display_number == " 1 (A) "
+
+
+def test_authoritative_locator_failure_leaves_caller_payload_unchanged() -> None:
+    target = replace(_target(0), latex_label="Thm:A")
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=(
+            replace(_tex_statement(0), latex_label="thm:a"),
+            _tex_statement(1),
+            _tex_statement(2),
+        ),
+    )
+    statements = [
+        _final_statement(0),
+        _final_statement(
+            1,
+            references=[
+                {
+                    "raw": "Theorem 3",
+                    "kind": "absolute",
+                    "resolved_index": 2,
+                    "candidate_resolutions": [
+                        {"index": 2, "evidence": {"labels": ["3"]}}
+                    ],
+                }
+            ],
+        ),
+        _final_statement(2),
+    ]
+    original_statements = deepcopy(statements)
+
+    with pytest.raises(ValueError, match="target label disagrees"):
+        project_reconciled_tex_statement_reference_edges(
+            statements,
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result),
+        )
+
+    assert statements == original_statements
+
+
+@pytest.mark.parametrize("malformed_locator", [[], {}, 7, True, (), object()])
 @pytest.mark.parametrize(
     ("owner", "field", "message"),
     [
@@ -328,15 +478,18 @@ def test_edge_builder_rejects_malformed_locator_facts_before_normalization(
     owner: str,
     field: str,
     message: str,
+    malformed_locator: object,
 ) -> None:
     target = _target(0)
     statements = None
     if owner == "target":
-        target = replace(target, **{field: ["malformed"]})  # type: ignore[arg-type]
+        target = replace(  # type: ignore[arg-type]
+            target, **{field: malformed_locator}
+        )
     else:
         statements = (
             replace(  # type: ignore[arg-type]
-                _tex_statement(0), **{field: ["malformed"]}
+                _tex_statement(0), **{field: malformed_locator}
             ),
             _tex_statement(1),
             _tex_statement(2),
@@ -1347,6 +1500,89 @@ def test_overlay_rebuilds_reverse_links_once_from_final_entries(
 
     assert calls == 1
     assert result.statements[0]["used_by"][0]["statement_index"] == 1
+
+
+def test_final_publication_detaches_each_retained_payload_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload_reads: dict[int, int] = {}
+    original_payload_getter = tex_overlay._ReferenceEntry.payload.fget
+    assert original_payload_getter is not None
+
+    def spy_payload(entry: tex_overlay._ReferenceEntry) -> dict[str, object]:
+        entry_id = id(entry)
+        payload_reads[entry_id] = payload_reads.get(entry_id, 0) + 1
+        return original_payload_getter(entry)
+
+    monkeypatch.setattr(
+        tex_overlay._ReferenceEntry,
+        "payload",
+        property(spy_payload),
+    )
+    caller_owned_candidate = {"index": 1, "evidence": {"labels": ["2"]}}
+    retained_multi = {
+        "raw": "Theorems 1, 2, and 3",
+        "kind": "absolute",
+        "resolved_indices": [0, 1, 2],
+        "candidate_resolutions": [caller_owned_candidate],
+    }
+    duplicate = {
+        "raw": "Theorem 2 again",
+        "kind": "absolute",
+        "resolved_index": 1,
+    }
+    self_only = {
+        "raw": "Theorem 3",
+        "kind": "absolute",
+        "resolved_index": 2,
+    }
+    citation = {
+        "raw": "Theorem 1 in [AB12]",
+        "kind": "semantic",
+        "citation_reference": True,
+        "citation_items": ["AB12"],
+        "resolved_index": 0,
+    }
+    equation = {
+        "raw": "Equation (4)",
+        "kind": "absolute",
+        "equation_reference": True,
+        "equation_labels": ["4"],
+    }
+
+    result = merge_reference_edges(
+        [
+            _final_statement(0),
+            _final_statement(1),
+            _final_statement(
+                2,
+                references=[
+                    retained_multi,
+                    duplicate,
+                    self_only,
+                    citation,
+                    equation,
+                ],
+            ),
+        ],
+        [],
+    )
+
+    published = result.statements[2]["references"]
+    assert len(published) == 3
+    assert sum(payload_reads.values()) == len(published)
+    assert set(payload_reads.values()) == {1}
+    assert published[0]["resolved_indices"] == [0, 1]
+    assert published[0]["candidate_resolutions"] == [
+        {"index": 1, "evidence": {"labels": ["2"]}}
+    ]
+    assert result.statements[0]["used_by"][0]["statement_index"] == 2
+    assert result.statements[1]["used_by"][0]["statement_index"] == 2
+
+    caller_owned_candidate["evidence"]["labels"].append("changed")
+    assert published[0]["candidate_resolutions"] == [
+        {"index": 1, "evidence": {"labels": ["2"]}}
+    ]
 
 
 def test_citations_are_preserved_and_do_not_create_reverse_edges() -> None:

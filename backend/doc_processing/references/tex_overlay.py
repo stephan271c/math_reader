@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 from doc_processing.latex_utils.references.normalization import (
+    normalize_label_canonical,
     normalize_reference_label_canonical,
+    normalize_source_label_key,
     normalize_type,
 )
 from doc_processing.reconciliation.contracts import ReconciliationResult
@@ -463,7 +465,12 @@ def _authoritative_edge_locators(
     statement_label: object,
     statement_display_number: object,
 ) -> tuple[str | None, str | None]:
-    """Project one deliberate locator pair from target and statement facts."""
+    """Project one deliberate locator pair from target and statement facts.
+
+    Source labels use exact TeX/AUX key equality. Display numbers use the
+    general display-label contract, which tolerates case, whitespace, and
+    balanced outer-delimiter spelling while retaining subitems.
+    """
 
     typed_locators: dict[str, str | None] = {}
     for field_name, value in (
@@ -480,8 +487,16 @@ def _authoritative_edge_locators(
     target_display_number = typed_locators["target display number"]
     statement_label = typed_locators["linked statement label"]
     statement_display_number = typed_locators["linked statement display number"]
-    projected_label = normalize_reference_label_canonical(target_label)
-    authoritative_label = normalize_reference_label_canonical(statement_label)
+    projected_label = (
+        normalize_source_label_key(target_label)
+        if target_label is not None and target_label.strip()
+        else None
+    )
+    authoritative_label = (
+        normalize_source_label_key(statement_label)
+        if statement_label is not None and statement_label.strip()
+        else None
+    )
     if (
         projected_label is not None
         and authoritative_label is not None
@@ -491,10 +506,8 @@ def _authoritative_edge_locators(
             "TeX reference target label disagrees with linked statement label"
         )
 
-    projected_display = normalize_reference_label_canonical(target_display_number)
-    authoritative_display = normalize_reference_label_canonical(
-        statement_display_number
-    )
+    projected_display = normalize_label_canonical(target_display_number)
+    authoritative_display = normalize_label_canonical(statement_display_number)
     if (
         projected_display is not None
         and authoritative_display is not None
@@ -506,11 +519,19 @@ def _authoritative_edge_locators(
         )
 
     return (
-        target_label if projected_label is not None else statement_label,
+        (
+            target_label
+            if projected_label is not None
+            else statement_label
+            if authoritative_label is not None
+            else None
+        ),
         (
             target_display_number
             if projected_display is not None
             else statement_display_number
+            if authoritative_display is not None
+            else None
         ),
     )
 
@@ -762,7 +783,10 @@ def merge_reference_edges(
         )
         edges_by_source.setdefault(edge.source_final_index, []).append(edge)
 
-    entries_by_source: dict[int, list[_ReferenceEntry]] = {}
+    detached_entries_by_source: dict[
+        int,
+        list[tuple[ResolverReferencePayload, ReferenceResolutionState | None]],
+    ] = {}
     for position, statement in enumerate(projected):
         entries = [
             _ReferenceEntry.from_payload(reference)
@@ -863,15 +887,15 @@ def merge_reference_edges(
                 raise AssertionError("retained non-citation entry lost its state")
             seen_targets.update(retained_state.indices)
             retained_entries.append(entry)
-        entries_by_source[position] = retained_entries
-        statement["references"] = [entry.payload for entry in retained_entries]
+        detached_entries = [
+            (entry.payload, entry._owned_state) for entry in retained_entries
+        ]
+        detached_entries_by_source[position] = detached_entries
+        statement["references"] = [payload for payload, _state in detached_entries]
 
     _attach_used_by_resolved_links(
         projected,
-        {
-            source_index: [(entry.payload, entry._owned_state) for entry in entries]
-            for source_index, entries in entries_by_source.items()
-        },
+        detached_entries_by_source,
     )
     final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
     return TexReferenceProjectionResult(

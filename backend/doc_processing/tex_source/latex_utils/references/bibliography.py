@@ -7,9 +7,11 @@ The mapping view retains first-source precedence for research callers while
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+import stat
+from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Literal
 
@@ -52,6 +54,73 @@ class _CanonicalBibliographyPath:
 
     source_file_rel: str
     filesystem_path: Path
+
+
+class _BibliographyPathRejection(str, Enum):
+    MISSING = "missing"
+    UNSAFE = "unsafe"
+
+
+type _BibliographyPathAdmission = (
+    _CanonicalBibliographyPath | _BibliographyPathRejection
+)
+
+
+def _explicit_path_leaves_source_root(source_root: Path, candidate: Path) -> bool:
+    """Reject an explicit lookup as soon as any resolved component escapes."""
+
+    resolved_root = source_root.resolve()
+    lexical_root = (
+        source_root if source_root.is_absolute() else Path.cwd() / source_root
+    )
+    lexical_candidate = candidate if candidate.is_absolute() else Path.cwd() / candidate
+    try:
+        relative = lexical_candidate.relative_to(lexical_root)
+    except ValueError:
+        try:
+            relative = lexical_candidate.relative_to(resolved_root)
+        except ValueError:
+            return True
+
+    current = resolved_root
+    pending = deque(relative.parts)
+    expanded_symlinks: set[Path] = set()
+    while pending:
+        part = pending.popleft()
+        if part == "..":
+            current = current.parent
+        else:
+            next_path = current / part
+            try:
+                path_stat = next_path.lstat()
+            except FileNotFoundError:
+                # The ordinary classifier decides whether the unresolved
+                # candidate is missing or otherwise unsafe.
+                return False
+            except OSError:
+                return True
+
+            if stat.S_ISLNK(path_stat.st_mode):
+                if next_path in expanded_symlinks:
+                    return True
+                expanded_symlinks.add(next_path)
+                try:
+                    target = next_path.readlink()
+                except OSError:
+                    return True
+                if target.is_absolute():
+                    try:
+                        target = target.relative_to(resolved_root)
+                    except ValueError:
+                        return True
+                    current = resolved_root
+                pending.extendleft(reversed(target.parts))
+            else:
+                current = next_path
+
+        if not current.is_relative_to(resolved_root):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,17 +317,56 @@ def _build_registry_facts(
     return first_by_key, candidates_by_key
 
 
-def _canonical_bibliography_path(
+def _classify_bibliography_path(
     source_root: Path,
     candidate: Path,
-) -> _CanonicalBibliographyPath | None:
+) -> _BibliographyPathAdmission:
     resolved_root = source_root.resolve()
     try:
-        resolved = candidate.resolve()
+        candidate.lstat()
+    except FileNotFoundError:
+        # ``lstat`` also reports a missing leaf when an earlier component is a
+        # broken symlink. Find that lexical component before treating the
+        # candidate as an ordinary miss.
+        ancestor = candidate.parent
+        while ancestor != ancestor.parent:
+            try:
+                ancestor.lstat()
+            except FileNotFoundError:
+                ancestor = ancestor.parent
+                continue
+            except OSError:
+                return _BibliographyPathRejection.UNSAFE
+            if ancestor.is_symlink():
+                try:
+                    ancestor.resolve(strict=True)
+                except OSError:
+                    return _BibliographyPathRejection.UNSAFE
+            break
+
+        # A missing leaf may use the established root-level fallback. Resolve
+        # non-strictly first so a missing path reached through an escaping
+        # parent symlink or lexical ``..`` remains unsafe instead.
+        try:
+            unresolved = candidate.resolve(strict=False)
+        except OSError:
+            return _BibliographyPathRejection.UNSAFE
+        return (
+            _BibliographyPathRejection.MISSING
+            if unresolved.is_relative_to(resolved_root)
+            else _BibliographyPathRejection.UNSAFE
+        )
     except OSError:
-        return None
+        return _BibliographyPathRejection.UNSAFE
+
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        # In particular, a broken symlink has a lexical directory entry but
+        # no admissible target. It must not be reinterpreted as a missing file.
+        return _BibliographyPathRejection.UNSAFE
     if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
-        return None
+        return _BibliographyPathRejection.UNSAFE
     return _CanonicalBibliographyPath(
         source_file_rel=resolved.relative_to(resolved_root).as_posix(),
         filesystem_path=resolved,
@@ -291,15 +399,21 @@ def _extract_referenced_bib_paths(
             lookup_candidates.append(source_dir / normalized)
 
         for path in lookup_candidates:
-            canonical = _canonical_bibliography_path(source_dir, path)
-            if canonical is None:
+            admission = (
+                _BibliographyPathRejection.UNSAFE
+                if _explicit_path_leaves_source_root(source_dir, path)
+                else _classify_bibliography_path(source_dir, path)
+            )
+            if admission is _BibliographyPathRejection.MISSING:
                 continue
-            resolved = canonical.filesystem_path
+            if admission is _BibliographyPathRejection.UNSAFE:
+                break
+            resolved = admission.filesystem_path
             if source_graph is not None and source_file_rel in reachable:
                 compilation_resources.add(resolved)
             if resolved not in seen:
                 seen.add(resolved)
-                candidates.append(canonical)
+                candidates.append(admission)
             break
 
     admitted_tex_contents = (
@@ -347,9 +461,9 @@ def _iter_fallback_bib_files(
     )
     all_bib_by_identity: dict[str, _CanonicalBibliographyPath] = {}
     for path in source_dir.rglob("*.bib"):
-        canonical = _canonical_bibliography_path(source_dir, path)
-        if canonical is not None:
-            all_bib_by_identity.setdefault(canonical.source_file_rel, canonical)
+        admission = _classify_bibliography_path(source_dir, path)
+        if isinstance(admission, _CanonicalBibliographyPath):
+            all_bib_by_identity.setdefault(admission.source_file_rel, admission)
     all_bib = [
         all_bib_by_identity[relative] for relative in sorted(all_bib_by_identity)
     ]
@@ -477,17 +591,17 @@ def extract_bibliography_registry(
     )
     bbl_files_by_identity: dict[str, tuple[_CanonicalBibliographyPath, bool]] = {}
     for path in source_dir.rglob("*.bbl"):
-        canonical = _canonical_bibliography_path(source_dir, path)
-        if canonical is None:
+        admission = _classify_bibliography_path(source_dir, path)
+        if not isinstance(admission, _CanonicalBibliographyPath):
             continue
         try:
             lexical_relative = path.relative_to(source_dir).as_posix()
         except ValueError:
             lexical_relative = None
         selected_compilation_alias = lexical_relative == selected_bbl
-        existing = bbl_files_by_identity.get(canonical.source_file_rel)
-        bbl_files_by_identity[canonical.source_file_rel] = (
-            canonical,
+        existing = bbl_files_by_identity.get(admission.source_file_rel)
+        bbl_files_by_identity[admission.source_file_rel] = (
+            admission,
             selected_compilation_alias or (existing is not None and existing[1]),
         )
     bbl_files = [
