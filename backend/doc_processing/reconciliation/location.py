@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from math import ceil, floor
 import re
 from typing import Literal
 
@@ -94,6 +96,30 @@ class OcrLocationIndex:
     markdown_text: str
     tokenized: TokenizedText
     headings: tuple[_Heading, ...]
+    heading_starts: tuple[int, ...]
+    next_heading_starts: tuple[int, ...]
+    token_raw_starts: tuple[int, ...]
+    token_raw_ends: tuple[int, ...]
+
+    def heading_range(self, start: int, end: int) -> range:
+        return range(
+            bisect_left(self.heading_starts, start),
+            bisect_left(self.heading_starts, end),
+        )
+
+    def preceding_heading(self, offset: int) -> _Heading | None:
+        index = bisect_right(self.heading_starts, offset) - 1
+        return self.headings[index] if index >= 0 else None
+
+    def crosses_heading(self, start: int, end: int) -> bool:
+        index = bisect_right(self.heading_starts, start)
+        return index < len(self.heading_starts) and self.heading_starts[index] < end
+
+    def token_range_for_raw_bounds(self, start: int, end: int) -> tuple[int, int]:
+        return (
+            bisect_right(self.token_raw_ends, start),
+            bisect_left(self.token_raw_starts, end),
+        )
 
 
 def _trim_span(text: str, start: int, end: int) -> tuple[int, int] | None:
@@ -172,10 +198,17 @@ def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
 def build_ocr_location_index(markdown_text: str) -> OcrLocationIndex:
     """Normalize and scan one OCR document exactly once per reconciliation."""
 
+    tokenized = TokenizedText.from_text(markdown_text, normalize_statement_text)
+    headings = _scan_headings(markdown_text)
+    heading_starts = tuple(heading.start for heading in headings)
     return OcrLocationIndex(
         markdown_text=markdown_text,
-        tokenized=TokenizedText.from_text(markdown_text, normalize_statement_text),
-        headings=_scan_headings(markdown_text),
+        tokenized=tokenized,
+        headings=headings,
+        heading_starts=heading_starts,
+        next_heading_starts=(*heading_starts[1:], len(markdown_text)),
+        token_raw_starts=tuple(token.raw_start for token in tokenized.tokens),
+        token_raw_ends=tuple(token.raw_end for token in tokenized.tokens),
     )
 
 
@@ -189,10 +222,10 @@ def _structured_candidates(
     display_number: str | None,
     location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
-    headings = location_index.headings
     candidates: list[OcrLocationCandidate] = []
-    for index, heading in enumerate(headings):
-        if heading.kind != kind or not (start <= heading.start < end):
+    for index in location_index.heading_range(start, end):
+        heading = location_index.headings[index]
+        if heading.kind != kind:
             continue
         if (
             kind == "statement"
@@ -202,17 +235,9 @@ def _structured_candidates(
             continue
         if display_number and heading.label and heading.label != display_number:
             continue
-        boundary = end
-        for following in headings[index + 1 :]:
-            if following.start <= heading.start:
-                continue
-            if following.start >= end:
-                break
-            # Proof bodies stop at any statement/proof/section heading. Statement
-            # bodies stop before a proof or next statement and also before a new
-            # Markdown section.
-            boundary = following.start
-            break
+        # Proof and statement bodies both stop at the next indexed structural
+        # heading, bounded by the caller's search interval.
+        boundary = min(end, location_index.next_heading_starts[index])
         span = _trim_span(markdown_text, max(start, heading.body_start), boundary)
         if span is None:
             continue
@@ -229,15 +254,9 @@ def _structured_candidates(
 
 
 def _token_range_for_raw_bounds(
-    tokenized: TokenizedText, start: int, end: int
+    location_index: OcrLocationIndex, start: int, end: int
 ) -> tuple[int, int]:
-    first = 0
-    while first < len(tokenized.tokens) and tokenized.tokens[first].raw_end <= start:
-        first += 1
-    last = first
-    while last < len(tokenized.tokens) and tokenized.tokens[last].raw_start < end:
-        last += 1
-    return first, last
+    return location_index.token_range_for_raw_bounds(start, end)
 
 
 def _edge_token_candidates(
@@ -250,14 +269,13 @@ def _edge_token_candidates(
     location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
     tokenized = location_index.tokenized
-    range_start, range_end = _token_range_for_raw_bounds(tokenized, start, end)
+    range_start, range_end = _token_range_for_raw_bounds(location_index, start, end)
     window = tokenized.full_window.slice_absolute(range_start, range_end)
     if not source.tokens or not window.has_tokens:
         return []
 
     output: list[OcrLocationCandidate] = []
     seen: set[tuple[int, int]] = set()
-    structural_boundaries = location_index.headings
     source_count = len(source.tokens)
     for count in policy.edge_ngram_sizes:
         if source_count < count:
@@ -266,10 +284,15 @@ def _edge_token_candidates(
         suffix = source.tokens[-count:]
         prefix_matches = window.find_sequence_matches(prefix)
         suffix_matches = window.find_sequence_matches(suffix)
+        suffix_ends = tuple(suffix_end for _, suffix_end in suffix_matches)
+        minimum_count = policy.proof_min_length_ratio * 0.9 * source_count
+        maximum_count = policy.proof_max_length_ratio * 1.1 * source_count
         for prefix_start, _ in prefix_matches:
-            for _, suffix_end in suffix_matches:
-                if suffix_end <= prefix_start:
-                    continue
+            minimum_end = max(prefix_start + 1, ceil(prefix_start + minimum_count))
+            maximum_end = floor(prefix_start + maximum_count)
+            suffix_start = bisect_left(suffix_ends, minimum_end)
+            suffix_stop = bisect_right(suffix_ends, maximum_end)
+            for suffix_end in suffix_ends[suffix_start:suffix_stop]:
                 candidate_count = suffix_end - prefix_start
                 length_ratio = candidate_count / source_count
                 if not (
@@ -281,10 +304,7 @@ def _edge_token_candidates(
                 raw_span = window.raw_span_for_absolute_strict(prefix_start, suffix_end)
                 if raw_span is None or raw_span in seen:
                     continue
-                if any(
-                    raw_span[0] < heading.start < raw_span[1]
-                    for heading in structural_boundaries
-                ):
+                if location_index.crosses_heading(*raw_span):
                     # Exact edge anchors must not turn an omitted boundary into
                     # a span that swallows another statement, proof, or section.
                     continue

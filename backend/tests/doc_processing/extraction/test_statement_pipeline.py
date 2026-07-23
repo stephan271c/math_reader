@@ -10,6 +10,8 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+import doc_processing.extraction.region_enrichment as region_enrichment_module
+import doc_processing.extraction.statement_spans as statement_spans_module
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
     ExtractionConfig,
@@ -27,7 +29,7 @@ from doc_processing.extraction.parts import (
 )
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
-    _pre_reconciliation_spans,
+    _pre_reconciliation_locations,
 )
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
@@ -40,6 +42,8 @@ from doc_processing.extraction.statement_spans import (
     _NextStatementBoundary,
     _exact_suffix_anchor_candidates,
     _partial_statement_recovery_window,
+    build_next_statement_boundary_index,
+    next_statement_boundary_after,
 )
 from doc_processing.layout.bbox_index import (
     OcrTextBlock,
@@ -53,13 +57,18 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.reconciliation import ReconciliationPolicy
-from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
+from doc_processing.reconciliation.contracts import (
+    RECONCILIATION_POLICY_VERSION,
+    _CanonicalStatementLocation,
+)
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
     ReconciliationObservabilitySummary,
     StatementDecisionCounts,
 )
 from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
+from doc_processing.statement_span_validation import classify_statement_span_offsets
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
 
@@ -187,13 +196,77 @@ def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
         }
     )
 
-    spans = _pre_reconciliation_spans(
+    locations = _pre_reconciliation_locations(
         [statement],
         statement_part_contexts={},
         document_markdown=statement_text,
     )
 
-    assert spans == {0: None}
+    assert locations == {0: None}
+
+
+def test_indexed_next_statement_boundary_keeps_unlocated_later_blocker() -> None:
+    statements: list[Mapping[str, object]] = [
+        {"statement": "First statement"},
+        {"statement": "Later statement"},
+    ]
+    spans = [
+        LocatedSpan(source_span=None, document_span=(0, 15)),
+        LocatedSpan(source_span=None, document_span=None),
+    ]
+    boundary_index = build_next_statement_boundary_index(
+        statements=statements,
+        statement_spans=spans,
+    )
+
+    boundary = next_statement_boundary_after(
+        statements=statements,
+        current_index=0,
+        document_markdown="First statement",
+        start_at=15,
+        boundary_index=boundary_index,
+    )
+
+    assert boundary.has_later_statement is True
+    assert boundary.start is None
+
+
+async def test_live_pipeline_classifies_admitted_statement_location_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement_text = "Theorem 1. Every compact metric space is complete."
+    calls = 0
+    original = statement_spans_module.classify_statement_span_offsets
+
+    def counting_classification(**kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return original(**kwargs)
+
+    monkeypatch.setattr(
+        statement_spans_module,
+        "classify_statement_span_offsets",
+        counting_classification,
+    )
+
+    await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=statement_text,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=statement_text,
+            ocr_blocks=[[_ocr_block(0, statement_text)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text)],
+            )
+        ],
+    )
+
+    assert calls == 1
 
 
 def _build_pdf(lines: list[str]) -> bytes:
@@ -1103,7 +1176,9 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     assert "reference_audit" not in resolved_theorem
 
 
-async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> None:
+async def test_statement_pipeline_attaches_proof_offsets_from_same_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     proof_text = "Proof. Choose any compatible metric and take its diameter."
     markdown = "\n\n".join(["# Section", proof_text, statement_text, proof_text])
@@ -1115,6 +1190,19 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
             _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
         ]
     ]
+    proof_location_calls = 0
+    original_locate_proof = region_enrichment_module.locate_proof_span
+
+    def counting_locate_proof(**kwargs):  # type: ignore[no-untyped-def]
+        nonlocal proof_location_calls
+        proof_location_calls += 1
+        return original_locate_proof(**kwargs)
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_proof_span",
+        counting_locate_proof,
+    )
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
@@ -1145,6 +1233,7 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
     assert statement["pdf_regions"]
     assert statement["proof_pdf_regions"]
+    assert proof_location_calls == 1
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
@@ -1595,6 +1684,42 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"] == []
     assert statement["proof_line_regions"] == []
+
+
+def test_recovered_canonical_location_is_authoritative_for_regions() -> None:
+    markdown = "Every compact group is bounded."
+    statement_text = "Every unrelated algebraic presentation has another property."
+    validation = classify_statement_span_offsets(
+        document_markdown=markdown,
+        statement_text=statement_text,
+        start=0,
+        end=len(markdown),
+    )
+    assert validation.accepted is False
+    statement = _statement_payload(statement=statement_text)
+    statement["index"] = 0
+
+    _, span_counts = _attach_statement_regions(
+        [statement],
+        document_markdown=markdown,
+        statement_part_contexts={},
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=EnrichmentConfig(),
+        trusted_statement_locations={
+            0: _CanonicalStatementLocation(
+                span=TextSpan(0, len(markdown)),
+                validation=validation,
+            )
+        },
+    )
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == len(markdown)
+    assert span_counts[validation.kind] == 1
 
 
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:

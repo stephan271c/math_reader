@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import math
 from typing import TYPE_CHECKING, Literal
 
+from doc_processing.statement_span_validation import StatementSpanValidation
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
 if TYPE_CHECKING:
@@ -28,6 +30,15 @@ ProofDecisionKind = Literal[
     "attachment_conflict",
     "owner_not_represented",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalStatementLocation:
+    """One accepted OCR span plus its single admission-time classification."""
+
+    span: TextSpan
+    validation: StatementSpanValidation
+    source_span: TextSpan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +260,11 @@ class ReconciliationResult:
     statement_decisions: tuple[StatementDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    statement_locations: tuple[tuple[int, _CanonicalStatementLocation], ...] = field(
+        default_factory=tuple,
+        repr=False,
+        compare=False,
+    )
     schema_version: int = RECONCILIATION_SCHEMA_VERSION
     policy_version: str = RECONCILIATION_POLICY_VERSION
 
@@ -316,6 +332,13 @@ class ReconciliationResult:
             self.proof_decisions
         ):
             raise ValueError("proof decision identities must be unique")
+        location_indices = tuple(index for index, _ in self.statement_locations)
+        if location_indices != tuple(sorted(set(location_indices))):
+            raise ValueError("canonical statement locations must have unique indices")
+        if any(
+            index < 0 or index >= len(self.statements) for index in location_indices
+        ):
+            raise ValueError("canonical statement location index is outside the union")
         for proof in self.proof_decisions:
             if (proof.owner_tex_id is None) != (proof.owner_tex_index is None):
                 raise ValueError(

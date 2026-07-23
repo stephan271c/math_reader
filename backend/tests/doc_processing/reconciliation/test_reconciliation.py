@@ -7,13 +7,23 @@ from pathlib import Path
 
 import pytest
 
+import doc_processing.reconciliation.reconciler as reconciler_module
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
-from doc_processing.statement_span_validation import classify_statement_span_offsets
+from doc_processing.reconciliation.location import (
+    _structured_candidates,
+    _token_range_for_raw_bounds,
+    build_ocr_location_index,
+)
+from doc_processing.statement_span_validation import (
+    StatementSpanValidation,
+    classify_statement_span_offsets,
+)
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     ProofOwnershipResolution,
@@ -142,6 +152,92 @@ def _extract_with_aux(
     return extract_tex_directory(source_root, aux_compiler=compile_aux)
 
 
+def test_ocr_location_index_queries_match_range_edge_semantics() -> None:
+    markdown = "# Theorem 1\nAlpha body.\n# Proof\nProof body.\n# Section\nTail"
+    index = build_ocr_location_index(markdown)
+
+    class _NoSliceHeadings(tuple):
+        def __getitem__(self, key):  # type: ignore[no-untyped-def]
+            if isinstance(key, slice):
+                raise AssertionError("structured lookup copied a heading tail")
+            return super().__getitem__(key)
+
+    indexed_without_slices = replace(
+        index,
+        headings=_NoSliceHeadings(index.headings),
+    )
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="theorem",
+        display_number="1",
+        location_index=indexed_without_slices,
+    )
+
+    assert [(candidate.start, candidate.end) for candidate in candidates] == [
+        (markdown.index("Alpha body."), markdown.index("Alpha body.") + 11)
+    ]
+    theorem_start, proof_start, section_start = index.heading_starts
+    assert index.preceding_heading(proof_start).kind == "proof"
+    assert index.crosses_heading(theorem_start, proof_start) is False
+    assert index.crosses_heading(theorem_start, section_start) is True
+
+
+def test_structured_location_query_reads_only_the_bounded_heading_group() -> None:
+    prefix = "".join(f"# Section {index}\nbody\n" for index in range(500))
+    markdown = f"{prefix}# Theorem 9\nFinal theorem body."
+    index = build_ocr_location_index(markdown)
+
+    class _CountingHeadings(tuple):
+        reads = 0
+
+        def __getitem__(self, key):  # type: ignore[no-untyped-def]
+            if isinstance(key, int):
+                type(self).reads += 1
+            return super().__getitem__(key)
+
+    counting_headings = _CountingHeadings(index.headings)
+    bounded_index = replace(index, headings=counting_headings)
+    theorem_start = markdown.index("# Theorem 9")
+
+    candidates = _structured_candidates(
+        markdown,
+        start=theorem_start,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="theorem",
+        display_number="9",
+        location_index=bounded_index,
+    )
+
+    assert len(candidates) == 1
+    assert counting_headings.reads == 1
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(0, 0), (0, 1), (1, 7), (5, 25), (999, 10_000)],
+)
+def test_ocr_location_token_range_matches_reference_scan(start: int, end: int) -> None:
+    markdown = " ".join(f"token-{index}" for index in range(500))
+    location_index = build_ocr_location_index(markdown)
+    tokens = location_index.tokenized.tokens
+    expected_first = next(
+        (index for index, token in enumerate(tokens) if token.raw_end > start),
+        len(tokens),
+    )
+    expected_last = expected_first
+    while expected_last < len(tokens) and tokens[expected_last].raw_start < end:
+        expected_last += 1
+
+    assert _token_range_for_raw_bounds(location_index, start, end) == (
+        expected_first,
+        expected_last,
+    )
+
+
 def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     text = "Every compact metric space has a finite epsilon net."
     result = reconcile_statements(
@@ -155,6 +251,47 @@ def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     assert result.statement_decisions[0].decision == "matched"
     assert result.statement_decisions[0].method == "exact"
     assert result.statements[0]["statement"] == text
+    assert dict(result.statement_locations)[0].span == TextSpan(0, len(text))
+
+
+def test_public_reconciliation_classifies_raw_locations_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    original = reconciler_module.classify_statement_span_offsets
+    calls = 0
+
+    def counting_classification(
+        *,
+        document_markdown: str,
+        statement_text: str,
+        start: object,
+        end: object,
+    ) -> StatementSpanValidation:
+        nonlocal calls
+        calls += 1
+        return original(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            start=start,
+            end=end,
+        )
+
+    monkeypatch.setattr(
+        reconciler_module,
+        "classify_statement_span_offsets",
+        counting_classification,
+    )
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=None,
+        llm_spans={0: (0, len(text))},
+    )
+
+    assert calls == 1
+    assert dict(result.statement_locations)[0].span == TextSpan(0, len(text))
 
 
 def test_exact_match_with_type_conflict_abstains() -> None:
@@ -225,6 +362,7 @@ def test_fuzzy_match_obeys_threshold_and_order_evidence() -> None:
     )
     assert result.statement_decisions[0].decision == "matched"
     assert result.statement_decisions[0].method == "fuzzy"
+    assert dict(result.statement_locations)[0].span == TextSpan(0, len(llm_text))
 
 
 def test_safe_recovery_changes_only_union_admission() -> None:
@@ -246,6 +384,26 @@ def test_safe_recovery_changes_only_union_admission() -> None:
     )
     assert disabled.statements == ()
     assert len(enabled.statements) == 1
+    assert dict(enabled.statement_locations)[0].span == TextSpan(
+        markdown.index(body), len(markdown)
+    )
+
+
+def test_recovery_classifies_the_final_ocr_payload() -> None:
+    tex_body = "Every continuous function on a compact set is uniformly continuous."
+    ocr_body = "Every continuous function on a compact set is\nuniformly continuous."
+    markdown = f"# Theorem 1\n{ocr_body}"
+
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex((_statement(0, tex_body, display_number="1"),)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+
+    assert result.statement_decisions[0].decision == "recovered"
+    assert result.statements[0]["statement"] == ocr_body
+    assert dict(result.statement_locations)[0].validation.kind == "exact"
 
 
 def test_recovery_rejects_template_provenance() -> None:

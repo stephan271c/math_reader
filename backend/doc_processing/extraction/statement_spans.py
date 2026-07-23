@@ -55,6 +55,23 @@ class _NextStatementBoundary:
 
 
 @dataclass(slots=True, frozen=True)
+class NextStatementBoundaryIndex:
+    """One reverse-pass index over final statement location boundaries."""
+
+    boundaries: tuple[_NextStatementBoundary, ...]
+
+    def after(
+        self, current_index: int, *, start_at: int | None
+    ) -> _NextStatementBoundary:
+        if start_at is None:
+            return _NextStatementBoundary(has_later_statement=False, start=None)
+        boundary = self.boundaries[current_index]
+        if boundary.start is not None and boundary.start < start_at:
+            return _NextStatementBoundary(has_later_statement=True, start=None)
+        return boundary
+
+
+@dataclass(slots=True, frozen=True)
 class LocatedSpan:
     """Source-chunk and document spans for one extracted text fragment."""
 
@@ -246,6 +263,19 @@ def _is_partial_statement_span(
     matched_tokens = _normalized_token_values(document_markdown[start:end])
     coverage = len(matched_tokens) / len(statement_tokens)
     return coverage < _PARTIAL_STATEMENT_TOKEN_COVERAGE
+
+
+def statement_span_needs_recovery(
+    *,
+    document_markdown: str,
+    statement_text: str,
+    statement_span: LocatedSpan,
+) -> bool:
+    return _is_partial_statement_span(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        statement_span=statement_span,
+    )
 
 
 def _overlapped_suffix_search_start(
@@ -503,13 +533,44 @@ def locate_statement_span(
     )
 
 
+def build_next_statement_boundary_index(
+    *,
+    statements: Sequence[Mapping[str, object]],
+    statement_spans: Sequence[LocatedSpan],
+) -> NextStatementBoundaryIndex:
+    if len(statements) != len(statement_spans):
+        raise ValueError("statement boundary inputs must have equal lengths")
+    boundaries = [
+        _NextStatementBoundary(has_later_statement=False, start=None)
+        for _ in statements
+    ]
+    next_boundary = _NextStatementBoundary(
+        has_later_statement=False,
+        start=None,
+    )
+    for index in range(len(statements) - 1, -1, -1):
+        boundaries[index] = next_boundary
+        candidate_text = statements[index].get("statement")
+        if not isinstance(candidate_text, str) or not candidate_text.strip():
+            continue
+        candidate_span = statement_spans[index].document_span
+        next_boundary = _NextStatementBoundary(
+            has_later_statement=True,
+            start=candidate_span[0] if candidate_span is not None else None,
+        )
+    return NextStatementBoundaryIndex(tuple(boundaries))
+
+
 def next_statement_boundary_after(
     *,
     statements: Sequence[Mapping[str, object]],
     current_index: int,
     document_markdown: str,
     start_at: int | None,
+    boundary_index: NextStatementBoundaryIndex | None = None,
 ) -> _NextStatementBoundary:
+    if boundary_index is not None:
+        return boundary_index.after(current_index, start_at=start_at)
     if start_at is None:
         return _NextStatementBoundary(has_later_statement=False, start=None)
 

@@ -24,6 +24,7 @@ from doc_processing.tex_source.contracts import (
 )
 
 from .contracts import (
+    _CanonicalStatementLocation,
     ProofDecision,
     ReconciliationPolicy,
     ReconciliationResult,
@@ -44,8 +45,12 @@ class _LlmRow:
     payload: FlattenedStatement
     normalized: NormalizedContent
     canonical_type: str | None
-    span: TextSpan | None
+    location: _CanonicalStatementLocation | None
     tex_index: int | None = None
+
+    @property
+    def span(self) -> TextSpan | None:
+        return self.location.span if self.location is not None else None
 
 
 @dataclass(slots=True)
@@ -56,6 +61,7 @@ class _TexRow:
     normalized: NormalizedContent
     decision: StatementDecision
     recovery_span: TextSpan | None = None
+    canonical_location: _CanonicalStatementLocation | None = None
     insertion_slot: int | None = None
 
 
@@ -67,11 +73,11 @@ class _RecoveryEvidence:
     runner_up_score: float | None
 
 
-def _canonical_llm_span(
+def _canonical_llm_location(
     markdown_text: str,
     statement_text: str,
     proposed: TextSpan | None,
-) -> TextSpan | None:
+) -> _CanonicalStatementLocation | None:
     """Accept only complete spans; prefix-only locations are order hints, not facts."""
 
     if proposed is None:
@@ -82,16 +88,20 @@ def _canonical_llm_span(
         start=proposed.start,
         end=proposed.end,
     )
-    return proposed if validation.accepted else None
+    return (
+        _CanonicalStatementLocation(span=proposed, validation=validation)
+        if validation.accepted
+        else None
+    )
 
 
-def _validated_llm_rows(
+def _admit_raw_llm_locations(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
     llm_spans: Mapping[int, tuple[int, int] | None],
-) -> tuple[list[_LlmRow], list[str]]:
-    rows: list[_LlmRow] = []
+) -> tuple[dict[int, _CanonicalStatementLocation | None], list[str]]:
+    locations: dict[int, _CanonicalStatementLocation | None] = {}
     diagnostics: list[str] = []
     expected_indices = set(range(len(statements)))
     unknown_span_indices = set(llm_spans) - expected_indices
@@ -103,9 +113,6 @@ def _validated_llm_rows(
         source_index = source.index
         if source_index != position:
             raise ValueError("LLM statement indices must be contiguous and zero-based")
-        text = source.statement
-        if not text.strip():
-            raise ValueError(f"invalid LLM statement text at position {position}")
         proposed_span = llm_spans.get(source_index)
         accepted_span: TextSpan | None = None
         if proposed_span is not None:
@@ -116,10 +123,43 @@ def _validated_llm_rows(
             )
             if accepted_span is None:
                 raise ValueError(f"invalid LLM statement span at index {source_index}")
-        span = _canonical_llm_span(markdown_text, text, accepted_span)
-        if accepted_span is not None and span is None:
+        location = _canonical_llm_location(
+            markdown_text, source.statement, accepted_span
+        )
+        if accepted_span is not None and location is None:
             diagnostics.append(
                 f"LLM statement {source_index} span was not complete enough for safety"
+            )
+        locations[source_index] = location
+    return locations, diagnostics
+
+
+def _llm_rows(
+    statements: Sequence[FlattenedStatement],
+    *,
+    markdown_text: str,
+    locations: Mapping[int, _CanonicalStatementLocation | None],
+) -> list[_LlmRow]:
+    expected_indices = set(range(len(statements)))
+    unknown_location_indices = set(locations) - expected_indices
+    if unknown_location_indices:
+        raise ValueError(
+            f"LLM locations name unknown indices: {sorted(unknown_location_indices)}"
+        )
+    rows: list[_LlmRow] = []
+    for position, source in enumerate(statements):
+        source_index = source.index
+        if source_index != position:
+            raise ValueError("LLM statement indices must be contiguous and zero-based")
+        text = source.statement
+        if not text.strip():
+            raise ValueError(f"invalid LLM statement text at position {position}")
+        location = locations.get(source_index)
+        if location is not None and (
+            not location.validation.accepted or location.span.end > len(markdown_text)
+        ):
+            raise ValueError(
+                f"LLM statement location at index {source_index} is not admitted"
             )
         rows.append(
             _LlmRow(
@@ -127,10 +167,10 @@ def _validated_llm_rows(
                 payload=source,
                 normalized=NormalizedContent.from_text(text),
                 canonical_type=normalize_type(source.type),
-                span=span,
+                location=location,
             )
         )
-    return rows, diagnostics
+    return rows
 
 
 def _base_statement_decision(
@@ -201,6 +241,7 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
         for tex, llm in claimed:
             scores = score_content(tex.normalized, llm.normalized)
             llm.tex_index = tex.position
+            tex.canonical_location = llm.location
             tex.decision = replace(
                 tex.decision,
                 decision="matched",
@@ -311,6 +352,7 @@ def _claim_fuzzy_matches(
             continue
         llm = llm_rows[llm_index]
         llm.tex_index = tex_index
+        tex.canonical_location = llm.location
         used_tex.add(tex_index)
         used_llm.add(llm_index)
         runner = sorted(by_tex[tex_index], reverse=True)
@@ -361,12 +403,9 @@ def _incompatible_recovery_heading(
     canonical_type: str,
     location_index: OcrLocationIndex,
 ) -> bool:
-    preceding = [
-        heading for heading in location_index.headings if heading.start <= span.start
-    ]
-    if not preceding:
+    heading = location_index.preceding_heading(span.start)
+    if heading is None:
         return False
-    heading = preceding[-1]
     return (
         heading.kind == "statement"
         and heading.statement_type is not None
@@ -493,6 +532,15 @@ def _plan_recoveries(
             )
             continue
         row.recovery_span = evidence.span
+        row.canonical_location = _CanonicalStatementLocation(
+            span=evidence.span,
+            validation=classify_statement_span_offsets(
+                document_markdown=markdown_text,
+                statement_text=markdown_text[evidence.span.start : evidence.span.end],
+                start=evidence.span.start,
+                end=evidence.span.end,
+            ),
+        )
         row.insertion_slot = slot
         row.decision = replace(
             row.decision,
@@ -529,7 +577,11 @@ def _build_union(
     llm_rows: list[_LlmRow],
     markdown_text: str,
     include_recoveries: bool,
-) -> tuple[list[FlattenedStatementPayload], dict[int, int]]:
+) -> tuple[
+    list[FlattenedStatementPayload],
+    dict[int, int],
+    dict[int, _CanonicalStatementLocation],
+]:
     by_slot: dict[int, list[_TexRow]] = defaultdict(list)
     if include_recoveries:
         for row in tex_rows:
@@ -537,6 +589,7 @@ def _build_union(
                 by_slot[row.insertion_slot].append(row)
     statements: list[FlattenedStatementPayload] = []
     mapping: dict[int, int] = {}
+    locations: dict[int, _CanonicalStatementLocation] = {}
     for slot in range(len(llm_rows) + 1):
         for row in sorted(
             by_slot[slot],
@@ -549,6 +602,8 @@ def _build_union(
             payload = _recovery_payload(row, markdown_text)
             payload["index"] = len(statements)
             mapping[row.position] = len(statements)
+            if row.canonical_location is not None:
+                locations[len(statements)] = row.canonical_location
             statements.append(payload)
         if slot < len(llm_rows):
             llm = llm_rows[slot]
@@ -556,11 +611,13 @@ def _build_union(
             payload["index"] = len(statements)
             if llm.tex_index is not None:
                 mapping[llm.tex_index] = len(statements)
+            if llm.location is not None:
+                locations[len(statements)] = llm.location
             statements.append(payload)
     for final_index, payload in enumerate(statements):
         payload["index"] = final_index
         payload["system_number"] = str(final_index + 1)
-    return statements, mapping
+    return statements, mapping, locations
 
 
 def _source_precedes(statement: TexStatement, proof: TexProofCandidate) -> bool:
@@ -852,25 +909,33 @@ def _proof_decisions(
     return decisions, statements
 
 
-def reconcile_statements(
+def _reconcile_statements(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
+    llm_locations: Mapping[int, _CanonicalStatementLocation | None],
+    diagnostics: Sequence[str],
     policy: ReconciliationPolicy | None = None,
 ) -> ReconciliationResult:
-    """Validate, match, recover, then attach proofs in one deterministic pass."""
+    """Match admitted LLM locations, recover TeX, and attach proofs."""
 
     selected_policy = policy or ReconciliationPolicy()
-    llm_rows, diagnostics = _validated_llm_rows(
+    llm_rows = _llm_rows(
         statements,
         markdown_text=markdown_text,
-        llm_spans=llm_spans or {},
+        locations=llm_locations,
     )
     if tex_result is None or tex_result.status not in {"available", "partial"}:
-        union, _ = _build_union([], llm_rows, markdown_text, False)
-        return ReconciliationResult(tuple(union), (), (), (), tuple(diagnostics))
+        union, _, statement_locations = _build_union([], llm_rows, markdown_text, False)
+        return ReconciliationResult(
+            statements=tuple(union),
+            tex_to_final_index=(),
+            statement_decisions=(),
+            proof_decisions=(),
+            diagnostics=tuple(diagnostics),
+            statement_locations=tuple(sorted(statement_locations.items())),
+        )
 
     matching_projection = build_rendered_tex_matching_projection(tex_result)
     tex_rows: list[_TexRow] = []
@@ -890,7 +955,7 @@ def reconcile_statements(
     _claim_fuzzy_matches(tex_rows, llm_rows, selected_policy)
     location_index = build_ocr_location_index(markdown_text)
     _plan_recoveries(tex_rows, llm_rows, markdown_text, selected_policy, location_index)
-    union, mapping = _build_union(
+    union, mapping, statement_locations = _build_union(
         tex_rows,
         llm_rows,
         markdown_text,
@@ -916,6 +981,52 @@ def reconcile_statements(
         statement_decisions=tuple(final_decisions),
         proof_decisions=tuple(proof_decisions),
         diagnostics=tuple(diagnostics),
+        statement_locations=tuple(sorted(statement_locations.items())),
+    )
+
+
+def reconcile_statements(
+    statements: Sequence[FlattenedStatement],
+    *,
+    markdown_text: str,
+    tex_result: TexExtractionResult | None,
+    llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
+    policy: ReconciliationPolicy | None = None,
+) -> ReconciliationResult:
+    """Validate raw caller offsets, then reconcile in one deterministic pass."""
+
+    locations, diagnostics = _admit_raw_llm_locations(
+        statements,
+        markdown_text=markdown_text,
+        llm_spans=llm_spans or {},
+    )
+    return _reconcile_statements(
+        statements,
+        markdown_text=markdown_text,
+        tex_result=tex_result,
+        llm_locations=locations,
+        diagnostics=diagnostics,
+        policy=policy,
+    )
+
+
+def _reconcile_admitted_statements(
+    statements: Sequence[FlattenedStatement],
+    *,
+    markdown_text: str,
+    tex_result: TexExtractionResult | None,
+    llm_locations: Mapping[int, _CanonicalStatementLocation | None],
+    policy: ReconciliationPolicy | None = None,
+) -> ReconciliationResult:
+    """Reconcile locations already admitted by the live extraction boundary."""
+
+    return _reconcile_statements(
+        statements,
+        markdown_text=markdown_text,
+        tex_result=tex_result,
+        llm_locations=llm_locations,
+        diagnostics=(),
+        policy=policy,
     )
 
 

@@ -25,11 +25,9 @@ from doc_processing.references.tex_overlay import (
     TexReferenceProjectionResult,
     project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.reconciliation import (
-    ReconciliationPolicy,
-    ReconciliationResult,
-    reconcile_statements,
-)
+from doc_processing.reconciliation import ReconciliationPolicy, ReconciliationResult
+from doc_processing.reconciliation.contracts import _CanonicalStatementLocation
+from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
@@ -42,10 +40,12 @@ from .extraction_runner import ExtractionPart
 from .parts import FlattenedStatement, flatten_statement_payloads_strict
 from .statement_spans import (
     LocatedSpan,
+    build_next_statement_boundary_index,
     locate_proof_span,
     locate_statement_span,
     next_statement_boundary_after,
     recover_partial_statement_span,
+    statement_span_needs_recovery,
     statement_span_has_canonical_offsets,
     validate_statement_span,
 )
@@ -115,15 +115,15 @@ def _flatten_extraction_parts(
     return flattened.statements, statement_part_contexts, flattened.skipped
 
 
-def _pre_reconciliation_spans(
+def _pre_reconciliation_locations(
     statements: Sequence[FlattenedStatement],
     *,
     statement_part_contexts: dict[int, ExtractionPart],
     document_markdown: str,
-) -> dict[int, tuple[int, int] | None]:
-    """Resolve chunk-confined LLM spans before the union changes identities."""
+) -> dict[int, _CanonicalStatementLocation | None]:
+    """Admit chunk-confined LLM locations before the union changes identities."""
 
-    spans: dict[int, tuple[int, int] | None] = {}
+    locations: dict[int, _CanonicalStatementLocation | None] = {}
     for statement in statements:
         source_index = statement.index
         statement_text = statement.statement
@@ -137,13 +137,22 @@ def _pre_reconciliation_spans(
             statement_text=statement_text,
             statement_span=located,
         )
-        spans[source_index] = (
-            located.document_span
+        locations[source_index] = (
+            _CanonicalStatementLocation(
+                span=TextSpan(*located.document_span),
+                validation=validation,
+                source_span=(
+                    TextSpan(*located.source_span)
+                    if located.source_span is not None
+                    else None
+                ),
+            )
             if not located.is_prefix_fallback
+            and located.document_span is not None
             and statement_span_has_canonical_offsets(validation)
             else None
         )
-    return spans
+    return locations
 
 
 def _reconciled_part_contexts(
@@ -248,12 +257,22 @@ def _attach_statement_regions(
     statement_part_contexts: dict[int, ExtractionPart],
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
-    trusted_statement_spans: Mapping[int, TextSpan] | None = None,
+    trusted_statement_locations: Mapping[int, _CanonicalStatementLocation]
+    | None = None,
     trusted_proof_spans: Mapping[int, TextSpan] | None = None,
 ) -> tuple[int, StatementSpanCounts]:
     highlighted_count = 0
     span_counts = _empty_span_counts()
 
+    prepared: list[
+        tuple[
+            int,
+            ExtractionPart | None,
+            str,
+            _CanonicalStatementLocation | None,
+            LocatedSpan,
+        ]
+    ] = []
     for statement_index, statement in enumerate(statements):
         source_index = _required_int_field(
             statement,
@@ -269,10 +288,25 @@ def _attach_statement_regions(
             context="region enrichment statement",
         )
 
-        trusted_statement_span = (trusted_statement_spans or {}).get(source_index)
-        statement_span = (
+        trusted_statement_location = (trusted_statement_locations or {}).get(
+            source_index
+        )
+        trusted_statement_span = (
+            trusted_statement_location.span
+            if trusted_statement_location is not None
+            else None
+        )
+        initial_statement_span = (
             LocatedSpan(
-                source_span=None,
+                source_span=(
+                    (
+                        trusted_statement_location.source_span.start,
+                        trusted_statement_location.source_span.end,
+                    )
+                    if trusted_statement_location is not None
+                    and trusted_statement_location.source_span is not None
+                    else None
+                ),
                 document_span=(
                     trusted_statement_span.start,
                     trusted_statement_span.end,
@@ -285,6 +319,34 @@ def _attach_statement_regions(
                 statement_text=statement_text,
             )
         )
+        prepared.append(
+            (
+                source_index,
+                extraction_part,
+                statement_text,
+                trusted_statement_location,
+                initial_statement_span,
+            )
+        )
+
+    boundary_index = build_next_statement_boundary_index(
+        statements=statements,
+        statement_spans=[row[4] for row in prepared],
+    )
+
+    for statement_index, statement in enumerate(statements):
+        (
+            source_index,
+            extraction_part,
+            statement_text,
+            trusted_statement_location,
+            statement_span,
+        ) = prepared[statement_index]
+        trusted_statement_span = (
+            trusted_statement_location.span
+            if trusted_statement_location is not None
+            else None
+        )
         next_statement_boundary = next_statement_boundary_after(
             statements=statements,
             current_index=statement_index,
@@ -294,10 +356,19 @@ def _attach_statement_regions(
                 if statement_span.document_span is not None
                 else None
             ),
+            boundary_index=boundary_index,
         )
 
         proof_text = statement.get("proof")
         trusted_proof_span = (trusted_proof_spans or {}).get(source_index)
+        needs_statement_recovery = (
+            trusted_statement_location is None
+            and statement_span_needs_recovery(
+                document_markdown=document_markdown,
+                statement_text=statement_text,
+                statement_span=statement_span,
+            )
+        )
         recovery_proof_span = (
             LocatedSpan(
                 source_span=None,
@@ -310,7 +381,9 @@ def _attach_statement_regions(
                 proof_text=proof_text,
                 statement_span=statement_span,
             )
-            if isinstance(proof_text, str) and proof_text.strip()
+            if needs_statement_recovery
+            and isinstance(proof_text, str)
+            and proof_text.strip()
             else LocatedSpan(source_span=None, document_span=None)
         )
 
@@ -327,42 +400,57 @@ def _attach_statement_regions(
                 layout_context=layout_context,
             )
         )
-        span_validation = validate_statement_span(
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            statement_span=statement_span,
+        span_validation = (
+            trusted_statement_location.validation
+            if trusted_statement_location is not None
+            else validate_statement_span(
+                document_markdown=document_markdown,
+                statement_text=statement_text,
+                statement_span=statement_span,
+            )
         )
         span_counts[span_validation.kind] += 1
+        statement_span_is_canonical = (
+            trusted_statement_location is not None
+            or statement_span_has_canonical_offsets(span_validation)
+        )
         canonical_statement_span = (
             statement_span
-            if statement_span_has_canonical_offsets(span_validation)
+            if statement_span_is_canonical
             else LocatedSpan(source_span=None, document_span=None)
         )
 
         # Proof and region lookup depend on accepted statement boundaries; a
         # recovered prefix alone is not stable enough for persisted locations.
-        statement_span_is_canonical = statement_span_has_canonical_offsets(
-            span_validation
-        )
         proof_span = LocatedSpan(source_span=None, document_span=None)
         if (
             statement_span_is_canonical
             and isinstance(proof_text, str)
             and proof_text.strip()
         ):
-            proof_span = (
-                LocatedSpan(
-                    source_span=None,
-                    document_span=(trusted_proof_span.start, trusted_proof_span.end),
-                )
-                if trusted_proof_span is not None
-                else locate_proof_span(
+            if trusted_proof_span is None and not needs_statement_recovery:
+                recovery_proof_span = locate_proof_span(
                     extraction_part=extraction_part,
                     document_markdown=document_markdown,
                     proof_text=proof_text,
                     statement_span=canonical_statement_span,
                 )
+            proof_start = (
+                recovery_proof_span.document_span[0]
+                if recovery_proof_span.document_span is not None
+                else None
             )
+            statement_end = (
+                canonical_statement_span.document_span[1]
+                if canonical_statement_span.document_span is not None
+                else None
+            )
+            if (
+                proof_start is not None
+                and statement_end is not None
+                and proof_start >= statement_end
+            ):
+                proof_span = recovery_proof_span
 
         if statement_span_is_canonical:
             pdf_regions, line_regions = _text_regions(
@@ -431,16 +519,16 @@ def run_enrichment(
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
     )
-    llm_spans = _pre_reconciliation_spans(
+    llm_locations = _pre_reconciliation_locations(
         statements,
         statement_part_contexts=statement_part_contexts,
         document_markdown=markdown_text,
     )
-    reconciliation_result = reconcile_statements(
+    reconciliation_result = _reconcile_admitted_statements(
         statements,
         markdown_text=markdown_text,
         tex_result=tex_result,
-        llm_spans=llm_spans,
+        llm_locations=llm_locations,
         policy=reconciliation_policy,
     )
     statements = list(reconciliation_result.statements)
@@ -467,17 +555,7 @@ def run_enrichment(
             reconciliation=reconciliation_result,
         )
         resolved_statements = list(projection_result.statements)
-    trusted_statement_spans = {
-        decision.final_index: TextSpan(
-            decision.markdown_start_offset,
-            decision.markdown_end_offset,
-        )
-        for decision in reconciliation_result.statement_decisions
-        if decision.decision == "recovered"
-        and decision.final_index is not None
-        and decision.markdown_start_offset is not None
-        and decision.markdown_end_offset is not None
-    }
+    trusted_statement_locations = dict(reconciliation_result.statement_locations)
     trusted_proof_spans = {
         proof.owner_final_index: TextSpan(
             proof.markdown_start_offset,
@@ -495,7 +573,7 @@ def run_enrichment(
         statement_part_contexts=statement_part_contexts,
         layout_context=layout_context,
         config=config,
-        trusted_statement_spans=trusted_statement_spans,
+        trusted_statement_locations=trusted_statement_locations,
         trusted_proof_spans=trusted_proof_spans,
     )
     reconciliation_summary = ReconciliationObservabilitySummary.from_results(
