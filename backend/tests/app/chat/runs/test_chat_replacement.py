@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Sequence
 from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -194,9 +196,68 @@ def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() 
         assert not hasattr(chat_run_service_module, removed_name)
 
 
+@pytest.mark.parametrize("explicit_empty", [False, True], ids=["non-empty", "empty"])
+async def test_edit_replacement_reconciles_from_exact_admitted_tuple(
+    explicit_empty: bool,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    document_id = await app_factory.create_document()
+    [human_message_id] = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "original prompt")],
+    )
+    metadata_selection = _selection(document_id, text="metadata projection")
+    admitted_selections = (
+        ()
+        if explicit_empty
+        else (
+            _selection(document_id, text="admitted first"),
+            _selection(document_id, text="admitted second"),
+        )
+    )
+    selection_intent = ExplicitEditSelections(admitted_selections)
+    reconciled_selections: list[Sequence[ChatSelectionSnapshot]] = []
+
+    async def record_reconciliation(
+        self: DocumentChatAnchorService,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+    ) -> None:
+        del self, human_message
+        reconciled_selections.append(selections)
+
+    monkeypatch.setattr(
+        DocumentChatAnchorService,
+        "reconcile_for_submitted_message_selections",
+        record_reconciliation,
+    )
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=_selection_metadata(metadata_selection),
+                selection_intent=selection_intent,
+            ),
+        )
+        message = await session.get(ChatMessage, human_message_id)
+
+    assert reconciled_selections == [selection_intent.selections]
+    assert reconciled_selections[0] is selection_intent.selections
+    assert message is not None
+    assert message.metadata_json == _selection_metadata(metadata_selection)
+
+
 async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (
         _,
@@ -209,6 +270,21 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         app_factory=app_factory,
     )
     original_selection = _selection(document_id, text="original selection")
+
+    async def reject_reconciliation(
+        self: DocumentChatAnchorService,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+    ) -> None:
+        del self, human_message, selections
+        raise AssertionError("Omitted edit selections must not reconcile anchors.")
+
+    monkeypatch.setattr(
+        DocumentChatAnchorService,
+        "reconcile_for_submitted_message_selections",
+        reject_reconciliation,
+    )
 
     async with session_factory() as session:
         await apply_replacement_plan(

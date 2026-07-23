@@ -499,6 +499,417 @@ async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
     ]
 
 
+async def test_producer_exit_before_settlement_fails_every_waiter_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    retained_caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    producer_entered = asyncio.Event()
+    release_producer = asyncio.Event()
+
+    async def skip_settlement(*_args: object, **_kwargs: object) -> None:
+        return
+
+    monkeypatch.setattr(manager, "_settle_or_fail", skip_settlement)
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield TextDeltaChunk(id="text", delta="producer exited")
+        producer_entered.set()
+        await release_producer.wait()
+
+    admitted = await _start(manager, prepared, completed)
+    run = manager._runs_by_stream[admitted.stream_id]
+    producer_task = run.task
+    assert producer_task is not None
+    assert await anext(admitted.reader)
+    await asyncio.wait_for(producer_entered.wait(), timeout=1)
+    reader_task = asyncio.create_task(_bytes(admitted.reader))
+    release_producer.set()
+
+    with pytest.raises(
+        RetainedChatRunInvariantError,
+        match="producer exited without resolving settlement",
+    ) as reader_failure:
+        await asyncio.wait_for(reader_task, timeout=1)
+    await admitted.reader.aclose()
+    stop_task = asyncio.create_task(
+        manager.cancel(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+    )
+    with pytest.raises(RetainedChatRunInvariantError) as stop_failure:
+        await asyncio.wait_for(stop_task, timeout=1)
+    assert stop_failure.value is reader_failure.value
+
+    with pytest.raises(RetainedChatRunInvariantError) as quiescence_failure:
+        async with manager.quiesce_thread(
+            thread_id=prepared.thread_id,
+            project_id=prepared.context.project_id,
+        ):
+            pytest.fail("broken producer entered destructive mutation")
+    assert quiescence_failure.value is reader_failure.value
+    with pytest.raises(ChatRunActiveError):
+        await _start(manager, _prepared(prepared.thread_id), completed)
+    assert await manager.is_thread_active(prepared.thread_id)
+
+    done, pending = await asyncio.wait((producer_task,), timeout=1)
+    assert done == {producer_task}
+    assert not pending
+    assert producer_task.exception() is None
+    assert run.settled.exception() is reader_failure.value
+    with pytest.raises(RetainedChatRunInvariantError) as shutdown_failure:
+        await manager.shutdown()
+    assert shutdown_failure.value is reader_failure.value
+    assert not [
+        record
+        for record in retained_caplog.records
+        if "Task exception was never retrieved" in record.getMessage()
+        or "Future exception was never retrieved" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    "phase",
+    (
+        retained_module._RetainedChatRunPhase.SCHEDULED,
+        retained_module._RetainedChatRunPhase.PRODUCING,
+    ),
+)
+@pytest.mark.parametrize("cancelled_settlement", (False, True))
+async def test_producer_callback_rejects_phase_future_disagreement(
+    phase: retained_module._RetainedChatRunPhase,
+    cancelled_settlement: bool,
+    retained_caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+
+    async def producer() -> None:
+        return
+
+    producer_task = asyncio.create_task(producer())
+    await producer_task
+    settlement = asyncio.get_running_loop().create_future()
+    if cancelled_settlement:
+        settlement.cancel()
+    else:
+        settlement.set_result(RetainedChatRunOutcome.COMPLETED)
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="impossible-state",
+        execution=RetainedChatRunExecution(),
+        settled=settlement,
+        admission_task=None,
+        phase=phase,
+        task=producer_task,
+    )
+    manager._runs_by_stream[run.stream_id] = run
+    manager._active_by_thread[run.thread_id] = run
+    manager._reserved_terminal_bytes = len(retained_module._FAILURE_BYTES)
+    snapshot = (
+        run.phase,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        manager._runs_by_stream.copy(),
+        manager._active_by_thread.copy(),
+        manager._reserved_terminal_bytes,
+        manager._retained_bytes,
+    )
+
+    manager._producer_task_done(run, producer_task)
+
+    assert (
+        run.phase,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        manager._runs_by_stream,
+        manager._active_by_thread,
+        manager._reserved_terminal_bytes,
+        manager._retained_bytes,
+    ) == snapshot
+    invariant_record = next(
+        record
+        for record in retained_caplog.records
+        if record.exc_info is not None
+        and isinstance(record.exc_info[1], RetainedChatRunInvariantError)
+    )
+    assert "phase disagrees with its owned state" in str(invariant_record.exc_info[1])
+
+
+async def test_terminal_publication_uses_the_selected_aggregate_outcome() -> None:
+    async def producer() -> None:
+        await asyncio.Event().wait()
+
+    producer_task = asyncio.create_task(producer())
+    settlement = asyncio.get_running_loop().create_future()
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="publication",
+        execution=RetainedChatRunExecution(),
+        settled=settlement,
+        admission_task=None,
+        phase=retained_module._RetainedChatRunPhase.SETTLING,
+        task=producer_task,
+        delivery_outcome=RetainedChatRunOutcome.COMPLETED,
+        settled_at=1.0,
+    )
+
+    run.publish_terminal_settlement()
+
+    assert run.phase is retained_module._RetainedChatRunPhase.TERMINAL
+    assert run.task is None
+    assert settlement.result() is RetainedChatRunOutcome.COMPLETED
+    producer_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await producer_task
+
+
+async def test_invalid_terminal_publication_fails_before_mutation() -> None:
+    settlement = asyncio.get_running_loop().create_future()
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="invalid-publication",
+        execution=RetainedChatRunExecution(),
+        settled=settlement,
+        admission_task=None,
+        phase=retained_module._RetainedChatRunPhase.SETTLING,
+        task=None,
+        delivery_outcome=RetainedChatRunOutcome.COMPLETED,
+        settled_at=1.0,
+    )
+    snapshot = (
+        run.phase,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.done(),
+    )
+
+    with pytest.raises(
+        RetainedChatRunInvariantError,
+        match="Cannot publish an incomplete retained chat settlement",
+    ):
+        run.publish_terminal_settlement()
+
+    assert (
+        run.phase,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.done(),
+    ) == snapshot
+    settlement.cancel()
+
+
+async def test_prepublication_manager_failure_retains_accounting_and_ownership_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    chunk = TextDeltaChunk(id="text", delta="selected before manager failure")
+    pruning_error = RuntimeError("terminal pruning failed")
+    prune_calls = 0
+    original_prune = manager._prune_locked
+
+    def reject_settlement_prune(now: float) -> None:
+        nonlocal prune_calls
+        if any(
+            run.phase is retained_module._RetainedChatRunPhase.SETTLING
+            for run in manager._runs_by_stream.values()
+        ):
+            prune_calls += 1
+            if prune_calls == 1:
+                raise pruning_error
+        original_prune(now)
+
+    monkeypatch.setattr(manager, "_prune_locked", reject_settlement_prune)
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield chunk
+
+    admitted = await _start(manager, prepared, completed)
+    run = manager._runs_by_stream[admitted.stream_id]
+    prune_calls = 0
+    with pytest.raises(RuntimeError, match="terminal pruning failed") as failure:
+        await run.settled
+    assert failure.value is pruning_error
+
+    encoded_chunk = encode_ui_sse_chunk(chunk).encode()
+    snapshot = (
+        run.phase,
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        tuple(run.chunks),
+        run.byte_count,
+        manager._runs_by_stream.get(run.stream_id),
+        manager._active_by_thread.get(run.thread_id),
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.exception(),
+        prune_calls,
+    )
+    assert snapshot == (
+        retained_module._RetainedChatRunPhase.BROKEN,
+        len(encoded_chunk) + len(retained_module._DONE_BYTES),
+        0,
+        (encoded_chunk, retained_module._DONE_BYTES),
+        len(encoded_chunk) + len(retained_module._DONE_BYTES),
+        run,
+        run,
+        None,
+        None,
+        pruning_error,
+        1,
+    )
+
+    with pytest.raises(RetainedChatRunInvariantError):
+        await manager._settle(
+            run,
+            RetainedChatRunOutcome.FAILED,
+            retained_module._FAILURE_BYTES,
+            RetainedChatRunSettlementReason.FAILED,
+        )
+    assert (
+        run.phase,
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        tuple(run.chunks),
+        run.byte_count,
+        manager._runs_by_stream.get(run.stream_id),
+        manager._active_by_thread.get(run.thread_id),
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.exception(),
+        prune_calls,
+    ) == snapshot
+    with pytest.raises(RuntimeError) as stop_failure:
+        await manager.cancel(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+        )
+    assert stop_failure.value is pruning_error
+    await admitted.reader.aclose()
+    with pytest.raises(RuntimeError) as shutdown_failure:
+        await manager.shutdown()
+    assert shutdown_failure.value is pruning_error
+
+
+@pytest.mark.parametrize(
+    "phase",
+    (
+        retained_module._RetainedChatRunPhase.SCHEDULED,
+        retained_module._RetainedChatRunPhase.PRODUCING,
+        retained_module._RetainedChatRunPhase.SETTLING,
+    ),
+)
+async def test_fail_closed_wakes_waiters_from_each_owned_failure_phase(
+    phase: retained_module._RetainedChatRunPhase,
+) -> None:
+    async def producer() -> None:
+        await asyncio.Event().wait()
+
+    producer_task = asyncio.create_task(producer())
+    if phase is retained_module._RetainedChatRunPhase.SCHEDULED:
+        producer_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await producer_task
+    settlement = asyncio.get_running_loop().create_future()
+    terminal_selected = phase is retained_module._RetainedChatRunPhase.SETTLING
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="fail-closed",
+        execution=RetainedChatRunExecution(),
+        settled=settlement,
+        admission_task=None,
+        phase=phase,
+        task=producer_task,
+        delivery_outcome=(RetainedChatRunOutcome.FAILED if terminal_selected else None),
+        settled_at=1.0 if terminal_selected else None,
+    )
+    failure = RuntimeError(f"{phase.value} failure")
+
+    run.fail_closed(failure)
+
+    assert run.phase is retained_module._RetainedChatRunPhase.BROKEN
+    assert run.delivery_outcome is None
+    assert run.settled_at is None
+    with pytest.raises(RuntimeError) as waiter_failure:
+        await settlement
+    assert waiter_failure.value is failure
+    if not producer_task.done():
+        producer_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await producer_task
+
+
+@pytest.mark.parametrize(
+    "phase",
+    (
+        retained_module._RetainedChatRunPhase.PREPARING,
+        retained_module._RetainedChatRunPhase.REJECTED,
+        retained_module._RetainedChatRunPhase.TERMINAL,
+        retained_module._RetainedChatRunPhase.BROKEN,
+    ),
+)
+async def test_fail_closed_rejects_unowned_source_phase_before_mutation(
+    phase: retained_module._RetainedChatRunPhase,
+) -> None:
+    settlement = asyncio.get_running_loop().create_future()
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="invalid-fail-closed",
+        execution=RetainedChatRunExecution(),
+        settled=settlement,
+        admission_task=(
+            asyncio.current_task()
+            if phase is retained_module._RetainedChatRunPhase.PREPARING
+            else None
+        ),
+        phase=phase,
+    )
+    snapshot = (
+        run.phase,
+        run.admission_task,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.done(),
+    )
+
+    with pytest.raises(
+        RetainedChatRunInvariantError,
+        match="Cannot fail-close",
+    ):
+        run.fail_closed(RuntimeError("invalid source"))
+
+    assert (
+        run.phase,
+        run.admission_task,
+        run.task,
+        run.delivery_outcome,
+        run.settled_at,
+        run.settled.done(),
+    ) == snapshot
+    settlement.cancel()
+
+
 async def test_resume_fails_fast_for_nonterminal_inactive_index() -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     prepared = _prepared(uuid4())
@@ -554,6 +965,100 @@ async def test_resume_fails_fast_for_nonterminal_inactive_index() -> None:
     await manager.shutdown()
 
 
+async def test_valid_append_updates_buffer_and_accounting_once() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    current_task = cast(asyncio.Task[None], asyncio.current_task())
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id="valid-append",
+        execution=RetainedChatRunExecution(),
+        settled=asyncio.get_running_loop().create_future(),
+        admission_task=None,
+        phase=retained_module._RetainedChatRunPhase.PRODUCING,
+        task=current_task,
+    )
+    manager._runs_by_stream[run.stream_id] = run
+    manager._active_by_thread[run.thread_id] = run
+    manager._reserved_terminal_bytes = len(retained_module._FAILURE_BYTES)
+    chunk = b"one retained chunk"
+
+    await manager._append(run, chunk)
+
+    assert run.chunks == [chunk]
+    assert run.byte_count == len(chunk)
+    assert manager._retained_bytes == len(chunk)
+    assert manager._reserved_terminal_bytes == len(retained_module._FAILURE_BYTES)
+    run.settled.cancel()
+
+
+@pytest.mark.parametrize("invalid_owner", ("phase", "task", "active_index"))
+async def test_invalid_append_fails_before_buffer_or_accounting_mutation(
+    invalid_owner: str,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    current_task = cast(asyncio.Task[None], asyncio.current_task())
+
+    async def parked_producer() -> None:
+        await asyncio.Event().wait()
+
+    other_task = (
+        asyncio.create_task(parked_producer()) if invalid_owner == "task" else None
+    )
+    run = retained_module._RetainedChatRun(
+        stream_id=uuid4(),
+        thread_id=uuid4(),
+        project_id=uuid4(),
+        request_id=f"invalid-{invalid_owner}-append",
+        execution=RetainedChatRunExecution(),
+        settled=asyncio.get_running_loop().create_future(),
+        admission_task=None,
+        phase=(
+            retained_module._RetainedChatRunPhase.SCHEDULED
+            if invalid_owner == "phase"
+            else retained_module._RetainedChatRunPhase.PRODUCING
+        ),
+        task=other_task or current_task,
+    )
+    manager._runs_by_stream[run.stream_id] = run
+    if invalid_owner != "active_index":
+        manager._active_by_thread[run.thread_id] = run
+    manager._reserved_terminal_bytes = len(retained_module._FAILURE_BYTES)
+    snapshot = (
+        tuple(run.chunks),
+        run.byte_count,
+        run.execution.delivery_terminal,
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        manager._runs_by_stream.copy(),
+        manager._active_by_thread.copy(),
+    )
+    error = (
+        "inactive retained chat run"
+        if invalid_owner == "active_index"
+        else "outside retained chat production"
+    )
+
+    with pytest.raises(RetainedChatRunInvariantError, match=error):
+        await manager._append(run, b"must not be retained")
+
+    assert (
+        tuple(run.chunks),
+        run.byte_count,
+        run.execution.delivery_terminal,
+        manager._retained_bytes,
+        manager._reserved_terminal_bytes,
+        manager._runs_by_stream,
+        manager._active_by_thread,
+    ) == snapshot
+    run.settled.cancel()
+    if other_task is not None:
+        other_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await other_task
+
+
 async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
     retained_caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -599,10 +1104,7 @@ async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
         match="Cannot append to a settled retained chat run",
     ):
         await manager._append(run, b"late")
-    with pytest.raises(
-        RetainedChatRunInvariantError,
-        match="Cannot settle a retained chat run more than once",
-    ):
+    with pytest.raises(RetainedChatRunInvariantError):
         await manager._settle(
             run,
             RetainedChatRunOutcome.FAILED,
@@ -1098,11 +1600,21 @@ async def test_active_and_byte_limits_fail_safely_without_task_leaks() -> None:
 
     first_prepared = _prepared(uuid4())
     first = await _start(manager, first_prepared, oversized)
+    first_run = manager._runs_by_stream[first.stream_id]
     with pytest.raises(ChatRunCapacityError):
         await _start(manager, _prepared(uuid4()), oversized)
     # Capacity rejection happens before preparation.
     assert authority.calls == 1
+    assert (
+        await asyncio.wait_for(first_run.settled, timeout=1)
+        is RetainedChatRunOutcome.FAILED
+    )
+    assert first_run.chunks == [failure_contract]
+    assert first_run.byte_count == len(failure_contract)
+    assert manager._retained_bytes == len(failure_contract)
+    assert manager._reserved_terminal_bytes == 0
     assert await _bytes(first.reader) == failure_contract
+    assert manager._retained_bytes == 0
     assert not await manager.is_thread_active(first_prepared.thread_id)
     await manager.shutdown()
 

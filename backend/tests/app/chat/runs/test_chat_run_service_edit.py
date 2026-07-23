@@ -32,7 +32,7 @@ from app.chat.context.selection_types import (
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
-from app.chat.schemas import ChatStreamRequest
+from app.chat.schemas import ActiveSelectionRequest, ChatStreamRequest
 from app.projects.models import ProjectDocument
 
 from tests.app.factories import AppTestFactory
@@ -521,12 +521,77 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     assert [message.content for message in messages] == ["old question", "old answer"]
 
 
+@pytest.mark.parametrize(
+    "intent_kind",
+    ["omitted", "explicit-empty", "explicit-non-empty"],
+)
+async def test_prepare_edit_admits_each_explicit_selection_intent_once(
+    intent_kind: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    ordered_requests = selection_requests(
+        {**_selection(document_id), "text": "first request"},
+        {**_selection(document_id), "text": "second request"},
+    )
+    selection_intent = (
+        OmittedEditSelections()
+        if intent_kind == "omitted"
+        else ExplicitEditSelections(
+            () if intent_kind == "explicit-empty" else ordered_requests
+        )
+    )
+    admission_calls: list[tuple[ActiveSelectionRequest, ...]] = []
+    admit_chat_selections = chat_run_service_module.admit_chat_selections
+
+    async def record_admission(**kwargs: Any):
+        admission_calls.append(tuple(kwargs["requests"]))
+        return await admit_chat_selections(**kwargs)
+
+    monkeypatch.setattr(
+        chat_run_service_module,
+        "admit_chat_selections",
+        record_admission,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=chat_edit_command(
+                message="new question",
+                selection_intent=selection_intent,
+            ),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert admission_calls == (
+        []
+        if intent_kind == "omitted"
+        else [() if intent_kind == "explicit-empty" else ordered_requests]
+    )
+
+
 @pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])
 async def test_edit_rejects_invalid_later_selection_without_side_effects(
     invalid_later_kind: str,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     if invalid_later_kind == "foreign":
@@ -561,6 +626,19 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
             "debug_metrics": {"selected_line_count": 2},
         },
     ]
+    ordered_requests = selection_requests(*selections)
+    admission_calls: list[tuple[ActiveSelectionRequest, ...]] = []
+    admit_chat_selections = chat_run_service_module.admit_chat_selections
+
+    async def record_admission(**kwargs: Any):
+        admission_calls.append(tuple(kwargs["requests"]))
+        return await admit_chat_selections(**kwargs)
+
+    monkeypatch.setattr(
+        chat_run_service_module,
+        "admit_chat_selections",
+        record_admission,
+    )
 
     with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
         async with session_factory() as session:
@@ -575,9 +653,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
                     human_message_id=human_id,
                     payload=chat_edit_command(
                         message="rejected replacement",
-                        selection_intent=ExplicitEditSelections(
-                            selection_requests(*selections)
-                        ),
+                        selection_intent=ExplicitEditSelections(ordered_requests),
                         workspace_state=chat_workspace_input(
                             open_document_ids=(document_id,),
                             active_document_id=document_id,
@@ -586,6 +662,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
                     ),
                 )
 
+    assert admission_calls == [ordered_requests]
     assert checkpoint_history.before_turn_calls == []
     assert not any(
         record.message == "selection_debug_metrics" for record in caplog.records

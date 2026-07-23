@@ -13,7 +13,6 @@ from app.chat.runs.commands import (
     EditSelectionIntent,
     ExplicitEditSelections,
 )
-from app.chat.runs.message_metadata import stored_message_selections
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.runs.regeneration import require_regeneration_eligibility
 from app.documents.chat_anchors.service import DocumentChatAnchorService
@@ -103,7 +102,7 @@ async def apply_replacement_plan(
                 DocumentChatAnchorRepository(repository.session),
             ).reconcile_for_submitted_message_selections(
                 human_message=message,
-                selections=stored_message_selections(message),
+                selections=replacement_plan.selection_intent.selections,
             )
         delete_message_ids = replacement_plan.delete_message_ids
     elif isinstance(
