@@ -22,7 +22,6 @@ from doc_processing.layout.pdf_line_index import PdfLineIndex
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
-    compute_ocr_markdown_sha256,
 )
 
 _SOURCE_HASH_FIELDS = (
@@ -58,12 +57,6 @@ class AlignmentReadSource:
         if not isinstance(self.source_hashes, AlignmentSourceHashes):
             raise TypeError(
                 "AlignmentReadSource.source_hashes must be AlignmentSourceHashes."
-            )
-        if compute_ocr_markdown_sha256(self.ocr_markdown) != (
-            self.source_hashes.ocr_markdown_sha256
-        ):
-            raise AlignmentSourceOcrNotReadyError(
-                "Alignment read source OCR markdown does not match source hashes."
             )
 
 

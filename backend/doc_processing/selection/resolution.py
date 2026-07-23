@@ -313,7 +313,7 @@ class _ResolvedSelectionParts:
 
 
 class _PartsAccumulator:
-    def __init__(self, sentence_spans: list[MarkdownSentenceSpan]) -> None:
+    def __init__(self, sentence_spans: Sequence[MarkdownSentenceSpan]) -> None:
         self.text_parts: list[str] = []
         self.line_regions: list[SelectionLineRegion] = []
         self.page_indices: set[int] = set()
@@ -455,6 +455,7 @@ def resolve_from_alignment_index(
     pages: SelectionGeometry,
     raw_text: str,
     markdown_text: str | None = None,
+    sentence_spans: Sequence[MarkdownSentenceSpan] | None = None,
 ) -> SelectionResolutionResult | None:
     """Resolve selection geometry through cached page-shard line records.
 
@@ -475,7 +476,13 @@ def resolve_from_alignment_index(
         return None
 
     page_rects = pages.rects_by_page
-    sentence_spans = split_markdown_sentences(markdown_text) if markdown_text else []
+    resolved_sentence_spans = (
+        sentence_spans
+        if sentence_spans is not None
+        else split_markdown_sentences(markdown_text)
+        if markdown_text
+        else ()
+    )
     selected_lines = _select_alignment_lines(lines, page_rects)
     if not selected_lines:
         return None
@@ -484,7 +491,7 @@ def resolve_from_alignment_index(
         selected_lines=selected_lines,
         raw_text=raw_text,
         markdown_text=markdown_text,
-        sentence_spans=sentence_spans,
+        sentence_spans=resolved_sentence_spans,
     )
     if not resolved_parts.text:
         return None
@@ -533,10 +540,6 @@ def _resolver_alignment_lines(
     markdown_text: str | None,
 ) -> tuple[AlignmentLineReadModel, ...]:
     if isinstance(alignment, SelectionAlignmentIndex):
-        alignment.validate_markdown_bounds(
-            markdown_text=markdown_text,
-            error_cls=SelectionAlignmentInvariantError,
-        )
         return alignment.lines
 
     return parse_alignment_line_read_models(
@@ -585,7 +588,7 @@ def _resolve_selection_parts(
     selected_lines: tuple[AlignmentLineReadModel, ...],
     raw_text: str,
     markdown_text: str | None,
-    sentence_spans: list[MarkdownSentenceSpan],
+    sentence_spans: Sequence[MarkdownSentenceSpan],
 ) -> _ResolvedSelectionParts:
     accumulator = _PartsAccumulator(sentence_spans)
     partial_expansion = _partial_line_expansion_candidate(
@@ -889,7 +892,7 @@ def _build_resolution_debug_metrics(
 
 
 def _sentence_indices_for_span(
-    sentence_spans: list[MarkdownSentenceSpan],
+    sentence_spans: Sequence[MarkdownSentenceSpan],
     start: int,
     end: int,
 ) -> list[int]:

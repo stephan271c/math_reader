@@ -114,15 +114,16 @@ class DocumentsRepository:
         document_id: UUID,
         *artifact_fields: Any,
     ) -> Document | None:
-        """Load project links plus the exact artifact columns a reader expects."""
+        """Load only the exact artifact columns a specialized reader expects."""
 
-        options = [selectinload(Document.project_links)]
         if artifact_fields:
-            options.append(selectinload(Document.artifact).load_only(*artifact_fields))
+            artifact_option = selectinload(Document.artifact).load_only(
+                *artifact_fields
+            )
         else:
-            options.append(selectinload(Document.artifact))
+            artifact_option = selectinload(Document.artifact)
         return await self.session.scalar(
-            select(Document).options(*options).where(Document.id == document_id)
+            select(Document).options(artifact_option).where(Document.id == document_id)
         )
 
     async def get_alignment_read_source(

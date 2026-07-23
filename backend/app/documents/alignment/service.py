@@ -359,10 +359,7 @@ class AlignmentIndexService:
             session=session,
         )
         try:
-            return SelectionAlignmentIndex.from_page_shards(
-                shards,
-                markdown_text=source.ocr_markdown,
-            )
+            return SelectionAlignmentIndex.from_page_shards(shards)
         except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
             raise AlignmentInvariantError(str(exc)) from exc
 
@@ -407,24 +404,23 @@ class AlignmentIndexService:
                 page_indices=requested_page_indices,
             ),
         )
-        # Only version/hash-compatible rows are parsed. Stale malformed JSON is
-        # unavailable cache data, while current malformed JSON is an app bug.
-        current_pages = [
-            page
-            for page in stored_pages
-            if self._page_is_current(page, source.source_hashes)
-        ]
-        current_shards = [_shard_from_page(page) for page in current_pages]
-        stored_pages_by_index = {page.page_index: page for page in stored_pages}
+        # Classify each stored row once. Only version/hash-compatible rows are
+        # hydrated; stale malformed JSON remains unavailable cache data.
+        stored_page_indices: set[int] = set()
+        stale_page_indices: list[int] = []
+        current_shards: list[AlignmentPageShard] = []
+        for page in stored_pages:
+            stored_page_indices.add(page.page_index)
+            if self._page_is_current(page, source.source_hashes):
+                current_shards.append(
+                    _shard_from_page(page, markdown_text=source.ocr_markdown)
+                )
+            else:
+                stale_page_indices.append(page.page_index)
         missing_page_indices = [
             page_index
             for page_index in requested_page_indices
-            if page_index not in stored_pages_by_index
-        ]
-        stale_page_indices = [
-            page.page_index
-            for page in stored_pages
-            if not self._page_is_current(page, source.source_hashes)
+            if page_index not in stored_page_indices
         ]
         return _CurrentPageShardCoverage(
             requested_page_indices=requested_page_indices,
@@ -470,8 +466,12 @@ class AlignmentIndexService:
         )
 
 
-def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
-    """Validate a current DB row and expose its stored shard JSON unchanged."""
+def _shard_from_page(
+    page: _StoredAlignmentPageRow,
+    *,
+    markdown_text: str,
+) -> AlignmentPageShard:
+    """Mechanically hydrate a current DB row into immutable typed lines."""
 
     try:
         return AlignmentPageShard.from_stored_fields(
@@ -488,6 +488,7 @@ def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
             markdown_end_line=page.markdown_end_line,
             confidence=page.confidence,
             alignment_json=page.alignment_json,
+            markdown_text=markdown_text,
         )
     except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
         raise AlignmentInvariantError(str(exc)) from exc

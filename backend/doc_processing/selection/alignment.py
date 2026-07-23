@@ -842,4 +842,5 @@ def build_alignment_page_shard_from_fragments(
         markdown_start_line=page_summary.markdown_start_line,
         markdown_end_line=page_summary.markdown_end_line,
         confidence=page_summary.confidence,
+        markdown_text=markdown_text,
     )

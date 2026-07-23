@@ -206,17 +206,27 @@ def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
         )
 
 
-def test_selection_read_source_rejects_mismatched_markdown_hash() -> None:
-    with pytest.raises(AlignmentSourceOcrNotReadyError, match="does not match"):
-        AlignmentReadSource(
-            document_id=uuid4(),
-            ocr_markdown="Mapped markdown.",
-            source_hashes=AlignmentSourceHashes(
-                ocr_markdown_sha256=compute_ocr_markdown_sha256("Different markdown."),
-                ocr_blocks_sha256="b" * 64,
-                source_pdf_sha256="c" * 64,
-            ),
-        )
+def test_selection_read_source_trusts_persisted_markdown_hash_without_rehashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_markdown_hash(_: str) -> str:
+        raise AssertionError("trusted alignment reads must not rehash OCR markdown")
+
+    monkeypatch.setattr(
+        "doc_processing.selection.source_hashes.compute_ocr_markdown_sha256",
+        fail_markdown_hash,
+    )
+    source = AlignmentReadSource(
+        document_id=uuid4(),
+        ocr_markdown="Mapped markdown.",
+        source_hashes=AlignmentSourceHashes(
+            ocr_markdown_sha256="a" * 64,
+            ocr_blocks_sha256="b" * 64,
+            source_pdf_sha256="c" * 64,
+        ),
+    )
+
+    assert source.source_hashes.ocr_markdown_sha256 == "a" * 64
 
 
 def test_page_summary_read_source_rejects_raw_source_hash_dict() -> None:

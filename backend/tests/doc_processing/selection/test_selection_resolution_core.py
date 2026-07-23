@@ -425,28 +425,6 @@ def test_resolve_from_alignment_index_rejects_out_of_bounds_markdown_offsets() -
         )
 
 
-def test_resolve_from_alignment_index_rejects_typed_out_of_bounds_markdown_offsets() -> (
-    None
-):
-    markdown_text = "Raw"
-    line = _typed_alignment_line(
-        "Raw Line",
-        markdown_start=0,
-        markdown_end=len(markdown_text) + 1,
-    )
-
-    with pytest.raises(
-        SelectionAlignmentInvariantError,
-        match=r"markdown length",
-    ):
-        resolve_from_alignment_index(
-            alignment=SelectionAlignmentIndex(lines=(line,)),
-            pages=_geometry(_page()),
-            raw_text="Raw Line",
-            markdown_text=markdown_text,
-        )
-
-
 def _typed_alignment_line(
     text: str,
     *,

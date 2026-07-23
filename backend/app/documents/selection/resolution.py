@@ -7,6 +7,8 @@ current alignment index and builds an app response draft.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.service import AlignmentIndexService
@@ -17,6 +19,10 @@ from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
     add_statement_context_to_selection,
 )
+from doc_processing.markdown.parsing import (
+    MarkdownSentenceSpan,
+    split_markdown_sentences,
+)
 from doc_processing.selection.resolution import (
     SelectionGeometry,
     SelectionGeometryError,
@@ -24,6 +30,29 @@ from doc_processing.selection.resolution import (
     SelectionRectGeometry,
     resolve_from_alignment_index,
 )
+
+_SENTENCE_SPAN_CACHE_MAX_ENTRIES = 8
+_sentence_spans_by_ocr_digest: OrderedDict[str, tuple[MarkdownSentenceSpan, ...]] = (
+    OrderedDict()
+)
+
+
+def _sentence_spans_for_source(
+    source: AlignmentReadSource,
+) -> tuple[MarkdownSentenceSpan, ...]:
+    """Reuse sentence locations for a bounded set of canonical OCR revisions."""
+
+    digest = source.source_hashes.ocr_markdown_sha256
+    cached = _sentence_spans_by_ocr_digest.get(digest)
+    if cached is not None:
+        _sentence_spans_by_ocr_digest.move_to_end(digest)
+        return cached
+
+    spans = tuple(split_markdown_sentences(source.ocr_markdown))
+    _sentence_spans_by_ocr_digest[digest] = spans
+    if len(_sentence_spans_by_ocr_digest) > _SENTENCE_SPAN_CACHE_MAX_ENTRIES:
+        _sentence_spans_by_ocr_digest.popitem(last=False)
+    return spans
 
 
 class SelectionResolutionService:
@@ -78,6 +107,7 @@ class SelectionResolutionService:
             pages=geometry,
             raw_text=raw_text,
             markdown_text=source.ocr_markdown,
+            sentence_spans=_sentence_spans_for_source(source),
         )
         if result is not None:
             # Statement expansion is post-processing. It never changes the

@@ -742,7 +742,13 @@ Retrieval path:
 Selection path:
 - Alignment page shards map PDF line geometry to OCR markdown fragments and offsets.
 - Selection resolution requests the relevant page shards from `AlignmentIndexService`.
-- Current shards are reused; stale/missing shards are rebuilt from source OCR/PDF artifacts.
+- Stored page rows are classified once by alignment version and source hashes;
+  stale or missing pages are unavailable until an explicit repair/build path runs.
+- Current shard JSON is mechanically hydrated once into immutable typed lines,
+  including row/JSON agreement and markdown bounds, before resolution.
+- The trusted artifact OCR digest is reused for currentness and as the key for a
+  bounded process-local sentence-span cache; interactive reads do not rehash or
+  repeatedly segment unchanged full OCR markdown.
 - `doc_processing.selection.resolution.resolve_from_alignment_index(...)` maps selected rectangles/raw text to markdown text, offsets, line regions, matched pages, and score metadata.
 - Raw PDF text is returned as a fallback when OCR alignment is unavailable.
 - A PDF selection first creates an ephemeral draft. **Add to context** explicitly

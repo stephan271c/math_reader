@@ -1,15 +1,15 @@
-"""Validate persisted selection-alignment page shards.
+"""Mechanically hydrate persisted selection-alignment page shards.
 
 Shard JSON is the durable boundary between the alignment builder, database rows,
-and runtime selection resolution. Read models fail loudly for malformed stored
-data and preserve markdown offsets exactly.
+and runtime selection resolution. Current read models reconstruct immutable
+typed lines once, fail loudly for impossible stored data, and preserve markdown
+offsets exactly.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field as dataclass_field
 import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
@@ -194,53 +194,16 @@ class SelectionAlignmentIndex:
     def from_page_shards(
         cls,
         shards: Sequence[AlignmentPageShard],
-        *,
-        markdown_text: str | None = None,
     ) -> SelectionAlignmentIndex:
         lines: list[AlignmentLineReadModel] = []
-        for shard_offset, shard in enumerate(shards):
+        for shard in shards:
             if not isinstance(shard, AlignmentPageShard):
                 raise AlignmentShardInvariantError(
                     "SelectionAlignmentIndex.from_page_shards requires "
                     "AlignmentPageShard instances"
                 )
-            for line_offset, line in enumerate(shard.alignment_json["lines"]):
-                lines.append(
-                    parse_alignment_line_read_model(
-                        line,
-                        line_context=(
-                            f"alignment.page_shards[{shard_offset}].lines"
-                            f"[{line_offset}]"
-                        ),
-                        markdown_text=markdown_text,
-                    )
-                )
+            lines.extend(shard.lines)
         return cls(lines=tuple(lines))
-
-    def validate_markdown_bounds(
-        self,
-        *,
-        markdown_text: str | None,
-        error_cls: type[ValueError] = AlignmentShardInvariantError,
-        context: str = "alignment.lines",
-    ) -> None:
-        for line_offset, line in enumerate(self.lines):
-            line_context = f"{context}[{line_offset}]"
-            for fragment_offset, fragment in enumerate(line.markdown_fragments):
-                if fragment.markdown_start is None:
-                    continue
-                _parse_fragment_offsets(
-                    {
-                        "start": fragment.markdown_start,
-                        "end": fragment.markdown_end,
-                    },
-                    (
-                        f"{line_context}.markdown_fragments"
-                        f"[{fragment_offset}].markdown_offsets"
-                    ),
-                    markdown_text=markdown_text,
-                    error_cls=error_cls,
-                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,10 +281,11 @@ class AlignmentPageSummary:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentPageShard:
-    """Current persisted page shard plus row-level summary columns.
+    """Alignment page shard plus its mechanically hydrated immutable lines.
 
     Row fields and JSON payload must agree on page, source hashes, alignment
-    version, and mapped-line counts before the shard is exposed to callers.
+    version, and mapped-line counts. Stored shards hydrate each line exactly
+    once, including markdown bounds, before the typed lines are exposed.
     """
 
     page_index: int
@@ -334,8 +298,13 @@ class AlignmentPageShard:
     markdown_start_line: int | None
     markdown_end_line: int | None
     confidence: str | None
+    markdown_text: InitVar[str | None] = None
+    lines: tuple[AlignmentLineReadModel, ...] = dataclass_field(
+        init=False,
+        repr=False,
+    )
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, markdown_text: str | None) -> None:
         _require_non_bool_int(self.page_index, "alignment page_index")
         if not isinstance(self.source_hashes, AlignmentSourceHashes):
             raise TypeError(
@@ -355,12 +324,17 @@ class AlignmentPageShard:
                 "alignment mapped_line_count cannot exceed pdf_line_count"
             )
 
-        _validate_current_page_shard(
-            self.alignment_json,
-            page_index=self.page_index,
-            source_hashes=self.source_hashes,
-            pdf_line_count=self.pdf_line_count,
-            mapped_line_count=self.mapped_line_count,
+        object.__setattr__(
+            self,
+            "lines",
+            _hydrate_current_page_shard_lines(
+                self.alignment_json,
+                page_index=self.page_index,
+                source_hashes=self.source_hashes,
+                pdf_line_count=self.pdf_line_count,
+                mapped_line_count=self.mapped_line_count,
+                markdown_text=markdown_text,
+            ),
         )
         AlignmentPageSummary(
             page_index=self.page_index,
@@ -371,7 +345,6 @@ class AlignmentPageShard:
             markdown_end_line=self.markdown_end_line,
             confidence=self.confidence,
         )
-        object.__setattr__(self, "alignment_json", deepcopy(self.alignment_json))
 
     @property
     def alignment_version(self) -> int:
@@ -412,6 +385,7 @@ class AlignmentPageShard:
         markdown_end_line: int | None,
         confidence: str | None,
         alignment_json: dict[str, Any],
+        markdown_text: str | None = None,
     ) -> AlignmentPageShard:
         try:
             source_hashes = AlignmentSourceHashes(
@@ -444,6 +418,7 @@ class AlignmentPageShard:
             markdown_start_line=markdown_start_line,
             markdown_end_line=markdown_end_line,
             confidence=confidence,
+            markdown_text=markdown_text,
         )
         if shard.alignment_version != alignment_version:
             raise AlignmentShardInvariantError(
@@ -466,14 +441,15 @@ def _required_stored_source_hash(
     return value
 
 
-def _validate_current_page_shard(
+def _hydrate_current_page_shard_lines(
     shard: object,
     *,
     page_index: int,
     source_hashes: AlignmentSourceHashes,
     pdf_line_count: int,
     mapped_line_count: int,
-) -> None:
+    markdown_text: str | None,
+) -> tuple[AlignmentLineReadModel, ...]:
     if not isinstance(shard, dict):
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} alignment_json must be a mapping"
@@ -510,13 +486,14 @@ def _validate_current_page_shard(
             "must match row page_index"
         )
     _validate_alignment_page_meta(shard.get("page"), page_index=page_index)
+    hydrated_lines: list[AlignmentLineReadModel] = []
     actual_mapped_line_count = 0
     for line_offset, line in enumerate(lines):
         line_context = f"current alignment page {page_index} line {line_offset}"
         parsed = parse_alignment_line_read_model(
             line,
             line_context=line_context,
-            markdown_text=None,
+            markdown_text=markdown_text,
             error_cls=AlignmentShardInvariantError,
         )
         if parsed.page_index != page_index:
@@ -530,6 +507,7 @@ def _validate_current_page_shard(
         )
         if line_is_mapped:
             actual_mapped_line_count += 1
+        hydrated_lines.append(parsed)
     if len(lines) != pdf_line_count:
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} pdf_line_count must match "
@@ -540,6 +518,7 @@ def _validate_current_page_shard(
             f"current alignment page {page_index} mapped_line_count must match "
             "alignment_json.lines"
         )
+    return tuple(hydrated_lines)
 
 
 def _validate_alignment_page_meta(page: object, *, page_index: int) -> None:

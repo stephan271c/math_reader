@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.documents.selection.resolution as selection_resolution_module
 from app.documents.alignment.service import (
     AlignmentIndexService,
     AlignmentInvariantError,
@@ -565,3 +566,73 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     assert result["text"] == "Raw EmbedPDF text"
     assert result["source_offsets"] == {"start": None, "end": None}
     assert result["resolution_method"] == "raw_pdf_text"
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_digest(
+    session_factory,
+    monkeypatch,
+) -> None:
+    first_markdown = "First sentence. Second sentence."
+    second_markdown = "A changed OCR revision."
+    segmented_markdown: list[str] = []
+    original_splitter = selection_resolution_module.split_markdown_sentences
+
+    def counting_splitter(markdown_text: str):
+        segmented_markdown.append(markdown_text)
+        return original_splitter(markdown_text)
+
+    async def fake_alignment_index(self, *, source, page_indices, session):
+        del self, source, page_indices, session
+        return _selection_alignment_index(
+            _alignment_line(
+                "No geometry match.",
+                markdown_start=None,
+                markdown_end=None,
+            )
+        )
+
+    selection_resolution_module._sentence_spans_by_ocr_digest.clear()
+    monkeypatch.setattr(
+        selection_resolution_module,
+        "split_markdown_sentences",
+        counting_splitter,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "require_current_alignment_index",
+        fake_alignment_index,
+    )
+    pages = [
+        SelectionResolvePageRequest(
+            page_index=0,
+            rects=[StrictSelectionRect(x0=200, y0=200, x1=300, y1=300)],
+        )
+    ]
+
+    try:
+        async with session_factory() as session:
+            first_source = _selection_source(uuid4(), first_markdown)
+            service = SelectionResolutionService()
+            await service.resolve_with_alignment(
+                source=first_source,
+                pages=pages,
+                raw_text="Raw text",
+                session=session,
+            )
+            await service.resolve_with_alignment(
+                source=first_source,
+                pages=pages,
+                raw_text="Raw text",
+                session=session,
+            )
+            await service.resolve_with_alignment(
+                source=_selection_source(uuid4(), second_markdown),
+                pages=pages,
+                raw_text="Raw text",
+                session=session,
+            )
+    finally:
+        selection_resolution_module._sentence_spans_by_ocr_digest.clear()
+
+    assert segmented_markdown == [first_markdown, second_markdown]

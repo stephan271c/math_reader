@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import doc_processing.selection.shards as alignment_shards
 from app.documents.alignment.service import (
     AlignmentIndexService,
     AlignmentInvariantError,
@@ -279,6 +280,177 @@ async def test_require_current_alignment_index_returns_typed_current_lines(
     assert line.global_line_index == 0
     assert line.markdown_fragments[0].markdown_start == 0
     assert line.markdown_fragments[0].markdown_end == 16
+
+
+async def test_require_current_alignment_index_hydrates_each_line_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Single-pass Alignment Index",
+            original_filename="single-pass-alignment-index.pdf",
+            file_size=3,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                source_hashes=source.source_hashes,
+            )
+        )
+        await session.commit()
+
+    original_parser = alignment_shards.parse_alignment_line_read_model
+    parsed_contexts: list[str] = []
+
+    def counting_parser(*args: Any, **kwargs: Any):
+        parsed_contexts.append(kwargs["line_context"])
+        return original_parser(*args, **kwargs)
+
+    monkeypatch.setattr(
+        alignment_shards,
+        "parse_alignment_line_read_model",
+        counting_parser,
+    )
+
+    async with session_factory() as session:
+        await AlignmentIndexService().require_current_alignment_index(
+            source=source,
+            page_indices={0},
+            session=session,
+        )
+
+    assert parsed_contexts == ["current alignment page 0 line 0"]
+
+
+async def test_current_page_classification_checks_each_stored_row_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Single-pass Currentness",
+            original_filename="single-pass-currentness.pdf",
+            file_size=3,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=source.source_hashes,
+            )
+        )
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=1,
+                source_hashes=source.source_hashes,
+                alignment_version=0,
+                alignment_json=[],
+            )
+        )
+        await session.commit()
+
+    original_check = AlignmentIndexService._page_is_current
+    checked_pages: list[int] = []
+
+    def counting_check(self, page, source_hashes):
+        checked_pages.append(page.page_index)
+        return original_check(self, page, source_hashes)
+
+    monkeypatch.setattr(AlignmentIndexService, "_page_is_current", counting_check)
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentUnavailableError):
+            await AlignmentIndexService().require_current_alignment_index(
+                source=source,
+                page_indices={0, 1},
+                session=session,
+            )
+
+    assert checked_pages == [0, 1]
+
+
+async def test_current_alignment_hydration_enforces_markdown_bounds(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    markdown_text = "Short."
+    async with session_factory() as session:
+        document = Document(
+            title="Out-of-bounds Current Alignment",
+            original_filename="out-of-bounds-current-alignment.pdf",
+            file_size=3,
+            checksum_sha256="3" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id, markdown_text=markdown_text)
+        line = valid_alignment_line_json()
+        line["markdown_fragments"] = [
+            {"markdown_offsets": {"start": 0, "end": len(markdown_text) + 1}}
+        ]
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                source_hashes=source.source_hashes,
+                markdown_end_offset=len(markdown_text) + 1,
+                alignment_json={"lines": [line]},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentInvariantError, match="markdown length"):
+            await AlignmentIndexService().require_current_alignment_index(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+
+def test_mutating_decoded_json_does_not_mutate_hydrated_alignment_lines() -> None:
+    source_hashes = AlignmentSourceHashes(
+        ocr_markdown_sha256=compute_ocr_markdown_sha256("Mapped markdown."),
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+    )
+    page = current_alignment_page(
+        document_id=uuid4(),
+        source_hashes=source_hashes,
+    )
+    decoded_json = page.alignment_json
+    shard = alignment_shards.AlignmentPageShard.from_stored_fields(
+        page_index=page.page_index,
+        alignment_version=page.alignment_version,
+        source_ocr_markdown_sha256=page.source_ocr_markdown_sha256,
+        source_ocr_blocks_sha256=page.source_ocr_blocks_sha256,
+        source_pdf_sha256=page.source_pdf_sha256,
+        pdf_line_count=page.pdf_line_count,
+        mapped_line_count=page.mapped_line_count,
+        markdown_start_offset=page.markdown_start_offset,
+        markdown_end_offset=page.markdown_end_offset,
+        markdown_start_line=page.markdown_start_line,
+        markdown_end_line=page.markdown_end_line,
+        confidence=page.confidence,
+        alignment_json=decoded_json,
+        markdown_text="Mapped markdown.",
+    )
+    index = alignment_shards.SelectionAlignmentIndex.from_page_shards((shard,))
+
+    decoded_json["lines"][0]["text"] = "Mutated after hydration."
+
+    assert index.lines[0].text == "Mapped markdown."
 
 
 async def test_require_current_page_shards_raises_for_malformed_current_page_json(
