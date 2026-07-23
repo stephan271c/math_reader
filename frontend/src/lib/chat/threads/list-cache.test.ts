@@ -390,16 +390,77 @@ test("query-backed directory reuses hydrated data and requests only bounded cont
   );
 });
 
-test("project thread directory keeps the replacement sentinel out of the repaired page", async () => {
+test("query-backed directory advances offsets from page parameters across duplicate boundaries", async (t) => {
+  const profile = {
+    key: "duplicate-offset-test",
+    pagination: {
+      appendLimit: 3,
+      appendVisibleCount: 2,
+      initialLimit: 3,
+      initialVisibleCount: 2,
+    },
+  };
+  const first = threadFixture("a");
+  const second = threadFixture("b");
+  const third = threadFixture("c");
+  const fourth = threadFixture("d");
+  const key = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    profile.key,
+  );
+  const queryClient = new QueryClient();
+  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+    pageParams: [{ limit: 3, offset: 0 }],
+    pages: [[first, second, third]],
+  });
+  const requests: Array<{ limit: number; offset: number }> = [];
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const limit = Number(url.searchParams.get("limit"));
+    const offset = Number(url.searchParams.get("offset"));
+    requests.push({ limit, offset });
+    return Response.json(
+      offset === 2 ? [second, third, second] : [third, fourth],
+    );
+  };
+  const directory = projectThreadDirectoryForQuery(queryClient, scope, profile);
+
+  const initial = await directory.list();
+  assert.deepEqual(initial.threads, [first, second]);
+  assert.ok(initial.nextCursor);
+
+  const duplicateBoundary = await directory.list(initial.nextCursor);
+  assert.deepEqual(duplicateBoundary.threads, [third]);
+  assert.ok(duplicateBoundary.nextCursor);
+
+  const finalPage = await directory.list(duplicateBoundary.nextCursor);
+  assert.deepEqual(finalPage.threads, [fourth]);
+  assert.equal(finalPage.nextCursor, undefined);
+  assert.deepEqual(requests, [
+    { limit: 3, offset: 2 },
+    { limit: 3, offset: 4 },
+  ]);
+});
+
+test("project thread directory keeps moved duplicates and replacement sentinels in canonical order", async () => {
   const pagination = {
     appendLimit: 3,
     appendVisibleCount: 2,
     initialLimit: 3,
     initialVisibleCount: 2,
   };
-  const [first, second, third, fourth] = ["a", "b", "c", "d"].map((id) =>
-    threadFixture(id),
-  );
+  const first = threadFixture("a");
+  const second = threadFixture("b");
+  const third = threadFixture("c");
+  const fourth = threadFixture("d");
+  const fifth = threadFixture("e");
+  const sixth = threadFixture("f");
   const key = queryKeys.projectThreadsInfinite(
     scope.apiUrl,
     scope.projectId,
@@ -407,8 +468,14 @@ test("project thread directory keeps the replacement sentinel out of the repaire
   );
   const queryClient = new QueryClient();
   queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
-    pageParams: [{ limit: 3, offset: 0 }],
-    pages: [[first!, second!, third!]],
+    pageParams: [
+      { limit: 3, offset: 0 },
+      { limit: 3, offset: 2 },
+    ],
+    pages: [
+      [first, second, third],
+      [third, fourth, fifth],
+    ],
   });
   const readPage = (pageIndex: number) =>
     directorySourcePage(
@@ -424,31 +491,41 @@ test("project thread directory keeps the replacement sentinel out of the repaire
       const current = queryClient.getQueryData<ProjectThreadInfiniteData>(key);
       assert.ok(current);
       queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
-        pageParams: [...current.pageParams, { limit: 3, offset: 2 }],
-        pages: [...current.pages, [fourth!]],
+        pageParams: [...current.pageParams, { limit: 3, offset: 4 }],
+        pages: [...current.pages, [fourth, sixth]],
       });
     },
     readPage,
   });
 
   const initial = await directory.list();
-  assert.deepEqual(initial.threads, [first, second]);
+  assert.deepEqual(initial.threads, [first, second, third, fourth]);
   assert.ok(initial.nextCursor);
 
   queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
-    pageParams: [{ limit: 3, offset: 0 }],
-    pages: [[second!, third!, fourth!]],
+    pageParams: [
+      { limit: 3, offset: 0 },
+      { limit: 3, offset: 2 },
+    ],
+    pages: [
+      [second, third, fourth],
+      [first, fifth, sixth],
+    ],
   });
 
   const repaired = await directory.list(initial.nextCursor);
-  assert.deepEqual(repaired.threads, [third]);
+  assert.deepEqual(repaired.threads, [fifth]);
   assert.ok(repaired.nextCursor);
   assert.equal(continuationRequests, 0);
 
   const continuation = await directory.list(repaired.nextCursor);
-  assert.deepEqual(continuation.threads, [fourth]);
+  assert.deepEqual(continuation.threads, [sixth]);
   assert.equal(continuation.nextCursor, undefined);
   assert.equal(continuationRequests, 1);
+  assert.deepEqual(
+    [...initial.threads, ...repaired.threads, ...continuation.threads],
+    [first, second, third, fourth, fifth, sixth],
+  );
 });
 
 test("canonical refetch after deletion uses query-owned continuation offsets", async (t) => {
@@ -651,11 +728,29 @@ test("project thread directory continues after a page with no unseen threads", a
 
   const initial = await directory.list();
   assert.deepEqual(initial.threads, [first]);
-  assert.ok(initial.nextCursor);
-  const emptyContinuation = await directory.list(initial.nextCursor);
+  const initialCursor = initial.nextCursor;
+  assert.ok(initialCursor);
+
+  const restarted = await directory.list();
+  assert.deepEqual(restarted.threads, [first]);
+  const firstCursor = restarted.nextCursor;
+  assert.ok(firstCursor);
+  assert.notEqual(firstCursor, initialCursor);
+  await assert.rejects(
+    directory.list(initialCursor),
+    /directory cursor is stale/,
+  );
+
+  const emptyContinuation = await directory.list(firstCursor);
   assert.deepEqual(emptyContinuation.threads, []);
-  assert.ok(emptyContinuation.nextCursor);
-  const finalPage = await directory.list(emptyContinuation.nextCursor);
+  const secondCursor = emptyContinuation.nextCursor;
+  assert.ok(secondCursor);
+  assert.notEqual(secondCursor, firstCursor);
+  await assert.rejects(
+    directory.list(firstCursor),
+    /directory cursor is stale/,
+  );
+  const finalPage = await directory.list(secondCursor);
   assert.deepEqual(finalPage.threads, [second]);
   assert.equal(finalPage.nextCursor, undefined);
 

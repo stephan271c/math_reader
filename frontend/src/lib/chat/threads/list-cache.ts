@@ -136,16 +136,17 @@ export class ProjectThreadDirectory {
   async list(after?: string): Promise<ProjectThreadDirectoryPage> {
     if (after === undefined) {
       this.#deliveredThreadIds.clear();
-      this.#cursorGeneration += 1;
       this.#firstProcessedPage = undefined;
       this.#projectedThreadIds.clear();
       this.#hasMore = false;
+      this.#nextCursor = undefined;
       this.#processedPageCount = 0;
       await this.#source.ensure();
     } else {
       if (after !== this.#nextCursor) {
         throw new Error("The project thread directory cursor is stale.");
       }
+      this.#nextCursor = undefined;
     }
 
     this.#rewindReplacedPages();
@@ -156,7 +157,7 @@ export class ProjectThreadDirectory {
       threads = this.#readAvailableThreads();
     }
     this.#nextCursor = this.#hasMore
-      ? `${this.#cursorGeneration}:${this.#deliveredThreadIds.size}`
+      ? String(++this.#cursorGeneration)
       : undefined;
     return {
       threads,
