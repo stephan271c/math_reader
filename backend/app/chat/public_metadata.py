@@ -230,7 +230,7 @@ class PublicListProjectDocumentsErrorPart(_PublicToolPart):
     errorText: StrictStr
 
 
-PublicListProjectDocumentsPart = Annotated[
+type PublicListProjectDocumentsPart = Annotated[
     PublicListProjectDocumentsInputPart
     | PublicListProjectDocumentsOutputPart
     | PublicListProjectDocumentsErrorPart,
@@ -258,7 +258,7 @@ class PublicRetrieveProjectContextErrorPart(_PublicToolPart):
     errorText: StrictStr
 
 
-PublicRetrieveProjectContextPart = Annotated[
+type PublicRetrieveProjectContextPart = Annotated[
     PublicRetrieveProjectContextInputPart
     | PublicRetrieveProjectContextOutputPart
     | PublicRetrieveProjectContextErrorPart,
@@ -286,7 +286,7 @@ class PublicReadFileErrorPart(_PublicToolPart):
     errorText: StrictStr
 
 
-PublicReadFilePart = Annotated[
+type PublicReadFilePart = Annotated[
     PublicReadFileInputPart | PublicReadFileOutputPart | PublicReadFileErrorPart,
     Field(discriminator="state"),
 ]
@@ -312,7 +312,7 @@ class PublicStatementSearchErrorPart(_PublicToolPart):
     errorText: StrictStr
 
 
-PublicStatementSearchPart = Annotated[
+type PublicStatementSearchPart = Annotated[
     PublicStatementSearchInputPart
     | PublicStatementSearchOutputPart
     | PublicStatementSearchErrorPart,

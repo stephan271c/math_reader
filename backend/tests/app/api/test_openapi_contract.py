@@ -532,27 +532,7 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
     }.isdisjoint(selection["properties"])
 
     ui_parts = public_metadata["properties"]["ui_parts"]["items"]
-    public_part_schema_names: set[str] = set()
-    for variant in ui_parts["anyOf"]:
-        if "$ref" in variant:
-            public_part_schema_names.add(variant["$ref"].rsplit("/", 1)[-1])
-            continue
-        assert variant["discriminator"]["propertyName"] == "state"
-        assert set(variant["discriminator"]["mapping"]) == {
-            "input-available",
-            "output-available",
-            "output-error",
-        }
-        public_part_schema_names.update(
-            member["$ref"].rsplit("/", 1)[-1] for member in variant["oneOf"]
-        )
-
-    components = openapi_schema["components"]["schemas"]
-    public_part_types = {
-        components[schema_name]["properties"]["type"].get("const")
-        for schema_name in public_part_schema_names
-    }
-    assert public_part_types == {
+    expected_part_types = {
         "step-start",
         "text",
         "reasoning",
@@ -563,6 +543,32 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "data-statement-search-source",
         "data-rag-sources",
     }
+    assert ui_parts["discriminator"]["propertyName"] == "type"
+    assert set(ui_parts["discriminator"]["mapping"]) == expected_part_types
+
+    components = openapi_schema["components"]["schemas"]
+    public_part_schema_names: set[str] = set()
+    for variant in ui_parts["oneOf"]:
+        schema_name = variant["$ref"].rsplit("/", 1)[-1]
+        variant_schema = components[schema_name]
+        if "discriminator" not in variant_schema:
+            public_part_schema_names.add(schema_name)
+            continue
+        assert variant_schema["discriminator"]["propertyName"] == "state"
+        assert set(variant_schema["discriminator"]["mapping"]) == {
+            "input-available",
+            "output-available",
+            "output-error",
+        }
+        public_part_schema_names.update(
+            member["$ref"].rsplit("/", 1)[-1] for member in variant_schema["oneOf"]
+        )
+
+    public_part_types = {
+        components[schema_name]["properties"]["type"].get("const")
+        for schema_name in public_part_schema_names
+    }
+    assert public_part_types == expected_part_types
 
     assert {
         "PersistedUiPart",
