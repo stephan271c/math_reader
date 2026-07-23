@@ -3,6 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { Chat } from "@ai-sdk/react";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
@@ -22,6 +23,57 @@ const threadId = canonicalThreadId("11111111-1111-4111-8111-111111111111");
 const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
 const scope = { apiUrl, threadId } satisfies ResumableChatScope;
 const scopeB = { apiUrl, threadId: threadB } satisfies ResumableChatScope;
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function controlledFragmentedFailure(streamId?: string) {
+  const encoder = new TextEncoder();
+  const delayedPull = deferred();
+  const releaseTerminal = deferred();
+  const sourceCancelled = deferred<unknown>();
+  const cancelReasons: unknown[] = [];
+  let pullCount = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      pullCount += 1;
+      if (pullCount === 1) {
+        controller.enqueue(
+          encoder.encode(
+            'data: {"type":"error","errorText":"The assistant response failed."}\n\ndata: [DO',
+          ),
+        );
+        return;
+      }
+      delayedPull.resolve();
+      await releaseTerminal.promise;
+      if (cancelReasons.length === 0) {
+        controller.enqueue(encoder.encode("NE]\n\n"));
+      }
+    },
+    cancel(reason) {
+      cancelReasons.push(reason);
+      sourceCancelled.resolve(reason);
+    },
+  });
+  const headers: Record<string, string> = {
+    "content-type": "text/event-stream",
+    "x-vercel-ai-ui-message-stream": "v1",
+  };
+  if (streamId) headers["x-resumable-stream-id"] = streamId;
+  return {
+    cancelReasons,
+    delayedPull: delayedPull.promise,
+    releaseTerminal: () => releaseTerminal.resolve(),
+    response: new Response(body, { headers }),
+    sourceCancelled: sourceCancelled.promise,
+  };
+}
 
 function storageKey(): string {
   return resumableChatStorageKey(scope);
@@ -110,6 +162,18 @@ function sendMessage(session: ResumableChatSession) {
   });
 }
 
+function createChat(
+  session: ResumableChatSession,
+  onError: (error: Error) => void = () => undefined,
+) {
+  return new Chat<PdfChatMessage>({
+    id: threadId,
+    onError,
+    onFinish: session.handleSettlement,
+    transport: session.transport,
+  });
+}
+
 async function drain(stream: ReadableStream<unknown>): Promise<void> {
   const reader = stream.getReader();
   while (!(await reader.read()).done) {
@@ -166,6 +230,397 @@ test("successful active resume clears its identity on terminal bytes", async () 
   await drain(replay);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
   assert.deepEqual(settled, []);
+});
+
+test("fragmented success ignores marker-like text until exact DONE", async () => {
+  window.sessionStorage.clear();
+  const encoder = new TextEncoder();
+  const delayedPull = deferred();
+  const releaseTerminal = deferred();
+  let pullCount = 0;
+  const session = createSession(
+    async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            pullCount += 1;
+            if (pullCount === 1) {
+              controller.enqueue(
+                encoder.encode(
+                  [
+                    'data: {"type":"start","messageId":"assistant-1"}',
+                    'data: {"type":"text-start","id":"text-1"}',
+                    'data: {"type":"text-delta","id":"text-1","delta":"data: [DONE]"}',
+                    'data: {"type":"text-end","id":"text-1"}',
+                    'data: {"type":"finish","finishReason":"stop"}',
+                    "data: [DO",
+                  ].join("\n\n"),
+                ),
+              );
+              return;
+            }
+            delayedPull.resolve();
+            await releaseTerminal.promise;
+            controller.enqueue(encoder.encode("NE]\n\n"));
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "fragmented-success",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      ),
+    [],
+  );
+
+  const stream = await sendMessage(session);
+  const draining = drain(stream);
+  await delayedPull.promise;
+  assert.equal(
+    window.sessionStorage.getItem(storageKey()),
+    "fragmented-success",
+  );
+
+  releaseTerminal.resolve();
+  await draining;
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+test("POST parser error settles before delayed fragmented DONE clears identity", async () => {
+  window.sessionStorage.clear();
+  const failure = controlledFragmentedFailure("fragmented-post");
+  const errorSeen = deferred<Error>();
+  const settlements: CanonicalHistorySettlement[] = [];
+  let postCount = 0;
+  const session = createSession(
+    async (_input, init) => {
+      assert.equal(init?.method, "POST");
+      postCount += 1;
+      if (postCount === 1) return failure.response;
+      return new Response(
+        'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n',
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "retry-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      );
+    },
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  const chat = createChat(session, (error) => errorSeen.resolve(error));
+  const sending = chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  await failure.delayedPull;
+  assert.equal(
+    (await errorSeen.promise).message,
+    "The assistant response failed.",
+  );
+  assert.equal(chat.status, "error");
+  assert.deepEqual(failure.cancelReasons, []);
+  assert.equal(window.sessionStorage.getItem(storageKey()), "fragmented-post");
+
+  failure.releaseTerminal();
+  await failure.sourceCancelled;
+  await sending;
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+
+  const retry = await sendMessage(session);
+  await drain(retry);
+  assert.equal(postCount, 2);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+test("active resume parser error drains delayed fragmented DONE", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "fragmented-resume");
+  const failure = controlledFragmentedFailure();
+  const errorSeen = deferred<Error>();
+  const settlements: CanonicalHistorySettlement[] = [];
+  const session = createSession(
+    async (_input, init) => {
+      assert.equal(init?.method, "GET");
+      return failure.response;
+    },
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  session.armRefreshRecovery();
+  session.releaseHydration("ready");
+  const chat = createChat(session, (error) => errorSeen.resolve(error));
+  const resuming = chat.resumeStream();
+
+  await failure.delayedPull;
+  assert.equal(
+    (await errorSeen.promise).message,
+    "The assistant response failed.",
+  );
+  assert.equal(chat.status, "error");
+  assert.deepEqual(failure.cancelReasons, []);
+  assert.equal(
+    window.sessionStorage.getItem(storageKey()),
+    "fragmented-resume",
+  );
+
+  failure.releaseTerminal();
+  await failure.sourceCancelled;
+  await resuming;
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+});
+
+test("disposing a partial response retains identity and reconciles", async () => {
+  window.sessionStorage.clear();
+  const encoder = new TextEncoder();
+  const blockedPull = deferred();
+  const releaseBlockedPull = deferred();
+  const sourceCancelled = deferred<unknown>();
+  const cancelReasons: unknown[] = [];
+  const requests: string[] = [];
+  const settlements: CanonicalHistorySettlement[] = [];
+  const errors: Error[] = [];
+  const finishSeen =
+    deferred<Parameters<ResumableChatSession["handleSettlement"]>[0]>();
+  let pullCount = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        pullCount += 1;
+        if (pullCount === 1) {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"type":"start","messageId":"assistant-partial","messageMetadata":{"backend_message_id":"assistant-partial"}}\n\n',
+            ),
+          );
+          return;
+        }
+        blockedPull.resolve();
+        await releaseBlockedPull.promise;
+      },
+      cancel(reason) {
+        cancelReasons.push(reason);
+        sourceCancelled.resolve(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const session = createSession(
+    async (input, init) => {
+      requests.push(new Request(input, init).method);
+      return new Response(body, {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-resumable-stream-id": "partial-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      });
+    },
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  const chat = new Chat<PdfChatMessage>({
+    id: threadId,
+    onError: (error) => errors.push(error),
+    onFinish(outcome) {
+      finishSeen.resolve(outcome);
+      session.handleSettlement(outcome);
+    },
+    transport: session.transport,
+  });
+  const sending = chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  await blockedPull.promise;
+  assert.equal(window.sessionStorage.getItem(storageKey()), "partial-stream");
+  session.dispose();
+
+  await sourceCancelled.promise;
+  await sending;
+  const finish = await finishSeen.promise;
+  assert.deepEqual(
+    errors.map((error) => error.message),
+    [],
+  );
+  assert.equal(
+    finish.message.metadata?.backend_message_id,
+    "assistant-partial",
+  );
+  assert.equal(finish.isAbort, false);
+  assert.equal(finish.isDisconnect, false);
+  assert.equal(finish.isError, false);
+  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.equal(window.sessionStorage.getItem(storageKey()), "partial-stream");
+  assert.deepEqual(requests, ["POST"]);
+  assert.equal(cancelReasons.length, 1);
+  assert.equal(body.locked, false);
+});
+
+test("session disposal cancels a parser-error drain without natural settlement", async () => {
+  window.sessionStorage.clear();
+  const failure = controlledFragmentedFailure("disposed-stream");
+  const errorSeen = deferred<Error>();
+  const session = createSession(async () => failure.response, []);
+  const chat = createChat(session, (error) => errorSeen.resolve(error));
+  const sending = chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  await failure.delayedPull;
+  await errorSeen.promise;
+  assert.equal(chat.status, "error");
+  assert.deepEqual(failure.cancelReasons, []);
+  session.dispose();
+
+  await failure.sourceCancelled;
+  await sending;
+  assert.equal(window.sessionStorage.getItem(storageKey()), "disposed-stream");
+});
+
+test("Stop cancels a parser-error drain after addressing its producer", async () => {
+  window.sessionStorage.clear();
+  const failure = controlledFragmentedFailure("stopped-stream");
+  const errorSeen = deferred<Error>();
+  const events: string[] = [];
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    events.push(request.method);
+    return request.method === "POST"
+      ? failure.response
+      : new Response(null, { status: 204 });
+  }, []);
+  const chat = createChat(session, (error) => errorSeen.resolve(error));
+  const sending = chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  await failure.delayedPull;
+  await errorSeen.promise;
+  assert.equal(chat.status, "error");
+  assert.deepEqual(failure.cancelReasons, []);
+
+  assert.equal(await session.stop(() => events.push("detach")), "stopped");
+  await failure.sourceCancelled;
+  await sending;
+  assert.deepEqual(events, ["POST", "DELETE", "detach"]);
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+});
+
+for (const fixture of ["success", "error"] as const) {
+  test(`${fixture} clears identity only when complete backend DONE is observed`, async () => {
+    window.sessionStorage.clear();
+    const bytes = await readFile(new URL(`${fixture}.sse`, fixtureRoot));
+    const session = createSession(
+      async () =>
+        new Response(bytes, {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": `${fixture}-stream`,
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        }),
+      [],
+    );
+
+    const stream = await sendMessage(session);
+    await drain(stream);
+    assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  });
+}
+
+for (const terminalJson of [
+  'data: {"type":"finish","finishReason":"stop"}\n\n',
+  'data: {"type":"error","errorText":"failed"}\n\n',
+] as const) {
+  test(`${JSON.stringify(terminalJson)} without DONE retains identity`, async () => {
+    window.sessionStorage.clear();
+    const session = createSession(
+      async () =>
+        new Response(terminalJson, {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "unterminated-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        }),
+      [],
+    );
+
+    const stream = await sendMessage(session);
+    await drain(stream);
+    assert.equal(
+      window.sessionStorage.getItem(storageKey()),
+      "unterminated-stream",
+    );
+    session.detachAfterDeletion(() => undefined);
+  });
+}
+
+test("transport failure without DONE retains identity and reconciles", async () => {
+  window.sessionStorage.clear();
+  const settlements: CanonicalHistorySettlement[] = [];
+  const session = createSession(
+    async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new TypeError("network disconnected"));
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "disconnected-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      ),
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  const chat = createChat(session);
+
+  await chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  assert.equal(chat.status, "error");
+  assert.equal(
+    window.sessionStorage.getItem(storageKey()),
+    "disconnected-stream",
+  );
+  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  session.detachAfterDeletion(() => undefined);
 });
 
 test("clean completion publishes a bounded-tail settlement", async () => {

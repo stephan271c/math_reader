@@ -5,7 +5,11 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { createPendingSelection } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import { claimThreadOwnership, type ThreadOwnership } from "./thread-ownership";
+import {
+  beginThreadInitialization,
+  claimThreadOwnership,
+  type ThreadOwnership,
+} from "./thread-ownership";
 import {
   createChatRuntimeCoordinator,
   type ChatNavigationIntent,
@@ -163,6 +167,17 @@ function coordinatorFixture(
             }),
           switchToThread: async (threadId) => {
             options.onSwitchToThread?.(threadId);
+            const canonicalId = canonicalThreadId(threadId);
+            const ownership = [...ownerships.values()].find(
+              (candidate) =>
+                candidate.lifecycle.state === "ready" &&
+                candidate.lifecycle.canonicalThreadId === canonicalId,
+            );
+            mainItem = {
+              id: ownership?.localThreadId ?? canonicalId,
+              remoteId: canonicalId,
+              status: "regular",
+            };
           },
         } satisfies ChatRuntimeCoordinatorRuntimePort)
       : options.runtime;
@@ -186,6 +201,8 @@ function coordinatorFixture(
     generation: 0,
     threadId: scope.threadId ? canonicalThreadId(scope.threadId) : null,
   } satisfies ChatNavigationIntent;
+  const readNavigationIntent = () =>
+    options.navigationIntent ?? navigationIntent;
   const coordinator = createChatRuntimeCoordinator({
     claimOwnership,
     createThreadId: () => candidateThreadId,
@@ -198,7 +215,7 @@ function coordinatorFixture(
           ownership.lifecycle.canonicalThreadId === canonicalId,
       ) ?? null,
     readAgentSettings: () => ({ agentModel: "model-final" }),
-    readNavigationIntent: () => options.navigationIntent ?? navigationIntent,
+    readNavigationIntent,
     readScope: () => scope,
     readWorkspaceCapture: () =>
       options.workspaceReady === false
@@ -206,7 +223,14 @@ function coordinatorFixture(
         : { scope, payload: workspaceState },
     threadOwnerships: ownerships,
   });
-  return { coordinator, errors, ownerships, runtime, thread };
+  return {
+    coordinator,
+    errors,
+    ownerships,
+    readNavigationIntent,
+    runtime,
+    thread,
+  };
 }
 
 test("existing-thread submission uses its admitted state and clears only after append", async () => {
@@ -466,6 +490,14 @@ test("draft navigation rescopes an empty singleton with one switch", async () =>
       switchCount += 1;
     },
   });
+  fixture.ownerships.set(
+    localThreadId,
+    claimThreadOwnership(
+      localThreadId,
+      { apiUrl: "http://prior-api.test", projectId: "prior-project" },
+      null,
+    ),
+  );
   const intent = {
     apiUrl,
     generation: 0,
@@ -475,7 +507,72 @@ test("draft navigation rescopes an empty singleton with one switch", async () =>
 
   assert.equal(await fixture.coordinator.transitionToDraft(intent), "ready");
   assert.equal(switchCount, 1);
-  assert.equal(fixture.ownerships.get(localThreadId)?.lifecycle.state, "draft");
+  assert.equal(fixture.runtime?.getMainItemState().id, localThreadId);
+  const ownership = fixture.ownerships.get(localThreadId);
+  assert.deepEqual(ownership, {
+    apiUrl,
+    lifecycle: { state: "draft" },
+    localThreadId,
+    projectId,
+  });
+  assert.equal(
+    ownership ? "canonicalThreadId" in ownership.lifecycle : true,
+    false,
+  );
+  assert.equal(fixture.ownerships.size, 1);
+});
+
+test("draft navigation does not rescope an initializing empty singleton", async () => {
+  let switchCount = 0;
+  const fixture = coordinatorFixture({
+    switchToNewThread: async () => {
+      switchCount += 1;
+    },
+  });
+  const initializationNavigationIntent = {
+    generation: 7,
+    visibleThreadId: null,
+  };
+  const initializingOwnership = beginThreadInitialization(
+    claimThreadOwnership(
+      localThreadId,
+      { apiUrl: "http://prior-api.test", projectId: "prior-project" },
+      null,
+    ),
+    candidateThreadId,
+    initializationNavigationIntent,
+    "Initializing question",
+  );
+  fixture.ownerships.set(localThreadId, initializingOwnership);
+  const intent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: null,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(await fixture.coordinator.transitionToDraft(intent), "failed");
+  assert.equal(switchCount, 1);
+  assert.equal(fixture.runtime?.getMainItemState().id, localThreadId);
+  assert.equal(fixture.ownerships.get(localThreadId), initializingOwnership);
+  assert.deepEqual(initializingOwnership, {
+    apiUrl: "http://prior-api.test",
+    lifecycle: {
+      candidateRemoteId: candidateThreadId,
+      navigationIntent: initializationNavigationIntent,
+      state: "initializing",
+      title: "Initializing question",
+    },
+    localThreadId,
+    projectId: "prior-project",
+  });
+  assert.equal(fixture.ownerships.has("local-2"), false);
+  assert.equal(fixture.ownerships.size, 1);
+  assert.equal(fixture.errors.length, 1);
+  assert.equal(fixture.errors[0]?.message, "Failed to select a new chat draft");
+  const error = fixture.errors[0]?.error;
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, "The chat runtime did not select a new draft.");
 });
 
 test("superseded draft navigation restores the newer visible thread", async () => {
@@ -503,7 +600,13 @@ test("superseded draft navigation restores the newer visible thread", async () =
     "superseded",
   );
   assert.deepEqual(restoredThreadIds, [remoteThreadId]);
+  assert.deepEqual(fixture.runtime?.getMainItemState(), {
+    id: localThreadId,
+    remoteId: remoteThreadId,
+    status: "regular",
+  });
   assert.equal(fixture.ownerships.has("local-2"), false);
+  assert.equal(fixture.readNavigationIntent(), newerIntent);
 });
 
 test("an unavailable mounted main item fails without switching", async () => {

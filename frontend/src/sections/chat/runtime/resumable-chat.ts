@@ -4,6 +4,9 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 const RESUMABLE_STORAGE_PREFIX = "math-reader:chat-stream";
 const TERMINAL_UI_MESSAGE_STREAM_RECORD = "data: [DONE]\n\n";
+const TERMINAL_UI_MESSAGE_STREAM_BYTES = new TextEncoder().encode(
+  TERMINAL_UI_MESSAGE_STREAM_RECORD,
+);
 
 export type ResumableChatScope = Readonly<{
   apiUrl: string;
@@ -30,6 +33,7 @@ export type ThreadResumableStorage = ResumableClientStorage &
     getActiveStreamId: () => string | null;
     getSubmissionScope: () => ResumableChatScope | null;
     hasRefreshRecoveryCandidate: () => boolean;
+    settleNaturalCompletion: (identity: ResumableChatStreamIdentity) => void;
     settleStreamIdCapture: () => void;
     waitForActiveStream: (
       signal: AbortSignal,
@@ -86,6 +90,22 @@ export function createThreadResumableStorage(
   ) => {
     for (const resolve of streamWaiters) resolve(identity);
     streamWaiters.clear();
+  };
+
+  const clearCapture = () => {
+    const owner = captureState.state === "idle" ? null : captureState.owner;
+    refreshCandidate = null;
+    captureState = { state: "idle" };
+    settleStreamWaiters(null);
+    if (!owner) return;
+    memoryByKey.delete(owner.key);
+    const storage = sessionStorageOrNull();
+    if (!storage) return;
+    try {
+      storage.removeItem(owner.key);
+    } catch {
+      // The mounted runtime's in-memory identity is already cleared.
+    }
   };
 
   const readOwner = (
@@ -165,19 +185,19 @@ export function createThreadResumableStorage(
       }
     },
     clear() {
-      const owner = captureState.state === "idle" ? null : captureState.owner;
-      refreshCandidate = null;
-      captureState = { state: "idle" };
-      settleStreamWaiters(null);
-      if (!owner) return;
-      memoryByKey.delete(owner.key);
-      const storage = sessionStorageOrNull();
-      if (!storage) return;
-      try {
-        storage.removeItem(owner.key);
-      } catch {
-        // The mounted runtime's in-memory identity is already cleared.
+      clearCapture();
+    },
+    settleNaturalCompletion(identity) {
+      if (
+        captureState.state !== "active" ||
+        captureState.owner.key !== resumableChatStorageKey(identity.scope) ||
+        captureState.identity.streamId !== identity.streamId ||
+        captureState.identity.scope.apiUrl !== identity.scope.apiUrl ||
+        captureState.identity.scope.threadId !== identity.scope.threadId
+      ) {
+        return;
       }
+      clearCapture();
     },
     settleStreamIdCapture() {
       if (captureState.state === "capturing") {
@@ -207,11 +227,127 @@ export function createThreadResumableStorage(
   };
 }
 
-export function isTerminalUiMessageStreamEvent(
-  _chunk: Uint8Array,
-  accumulator: string,
-): boolean {
-  return accumulator.includes(TERMINAL_UI_MESSAGE_STREAM_RECORD);
+export function observeTerminalUiMessageStream(
+  source: ReadableStream<Uint8Array>,
+  options: Readonly<{
+    onObservationEnd?: () => void;
+    onTerminal: () => void;
+    signal?: AbortSignal | null;
+  }>,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let consumerCancelled = false;
+  let matchedBytes = 0;
+  let naturalCompletionObserved = false;
+  let readInFlight: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  let readerReleased = false;
+  let sourceCancellation: Promise<void> | null = null;
+
+  const releaseReader = () => {
+    if (readerReleased) return;
+    readerReleased = true;
+    options.signal?.removeEventListener("abort", handleOwnerAbort);
+    reader.releaseLock();
+    options.onObservationEnd?.();
+  };
+
+  const observe = (chunk: Uint8Array) => {
+    if (naturalCompletionObserved) return;
+    for (const byte of chunk) {
+      if (byte === TERMINAL_UI_MESSAGE_STREAM_BYTES[matchedBytes]) {
+        matchedBytes += 1;
+      } else {
+        matchedBytes = byte === TERMINAL_UI_MESSAGE_STREAM_BYTES[0] ? 1 : 0;
+      }
+      if (matchedBytes === TERMINAL_UI_MESSAGE_STREAM_BYTES.length) {
+        naturalCompletionObserved = true;
+        options.onTerminal();
+        return;
+      }
+    }
+  };
+
+  const readNext = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (readInFlight) return readInFlight;
+    const current = reader.read().then(
+      (result) => {
+        readInFlight = null;
+        if (result.done) releaseReader();
+        else observe(result.value);
+        return result;
+      },
+      (error: unknown) => {
+        readInFlight = null;
+        releaseReader();
+        throw error;
+      },
+    );
+    readInFlight = current;
+    return current;
+  };
+
+  const cancelSource = (reason?: unknown): Promise<void> => {
+    if (sourceCancellation) return sourceCancellation;
+    if (readerReleased) return Promise.resolve();
+    sourceCancellation = reader
+      .cancel(reason)
+      .catch(() => {
+        // Cancellation only releases this disposable HTTP response reader.
+      })
+      .finally(releaseReader);
+    return sourceCancellation;
+  };
+
+  function handleOwnerAbort() {
+    void cancelSource(options.signal?.reason);
+  }
+
+  options.signal?.addEventListener("abort", handleOwnerAbort, { once: true });
+  if (options.signal?.aborted) handleOwnerAbort();
+
+  const drainForTerminal = async () => {
+    try {
+      while (!naturalCompletionObserved) {
+        if ((await readNext()).done) return;
+      }
+      await cancelSource();
+    } catch {
+      // EOF and transport failure without [DONE] are not natural completion.
+    }
+  };
+
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const result = await readNext();
+          if (consumerCancelled) return;
+          if (result.done) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(result.value);
+          if (naturalCompletionObserved) {
+            controller.close();
+            await cancelSource();
+          }
+        } catch (error) {
+          if (!consumerCancelled) controller.error(error);
+        }
+      },
+      cancel(reason) {
+        consumerCancelled = true;
+        const isParserError =
+          reason instanceof Error && reason.name !== "AbortError";
+        return !options.signal?.aborted && isParserError
+          ? drainForTerminal()
+          : cancelSource(reason);
+      },
+    },
+    // Prevent an unlocked response body from reaching [DONE] before the
+    // transport has captured its response-header stream identity.
+    { highWaterMark: 0 },
+  );
 }
 
 export function createCanonicalHydrationBarrier(): CanonicalHydrationBarrier {

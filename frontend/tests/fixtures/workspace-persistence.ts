@@ -793,9 +793,9 @@ function documentCard(page: Page, title: string) {
     );
 }
 
-function threadButton(page: Page, preview: string) {
+function threadButton(page: Page, title: string) {
   return page
-    .getByText(preview, { exact: true })
+    .getByText(title, { exact: true })
     .locator("xpath=ancestor::button[1]");
 }
 
@@ -848,9 +848,9 @@ export async function openProjectDocumentsView(
 
 export async function selectThreadFromVisibleHistory(
   page: Page,
-  preview: string,
+  title: string,
 ) {
-  const button = threadButton(page, preview);
+  const button = threadButton(page, title);
   await expect(button).toBeVisible({ timeout: 15000 });
   await button.click();
 }
@@ -858,10 +858,10 @@ export async function selectThreadFromVisibleHistory(
 export async function selectThreadViaProject(
   page: Page,
   projectName: string,
-  preview: string,
+  title: string,
 ) {
   await openSelectedProjectDetail(page, projectName);
-  await selectThreadFromVisibleHistory(page, preview);
+  await selectThreadFromVisibleHistory(page, title);
 }
 
 export async function openDocumentFromProjects(page: Page, title: string) {

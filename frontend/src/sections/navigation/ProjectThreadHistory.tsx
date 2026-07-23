@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
@@ -61,16 +61,6 @@ export function ProjectThreadHistory({
       ? threadPendingDelete
       : null;
 
-  const threadItems = useMemo(
-    () =>
-      threads.map((thread) => ({
-        id: thread.id,
-        preview: thread.title,
-        title: thread.title,
-      })),
-    [threads],
-  );
-
   useEffect(() => {
     const root = scrollContainerRef.current;
     const target = loadMoreMarkerRef.current;
@@ -125,7 +115,7 @@ export function ProjectThreadHistory({
             onStart: rename.startRename,
             onSubmit: rename.submitRename,
           }}
-          threads={threadItems}
+          threads={threads}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
               scope: {

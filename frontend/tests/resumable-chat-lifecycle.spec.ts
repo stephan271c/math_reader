@@ -25,9 +25,9 @@ function projectUrl(fixture: ResumableChatLifecycleFixture) {
   return `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`;
 }
 
-async function selectAlphaThread(page: Page, preview: string) {
+async function selectAlphaThread(page: Page, title: string) {
   const navigation = page.locator("aside").first();
-  const target = navigation.getByText(preview, { exact: true });
+  const target = navigation.getByText(title, { exact: true });
   const back = navigation.getByLabel("Back to projects");
   const alpha = navigation.getByRole("button", {
     name: "Alpha Project",
@@ -43,7 +43,7 @@ async function selectAlphaThread(page: Page, preview: string) {
   await target.click();
 }
 
-async function expectProjectFolderPreview(page: Page, preview: string) {
+async function expectProjectFolderTitle(page: Page, title: string) {
   const navigation = page.locator("aside").first();
   const back = navigation.getByLabel("Back to projects");
   if (await back.isVisible()) await back.click();
@@ -55,7 +55,7 @@ async function expectProjectFolderPreview(page: Page, preview: string) {
   if ((await alpha.getAttribute("aria-expanded")) !== "true") {
     await alpha.click();
   }
-  await expect(navigation.getByText(preview, { exact: true })).toBeVisible();
+  await expect(navigation.getByText(title, { exact: true })).toBeVisible();
 }
 
 async function submitControlledQuestion(
@@ -92,7 +92,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
   const answer = `Retained answer for ${question}`;
   try {
     await page.goto(projectUrl(fixture));
-    await selectAlphaThread(page, "First thread preview");
+    await selectAlphaThread(page, "First thread");
     await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
     await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
     const run = await submitControlledQuestion(
@@ -144,7 +144,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
         { id: run.humanId, role: "human" },
         { id: run.assistantId, role: "ai" },
       ]);
-    await expectProjectFolderPreview(page, answer);
+    await expectProjectFolderTitle(page, "First thread");
   } finally {
     await fixture.close();
   }
@@ -233,7 +233,7 @@ test("concurrent threads retain distinct stream IDs across refresh and navigatio
       THREAD_FIRST_ID,
       "Concurrent first",
     );
-    await selectAlphaThread(page, "Second thread preview");
+    await selectAlphaThread(page, "Second thread");
     await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_SECOND_ID}`));
     const second = await submitControlledQuestion(
       page,
@@ -249,7 +249,7 @@ test("concurrent threads retain distinct stream IDs across refresh and navigatio
         streamId: second.streamId,
         threadId: THREAD_SECOND_ID,
       });
-    await selectAlphaThread(page, "Concurrent first");
+    await selectAlphaThread(page, "First thread");
     await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
     await expect
       .poll(() => fixture.log.resumeRequests)
@@ -278,10 +278,10 @@ test("navigation keeps producer work alive, explicit Stop cancels it, and deleti
       THREAD_FIRST_ID,
       "Stop ownership",
     );
-    await selectAlphaThread(page, "Second thread preview");
+    await selectAlphaThread(page, "Second thread");
     expect(fixture.runState(THREAD_FIRST_ID)).toBe("active");
     expect(fixture.log.stopRequests).toEqual([]);
-    await selectAlphaThread(page, "Stop ownership");
+    await selectAlphaThread(page, "First thread");
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await expect
       .poll(() => fixture.log.stopRequests)
@@ -299,7 +299,7 @@ test("navigation keeps producer work alive, explicit Stop cancels it, and deleti
         { id: first.humanId, role: "human" },
       ]);
 
-    await selectAlphaThread(page, "Second thread preview");
+    await selectAlphaThread(page, "Second thread");
     await submitControlledQuestion(
       page,
       fixture,
@@ -307,7 +307,7 @@ test("navigation keeps producer work alive, explicit Stop cancels it, and deleti
       "Delete ownership",
     );
     await page
-      .getByRole("button", { name: "Delete thread Second thread preview" })
+      .getByRole("button", { name: "Delete thread Second thread" })
       .click();
     await page.getByRole("button", { name: "Delete" }).click();
     await expect

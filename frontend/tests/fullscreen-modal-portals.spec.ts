@@ -71,7 +71,7 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await expect(
     page.getByRole("heading", { name: "Alpha Project" }),
   ).toBeVisible();
@@ -79,7 +79,7 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await enterWorkspaceFullscreen(page);
 
   await page
-    .getByRole("button", { name: "Delete thread First thread preview" })
+    .getByRole("button", { name: "Delete thread First thread" })
     .click();
   await expectActiveDialogInsideFullscreen(page, "Delete thread?");
   await page.getByRole("button", { name: "Cancel" }).click();

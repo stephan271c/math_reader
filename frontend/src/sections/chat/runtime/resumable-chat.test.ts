@@ -1,30 +1,31 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { AssistantChatTransport } from "@assistant-ui/react-ai-sdk";
+import { Chat } from "@ai-sdk/react";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import {
   createCanonicalHydrationBarrier,
   createThreadResumableStorage,
-  isTerminalUiMessageStreamEvent,
+  observeTerminalUiMessageStream,
   resumableChatStorageKey,
   type ResumableChatScope,
 } from "./resumable-chat";
 
-const fixtureRoot = new URL(
-  "../../../../../backend/tests/fixtures/chat_ui_stream/",
-  import.meta.url,
-);
 const apiUrl = "http://api.test/backend-path";
 const threadA = canonicalThreadId("11111111-1111-4111-8111-111111111111");
 const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
+const terminalRecord = "data: [DONE]\n\n";
 
-async function fixtureBytes(name: "success" | "error") {
-  return new Uint8Array(await readFile(new URL(`${name}.sse`, fixtureRoot)));
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 async function drain(stream: ReadableStream<unknown>): Promise<void> {
@@ -32,31 +33,6 @@ async function drain(stream: ReadableStream<unknown>): Promise<void> {
   while (!(await reader.read()).done) {
     // The pinned parser and resumable terminal tap both run while draining.
   }
-}
-
-function terminalResults(chunks: readonly Uint8Array[]): boolean[] {
-  const decoder = new TextDecoder();
-  let accumulator = "";
-  return chunks.map((chunk) => {
-    accumulator += decoder.decode(chunk, { stream: true });
-    const terminal = isTerminalUiMessageStreamEvent(chunk, accumulator);
-    if (terminal) accumulator = "";
-    return terminal;
-  });
-}
-
-function splitEncodedText(text: string, offsets: readonly number[]) {
-  const bytes = new TextEncoder().encode(text);
-  let start = 0;
-  return [...offsets, bytes.length].map((end) => {
-    const chunk = bytes.slice(start, end);
-    start = end;
-    return chunk;
-  });
-}
-
-function isTerminalText(text: string): boolean {
-  return isTerminalUiMessageStreamEvent(new TextEncoder().encode(text), text);
 }
 
 test("thread storage scopes IDs by API origin and canonical thread", () => {
@@ -132,149 +108,6 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
       Reflect.deleteProperty(window, "sessionStorage");
     }
   }
-});
-
-test("ordinary content remains nonterminal without the backend done record", () => {
-  assert.deepEqual(
-    terminalResults(
-      splitEncodedText(
-        'data: {"type":"text-delta","delta":"finish error [DONE]"}\n\n',
-        [8, 31, 48],
-      ),
-    ),
-    [false, false, false, false],
-  );
-});
-
-test("the backend done record settles success and failure streams", () => {
-  assert.equal(
-    isTerminalText('data: {"type":"finish"}\n\ndata: [DONE]\n\n'),
-    true,
-  );
-  assert.equal(
-    isTerminalText('data: {"type":"error"}\n\ndata: [DONE]\n\n'),
-    true,
-  );
-});
-
-test("the backend done record is detected across chunk boundaries", () => {
-  const stream = 'data: {"type":"finish"}\n\ndata: [DONE]\n\n';
-  const doneStart = stream.indexOf("[DONE]");
-
-  assert.deepEqual(
-    terminalResults(
-      splitEncodedText(stream, [doneStart + 2, stream.length - 1]),
-    ),
-    [false, false, true],
-  );
-});
-
-test("the backend done record is detected among multiple records", () => {
-  const text = [
-    'data: {"type":"finish"}',
-    "data: [DONE]",
-    'data: {"type":"text-delta","delta":"later"}',
-    "",
-  ].join("\n\n");
-
-  assert.equal(isTerminalText(text), true);
-});
-
-test("JSON terminal events and marker-like prose remain nonterminal", () => {
-  assert.equal(isTerminalText('data: {"type":"finish"}\n\n'), false);
-  assert.equal(isTerminalText('data: {"type":"error"}\n\n'), false);
-  assert.equal(
-    isTerminalText('data: {"type":"text-delta","delta":"data: [DONE]"}\n\n'),
-    false,
-  );
-  assert.equal(
-    isTerminalText('data: {"type":"text-delta","delta":"[DONE]"}\n\n'),
-    false,
-  );
-});
-
-test("installed transport decodes split UTF-8 and clears only on the real terminal event", async () => {
-  let streamId: string | null = null;
-  let clearCount = 0;
-  const streamText = [
-    'data: {"type":"start","messageId":"assistant-1"}',
-    'data: {"type":"text-start","id":"text-1"}',
-    'data: {"type":"text-delta","id":"text-1","delta":"π","tool":{"type":"error"}}',
-    'data: {"type":"text-end","id":"text-1"}',
-    'data: {"type":"finish","finishReason":"stop"}',
-    "data: [DONE]",
-    "",
-  ].join("\n\n");
-  const bytes = new TextEncoder().encode(streamText);
-  const pi = new TextEncoder().encode("π");
-  const piStart = bytes.findIndex((byte, index) =>
-    pi.every((part, offset) => bytes[index + offset] === part),
-  );
-  const finish = new TextEncoder().encode('"finish"');
-  const finishStart = bytes.findIndex((byte, index) =>
-    finish.every((part, offset) => bytes[index + offset] === part),
-  );
-  const done = new TextEncoder().encode("data: [DONE]");
-  const doneStart = bytes.findIndex((byte, index) =>
-    done.every((part, offset) => bytes[index + offset] === part),
-  );
-  const chunks = splitEncodedText(streamText, [
-    piStart + 1,
-    piStart + pi.length,
-    finishStart + 3,
-    doneStart,
-  ]);
-  const transport = new AssistantChatTransport<PdfChatMessage>({
-    api: `${apiUrl}/unused`,
-    fetch: async () =>
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            for (const chunk of chunks) controller.enqueue(chunk);
-            controller.close();
-          },
-        }),
-        {
-          headers: {
-            "content-type": "text/event-stream",
-            "x-resumable-stream-id": "split-utf8-stream",
-            "x-vercel-ai-ui-message-stream": "v1",
-          },
-        },
-      ),
-    resumable: {
-      isFinishEvent: isTerminalUiMessageStreamEvent,
-      resumeApi: `${apiUrl}/unused-resume`,
-      storage: {
-        clear() {
-          clearCount += 1;
-          streamId = null;
-        },
-        getStreamId: () => streamId,
-        setStreamId(nextStreamId) {
-          streamId = nextStreamId;
-        },
-      },
-    },
-  });
-
-  const stream = await transport.sendMessages({
-    abortSignal: new AbortController().signal,
-    chatId: threadA,
-    messageId: undefined,
-    messages: [
-      {
-        id: "human-1",
-        parts: [{ type: "text", text: "Question" }],
-        role: "user",
-      },
-    ],
-    trigger: "submit-message",
-  });
-  assert.equal(streamId, "split-utf8-stream");
-  await drain(stream);
-  assert.equal(streamId, null);
-  assert.equal(clearCount, 1);
 });
 
 test("Stop can wait for the current POST to publish its stream ID", async () => {
@@ -406,45 +239,178 @@ test("automatic recovery sees only the ID captured at mount", () => {
   storage.clear();
 });
 
-for (const fixture of ["success", "error"] as const) {
-  test(`POST header is stored and ${fixture} terminal bytes clear it`, async () => {
-    window.sessionStorage.clear();
-    const scope = { apiUrl, threadId: threadA };
-    const storage = createThreadResumableStorage(() => scope);
-    const bytes = await fixtureBytes(fixture);
-    const transport = new AssistantChatTransport<PdfChatMessage>({
-      api: `${apiUrl}/unused`,
-      fetch: async () =>
-        new Response(new Uint8Array(bytes).buffer, {
-          headers: {
-            "content-type": "text/event-stream",
-            "x-resumable-stream-id": `stream-${fixture}`,
-            "x-vercel-ai-ui-message-stream": "v1",
-          },
-        }),
-      resumable: {
-        isFinishEvent: isTerminalUiMessageStreamEvent,
-        resumeApi: `${apiUrl}/unused-resume`,
-        storage,
-      },
-    });
+test("natural completion clears only its exact captured identity", () => {
+  window.sessionStorage.clear();
+  const scopeA = { apiUrl, threadId: threadA };
+  const storage = createThreadResumableStorage(() => scopeA);
+  storage.beginStreamIdCapture(scopeA);
+  storage.setStreamId("active-stream");
 
-    storage.beginStreamIdCapture(scope);
-    const stream = await transport.sendMessages({
-      abortSignal: new AbortController().signal,
-      chatId: threadA,
-      messageId: undefined,
-      messages: [
-        {
-          id: "human-1",
-          parts: [{ type: "text", text: "Question" }],
-          role: "user",
-        },
-      ],
-      trigger: "submit-message",
-    });
-    assert.equal(storage.getStreamId(), `stream-${fixture}`);
-    await drain(stream);
-    assert.equal(storage.getStreamId(), null);
+  storage.settleNaturalCompletion({
+    scope: scopeA,
+    streamId: "stale-stream",
+  });
+  assert.equal(storage.getActiveStreamId(), "active-stream");
+
+  storage.settleNaturalCompletion({
+    scope: { apiUrl, threadId: threadB },
+    streamId: "active-stream",
+  });
+  assert.equal(storage.getActiveStreamId(), "active-stream");
+
+  storage.settleNaturalCompletion({
+    scope: scopeA,
+    streamId: "active-stream",
+  });
+  assert.equal(storage.getActiveStreamId(), null);
+});
+
+test("raw observer streams bytes and recognizes only fragmented backend DONE", async () => {
+  const encoder = new TextEncoder();
+  const chunks = [
+    'data: {"type":"text-delta","id":"text-1","delta":"finish error data: [DONE]"}\n\n',
+    'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DO',
+    "NE]\n\n",
+  ].map((chunk) => encoder.encode(chunk));
+  let terminalCount = 0;
+  const observed = observeTerminalUiMessageStream(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }),
+    { onTerminal: () => (terminalCount += 1) },
+  );
+  const received: Uint8Array[] = [];
+  const reader = observed.getReader();
+  while (true) {
+    const result = await reader.read();
+    if (result.done) break;
+    received.push(result.value);
+  }
+
+  assert.equal(
+    new TextDecoder().decode(
+      new Uint8Array(received.flatMap((chunk) => [...chunk])),
+    ),
+    chunks.map((chunk) => new TextDecoder().decode(chunk)).join(""),
+  );
+  assert.equal(terminalCount, 1);
+});
+
+for (const nonterminal of [
+  'data: {"type":"finish","finishReason":"stop"}\n\n',
+  'data: {"type":"error","errorText":"failed"}\n\n',
+  'data: {"type":"text-delta","id":"text-1","delta":"data: [DONE]"}\n\n',
+] as const) {
+  test(`raw observer leaves ${JSON.stringify(nonterminal)} nonterminal`, async () => {
+    let terminalCount = 0;
+    const observed = observeTerminalUiMessageStream(
+      new Response(nonterminal).body!,
+      { onTerminal: () => (terminalCount += 1) },
+    );
+
+    await drain(observed);
+    assert.equal(terminalCount, 0);
   });
 }
+
+test("ordinary reader cancellation cancels raw observation without settling", async () => {
+  const sourceCancelled = deferred<unknown>();
+  let terminalCount = 0;
+  const observed = observeTerminalUiMessageStream(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("data: [DO"));
+      },
+      cancel(reason) {
+        sourceCancelled.resolve(reason);
+      },
+    }),
+    { onTerminal: () => (terminalCount += 1) },
+  );
+  const reader = observed.getReader();
+  assert.equal((await reader.read()).done, false);
+
+  await reader.cancel();
+
+  assert.equal(await sourceCancelled.promise, undefined);
+  assert.equal(terminalCount, 0);
+});
+
+test("installed Chat parser cancels an ordinary tap before delayed DONE", async () => {
+  const encoder = new TextEncoder();
+  const delayedPull = deferred();
+  const releaseTerminal = deferred();
+  const sourceCancelled = deferred<unknown>();
+  let pullCount = 0;
+  let streamId: string | null = null;
+  let clearCount = 0;
+  const source = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      pullCount += 1;
+      if (pullCount === 1) {
+        controller.enqueue(
+          encoder.encode(
+            'data: {"type":"error","errorText":"The assistant response failed."}\n\ndata: [DO',
+          ),
+        );
+        return;
+      }
+      delayedPull.resolve();
+      await releaseTerminal.promise;
+      try {
+        controller.enqueue(encoder.encode("NE]\n\n"));
+        controller.close();
+      } catch {
+        // The installed demand-driven tap was already cancelled by AI SDK.
+      }
+    },
+    cancel(reason) {
+      sourceCancelled.resolve(reason);
+    },
+  });
+  const transport = new AssistantChatTransport<PdfChatMessage>({
+    fetch: async () =>
+      new Response(source, {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-resumable-stream-id": "fragmented-failure",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    resumable: {
+      isFinishEvent: (_chunk, accumulator) =>
+        accumulator.includes(terminalRecord),
+      resumeApi: `${apiUrl}/unused-resume`,
+      storage: {
+        clear() {
+          clearCount += 1;
+          streamId = null;
+        },
+        getStreamId: () => streamId,
+        setStreamId(nextStreamId) {
+          streamId = nextStreamId;
+        },
+      },
+    },
+  });
+  const chat = new Chat<PdfChatMessage>({ id: threadA, transport });
+  const sending = chat.sendMessage({
+    id: "human-1",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+
+  await delayedPull.promise;
+  const cancelReason = await sourceCancelled.promise;
+  await sending;
+  assert.equal(chat.status, "error");
+  assert.ok(cancelReason instanceof Error);
+  assert.equal(cancelReason.message, "The assistant response failed.");
+  assert.equal(streamId, "fragmented-failure");
+  assert.equal(clearCount, 0);
+
+  releaseTerminal.resolve();
+});

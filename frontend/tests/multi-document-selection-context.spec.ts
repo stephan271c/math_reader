@@ -156,7 +156,7 @@ async function enterFirstThread(page: Page): Promise<void> {
   await page
     .getByRole("button", { exact: true, name: "Alpha Project" })
     .click();
-  await page.getByText("First thread preview", { exact: true }).click();
+  await page.getByText("First thread", { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 }
 
@@ -280,9 +280,9 @@ function submittedSelections(log: SidebarWorkflowRequestLog) {
   }));
 }
 
-async function chooseThread(page: Page, preview: string): Promise<void> {
+async function chooseThread(page: Page, title: string): Promise<void> {
   await page.getByRole("button", { name: "Chats" }).click();
-  await page.getByText(preview, { exact: true }).click();
+  await page.getByText(title, { exact: true }).click();
 }
 
 function canonicalChatRunRequest(
@@ -477,13 +477,13 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
     },
   ]);
 
-  await chooseThread(page, "Second thread preview");
+  await chooseThread(page, "Second thread");
   await showDocuments(page);
   await openOrActivateDocument(page, "Indexed Paper");
   await page.getByRole("button", { name: alphaText, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
-  await chooseThread(page, "Second thread preview");
+  await chooseThread(page, "Second thread");
   await showDocuments(page);
   await openOrActivateDocument(page, "Second Indexed Paper");
   await page.getByRole("button", { name: betaText, exact: true }).click();

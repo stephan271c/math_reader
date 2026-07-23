@@ -16,9 +16,10 @@ import type { CanonicalHistoryTailCursor } from "./stream-request";
 import {
   createCanonicalHydrationBarrier,
   createThreadResumableStorage,
-  isTerminalUiMessageStreamEvent,
+  observeTerminalUiMessageStream,
   type CanonicalHydrationOutcome,
   type ResumableChatScope,
+  type ResumableChatStreamIdentity,
 } from "./resumable-chat";
 
 type SendRequestOptions = Parameters<
@@ -62,6 +63,11 @@ type ResumableChatSessionOptions = Readonly<{
   stopTimeoutMs?: number;
 }>;
 
+type ActiveTerminalObservation = Readonly<{
+  controller: AbortController;
+  identity: ResumableChatStreamIdentity;
+}>;
+
 const RESUME_ERROR_TITLE = "Unable to resume the assistant response.";
 
 export class ResumableChatSession {
@@ -75,6 +81,7 @@ export class ResumableChatSession {
   #settlementScope: ResumableChatScope | null = null;
   #settlementTailCursor: CanonicalHistoryTailCursor | null = null;
   #settlementRequiresCanonicalReload = false;
+  #terminalObservation: ActiveTerminalObservation | null = null;
   // Stream persistence follows the backend's canonical identity. An
   // assistant-ui local draft ID is temporary and must never address storage.
   readonly #storage = createThreadResumableStorage(() => this.#scope);
@@ -110,7 +117,9 @@ export class ResumableChatSession {
         }
       },
       resumable: {
-        isFinishEvent: isTerminalUiMessageStreamEvent,
+        // Natural settlement is owned at the application raw-response
+        // boundary, which can keep reading after AI SDK parser cancellation.
+        isFinishEvent: () => false,
         resumeApi: (streamId) => {
           const active = this.#storage.getActiveStream();
           if (!active || active.streamId !== streamId) {
@@ -239,12 +248,23 @@ export class ResumableChatSession {
     try {
       detachLocalReader();
     } finally {
+      this.#cancelTerminalObservation();
       this.#storage.getActiveStream();
       this.#storage.clear();
       this.#settlementScope = null;
       this.#settlementTailCursor = null;
       this.#settlementRequiresCanonicalReload = false;
     }
+  }
+
+  dispose(): void {
+    // Session disposal drops only this HTTP reader. The retained producer and
+    // captured identity remain available to a refreshed session. Mark the
+    // mounted settlement before cancellation turns its pending read into EOF.
+    if (this.#terminalObservation) {
+      this.#settlementRequiresCanonicalReload = true;
+    }
+    this.#cancelTerminalObservation();
   }
 
   async #transportFetch(
@@ -270,6 +290,8 @@ export class ResumableChatSession {
           // Rejected admission has no retained producer to own this capture.
           this.#storage.clear();
         }
+      } else {
+        return this.#observeNaturalCompletion(response, { scope, streamId });
       }
       return response;
     } catch (error) {
@@ -283,8 +305,9 @@ export class ResumableChatSession {
     init?: RequestInit,
   ): Promise<Response> {
     const scope = this.#settlementScope;
+    const identity = this.#storage.getActiveStream();
     const hydration = await this.#hydration.wait();
-    if (!scope || hydration === "failed") {
+    if (!scope || !identity || hydration === "failed") {
       this.#settleScope(scope);
       toast.error(RESUME_ERROR_TITLE, {
         description: "Canonical chat history could not be loaded.",
@@ -314,7 +337,7 @@ export class ResumableChatSession {
         });
         return sanitized;
       }
-      return response;
+      return this.#observeNaturalCompletion(response, identity);
     } catch (error) {
       this.#settleScope(scope);
       logApiError("Failed to resume chat response", error);
@@ -337,10 +360,40 @@ export class ResumableChatSession {
     return scope;
   }
 
+  #observeNaturalCompletion(
+    response: Response,
+    identity: ResumableChatStreamIdentity,
+  ): Response {
+    if (!response.body) return response;
+    this.#cancelTerminalObservation();
+    const observation = {
+      controller: new AbortController(),
+      identity,
+    };
+    this.#terminalObservation = observation;
+    return new Response(
+      observeTerminalUiMessageStream(response.body, {
+        onObservationEnd: () => {
+          if (this.#terminalObservation === observation) {
+            this.#terminalObservation = null;
+          }
+        },
+        onTerminal: () => this.#storage.settleNaturalCompletion(identity),
+        signal: observation.controller.signal,
+      }),
+      {
+        headers: response.headers,
+        status: response.status,
+        statusText: response.statusText,
+      },
+    );
+  }
+
   #settleScope(scope: ResumableChatScope | null): void {
     // Stop and reconnect rejection are explicit scoped invalidation boundaries.
     // Reader abort reaches onFinish too, so handleSettlement must not clear the
     // active identity that refresh recovery still needs.
+    this.#cancelTerminalObservation();
     this.#storage.clear();
     if (scope) {
       this.#ports.settleCanonicalHistory(scope.threadId, {
@@ -350,6 +403,11 @@ export class ResumableChatSession {
     this.#settlementScope = null;
     this.#settlementTailCursor = null;
     this.#settlementRequiresCanonicalReload = false;
+  }
+
+  #cancelTerminalObservation(): void {
+    this.#terminalObservation?.controller.abort();
+    this.#terminalObservation = null;
   }
 
   #streamUrl(scope: ResumableChatScope, streamId: string): string {
@@ -369,5 +427,6 @@ export function useResumableChatSession(
   useLayoutEffect(() => {
     session.armRefreshRecovery();
   }, [session]);
+  useLayoutEffect(() => () => session.dispose(), [session]);
   return session;
 }

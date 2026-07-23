@@ -8,12 +8,19 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from sqlalchemy import select
 
 import app.chat.streaming.response as response_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.models import ChatMessage
 from app.chat.runs.retained import (
     RetainedChatRunExecution,
@@ -269,6 +276,25 @@ class _ManagedAgent:
         return self.stream
 
 
+class _RecordingAgent:
+    def __init__(self, stream: _CompletedAgentStream) -> None:
+        self.stream = stream
+        self.agent_input: PdfTurnAgentInput | None = None
+
+    def astream(
+        self,
+        agent_input: PdfTurnAgentInput,
+        *,
+        config: dict,
+        context: dict,
+        stream_mode: object,
+        version: str,
+    ) -> _CompletedAgentStream:
+        del config, context, stream_mode, version
+        self.agent_input = agent_input
+        return self.stream
+
+
 class _CheckpointHistoryRecorder:
     async def canonical_ref_for_completed_assistant(
         self,
@@ -323,6 +349,86 @@ class _BlockedTimingRecorder(_TimingRecorder):
         del record, raise_on_error
         self.attempts += 1
         await asyncio.Event().wait()
+
+
+async def test_stream_chat_run_hands_agent_detached_typed_prepared_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system_message = SystemMessage(
+        content=[{"type": "text", "text": "System original"}],
+        additional_kwargs={"system": {"flags": ["original"]}},
+        id="system-1",
+        response_metadata={"usage": {"input_tokens": 1}},
+        custom_extension={"labels": ["system"]},
+    )
+    human_message = HumanMessage(
+        content=[{"type": "text", "text": "Human original"}],
+        additional_kwargs={"human": {"flags": ["original"]}},
+        id="human-1",
+        response_metadata={"usage": {"input_tokens": 2}},
+        custom_extension={"labels": ["human"]},
+    )
+    caller_messages = [system_message, human_message]
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": caller_messages},
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+    prepared_system, prepared_human = prepared.agent_input["messages"]
+    agent = _RecordingAgent(_CompletedAgentStream())
+
+    async def persist_assistant(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    stream = stream_chat_run(
+        agent=agent,
+        observability_service=_TimingRecorder(),
+        request_id="req-prepared-message-handoff",
+        prepared=prepared,
+        checkpoint_history=_CheckpointHistoryRecorder(),
+        execution=RetainedChatRunExecution(),
+    )
+
+    caller_messages.reverse()
+    system_message.content[0]["text"] = "Caller system mutation"
+    system_message.additional_kwargs["system"]["flags"].append("caller")
+    system_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(system_message, "custom_extension")["labels"].append("caller")
+    human_message.content[0]["text"] = "Caller human mutation"
+    human_message.additional_kwargs["human"]["flags"].append("caller")
+    human_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(human_message, "custom_extension")["labels"].append("caller")
+
+    _ = [chunk async for chunk in stream]
+
+    recorded_input = agent.agent_input
+    assert recorded_input is not None
+    assert list(recorded_input) == ["messages"]
+    recorded_messages = recorded_input["messages"]
+    assert type(recorded_messages) is list
+    assert [type(message) for message in recorded_messages] == [
+        SystemMessage,
+        HumanMessage,
+    ]
+    recorded_system, recorded_human = recorded_messages
+    assert recorded_system is not system_message
+    assert recorded_human is not human_message
+    assert recorded_system is prepared_system
+    assert recorded_human is prepared_human
+    assert recorded_system.content == [{"type": "text", "text": "System original"}]
+    assert recorded_human.content == [{"type": "text", "text": "Human original"}]
+    assert recorded_system.additional_kwargs == {"system": {"flags": ["original"]}}
+    assert recorded_human.additional_kwargs == {"human": {"flags": ["original"]}}
+    assert recorded_system.id == "system-1"
+    assert recorded_human.id == "human-1"
+    assert recorded_system.response_metadata == {"usage": {"input_tokens": 1}}
+    assert recorded_human.response_metadata == {"usage": {"input_tokens": 2}}
+    assert getattr(recorded_system, "custom_extension") == {"labels": ["system"]}
+    assert getattr(recorded_human, "custom_extension") == {"labels": ["human"]}
 
 
 @pytest.fixture

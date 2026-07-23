@@ -12,13 +12,11 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 const threadA: ThreadListItem = {
   id: canonicalThreadId("thread-1"),
-  preview: "Thread A (2)",
   title: "Thread A (2)",
 };
 
 const threadB: ThreadListItem = {
   id: canonicalThreadId("thread-2"),
-  preview: "Thread B (3)",
   title: "Thread B (3)",
 };
 
@@ -116,7 +114,7 @@ test("thread selection and deletion remain available beside a rename draft", asy
     }),
   );
 
-  const selectThreadButton = view.getByText(threadB.preview).closest("button");
+  const selectThreadButton = view.getByText(threadB.title).closest("button");
   assert.ok(selectThreadButton);
   await user.click(selectThreadButton);
   await user.click(

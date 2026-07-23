@@ -46,19 +46,21 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await expect(page.getByText("First thread preview")).toBeVisible();
+  await expect(page.getByText("First thread")).toBeVisible();
 
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
 
   await page
-    .getByRole("button", { name: "Delete thread First thread preview" })
+    .getByRole("button", { name: "Delete thread First thread" })
     .click();
-  await expect(page.getByRole("dialog")).toContainText("Delete thread?");
+  await expect(page.getByRole("dialog")).toContainText(
+    "This will permanently delete “First thread” and its messages.",
+  );
   await page.getByRole("button", { name: "Delete" }).click();
   await expect(
-    page.getByRole("button", { name: "Delete thread First thread preview" }),
+    page.getByRole("button", { name: "Delete thread First thread" }),
   ).toBeHidden();
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page).not.toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
@@ -121,7 +123,7 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
   await expect
     .poll(() => effectiveOpacity(projectActionsButton))
     .toBeLessThan(0.05);
-  await expect(page.getByText("First thread preview")).toBeHidden();
+  await expect(page.getByText("First thread")).toBeHidden();
 
   await alphaProject.hover();
   await expect
@@ -153,10 +155,10 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
 
   await alphaProject.click();
   await expect(alphaProject).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByText("First thread preview")).toBeVisible();
-  await expect(page.getByText("Second thread preview")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 5 preview")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 6 preview")).toBeHidden();
+  await expect(page.getByText("First thread")).toBeVisible();
+  await expect(page.getByText("Second thread")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 5")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 6")).toBeHidden();
   await expect
     .poll(() =>
       log.threadListRequests.filter(
@@ -166,8 +168,8 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
     .toContainEqual({ limit: 6, offset: 0, projectId: PROJECT_ALPHA_ID });
 
   await page.getByRole("button", { name: "Show more" }).click();
-  await expect(page.getByText("Alpha extra thread 15 preview")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 16 preview")).toBeHidden();
+  await expect(page.getByText("Alpha extra thread 15")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 16")).toBeHidden();
   await expect
     .poll(() =>
       log.threadListRequests.filter(
@@ -178,7 +180,7 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
 
   await alphaProject.click();
   await expect(alphaProject).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByText("First thread preview")).toBeHidden();
+  await expect(page.getByText("First thread")).toBeHidden();
 });
 
 test("selected project history loads fifty rows and appends ten on scroll", async ({
@@ -200,8 +202,8 @@ test("selected project history loads fifty rows and appends ten on scroll", asyn
   await expect(
     page.getByRole("heading", { name: "Alpha Project" }),
   ).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 50 preview")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 51 preview")).toBeHidden();
+  await expect(page.getByText("Alpha extra thread 50")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 51")).toBeHidden();
   await expect
     .poll(() =>
       log.threadListRequests.filter(
@@ -215,8 +217,8 @@ test("selected project history loads fifty rows and appends ten on scroll", asyn
     element.scrollTop = element.scrollHeight;
   });
 
-  await expect(page.getByText("Alpha extra thread 60 preview")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 61 preview")).toBeHidden();
+  await expect(page.getByText("Alpha extra thread 60")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 61")).toBeHidden();
   await expect
     .poll(() =>
       log.threadListRequests.filter(
@@ -252,7 +254,7 @@ test("selected project detail keeps the right panel as chat across navigation ac
     "aria-pressed",
     "false",
   );
-  await expect(page.getByText("First thread preview")).toBeVisible();
+  await expect(page.getByText("First thread")).toBeVisible();
   await expectRightPanelIsChat(page);
 
   await page.getByRole("button", { name: "Documents" }).click();
@@ -269,7 +271,7 @@ test("selected project detail keeps the right panel as chat across navigation ac
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await expect(
     page.getByRole("heading", { name: "Alpha Project" }),
@@ -279,7 +281,7 @@ test("selected project detail keeps the right panel as chat across navigation ac
     "true",
   );
   await expect(
-    page.getByRole("button", { name: /^First thread preview/ }),
+    page.getByRole("button", { name: /^First thread/ }),
   ).toHaveAttribute("aria-current", "page");
   await expectRightPanelIsChat(page);
 
@@ -447,7 +449,7 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
   const openSelectionDocumentCard = page
     .getByText("Indexed Paper", { exact: true })
@@ -716,7 +718,7 @@ test("pdf chat anchors render, select their thread, and move with PDF zoom", asy
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
 
   const indexedCard = page

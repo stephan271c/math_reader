@@ -34,6 +34,7 @@ import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import type { ChatThread } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ChatThreadSummaryRead } from "@/lib/api-client/types.gen";
 import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
 import {
   SessionChatRuntimeDestructiveActionsProvider,
@@ -312,9 +313,16 @@ function installSidebarFetchMock({
       const offset = Number(url.searchParams.get("offset") ?? "0");
       const limit = Number(url.searchParams.get("limit") ?? "1000");
       return Response.json(
-        (threadsByProject[projectId] ?? [])
-          .slice(offset, offset + limit)
-          .map(({ workspaceState: _workspaceState, ...summary }) => summary),
+        (threadsByProject[projectId] ?? []).slice(offset, offset + limit).map(
+          (thread) =>
+            ({
+              created_at: thread.created_at,
+              id: thread.id,
+              project_id: thread.project_id,
+              title: thread.title,
+              updated_at: thread.updated_at,
+            }) satisfies ChatThreadSummaryRead,
+        ),
       );
     }
 
