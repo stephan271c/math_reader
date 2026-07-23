@@ -204,13 +204,13 @@ The runtime document lifecycle is split across product-domain app packages and C
   - delegates readiness and parsing through the boot-selected OCR provider
   - accepts `OcrParseResult` carrying owned `CanonicalOcrContent` from either the GLM-OCR or MinerU adapter
   - keeps that provider-admitted value intact through orchestration and alignment snapshot construction
-  - serializes an explicit JSON-safe block copy plus Markdown and source hashes at persistence
-  - clears stale statement rows, retrieval chunks, and alignment pages
+  - builds and atomically serializes one versioned PDF line index with the block copy, Markdown, and source hashes
+  - clears stale statement rows and retrieval chunks; alignment replacement owns its page delete
   - transitions to `ocr_ready`
 
 - `documents/alignment.py`:
-  - hydrates stored Markdown/JSON once into `CanonicalOcrContent`
-  - builds page-level selection alignment shards from the owned canonical content and source PDF bytes
+  - mechanically hydrates stored canonical Markdown/block and PDF-line-index state
+  - builds page-level selection alignment shards from the owned canonical content and page-local line-index views
   - writes `DocumentAlignmentPage` rows incrementally
   - validates cached pages by alignment version and artifact source hashes
 
@@ -599,17 +599,22 @@ Generated data directories, caches, dependency folders, and large experiment out
 - The boot-selected provider owns task-time runtime readiness; local GLM boots
   are also shallow-probed by the launcher before the worker starts.
 - `DocumentOcrService` carries the provider's owned `CanonicalOcrContent` into one
-  alignment snapshot, then stores its Markdown, an explicit JSON-safe block copy,
-  and matching source hashes.
-- Stale statement rows, retrieval chunks, RAG manifest, and alignment pages are cleared.
+  alignment snapshot, builds one versioned `PdfLineIndex`, then atomically stores
+  Markdown, an explicit JSON-safe block copy, the line-index payload, and matching
+  source hashes.
+- Stale statement rows, retrieval chunks, and the RAG manifest are cleared.
 - Status moves to `ocr_ready`; if extraction config was supplied, the OCR task enqueues statement extraction.
 
 4. Selection alignment:
-- Alignment pages are built on demand from selection resolution, current-page context, or explicit service calls.
-- Stored Markdown/JSON is validated once into `CanonicalOcrContent`; downstream
-  alignment consumers reuse that trusted value without external reparsing.
+- OCR builds or replaces alignment pages in the same transaction, using page-local
+  views of the just-built `PdfLineIndex`; the replacement operation owns the one
+  alignment-page delete.
+- Stored Markdown/block JSON and line-index JSON are mechanically hydrated as
+  canonical application-written state; statement extraction and RAG reuse them
+  without reopening the PDF or deep-copying the block graph.
 - `AlignmentIndexService` validates cache freshness using source hashes and alignment version.
-- Missing/stale pages trigger a rebuild into `document_alignment_pages`.
+- Selection reads report missing/stale pages as unavailable. An explicit repair build
+  also reuses the stored current line index.
 
 5. Statement extraction:
 - `process_document_statements_task` sets `statements_pending`.
@@ -619,7 +624,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 
 6. RAG indexing:
 - `process_document_rag_task` sets `indexing_pending`.
-- `RAGIndexingService.run_rag_chunking(...)` reads OCR artifacts and reconstructs resolved statements from `StatementIndexService`.
+- `RAGIndexingService.run_rag_chunking(...)` reads the hydrated OCR/line-index artifact and reconstructs resolved statements from `StatementIndexService`.
 - Runtime chunking creates statement-aware chunks and a manifest.
 - `rag/embeddings.py` embeds chunk text.
 - `RAGRepository` writes `DocumentChunk` rows and stores the RAG manifest.

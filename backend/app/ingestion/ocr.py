@@ -6,6 +6,7 @@ bundle reused to build selection alignment pages.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import logging
 from time import perf_counter
@@ -36,6 +37,8 @@ from app.observability.stage_recorder import (
     run_observed_stage,
 )
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.selection.alignment import AlignmentSourceUnsupportedError
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
@@ -239,6 +242,10 @@ class DocumentOcrService:
         source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> bool:
+        pdf_line_index = await asyncio.to_thread(
+            build_pdf_line_index,
+            source_pdf.payload,
+        )
         async with self.session_factory() as session:
             # This snapshot is the provenance boundary for OCR storage and
             # alignment; downstream hashes refer to these exact inputs.
@@ -250,6 +257,7 @@ class DocumentOcrService:
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 source=source,
+                pdf_line_index=pdf_line_index,
             )
             alignment_pages_available = False
             alignment_start = perf_counter()
@@ -264,21 +272,19 @@ class DocumentOcrService:
                     source=AlignmentPageBuildSource(
                         document_id=document_id,
                         source=source,
+                        pdf_line_index=pdf_line_index,
                     ),
                     session=session,
                     commit_on_success=False,
                 )
                 alignment_pages_available = True
-            except (
-                AlignmentSourceInvariantError,
-                AlignmentSourceOcrNotReadyError,
-            ):
+            except (AlignmentSourceInvariantError, AlignmentSourceOcrNotReadyError):
                 # Source invariant failures mean the stored OCR/PDF bundle is
                 # not usable as provenance, so OCR should fail loudly.
                 raise
-            except Exception as exc:
+            except AlignmentSourceUnsupportedError as exc:
                 logger.warning(
-                    "Failed to build alignment for document %s; storing OCR without alignment.",
+                    "Source does not support alignment for document %s; storing OCR without alignment.",
                     document_id,
                     extra=self.provider.identity.observability_fields(),
                     exc_info=True,
@@ -287,7 +293,7 @@ class DocumentOcrService:
                     stage="alignment_build_or_replace",
                     status="warning",
                     message=(
-                        "OCR alignment build-or-replace failed; "
+                        "OCR source does not support alignment; "
                         "storing OCR without alignment."
                     ),
                     level="warning",

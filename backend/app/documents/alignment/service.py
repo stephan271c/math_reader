@@ -29,6 +29,7 @@ from app.documents.alignment.sources import (
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
+from doc_processing.layout.pdf_line_index import PdfLineIndex
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
@@ -207,6 +208,7 @@ class AlignmentIndexService:
             producer: _PageShardProducerHandle = _PageShardProducer(
                 document_id=str(source.document_id),
                 source=source.source,
+                pdf_line_index=source.pdf_line_index,
             )
 
             try:
@@ -516,9 +518,11 @@ class _PageShardProducer:
         *,
         document_id: str,
         source: AlignmentSourceSnapshot,
+        pdf_line_index: PdfLineIndex,
     ) -> None:
         self._document_id = document_id
         self._source = source
+        self._pdf_line_index = pdf_line_index
         self._queue: queue.Queue[AlignmentPageShard | BaseException | None] = (
             queue.Queue(maxsize=2)
         )
@@ -546,6 +550,7 @@ class _PageShardProducer:
             for shard in iter_alignment_page_shards(
                 document_id=self._document_id,
                 source=self._source,
+                pdf_line_index=self._pdf_line_index,
             ):
                 if self._stop.is_set():
                     break

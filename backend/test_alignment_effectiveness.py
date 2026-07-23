@@ -5,9 +5,9 @@ from sqlalchemy.orm import selectinload
 
 from app.db.session import get_session_factory
 from app.documents.models import Document
-from typing import cast
+from app.documents.repositories.artifacts import require_pdf_line_index_artifact
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.alignment import iter_alignment_page_shards
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
@@ -37,15 +37,22 @@ async def main():
             return
 
         print("Building alignment page shards... This might take a moment.")
-        ocr_blocks = cast(OcrBlocksPayload, artifact.ocr_blocks_json)
+        pdf_line_index = require_pdf_line_index_artifact(
+            artifact,
+            document_id=doc.id,
+        )
         shards = list(
             iter_alignment_page_shards(
                 document_id=str(doc.id),
                 source=AlignmentSourceSnapshot(
-                    markdown_text=artifact.ocr_markdown,
-                    ocr_blocks=ocr_blocks,
+                    content=CanonicalOcrContent.from_persisted(
+                        markdown=artifact.ocr_markdown,
+                        blocks=artifact.ocr_blocks_json,
+                    ),
                     source_pdf=artifact.source_pdf,
+                    source_pdf_sha256=artifact.source_pdf_sha256,
                 ),
+                pdf_line_index=pdf_line_index,
             )
         )
         lines = [

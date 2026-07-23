@@ -31,6 +31,10 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.selection.alignment import AlignmentPageShard
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from doc_processing.selection.source_hashes import (
     ArtifactSourceDigests,
     AlignmentSourceHashes,
@@ -569,6 +573,10 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
             ocr_blocks_json=source_fixture.ocr_blocks,
         )
         set_artifact_source_hashes(artifact)
+        pdf_line_index = build_pdf_line_index(source_fixture.source_pdf)
+        artifact.pdf_line_index_json = pdf_line_index.to_payload()
+        artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+        artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
         session.add(artifact)
         document_id = document.id
         await session.commit()
@@ -588,6 +596,7 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
             source_pdf=source_fixture.source_pdf,
             source_pdf_sha256=hashlib.sha256(source_fixture.source_pdf).hexdigest(),
         ),
+        pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
     )
 
 

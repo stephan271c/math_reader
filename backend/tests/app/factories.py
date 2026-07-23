@@ -23,6 +23,10 @@ from app.projects.repository import ProjectsRepository
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from tests.alignment_fixtures import alignment_source_fixture
 
 
@@ -121,6 +125,16 @@ class AppTestFactory:
                 rag_manifest_json,
             )
         set_artifact_source_hashes(artifact)
+        if (
+            artifact.source_pdf is not None
+            and artifact.ocr_markdown is not None
+            and artifact.ocr_blocks_json is not None
+        ):
+            artifact.pdf_line_index_json = build_pdf_line_index(
+                artifact.source_pdf
+            ).to_payload()
+            artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+            artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
 
     async def create_project(self, *, name: str | None = None) -> UUID:
         async with self._session_factory() as session:
@@ -560,6 +574,12 @@ class AppTestFactory:
                 else ocr_blocks_json
             )
             set_artifact_source_hashes(artifact)
+            if artifact.source_pdf is not None:
+                artifact.pdf_line_index_json = build_pdf_line_index(
+                    artifact.source_pdf
+                ).to_payload()
+                artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+                artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
             await session.commit()
 
     async def mark_alignment_ready(

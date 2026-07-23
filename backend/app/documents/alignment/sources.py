@@ -13,10 +13,12 @@ from uuid import UUID
 from sqlalchemy import inspect
 
 from app.documents.repositories.artifacts import (
+    require_pdf_line_index_artifact,
     require_ocr_markdown_artifact,
 )
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import PdfLineIndex
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
@@ -88,6 +90,7 @@ class AlignmentPageBuildSource:
 
     document_id: UUID
     source: AlignmentSourceSnapshot
+    pdf_line_index: PdfLineIndex
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
@@ -95,6 +98,10 @@ class AlignmentPageBuildSource:
         if not isinstance(self.source, AlignmentSourceSnapshot):
             raise TypeError(
                 "AlignmentPageBuildSource.source must be AlignmentSourceSnapshot."
+            )
+        if not isinstance(self.pdf_line_index, PdfLineIndex):
+            raise TypeError(
+                "AlignmentPageBuildSource.pdf_line_index must be PdfLineIndex."
             )
 
 
@@ -152,6 +159,9 @@ def alignment_page_build_source_from_document(
             "ocr_blocks_json",
             "source_pdf",
             "source_pdf_sha256",
+            "pdf_line_index_json",
+            "pdf_line_index_version",
+            "pdf_line_index_source_pdf_sha256",
         ),
         context=context,
     )
@@ -163,7 +173,7 @@ def alignment_page_build_source_from_document(
 
     assert isinstance(artifact.source_pdf, bytes)
     try:
-        content = CanonicalOcrContent.from_external(
+        content = CanonicalOcrContent.from_persisted(
             markdown=artifact.ocr_markdown,
             blocks=artifact.ocr_blocks_json,
         )
@@ -177,6 +187,10 @@ def alignment_page_build_source_from_document(
                     field_name="source_pdf_sha256",
                     context=context,
                 ),
+            ),
+            pdf_line_index=require_pdf_line_index_artifact(
+                artifact,
+                document_id=document_id,
             ),
         )
     except TypeError as exc:

@@ -30,7 +30,9 @@ from app.documents.alignment.sources import (
 )
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentArtifactRepository
+from app.documents.repositories.alignment import DocumentAlignmentRepository
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.ocr_source import load_pdf_backed_ocr_layout_source
 from app.ingestion.ocr import (
     DocumentOcrService,
     OcrSourcePdf,
@@ -54,12 +56,30 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.selection.alignment import AlignmentSourceUnsupportedError
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.factories import default_ocr_source_pdf
+from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
+
+
+@pytest.fixture(autouse=True)
+def _use_readable_pdf_line_index_for_fake_pdf_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> PdfLineIndex:
+    """Keep orchestration tests focused while their providers use marker bytes."""
+
+    line_index = build_pdf_line_index(default_ocr_source_pdf())
+    monkeypatch.setattr(
+        "app.ingestion.ocr.build_pdf_line_index",
+        lambda _source_pdf: line_index,
+    )
+    return line_index
 
 
 class _FakeGlmParseResponse:
@@ -385,7 +405,10 @@ def _payload_subset(
 
 
 async def test_document_ocr_service_persists_results(
-    session_factory, app_factory, monkeypatch
+    session_factory,
+    app_factory,
+    monkeypatch,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
@@ -439,11 +462,96 @@ async def test_document_ocr_service_persists_results(
             artifact.source_pdf_sha256
             == expected_source.source_hashes.source_pdf_sha256
         )
+        assert artifact.pdf_line_index_json == (
+            _use_readable_pdf_line_index_for_fake_pdf_bytes.to_payload()
+        )
+        assert artifact.pdf_line_index_source_pdf_sha256 == (
+            expected_source.source_hashes.source_pdf_sha256
+        )
         assert "ocr_provider" not in DocumentArtifact.__table__.columns
         assert "ocr_provider_version" not in DocumentArtifact.__table__.columns
 
     assert provider.ready_calls == 1
     assert provider.parse_calls == 1
+
+
+async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    build_inputs: list[bytes] = []
+
+    def build_once(source_pdf: bytes) -> PdfLineIndex:
+        build_inputs.append(source_pdf)
+        return _use_readable_pdf_line_index_for_fake_pdf_bytes
+
+    monkeypatch.setattr("app.ingestion.ocr.build_pdf_line_index", build_once)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
+
+    await DocumentOcrService(
+        session_factory, provider=_FakeProvider()
+    ).process_document(document_id)
+    first = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+    second = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert build_inputs == [b"%PDF-1.4 fake"]
+    assert first.ocr_source.pdf_line_index == second.ocr_source.pdf_line_index
+
+
+async def test_successful_ocr_alignment_replaces_pages_once(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_fixture = alignment_source_fixture("Mapped OCR text.")
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=source_fixture.source_pdf
+    )
+
+    class _FixtureProvider(_FakeProvider):
+        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+            assert source_pdf == source_fixture.source_pdf
+            return OcrParseResult(
+                content=CanonicalOcrContent.from_admitted(
+                    markdown=source_fixture.markdown_text,
+                    blocks=source_fixture.ocr_blocks,
+                )
+            )
+
+    delete_calls: list[UUID] = []
+    original_delete = DocumentAlignmentRepository.delete_alignment_pages
+
+    async def count_delete(self, *, document_id: UUID) -> None:
+        delete_calls.append(document_id)
+        await original_delete(self, document_id=document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.build_pdf_line_index", build_pdf_line_index)
+    monkeypatch.setattr(
+        DocumentAlignmentRepository,
+        "delete_alignment_pages",
+        count_delete,
+    )
+
+    await DocumentOcrService(
+        session_factory, provider=_FixtureProvider()
+    ).process_document(document_id)
+
+    assert delete_calls == [document_id]
+    await _assert_document_status(
+        session_factory, document_id, DocumentStatus.ocr_ready
+    )
 
 
 async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixture(
@@ -564,6 +672,7 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
 
 async def test_mineru_provider_service_preserves_canonical_persistence_and_hashes(
     monkeypatch,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = uuid4()
     source_pdf = b"%PDF-1.4 fake"
@@ -717,11 +826,13 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     assert stored_inputs == {
         "document_id": document_id,
         "source": expected_source,
+        "pdf_line_index": _use_readable_pdf_line_index_for_fake_pdf_bytes,
     }
     assert alignment_inputs == {
         "source": AlignmentPageBuildSource(
             document_id=document_id,
             source=expected_source,
+            pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
         ),
         "commit_on_success": False,
     }
@@ -734,6 +845,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
 async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
     session_factory,
     app_factory,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     source_pdf = b"%PDF exact MinerU source"
@@ -775,6 +887,7 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
         await DocumentArtifactRepository(session).store_ocr_success_artifact(
             document_id=document_id,
             source=source,
+            pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
         )
         await session.commit()
 
@@ -805,6 +918,7 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     source_pdf = b"%PDF mutation-isolated source"
@@ -842,6 +956,7 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 source=source,
+                pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
             )
             await session.commit()
 
@@ -1337,20 +1452,19 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "expected_exception"),
     [
-        pytest.param("runtime", id="runtime alignment failure is warning"),
-        pytest.param("zero_page", id="zero-page alignment invariant is warning"),
+        pytest.param("runtime", RuntimeError, id="runtime alignment failure"),
+        pytest.param("invariant", AlignmentInvariantError, id="alignment invariant"),
     ],
 )
-async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(
+async def test_document_ocr_service_fails_on_unexpected_alignment_error(
     session_factory,
     app_factory,
     monkeypatch,
-    caplog,
     failure: str,
+    expected_exception: type[Exception],
 ) -> None:
-    """Alignment warnings catch fatal OCR regressions and lost error metadata."""
     document_id = await app_factory.create_ocr_pending_document()
 
     async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
@@ -1367,30 +1481,48 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
         alignment_build_or_replace=fail_build_or_replace_alignment_pages_from_source,
     )
 
-    with capture_app_logger(caplog, logging.WARNING, "app.ingestion.ocr"):
+    with pytest.raises(expected_exception):
         await service.process_document(document_id)
 
     await _assert_document_status(
         session_factory,
         document_id,
-        DocumentStatus.ocr_ready,
+        DocumentStatus.failed,
+    )
+
+
+async def test_document_ocr_service_records_expected_unsupported_alignment_warning(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    caplog,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+
+    async def reject_unsupported_source(self, **kwargs):
+        del self, kwargs
+        raise AlignmentSourceUnsupportedError("source geometry is unsupported")
+
+    service = _ocr_service_with(
+        monkeypatch,
+        session_factory,
+        alignment_build_or_replace=reject_unsupported_source,
+    )
+
+    with capture_app_logger(caplog, logging.WARNING, "app.ingestion.ocr"):
+        await service.process_document(document_id)
+
+    await _assert_document_status(
+        session_factory, document_id, DocumentStatus.ocr_ready
     )
     warning = await _event_by_type(
         session_factory,
         document_id,
         "document_pipeline.ocr.alignment_build_or_replace.warning",
     )
-    expected_error_type = (
-        "RuntimeError" if failure == "runtime" else "AlignmentInvariantError"
-    )
-    expected_message = (
-        "alignment failed"
-        if failure == "runtime"
-        else f"Alignment build for document {document_id} produced no page shards."
-    )
     assert warning.level == "warning"
-    assert warning.error_type == expected_error_type
-    assert warning.error_message == expected_message
+    assert warning.error_type == "AlignmentSourceUnsupportedError"
+    assert warning.error_message == "source geometry is unsupported"
     assert warning.duration_ms is not None
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
     warning_logs = [

@@ -7,6 +7,11 @@ import pytest
 
 import doc_processing.layout.ocr_content as ocr_content_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
+from app.documents.repositories.artifacts import (
+    DocumentPdfLineIndexInvariantError,
+    DocumentPdfLineIndexStaleError,
+    DocumentPdfLineIndexUnavailableError,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.ocr_source import (
@@ -15,6 +20,10 @@ from app.documents.ocr_source import (
 )
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
+)
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
 )
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block
@@ -50,6 +59,7 @@ async def test_load_document_ocr_source_carries_canonical_content_and_hashes(
     assert source.ocr_markdown_sha256 == "a" * 64
     assert source.ocr_blocks_sha256 == "b" * 64
     assert source.source_pdf_sha256 == "c" * 64
+    assert source.pdf_line_index == build_pdf_line_index(source_pdf)
 
     copied_blocks = source.content.copy_blocks()
     copied_blocks[0][0]["content"] = "mutated"
@@ -94,7 +104,7 @@ async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
     assert [
         block["content"] for block in layout_source.layout_context.bbox_index["blocks"]
     ] == ["Document text."]
-    assert external_parse_calls == 1
+    assert external_parse_calls == 0
 
 
 async def test_document_ocr_source_rejects_pages_without_retained_blocks(
@@ -112,7 +122,7 @@ async def test_document_ocr_source_rejects_pages_without_retained_blocks(
             await load_document_ocr_source(session, document_id=document_id)
 
 
-async def test_document_ocr_source_rejects_malformed_persisted_blocks(
+async def test_document_ocr_source_mechanically_hydrates_canonical_persisted_blocks(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -125,8 +135,9 @@ async def test_document_ocr_source_rejects_malformed_persisted_blocks(
     )
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="extra keys"):
-            await load_document_ocr_source(session, document_id=document_id)
+        source = await load_document_ocr_source(session, document_id=document_id)
+
+    assert source.content.copy_blocks() == blocks
 
 
 async def test_load_document_ocr_source_missing_document_raises_pipeline_missing(
@@ -135,6 +146,62 @@ async def test_load_document_ocr_source_missing_document_raises_pipeline_missing
     async with session_factory() as session:
         with pytest.raises(DocumentPipelineDocumentMissing):
             await load_document_ocr_source(session, document_id=uuid4())
+
+
+async def test_load_document_ocr_source_requires_one_time_ocr_repair_for_old_row(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        include_pdf_line_index=False,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
+            await load_document_ocr_source(session, document_id=document_id)
+
+
+@pytest.mark.parametrize("stale_field", ["version", "source_digest"])
+async def test_load_document_ocr_source_rejects_stale_pdf_line_index(
+    session_factory,
+    stale_field: str,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        pdf_line_index_version=(
+            PDF_LINE_INDEX_VERSION + 1 if stale_field == "version" else None
+        ),
+        pdf_line_index_source_pdf_sha256=(
+            "f" * 64 if stale_field == "source_digest" else None
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentPdfLineIndexStaleError):
+            await load_document_ocr_source(session, document_id=document_id)
+
+
+async def test_load_document_ocr_source_rejects_partial_pdf_line_index_metadata(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+    )
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.pdf_line_index_version = None
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentPdfLineIndexInvariantError, match="partially"):
+            await load_document_ocr_source(session, document_id=document_id)
 
 
 async def _seed_document(
@@ -147,7 +214,15 @@ async def _seed_document(
     ocr_markdown_sha256: str | None = None,
     ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
+    include_pdf_line_index: bool = True,
+    pdf_line_index_version: int | None = None,
+    pdf_line_index_source_pdf_sha256: str | None = None,
 ) -> None:
+    stored_source_pdf = (
+        source_pdf if source_pdf is not None else default_ocr_source_pdf()
+    )
+    stored_source_pdf_sha256 = source_pdf_sha256 or "d" * 64
+    line_index = build_pdf_line_index(stored_source_pdf)
     async with session_factory() as session:
         session.add(
             Document(
@@ -162,16 +237,29 @@ async def _seed_document(
         session.add(
             DocumentArtifact(
                 document_id=document_id,
-                source_pdf=(
-                    source_pdf if source_pdf is not None else default_ocr_source_pdf()
-                ),
+                source_pdf=stored_source_pdf,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks
                 if blocks is not None
                 else [[canonical_ocr_block(markdown)]],
                 ocr_markdown_sha256=ocr_markdown_sha256,
                 ocr_blocks_sha256=ocr_blocks_sha256,
-                source_pdf_sha256=source_pdf_sha256,
+                source_pdf_sha256=stored_source_pdf_sha256,
+                pdf_line_index_json=(
+                    line_index.to_payload() if include_pdf_line_index else None
+                ),
+                pdf_line_index_version=(
+                    pdf_line_index_version
+                    if pdf_line_index_version is not None
+                    else PDF_LINE_INDEX_VERSION
+                )
+                if include_pdf_line_index
+                else None,
+                pdf_line_index_source_pdf_sha256=(
+                    pdf_line_index_source_pdf_sha256 or stored_source_pdf_sha256
+                )
+                if include_pdf_line_index
+                else None,
             )
         )
         await session.commit()

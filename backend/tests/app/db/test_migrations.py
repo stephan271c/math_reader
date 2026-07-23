@@ -168,6 +168,15 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "embedding",
         }.issubset(document_chunk_columns)
 
+        artifact_columns = {
+            column["name"] for column in inspector.get_columns("document_artifacts")
+        }
+        assert {
+            "pdf_line_index_json",
+            "pdf_line_index_version",
+            "pdf_line_index_source_pdf_sha256",
+        }.issubset(artifact_columns)
+
         chat_message_turn_fks = [
             foreign_key
             for foreign_key in inspector.get_foreign_keys("chat_messages")

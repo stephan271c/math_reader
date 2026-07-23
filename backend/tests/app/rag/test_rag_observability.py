@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -10,6 +11,7 @@ from app.core.config import Settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repositories.artifacts import DocumentPdfLineIndexUnavailableError
 from app.observability.models import ObservabilityEvent
 from app.rag.drafts import RagSourceSnapshot
 from app.rag.indexing import RAGIndexingService
@@ -18,7 +20,10 @@ from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
@@ -291,6 +296,7 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
         session_factory,
         document_id=document_id,
         source_pdf=b"not a readable PDF",
+        include_pdf_line_index=False,
     )
 
     service = RAGIndexingService(
@@ -298,7 +304,7 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
         Settings(_env_file=None, embedding_model_name="test-embedding-model"),
     )
 
-    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
+    with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
         await service.run_rag_chunking(
             document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
@@ -308,9 +314,9 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
     event_by_type = {event.event_type: event for event in events}
     assert "document_pipeline.rag.input_load.started" in event_by_type
     failed = event_by_type["document_pipeline.rag.input_load.failed"]
-    assert failed.error_type == "DocumentLayoutSourcePdfError"
-    assert failed.payload_json["error_type"] == "DocumentLayoutSourcePdfError"
-    assert "opened as a PDF" in failed.payload_json["error_message"]
+    assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
+    assert failed.payload_json["error_type"] == "DocumentPdfLineIndexUnavailableError"
+    assert "retry OCR" in failed.payload_json["error_message"]
     assert "document_pipeline.rag.chunking.started" not in event_by_type
 
     async with session_factory() as session:
@@ -569,6 +575,7 @@ async def _seed_document(
     ocr_markdown_sha256: str | None = None,
     ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
+    include_pdf_line_index: bool = True,
 ) -> None:
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
@@ -584,17 +591,23 @@ async def _seed_document(
                 status=DocumentStatus.statements_ready,
             )
         )
-        session.add(
-            DocumentArtifact(
-                document_id=document_id,
-                source_pdf=source_pdf,
-                ocr_markdown=markdown,
-                ocr_markdown_sha256=ocr_markdown_sha256,
-                ocr_blocks_json=blocks,
-                ocr_blocks_sha256=ocr_blocks_sha256,
-                source_pdf_sha256=source_pdf_sha256,
-            )
+        stored_source_pdf_sha256 = (
+            source_pdf_sha256 or hashlib.sha256(source_pdf).hexdigest()
         )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=source_pdf,
+            ocr_markdown=markdown,
+            ocr_markdown_sha256=ocr_markdown_sha256,
+            ocr_blocks_json=blocks,
+            ocr_blocks_sha256=ocr_blocks_sha256,
+            source_pdf_sha256=stored_source_pdf_sha256,
+        )
+        if include_pdf_line_index:
+            artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
+            artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+            artifact.pdf_line_index_source_pdf_sha256 = stored_source_pdf_sha256
+        session.add(artifact)
         await session.flush()
         if index_statements:
             statement = markdown or "Theorem 1."

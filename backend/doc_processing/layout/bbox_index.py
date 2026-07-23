@@ -360,7 +360,7 @@ def _empty_page_local_index(document_id: str) -> PageLocalBboxIndex:
 
 def build_document_statement_bbox_index(
     document_id: str,
-    payload: OcrBlocksPayload,
+    payload: OcrBlocksView,
 ) -> DocumentBboxIndex:
     index = _empty_document_index(document_id)
     tag_to_blocks: dict[str, list[int]] = defaultdict(list)

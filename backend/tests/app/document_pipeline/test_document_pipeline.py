@@ -39,6 +39,7 @@ from doc_processing.extraction.contracts import (
 )
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
@@ -722,6 +723,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         document = await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
             source=source,
+            pdf_line_index=build_pdf_line_index(source.source_pdf),
         )
         await session.commit()
         assert document.status == DocumentStatus.ocr_ready
@@ -768,7 +770,8 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
         assert statements == []
         assert chunks == []
-        assert alignment_pages == []
+        # The replacement operation owns the one delete; stale rows cannot be served.
+        assert len(alignment_pages) == 1
 
 
 async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pdf(
@@ -800,6 +803,7 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
             source=source,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
         await session.commit()
 
@@ -812,6 +816,10 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
         assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
         assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256
+        assert (
+            artifact.pdf_line_index_json
+            == build_pdf_line_index(source_pdf).to_payload()
+        )
 
 
 async def test_statement_rerun_clears_existing_rag_until_reindex(

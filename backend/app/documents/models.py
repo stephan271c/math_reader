@@ -33,6 +33,7 @@ from app.documents.enums import DocumentChatAnchorSource, DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.pdf_line_index import PdfLineIndexPayload
 
 if TYPE_CHECKING:
     from app.projects.models import ProjectDocument
@@ -137,6 +138,18 @@ class DocumentArtifact(TimestampMixin, Base):
     )
     source_pdf_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
+    )
+    pdf_line_index_json: Mapped[PdfLineIndexPayload | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    pdf_line_index_version: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+    pdf_line_index_source_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64),
+        nullable=True,
     )
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),

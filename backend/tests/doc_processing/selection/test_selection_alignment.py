@@ -244,7 +244,13 @@ def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(
     monkeypatch.setattr(CanonicalOcrContent, "copy_blocks", unexpected_copy)
 
     source = AlignmentSourceSnapshot(content=content, source_pdf=source_pdf)
-    shards = list(iter_alignment_page_shards(document_id="test-doc", source=source))
+    shards = list(
+        iter_alignment_page_shards(
+            document_id="test-doc",
+            source=source,
+            pdf_line_index=build_pdf_line_index(source_pdf),
+        )
+    )
 
     assert len(shards) == 1
     assert shards[0].source_hashes == source.source_hashes
@@ -367,6 +373,7 @@ def _page_alignment_json(
                 ),
                 source_pdf=source_pdf,
             ),
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
     )
     assert len(shards) == 1
@@ -457,6 +464,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=source_fixture.source_pdf,
                 ),
+                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
         )
 
@@ -495,6 +503,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=source_fixture.source_pdf,
                 ),
+                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
         )
         shard2 = next(
@@ -507,6 +516,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=source_fixture.source_pdf,
                 ),
+                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
         )
 
@@ -544,6 +554,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=source,
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
         )
 
@@ -594,6 +605,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=pdf_bytes,
                 ),
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
         )
         assert [shard.page_index for shard in shards] == [0, 1]
@@ -670,6 +682,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=pdf_bytes,
                 ),
+                pdf_line_index=pdf_line_index,
             )
         )
         page_one_shard = next(shard for shard in shards if shard.page_index == 1)
@@ -718,6 +731,7 @@ class TestIterAlignmentPageShards:
                     ),
                     source_pdf=pdf_bytes,
                 ),
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
         )
 

@@ -8,6 +8,10 @@ from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repositories.artifacts import (
+    DocumentPdfLineIndexUnavailableError,
+    set_artifact_source_hashes,
+)
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from doc_processing.extraction.contracts import (
@@ -15,7 +19,10 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
@@ -27,6 +34,7 @@ async def _seed_document(
     markdown: str,
     blocks: object,
     source_pdf: bytes | None = None,
+    include_pdf_line_index: bool = True,
 ) -> None:
     source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
     async with session_factory() as session:
@@ -44,6 +52,12 @@ async def _seed_document(
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
         )
+        set_artifact_source_hashes(artifact)
+        if include_pdf_line_index:
+            pdf_line_index = build_pdf_line_index(source_pdf)
+            artifact.pdf_line_index_json = pdf_line_index.to_payload()
+            artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+            artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
         session.add(document)
         session.add(artifact)
         await session.commit()
@@ -125,7 +139,7 @@ def _persisted_payload_text(
     return " ".join(str(value) for value in values)
 
 
-async def test_statement_extraction_rejects_malformed_persisted_ocr_blocks_at_load(
+async def test_statement_extraction_trusts_application_written_persisted_ocr_blocks(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -137,21 +151,17 @@ async def test_statement_extraction_rejects_malformed_persisted_ocr_blocks_at_lo
         blocks=_provider_rejected_persisted_blocks(source_text),
     )
 
-    with pytest.raises(ValueError, match="extra keys"):
-        await StatementExtractionService(session_factory).run_statement_extraction(
-            document_id=document_id,
-            config=StatementPipelineConfig(),
-            extraction_payloads=[_empty_normalized_extraction_payload()],
-        )
+    await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[_empty_normalized_extraction_payload()],
+    )
 
     events = await _statement_observability_events(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
-    failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
-    assert failed.error_type == "ValueError"
-    assert failed.error_message is not None
-    assert "extra keys" in failed.error_message
+    assert "document_pipeline.statement_extraction.source_ocr.loaded" in event_by_type
     assert (
-        "document_pipeline.statement_extraction.source_ocr.loaded" not in event_by_type
+        "document_pipeline.statement_extraction.source_ocr.failed" not in event_by_type
     )
 
 
@@ -278,7 +288,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert '{"response": []}' not in persisted_json
 
 
-async def test_statement_extraction_rejects_unopenable_source_pdf_at_input_boundary(
+async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -289,9 +299,10 @@ async def test_statement_extraction_rejects_unopenable_source_pdf_at_input_bound
         markdown=source_text,
         blocks=canonical_ocr_payload(source_text, index=1),
         source_pdf=b"not a readable PDF",
+        include_pdf_line_index=False,
     )
 
-    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
+    with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
         await StatementExtractionService(session_factory).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
@@ -301,9 +312,9 @@ async def test_statement_extraction_rejects_unopenable_source_pdf_at_input_bound
     events = await _statement_observability_events(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
     failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
-    assert failed.error_type == "DocumentLayoutSourcePdfError"
+    assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
     assert failed.error_message is not None
-    assert "opened as a PDF" in failed.error_message
+    assert "retry OCR" in failed.error_message
     assert (
         "document_pipeline.statement_extraction.extraction_pipeline.started"
         not in event_by_type

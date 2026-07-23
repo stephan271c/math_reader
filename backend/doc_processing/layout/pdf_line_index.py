@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NotRequired, TypedDict, cast
 
@@ -90,6 +90,8 @@ _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
         "\u03a9": " omega ",
     }
 )
+
+PDF_LINE_INDEX_VERSION = 1
 
 
 class PdfLineIndexBuildError(ValueError):
@@ -276,7 +278,7 @@ class PdfLineIndex:
         object.__setattr__(self, "page_to_lines", page_to_lines)
 
     @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> PdfLineIndex:
+    def from_payload(cls, payload: Mapping[str, Any]) -> PdfLineIndex:
         pages_payload = payload["pages"]
         lines_payload = payload["lines"]
         if not isinstance(pages_payload, list) or not isinstance(lines_payload, list):
@@ -302,6 +304,18 @@ class PdfLineIndex:
             "lines": [line.to_payload() for line in self.lines],
         }
         return payload
+
+    def page_view(self, page_index: int) -> PdfLineIndex:
+        """Return a page-local immutable-record view without rebuilding geometry."""
+
+        positions = self.page_to_lines.get(page_index)
+        if positions is None:
+            raise KeyError(page_index)
+        page_meta = next(page for page in self.pages if page.page_index == page_index)
+        return PdfLineIndex(
+            pages=[page_meta],
+            lines=[self.lines[position] for position in positions],
+        )
 
 
 def normalize_geometry_match_text(text: Any) -> str:
@@ -440,6 +454,7 @@ def build_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
 
 
 __all__ = [
+    "PDF_LINE_INDEX_VERSION",
     "PdfLine",
     "PdfLineIndex",
     "PdfLineIndexPayload",

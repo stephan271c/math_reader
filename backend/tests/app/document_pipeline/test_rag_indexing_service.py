@@ -19,6 +19,7 @@ from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
@@ -132,9 +133,9 @@ async def test_document_pipeline_service_stores_rag_chunks(
                 "skipped_examples": [],
             },
             "source_hashes": {
-                "ocr_markdown_sha256": None,
-                "ocr_blocks_sha256": None,
-                "source_pdf_sha256": None,
+                "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+                "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+                "source_pdf_sha256": artifact.source_pdf_sha256,
             },
         }
         assert artifact.rag_manifest_json == expected_manifest
@@ -416,6 +417,7 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
         await DocumentPipelineStateService(replacement_session).store_ocr_success(
             document_id=document_id,
             source=replacement_source,
+            pdf_line_index=build_pdf_line_index(replacement_source.source_pdf),
         )
 
         stale_persistence = asyncio.create_task(

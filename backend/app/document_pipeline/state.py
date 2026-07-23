@@ -12,7 +12,6 @@ from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
-from app.documents.repositories.alignment import DocumentAlignmentRepository
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
@@ -21,6 +20,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.layout.pdf_line_index import PdfLineIndex
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -140,6 +140,7 @@ class DocumentPipelineStateService:
         *,
         document_id: UUID,
         source: AlignmentSourceSnapshot,
+        pdf_line_index: PdfLineIndex,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
         """Store OCR success and invalidate outputs derived from older OCR.
@@ -157,6 +158,7 @@ class DocumentPipelineStateService:
         await DocumentArtifactRepository(self.session).store_ocr_success_artifact(
             document_id=document_id,
             source=source,
+            pdf_line_index=pdf_line_index,
         )
         document.status = status
         document.processing_progress_json = None
@@ -167,9 +169,6 @@ class DocumentPipelineStateService:
         )
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
-        await DocumentAlignmentRepository(self.session).delete_alignment_pages(
-            document_id=document_id
         )
         await self.session.flush()
         await self.session.refresh(document)

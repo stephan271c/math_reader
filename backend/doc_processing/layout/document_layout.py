@@ -6,7 +6,7 @@ from typing import TypeAlias
 
 from doc_processing.layout.bbox_index import (
     DocumentBboxIndex,
-    OcrBlocksPayload,
+    OcrBlocksView,
     build_document_statement_bbox_index,
 )
 
@@ -40,7 +40,7 @@ def build_document_layout_context(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload | None,
+    ocr_blocks: OcrBlocksView | None,
     pdf_line_index: PdfLineIndex,
 ) -> PdfBackedDocumentLayoutContext:
     bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
@@ -59,7 +59,7 @@ def build_pdf_backed_document_layout_context(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload | None,
+    ocr_blocks: OcrBlocksView | None,
     source_pdf: bytes,
 ) -> PdfBackedDocumentLayoutContext:
     try:
@@ -79,7 +79,7 @@ def build_text_document_layout_context(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload | None,
+    ocr_blocks: OcrBlocksView | None,
 ) -> TextDocumentLayoutContext:
     bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
     return TextDocumentLayoutContext(
@@ -94,7 +94,7 @@ def build_text_document_layout_context(
 def _build_bbox_index(
     *,
     document_id: str,
-    ocr_blocks: OcrBlocksPayload | None,
+    ocr_blocks: OcrBlocksView | None,
 ) -> DocumentBboxIndex | None:
     return (
         build_document_statement_bbox_index(document_id, ocr_blocks)

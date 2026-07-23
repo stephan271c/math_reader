@@ -17,6 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    PdfLineIndex,
+)
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     AlignmentSourceHashes,
@@ -93,6 +97,63 @@ def require_ocr_text_artifact(
     if artifact.ocr_blocks_json is None:
         raise ValueError(f"Document {document_id} does not have OCR blocks available.")
     return artifact
+
+
+class DocumentPdfLineIndexUnavailableError(ValueError):
+    """A pre-index-artifact OCR row must be repaired by retrying OCR once."""
+
+
+class DocumentPdfLineIndexStaleError(ValueError):
+    """Stored PDF geometry does not belong to the current source revision."""
+
+
+class DocumentPdfLineIndexInvariantError(ValueError):
+    """Current application-written PDF geometry cannot be mechanically hydrated."""
+
+
+def require_pdf_line_index_artifact(
+    artifact: DocumentArtifact,
+    *,
+    document_id: UUID,
+) -> PdfLineIndex:
+    """Hydrate the canonical index or require an explicit OCR repair boundary."""
+
+    payload = artifact.pdf_line_index_json
+    version = artifact.pdf_line_index_version
+    index_source_pdf_sha256 = artifact.pdf_line_index_source_pdf_sha256
+    field_presence = (
+        payload is not None,
+        version is not None,
+        index_source_pdf_sha256 is not None,
+    )
+    if not any(field_presence):
+        raise DocumentPdfLineIndexUnavailableError(
+            f"Document {document_id} OCR artifact predates the persisted PDF line "
+            "index; retry OCR once to repair it."
+        )
+    if not all(field_presence):
+        raise DocumentPdfLineIndexInvariantError(
+            f"Document {document_id} has partially populated PDF line index metadata."
+        )
+    assert payload is not None
+    assert version is not None
+    assert index_source_pdf_sha256 is not None
+    if version != PDF_LINE_INDEX_VERSION:
+        raise DocumentPdfLineIndexStaleError(
+            f"Document {document_id} PDF line index version {version} is not "
+            f"supported; expected {PDF_LINE_INDEX_VERSION}."
+        )
+    if index_source_pdf_sha256 != artifact.source_pdf_sha256:
+        raise DocumentPdfLineIndexStaleError(
+            f"Document {document_id} PDF line index does not match the current "
+            "source PDF digest."
+        )
+    try:
+        return PdfLineIndex.from_payload(payload)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DocumentPdfLineIndexInvariantError(
+            f"Document {document_id} has an invalid current PDF line index."
+        ) from exc
 
 
 class DocumentArtifactRepository:
@@ -185,6 +246,7 @@ class DocumentArtifactRepository:
         *,
         document_id: UUID,
         source: AlignmentSourceSnapshot,
+        pdf_line_index: PdfLineIndex,
     ) -> None:
         """Upsert OCR source payloads and matching hashes from one snapshot."""
 
@@ -193,6 +255,9 @@ class DocumentArtifactRepository:
             "source_pdf": source.source_pdf,
             "ocr_markdown": source.content.markdown,
             "ocr_blocks_json": source.content.copy_blocks(),
+            "pdf_line_index_json": pdf_line_index.to_payload(),
+            "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
+            "pdf_line_index_source_pdf_sha256": (source_hashes.source_pdf_sha256),
             # OCR replacement invalidates manifests derived from previous text.
             "rag_manifest_json": None,
             **source_hashes.as_artifact_update(),

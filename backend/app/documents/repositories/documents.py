@@ -101,6 +101,9 @@ class DocumentsRepository:
                     DocumentArtifact.ocr_markdown_sha256,
                     DocumentArtifact.ocr_blocks_sha256,
                     DocumentArtifact.source_pdf_sha256,
+                    DocumentArtifact.pdf_line_index_json,
+                    DocumentArtifact.pdf_line_index_version,
+                    DocumentArtifact.pdf_line_index_source_pdf_sha256,
                 ),
             )
             .where(Document.id == document_id)
@@ -151,6 +154,9 @@ class DocumentsRepository:
             DocumentArtifact.ocr_blocks_json,
             DocumentArtifact.source_pdf,
             DocumentArtifact.source_pdf_sha256,
+            DocumentArtifact.pdf_line_index_json,
+            DocumentArtifact.pdf_line_index_version,
+            DocumentArtifact.pdf_line_index_source_pdf_sha256,
         )
         if document is None:
             return None

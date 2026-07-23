@@ -7,9 +7,13 @@ import pytest
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.pdf_line_index import (
+    PdfLineIndex,
+    PdfLineIndexBuildError,
+    build_pdf_line_index,
+)
 from doc_processing.selection.alignment import (
-    AlignmentBuildInvariantError,
+    AlignmentSourceUnsupportedError,
     iter_alignment_page_shards,
 )
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
@@ -57,7 +61,7 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content="OCR-backed page.")]]
 
     with pytest.raises(
-        AlignmentBuildInvariantError,
+        AlignmentSourceUnsupportedError,
         match=(r"document_id='test-doc'.*pdf_page_count=2.*ocr_page_count=1"),
     ):
         list(
@@ -70,6 +74,7 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
                     ),
                     source_pdf=pdf_bytes,
                 ),
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
         )
 
@@ -79,8 +84,8 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        AlignmentBuildInvariantError,
-        match=r"requires readable source PDF for document_id='test-doc'",
+        PdfLineIndexBuildError,
+        match=r"could not be opened",
     ):
         list(
             iter_alignment_page_shards(
@@ -92,6 +97,7 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
                     ),
                     source_pdf=b"not a readable PDF",
                 ),
+                pdf_line_index=build_pdf_line_index(b"not a readable PDF"),
             )
         )
 
@@ -101,11 +107,8 @@ def test_zero_page_source_pdf_fails_fast() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        AlignmentBuildInvariantError,
-        match=(
-            r"requires a source PDF with at least one page "
-            r"for document_id='test-doc'"
-        ),
+        AlignmentSourceUnsupportedError,
+        match=r"pdf_page_count=0.*ocr_page_count=1",
     ):
         list(
             iter_alignment_page_shards(
@@ -117,6 +120,7 @@ def test_zero_page_source_pdf_fails_fast() -> None:
                     ),
                     source_pdf=_build_zero_page_pdf_bytes(),
                 ),
+                pdf_line_index=PdfLineIndex(pages=[], lines=[]),
             )
         )
 
@@ -127,7 +131,7 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        AlignmentBuildInvariantError,
+        AlignmentSourceUnsupportedError,
         match=(
             r"document_id='test-doc'.*page_index=0|"
             r"page_index=0.*document_id='test-doc'"
@@ -143,6 +147,7 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
                     ),
                     source_pdf=pdf_bytes,
                 ),
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
         )
 
@@ -189,6 +194,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
                 ),
                 source_pdf=pdf_bytes,
             ),
+            pdf_line_index=pdf_line_index,
         )
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import cast
 
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
@@ -98,6 +99,24 @@ class CanonicalOcrContent:
         return cls.from_owned_admitted(
             markdown=markdown,
             blocks=parse_external_ocr_blocks_payload(blocks),
+        )
+
+    @classmethod
+    def from_persisted(
+        cls,
+        *,
+        markdown: object,
+        blocks: object,
+    ) -> CanonicalOcrContent:
+        """Mechanically hydrate canonical application-written SQL values."""
+
+        if not isinstance(markdown, str):
+            raise ValueError("Stored OCR markdown has an invalid canonical shape.")
+        if not isinstance(blocks, list):
+            raise ValueError("Stored OCR blocks have an invalid canonical shape.")
+        return cls.from_owned_admitted(
+            markdown=markdown,
+            blocks=cast(OcrBlocksPayload, blocks),
         )
 
     def copy_blocks(self) -> OcrBlocksPayload:

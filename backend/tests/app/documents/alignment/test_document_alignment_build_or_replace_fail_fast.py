@@ -24,6 +24,10 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
@@ -122,6 +126,9 @@ async def _create_document_artifact_with_stale_alignment_page(
                 ocr_markdown_sha256=original_hashes[0],
                 ocr_blocks_sha256=original_hashes[1],
                 source_pdf_sha256=original_hashes[2],
+                pdf_line_index_json=build_pdf_line_index(source_pdf).to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+                pdf_line_index_source_pdf_sha256=original_hashes[2],
             )
         )
         session.add(
@@ -409,6 +416,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
                     ),
                     source_pdf=source_pdf,
                 ),
+                pdf_line_index=build_pdf_line_index(source_pdf),
             ),
             session=session,
             commit_on_success=False,
@@ -473,7 +481,12 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
                 ocr_blocks_json=ocr_blocks,
                 ocr_markdown_sha256="a" * 64,
                 ocr_blocks_sha256="b" * 64,
-                source_pdf_sha256="c" * 64,
+                source_pdf_sha256=source_hashes.source_pdf_sha256,
+                pdf_line_index_json=build_pdf_line_index(
+                    source_fixture.source_pdf
+                ).to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+                pdf_line_index_source_pdf_sha256=source_hashes.source_pdf_sha256,
             )
         )
         session.add(
@@ -704,6 +717,11 @@ async def test_build_or_replace_all_alignment_pages_for_document_rolls_back_arti
                 ocr_markdown_sha256="a" * 64,
                 ocr_blocks_sha256="b" * 64,
                 source_pdf_sha256="c" * 64,
+                pdf_line_index_json=build_pdf_line_index(
+                    source_fixture.source_pdf
+                ).to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+                pdf_line_index_source_pdf_sha256="c" * 64,
             )
         )
         await session.commit()
@@ -754,6 +772,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
                         ),
                         source_pdf=source_fixture.source_pdf,
                     ),
+                    pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
                 session=session,
                 commit_on_success=False,
@@ -794,6 +813,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
                         ),
                         source_pdf=source_fixture.source_pdf,
                     ),
+                    pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
                 session=session,
                 commit_on_success=False,
@@ -836,6 +856,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
                         ),
                         source_pdf=source_fixture.source_pdf,
                     ),
+                    pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
                 session=session,
             )
@@ -868,6 +889,7 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
                         ),
                         source_pdf=source_fixture.source_pdf,
                     ),
+                    pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
                 session=session,
                 commit_on_success=False,
@@ -917,6 +939,7 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
                         ),
                         source_pdf=source_fixture.source_pdf,
                     ),
+                    pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
                 session=session,
                 commit_on_success=False,

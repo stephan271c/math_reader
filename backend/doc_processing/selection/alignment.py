@@ -14,8 +14,6 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TypeGuard, TypedDict
 
-import pymupdf
-
 from doc_processing.layout.bbox_index import (
     OcrBlocksView,
     build_selection_page_geometry_bbox_index,
@@ -49,8 +47,6 @@ from doc_processing.layout.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
     PdfPageMeta,
-    build_pdf_page_line_index,
-    iter_pdf_document_pages,
     normalize_geometry_match_text,
 )
 from doc_processing.matching.tokens import (
@@ -77,6 +73,10 @@ logger = logging.getLogger(__name__)
 
 class AlignmentBuildInvariantError(ValueError):
     """Alignment build parts violated the serializer contract."""
+
+
+class AlignmentSourceUnsupportedError(ValueError):
+    """Canonical OCR/PDF geometry cannot produce useful selection alignment."""
 
 
 class _BuiltAlignmentLineJson(TypedDict):
@@ -596,40 +596,19 @@ def _global_block_start_for_page(
     return retained_block_starts[page_index]
 
 
-def _open_required_pdf_document(
-    *,
-    document_id: str,
-    source_pdf: bytes,
-) -> pymupdf.Document:
-    try:
-        document = pymupdf.open(stream=source_pdf, filetype="pdf")
-    except Exception as exc:
-        raise AlignmentBuildInvariantError(
-            f"Alignment requires readable source PDF for document_id={document_id!r}."
-        ) from exc
-
-    if len(document) == 0:
-        document.close()
-        raise AlignmentBuildInvariantError(
-            "Alignment requires a source PDF with at least one page "
-            f"for document_id={document_id!r}."
-        )
-
-    return document
-
-
 def _iter_required_pdf_line_index_pages(
     *,
     document_id: str,
-    document: pymupdf.Document,
+    pdf_line_index: PdfLineIndex,
 ) -> Iterator[PdfLineIndex]:
-    global_line_index = 0
-    for page_index, page in iter_pdf_document_pages(document):
-        page_line_index, global_line_index = build_pdf_page_line_index(
-            page_index=page_index,
-            page=page,
-            global_line_start=global_line_index,
-        )
+    for page_index, _page in enumerate(pdf_line_index.pages):
+        try:
+            page_line_index = pdf_line_index.page_view(page_index)
+        except KeyError as exc:
+            raise AlignmentBuildInvariantError(
+                "Alignment PDF line index pages must be contiguous and zero-based "
+                f"for document_id={document_id!r}."
+            ) from exc
         _required_pdf_page_meta(
             page_line_index,
             expected_page_index=page_index,
@@ -672,7 +651,7 @@ def _raise_if_blank_pdf_page_has_ocr_blocks(
     if pdf_lines or ocr_blocks[page_index] == []:
         return
 
-    raise AlignmentBuildInvariantError(
+    raise AlignmentSourceUnsupportedError(
         "Alignment blank PDF page has non-empty OCR blocks "
         f"for document_id={document_id!r}, page_index={page_index}."
     )
@@ -739,70 +718,63 @@ def iter_alignment_page_shards(
     *,
     document_id: str,
     source: AlignmentSourceSnapshot,
+    pdf_line_index: PdfLineIndex,
 ) -> Iterator[AlignmentPageShard]:
     """Yield canonical page-sharded alignment JSON payloads.
 
     Build-time flow:
     1. hash source inputs for currentness validation;
-    2. extract rendered PDF line pages from the source PDF;
+    2. derive page-local views from the canonical PDF line index;
     3. build a page-local OCR geometry index;
     4. align OCR markdown fragments to candidate PDF lines;
     5. attach fragment offsets to line records and emit shard JSON.
     """
     markdown_text = source.content.markdown
     ocr_blocks = source.content.borrow_blocks()
-    source_pdf = source.source_pdf
     source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
-    document = _open_required_pdf_document(
-        document_id=document_id,
-        source_pdf=source_pdf,
-    )
-    try:
-        pdf_page_count = len(document)
-        ocr_page_count = len(ocr_blocks)
-        if pdf_page_count != ocr_page_count:
-            raise AlignmentBuildInvariantError(
-                "Alignment PDF/OCR page-count mismatch "
-                f"document_id={document_id!r} "
-                f"pdf_page_count={pdf_page_count} "
-                f"ocr_page_count={ocr_page_count}."
-            )
+    pdf_page_count = len(pdf_line_index.pages)
+    ocr_page_count = len(ocr_blocks)
+    if pdf_page_count != ocr_page_count:
+        raise AlignmentSourceUnsupportedError(
+            "Alignment PDF/OCR page-count mismatch "
+            f"document_id={document_id!r} "
+            f"pdf_page_count={pdf_page_count} "
+            f"ocr_page_count={ocr_page_count}."
+        )
 
-        markdown_cursor = 0
-        previous_page_markdown_start: int | None = None
+    markdown_cursor = 0
+    previous_page_markdown_start: int | None = None
 
-        for page_index, pdf_line_index in enumerate(
-            _iter_required_pdf_line_index_pages(
-                document_id=document_id,
-                document=document,
-            )
-        ):
-            _raise_if_blank_pdf_page_has_ocr_blocks(
-                document_id=document_id,
-                page_index=page_index,
-                pdf_line_index=pdf_line_index,
-                ocr_blocks=ocr_blocks,
-            )
-            page_markdown_start = markdown_cursor
-            shard, markdown_cursor = _build_alignment_shard_for_page(
-                document_id=document_id,
-                markdown_text=markdown_text,
-                ocr_blocks=ocr_blocks,
-                page_index=page_index,
-                global_block_start=_global_block_start_for_page(
-                    retained_block_starts,
-                    page_index,
-                ),
-                source_hashes=source_hashes,
-                pdf_line_index=pdf_line_index,
-                markdown_cursor=markdown_cursor,
-                markdown_fallback_start=previous_page_markdown_start,
-            )
-            previous_page_markdown_start = page_markdown_start
-            yield shard
-    finally:
-        document.close()
+    for page_index, page_line_index in enumerate(
+        _iter_required_pdf_line_index_pages(
+            document_id=document_id,
+            pdf_line_index=pdf_line_index,
+        )
+    ):
+        _raise_if_blank_pdf_page_has_ocr_blocks(
+            document_id=document_id,
+            page_index=page_index,
+            pdf_line_index=page_line_index,
+            ocr_blocks=ocr_blocks,
+        )
+        page_markdown_start = markdown_cursor
+        shard, markdown_cursor = _build_alignment_shard_for_page(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            page_index=page_index,
+            global_block_start=_global_block_start_for_page(
+                retained_block_starts,
+                page_index,
+            ),
+            source_hashes=source_hashes,
+            pdf_line_index=page_line_index,
+            markdown_cursor=markdown_cursor,
+            markdown_fallback_start=previous_page_markdown_start,
+        )
+        previous_page_markdown_start = page_markdown_start
+        yield shard
 
 
 def build_alignment_page_shard_from_fragments(
