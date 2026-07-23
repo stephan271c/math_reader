@@ -8,6 +8,8 @@ from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     ReferenceTargetKind,
     SourceGraph,
+    SourceSegment,
+    TexDocumentPosition,
     TexReferenceTarget,
     TexSourceSpan,
 )
@@ -24,9 +26,117 @@ from doc_processing.tex_source.latex_parser.reference_object_facts import (
     ParsedReferenceObjectFact,
     ReferenceObjectProvenance,
 )
+from doc_processing.tex_source.latex_utils.references import (
+    bibliography as bibliography_module,
+)
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
+from doc_processing.tex_source.source_graph import SourceCoordinateIndex
+from doc_processing.tex_source.latex_utils.syntax.comments import (
+    CommentIndex,
+    is_position_commented,
+)
+
+
+def test_comment_index_preserves_line_prefix_membership() -> None:
+    text = "visible \\% percent % hidden\\command\n% whole line\nend"
+    index = CommentIndex.from_text(text)
+
+    assert [index.contains(pos) for pos in range(len(text) + 1)] == [
+        is_position_commented(text, pos) for pos in range(len(text) + 1)
+    ]
+
+
+def test_source_coordinate_index_scopes_queries_and_preserves_occurrences() -> None:
+    unrelated = tuple(
+        SourceSegment(f"unrelated-{index}.tex", 0, 10, index, 0) for index in range(100)
+    )
+    graph = SourceGraph(
+        selected_root="main.tex",
+        reachable_files=("main.tex", "chapter.tex"),
+        alternative_roots=(),
+        source_tree_hash="hash",
+        source_segments=(
+            *unrelated,
+            SourceSegment("chapter.tex", 0, 20, 100, 0),
+            SourceSegment("chapter.tex", 0, 20, 101, 1),
+        ),
+    )
+    index = SourceCoordinateIndex.from_graph(graph)
+
+    assert index.positions_for_raw_offset("chapter.tex", 7) == [
+        TexDocumentPosition(100, 7, 0),
+        TexDocumentPosition(101, 7, 1),
+    ]
+    assert index.positions_for_raw_offset("chapter.tex", 20) == [
+        TexDocumentPosition(101, 20, 1)
+    ]
+    assert len(index._by_source["chapter.tex"]) == 2
+
+
+def test_bibliography_case_indexes_preserve_exact_and_ambiguity_policy(
+    tmp_path: Path,
+) -> None:
+    registry = extract_bibliography_registry(
+        tmp_path,
+        {
+            "main.tex": (
+                r"\bibitem{Alpha}A"
+                r"\bibitem{ALPHA}B"
+                r"\bibitem{Single}C"
+                r"\bibitem{Exact}D"
+            )
+        },
+        {
+            "alpha": "1",
+            "ALPHA": "2",
+            "single": "3",
+            "Exact": "4",
+            "exact": "5",
+        },
+    )
+
+    assert registry.compatible_source_key("Alpha") == "Alpha"
+    assert registry.compatible_source_key("alpha") is None
+    assert registry.compatible_source_key("single") == "Single"
+    assert registry["Alpha"].citation_marker is None
+    assert registry["Single"].citation_marker == "3"
+    assert registry["Exact"].citation_marker == "4"
+
+
+def test_bibliography_builds_line_starts_once_per_loaded_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main_text = (
+        "\\documentclass{article}\n\\bibliography{refs}\n\\bibitem{inline}Inline\n"
+    )
+    bbl_text = "header\n\\bibitem{bbl}Bbl\n\\entry{latex}\n"
+    bib_text = "header\n@article{first, title={A}}\n@book{second, title={B}}\n"
+    (tmp_path / "main.bbl").write_text(bbl_text, encoding="utf-8")
+    (tmp_path / "refs.bib").write_text(bib_text, encoding="utf-8")
+    calls: dict[str, int] = {}
+    original = bibliography_module._line_starts
+
+    def counting_line_starts(text: str) -> tuple[int, ...]:
+        calls[text] = calls.get(text, 0) + 1
+        return original(text)
+
+    monkeypatch.setattr(bibliography_module, "_line_starts", counting_line_starts)
+
+    registry = extract_bibliography_registry(
+        tmp_path,
+        {"main.tex": main_text},
+        {},
+        source_line_starts={"main.tex": original(main_text)},
+    )
+
+    assert calls == {bbl_text: 1, bib_text: 1}
+    assert registry["second"].line_span == (3, 3)
+    assert registry.source_line_starts == {
+        "main.bbl": original(bbl_text),
+        "refs.bib": original(bib_text),
+    }
 
 
 def test_reference_collectors_emit_one_typed_fact_contract(tmp_path: Path) -> None:

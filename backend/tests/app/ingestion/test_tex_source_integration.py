@@ -5,11 +5,14 @@ from dataclasses import replace
 import hashlib
 from pathlib import Path
 from threading import Event
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 
+import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
@@ -35,6 +38,13 @@ from doc_processing.tex_source import (
 )
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+@pytest.fixture(autouse=True)
+def _reset_tex_result_cache():
+    tex_source_module._TEX_RESULT_CACHE.clear()
+    yield
+    tex_source_module._TEX_RESULT_CACHE.clear()
 
 
 def _reconciliation_summary(
@@ -77,7 +87,13 @@ def _tex_result() -> TexExtractionResult:
     )
 
 
-async def _seed_arxiv_source(session_factory, document_id, *, payload=b"source"):
+async def _seed_arxiv_source(
+    session_factory,
+    document_id,
+    *,
+    payload=b"source",
+    stored_sha256: str | None = None,
+):
     async with session_factory() as session:
         session.add(
             ArxivDocumentSource(
@@ -96,7 +112,7 @@ async def _seed_arxiv_source(session_factory, document_id, *, payload=b"source")
                 source_archive=payload,
                 source_size=len(payload),
                 source_magic_type="tex",
-                source_sha256=hashlib.sha256(payload).hexdigest(),
+                source_sha256=stored_sha256 or hashlib.sha256(payload).hexdigest(),
             )
         )
         await session.commit()
@@ -206,7 +222,7 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
 
 
-async def test_explicit_tex_rerun_reextracts_from_persisted_source(
+async def test_explicit_tex_rerun_reuses_stable_process_result(
     session_factory,
     app_factory,
     monkeypatch,
@@ -217,6 +233,13 @@ async def test_explicit_tex_rerun_reextracts_from_persisted_source(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"source")
     calls = 0
+    repository_reads = 0
+    original_get = ArxivDocumentSourceRepository.get
+
+    async def counted_get(self, requested_document_id):
+        nonlocal repository_reads
+        repository_reads += 1
+        return await original_get(self, requested_document_id)
 
     def fake_extract(*args, **kwargs):
         nonlocal calls
@@ -226,11 +249,84 @@ async def test_explicit_tex_rerun_reextracts_from_persisted_source(
     monkeypatch.setattr(
         "app.ingestion.tex_source._extract_source_archive", fake_extract
     )
+    monkeypatch.setattr(ArxivDocumentSourceRepository, "get", counted_get)
 
     await load_document_tex_result(session_factory, document_id=document_id)
     await load_document_tex_result(session_factory, document_id=document_id)
 
+    assert calls == 1
+    assert repository_reads == 1
+
+
+@pytest.mark.parametrize(
+    "aux_status",
+    ["failed", "timed_out", "cancelled", "resource_limited", "unavailable"],
+)
+async def test_retryable_aux_result_does_not_poison_process_cache(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    aux_status: str,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"source")
+    calls = 0
+    retryable = replace(
+        _tex_result(),
+        aux=AuxCompilationResult(
+            status=aux_status,
+            attempt_count=1,
+            had_errors=True,
+        ),
+    )
+    stable = _tex_result()
+
+    def fake_extract(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return retryable if calls == 1 else stable
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive", fake_extract
+    )
+
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        is retryable
+    )
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        is stable
+    )
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        is stable
+    )
     assert calls == 2
+
+
+def test_tex_result_cache_is_bounded_and_retains_only_typed_results() -> None:
+    expected = _tex_result()
+
+    for value in range(tex_source_module._TEX_RESULT_CACHE_MAX_ENTRIES + 1):
+        key = tex_source_module._cache_key(
+            UUID(int=value),
+            aux_compilation_enabled=True,
+            aux_timeout_seconds=45.0,
+        )
+        tex_source_module._remember_tex_result(key, expected)
+
+    assert len(tex_source_module._TEX_RESULT_CACHE) == 32
+    assert all(
+        isinstance(value, TexExtractionResult)
+        for value in tex_source_module._TEX_RESULT_CACHE.values()
+    )
+    assert all(
+        key.document_id != UUID(int=0) for key in tex_source_module._TEX_RESULT_CACHE
+    )
 
 
 async def test_internal_tex_contract_value_error_remains_fatal(
@@ -389,6 +485,42 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
     assert received == [b"archive-bytes", b"archive-bytes"]
     assert aux_modes == [True, False]
     assert aux_timeouts == [45.0, 8.0]
+
+
+async def test_persisted_source_hydration_trusts_stored_digest(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    payload = b"application-owned-source"
+    await _seed_arxiv_source(
+        session_factory,
+        document_id,
+        payload=payload,
+        stored_sha256="0" * 64,
+    )
+    received: list[bytes] = []
+
+    def fake_extract(source_archive: bytes, **kwargs):
+        received.append(source_archive)
+        return _tex_result()
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive", fake_extract
+    )
+
+    result = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+        aux_compilation_enabled=False,
+    )
+
+    assert result is not None
+    assert received == [payload]
 
 
 async def test_load_document_tex_result_cancellation_reaches_worker(

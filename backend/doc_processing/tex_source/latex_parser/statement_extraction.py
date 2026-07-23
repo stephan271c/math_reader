@@ -14,7 +14,6 @@ from pathlib import Path
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
 from ..contracts import TexDocumentPosition
-from ..latex_utils.syntax.comments import is_position_commented
 
 from ..latex_utils.statements.aliases import (
     normalize_latex_structure_aliases_with_map,
@@ -28,6 +27,7 @@ from ..latex_utils.statements.proof import (
     split_statement_and_proof_with_offset,
 )
 from ..latex_utils.syntax.environments import (
+    LatexDocumentScan,
     LatexEnvironmentSpan,
     scan_latex_document,
 )
@@ -73,6 +73,8 @@ def parse_statement_facts(
     source_file_rel: str | None = None,
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
+    raw_line_starts: tuple[int, ...] | None = None,
+    structural_scan: LatexDocumentScan | None = None,
 ) -> list[ParsedStatementFact]:
     """Parse statement environments from raw TeX and normalized TeX aliases."""
     statements: list[ParsedStatementFact] = []
@@ -94,7 +96,10 @@ def parse_statement_facts(
     if len(raw_boundaries) != len(normalized) + 1:
         raise ValueError("normalized-to-raw boundary map has the wrong length")
 
-    _, line_positions_index = line_positions(tex_content)
+    if raw_line_starts is None:
+        _, line_positions_index = line_positions(tex_content)
+    else:
+        line_positions_index = raw_line_starts
 
     def raw_span(start: int, end: int) -> tuple[int, int]:
         return raw_boundaries[start], raw_boundaries[end]
@@ -109,7 +114,9 @@ def parse_statement_facts(
         return all(line.strip().startswith("%") for line in non_empty_lines)
 
     active_env_lookup = {env_name.lower() for env_name in active_env_names}
-    scan = scan_latex_document(normalized, [*active_env_lookup, "proof"])
+    scan = structural_scan or scan_latex_document(
+        normalized, [*active_env_lookup, "proof", *EQUATION_ENV_NAMES]
+    )
     matches: list[LatexEnvironmentSpan] = []
     for env in scan.environments:
         env_name = env.base_name
@@ -118,7 +125,7 @@ def parse_statement_facts(
         content = env.body(normalized).strip()
         if is_position_in_spans(scan.blocked_spans, env.start):
             continue
-        if is_position_commented(normalized, env.start):
+        if scan.is_commented(env.start):
             continue
         if is_commented_out(content):
             continue
@@ -129,7 +136,7 @@ def parse_statement_facts(
         for env in scan.environments
         if env.base_name == "proof"
         and not is_position_in_spans(scan.blocked_spans, env.start)
-        and not is_position_commented(normalized, env.start)
+        and not scan.is_commented(env.start)
     ]
 
     def relative_ignored_spans(start: int, end: int) -> list[tuple[int, int]]:
@@ -181,13 +188,23 @@ def parse_statement_facts(
                 ),
             )
         )
+        statement_rel_start = content.find(statement_text)
+        statement_normalized_span = (
+            content_abs_start + statement_rel_start,
+            content_abs_start + statement_rel_start + len(statement_text),
+        )
         statement_label_text = list(statement_text)
-        for nested in scan_latex_document(
-            statement_text, EQUATION_ENV_NAMES
-        ).environments:
-            if nested.base_name not in EQUATION_ENV_NAMES:
+        for nested in scan.environments:
+            if (
+                nested.base_name not in EQUATION_ENV_NAMES
+                or nested.start < statement_normalized_span[0]
+                or nested.end > statement_normalized_span[1]
+            ):
                 continue
-            for position in range(nested.start, nested.end):
+            for position in range(
+                nested.start - statement_normalized_span[0],
+                nested.end - statement_normalized_span[0],
+            ):
                 statement_label_text[position] = " "
         statement_labels = [
             raw_label
@@ -247,11 +264,6 @@ def parse_statement_facts(
             normalized_proof_span = trailing_proof_span
             proof_span = raw_span(*normalized_proof_span)
 
-        statement_rel_start = content.find(statement_text)
-        statement_normalized_span = (
-            content_abs_start + statement_rel_start,
-            content_abs_start + statement_rel_start + len(statement_text),
-        )
         statement_span = raw_span(*statement_normalized_span)
         raw_statement_text = tex_content[statement_span[0] : statement_span[1]]
         raw_proof_text = (

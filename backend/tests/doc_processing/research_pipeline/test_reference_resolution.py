@@ -43,40 +43,33 @@ def _targets():
     )
     return enrich_tex_reference_target_index(
         index,
-        equation_targets=[
+        parser_targets=[
             TexReferenceTarget(
                 target_id="equation",
                 target_kind="equation",
                 latex_label="eq:out",
                 display_number="2.4",
-            )
-        ],
-        bibliography_targets=[
+            ),
             TexReferenceTarget(
                 target_id="bibliography",
                 target_kind="bibliography",
                 bibliography_key="Smith24",
-            )
-        ],
-        non_math_label_scopes={"fig:main": "figure"},
-        non_math_targets=[
+            ),
             TexReferenceTarget(
                 target_id="figure", target_kind="figure", latex_label="fig:main"
-            )
-        ],
-        label_targets=[
+            ),
             TexReferenceTarget(
                 target_id="section", target_kind="label", latex_label="sec:intro"
-            )
-        ],
-        aux_bibliography_targets=[
+            ),
             TexReferenceTarget(
                 target_id="aux-bibliography",
                 target_kind="bibliography",
                 bibliography_key="Aux24",
                 citation_marker="12",
-            )
+                provenance="aux_bibcite",
+            ),
         ],
+        non_math_label_scopes={"fig:main": "figure"},
     )
 
 

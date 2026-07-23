@@ -54,7 +54,7 @@ class ResolvedArxivMetadata:
             raise ValueError("resolved arXiv metadata must be exact-versioned")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ArxivSourceFetch:
     status: ArxivSourceStatus
     diagnostic: str
@@ -63,7 +63,43 @@ class ArxivSourceFetch:
     sha256: str | None = None
     magic_type: ArxivSourceMagicType | None = None
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        status: ArxivSourceStatus,
+        diagnostic: str,
+        payload: bytes | None = None,
+        size_bytes: int | None = None,
+        sha256: str | None = None,
+        magic_type: ArxivSourceMagicType | None = None,
+    ) -> None:
+        self._initialize(
+            status=status,
+            diagnostic=diagnostic,
+            payload=payload,
+            size_bytes=size_bytes,
+            sha256=sha256,
+            magic_type=magic_type,
+        )
+        self._validate(hash_payload=True)
+
+    def _initialize(
+        self,
+        *,
+        status: ArxivSourceStatus,
+        diagnostic: str,
+        payload: bytes | None,
+        size_bytes: int | None,
+        sha256: str | None,
+        magic_type: ArxivSourceMagicType | None,
+    ) -> None:
+        object.__setattr__(self, "status", status)
+        object.__setattr__(self, "diagnostic", diagnostic)
+        object.__setattr__(self, "payload", payload)
+        object.__setattr__(self, "size_bytes", size_bytes)
+        object.__setattr__(self, "sha256", sha256)
+        object.__setattr__(self, "magic_type", magic_type)
+
+    def _validate(self, *, hash_payload: bool) -> None:
         facts = (self.payload, self.size_bytes, self.sha256, self.magic_type)
         if self.status is ArxivSourceStatus.downloaded:
             if any(value is None for value in facts):
@@ -73,7 +109,10 @@ class ArxivSourceFetch:
             assert self.payload is not None
             if (
                 self.size_bytes != len(self.payload)
-                or self.sha256 != hashlib.sha256(self.payload).hexdigest()
+                or (
+                    hash_payload
+                    and self.sha256 != hashlib.sha256(self.payload).hexdigest()
+                )
                 or self.magic_type not in _DOWNLOADED_MAGIC
             ):
                 raise ValueError("downloaded arXiv source facts are inconsistent")
@@ -84,14 +123,18 @@ class ArxivSourceFetch:
     def downloaded(
         cls, payload: bytes, *, magic_type: ArxivSourceMagicType
     ) -> ArxivSourceFetch:
-        return cls(
+        digest = hashlib.sha256(payload).hexdigest()
+        result = object.__new__(cls)
+        result._initialize(
             status=ArxivSourceStatus.downloaded,
             diagnostic="source_downloaded",
             payload=payload,
             size_bytes=len(payload),
-            sha256=hashlib.sha256(payload).hexdigest(),
+            sha256=digest,
             magic_type=magic_type,
         )
+        result._validate(hash_payload=False)
+        return result
 
     @classmethod
     def unavailable(cls, diagnostic: str) -> ArxivSourceFetch:

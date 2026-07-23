@@ -9,10 +9,11 @@ structure is skipped rather than repaired.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Iterable
 
-from .comments import is_position_commented
+from .comments import CommentIndex, is_position_commented
 
 from ..statements.proof import PROOF_MARKERS
 from .definitions import collect_latex_definition_spans
@@ -57,6 +58,10 @@ class LatexDocumentScan:
     math_spans: list[tuple[int, int]]
     protected_spans: list[tuple[int, int]]
     blocked_spans: list[tuple[int, int]]
+    comment_index: CommentIndex
+
+    def is_commented(self, pos: int) -> bool:
+        return self.comment_index.contains(pos)
 
 
 _BEGIN_END_RE = re.compile(
@@ -117,13 +122,14 @@ def _find_environment_end(
     env_name: str,
     search_start: int,
     ignored_spans: list[tuple[int, int]],
+    is_commented: Callable[[int], bool],
 ) -> tuple[int, int] | None:
     depth = 1
     for match in _BEGIN_END_RE.finditer(text, search_start):
         token_start = match.start()
         if is_position_in_spans(ignored_spans, token_start):
             continue
-        if is_position_commented(text, token_start):
+        if is_commented(token_start):
             continue
         if is_escaped(text, token_start):
             continue
@@ -145,10 +151,11 @@ def _environment_span_at(
     text: str,
     start: int,
     ignored_spans: list[tuple[int, int]],
+    is_commented: Callable[[int], bool],
 ) -> LatexEnvironmentSpan | None:
     if is_position_in_spans(ignored_spans, start):
         return None
-    if is_position_commented(text, start):
+    if is_commented(start):
         return None
 
     begin = _read_begin_at(text, start)
@@ -160,6 +167,7 @@ def _environment_span_at(
         env_name=env_name,
         search_start=begin_end,
         ignored_spans=ignored_spans,
+        is_commented=is_commented,
     )
     if env_end is None:
         return None
@@ -235,6 +243,7 @@ def _filter_suspicious_delimited_math_spans(
     *,
     structural_environment_names: Iterable[str],
     ignored_spans: Iterable[tuple[int, int]],
+    is_commented: Callable[[int], bool],
 ) -> list[tuple[int, int]]:
     """Drop malformed-looking delimited spans that cross real statement tokens."""
     ignored = merge_spans(ignored_spans)
@@ -253,7 +262,7 @@ def _filter_suspicious_delimited_math_spans(
             token_start = match.start()
             if is_position_in_spans(ignored, token_start):
                 continue
-            if is_position_commented(tex_content, token_start):
+            if is_commented(token_start):
                 continue
             if is_escaped(tex_content, token_start):
                 continue
@@ -272,20 +281,31 @@ def scan_latex_document(
 ) -> LatexDocumentScan:
     """Build a structural scan without expanding arbitrary TeX macros."""
     names = _normalized_environment_names(environment_names or EQUATION_ENV_NAMES)
-    definition_spans = merge_spans(collect_latex_definition_spans(tex_content))
-    protected_spans = merge_spans(collect_latex_protected_spans(tex_content))
+    comment_index = CommentIndex.from_text(tex_content)
+    is_commented = comment_index.contains
+    definition_spans = merge_spans(
+        collect_latex_definition_spans(tex_content, is_commented=is_commented)
+    )
+    protected_spans = merge_spans(
+        collect_latex_protected_spans(tex_content, is_commented=is_commented)
+    )
     base_ignored_spans = definition_spans + protected_spans
     environment_math_spans = collect_latex_environment_math_spans(
-        tex_content, ignored_spans=base_ignored_spans
+        tex_content,
+        ignored_spans=base_ignored_spans,
+        is_commented=is_commented,
     )
     delimited_math_spans = collect_latex_delimited_math_spans(
-        tex_content, ignored_spans=base_ignored_spans
+        tex_content,
+        ignored_spans=base_ignored_spans,
+        is_commented=is_commented,
     )
     delimited_math_spans = _filter_suspicious_delimited_math_spans(
         tex_content,
         delimited_math_spans,
         structural_environment_names=_statement_structural_names(names),
         ignored_spans=base_ignored_spans + environment_math_spans,
+        is_commented=is_commented,
     )
     math_spans = merge_spans(environment_math_spans + delimited_math_spans)
     ignored_spans = merge_spans(
@@ -297,7 +317,7 @@ def scan_latex_document(
     environments: list[LatexEnvironmentSpan] = []
     seen_spans: set[tuple[int, int, str]] = set()
     for start in sorted(candidate_starts):
-        span = _environment_span_at(tex_content, start, ignored_spans)
+        span = _environment_span_at(tex_content, start, ignored_spans, is_commented)
         if span is None:
             continue
         if span.name not in names:
@@ -314,6 +334,7 @@ def scan_latex_document(
         math_spans=math_spans,
         protected_spans=protected_spans,
         blocked_spans=merge_spans(definition_spans + protected_spans + math_spans),
+        comment_index=comment_index,
     )
 
 

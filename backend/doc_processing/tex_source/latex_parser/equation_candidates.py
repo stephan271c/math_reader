@@ -7,7 +7,7 @@ choose between statement targets, equation targets, and unresolved mentions.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
@@ -21,7 +21,7 @@ from ..latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
-from ..latex_utils.syntax.environments import scan_latex_document
+from ..latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from ..latex_utils.syntax.spans import span_overlaps
 from .reference_object_facts import ParsedReferenceObjectFact
@@ -35,17 +35,24 @@ def extract_equation_candidates(
     aux_label_to_number: Mapping[SourceLabelKey, str],
     raw_tex_content: str | None = None,
     normalized_to_raw: tuple[int, ...] | None = None,
+    raw_lines: Sequence[str] | None = None,
+    raw_line_starts: Sequence[int] | None = None,
+    structural_scan: LatexDocumentScan | None = None,
 ) -> list[ParsedReferenceObjectFact]:
     """Collect labelled or numbered equation environments outside blocked spans."""
     raw_text = raw_tex_content if raw_tex_content is not None else tex_content
     raw_boundaries = normalized_to_raw or tuple(range(len(tex_content) + 1))
     if len(raw_boundaries) != len(tex_content) + 1:
         raise ValueError("normalized-to-raw boundary map has the wrong length")
-    lines, line_positions_index = line_positions(raw_text)
+    if raw_lines is None or raw_line_starts is None:
+        lines, line_positions_index = line_positions(raw_text)
+    else:
+        lines = raw_lines
+        line_positions_index = raw_line_starts
 
     candidates: list[ParsedReferenceObjectFact] = []
     canonical_source_file_rel = source_file_rel or source_file
-    scan = scan_latex_document(tex_content, EQUATION_ENV_NAMES)
+    scan = structural_scan or scan_latex_document(tex_content, EQUATION_ENV_NAMES)
     accepted_equation_spans: list[tuple[int, int]] = []
     for env in scan.environments:
         start, end = env.start, env.end

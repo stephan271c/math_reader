@@ -8,7 +8,7 @@ definitions and verbatim-like environments. Lower-level scanners honor the
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from collections.abc import Callable, Iterable
 
 from .comments import is_position_commented
 
@@ -63,7 +63,11 @@ def _span_containing(
     return None
 
 
-def collect_latex_protected_spans(tex_content: str) -> list[tuple[int, int]]:
+def collect_latex_protected_spans(
+    tex_content: str,
+    *,
+    is_commented: Callable[[int], bool] | None = None,
+) -> list[tuple[int, int]]:
     """Collect verbatim-like regions where TeX syntax should not be parsed."""
     names = "|".join(re.escape(name) for name in PROTECTED_ENV_NAMES)
     begin_re = re.compile(rf"\\begin\{{(?P<env>{names})\}}", re.IGNORECASE)
@@ -74,9 +78,12 @@ def collect_latex_protected_spans(tex_content: str) -> list[tuple[int, int]]:
         match = begin_re.search(tex_content, pos)
         if match is None:
             break
-        if is_position_commented(tex_content, match.start()) or is_escaped(
-            tex_content, match.start()
-        ):
+        commented = (
+            is_commented(match.start())
+            if is_commented is not None
+            else is_position_commented(tex_content, match.start())
+        )
+        if commented or is_escaped(tex_content, match.start()):
             pos = match.end()
             continue
 
@@ -93,10 +100,12 @@ def collect_latex_protected_spans(tex_content: str) -> list[tuple[int, int]]:
     return merge_spans(spans)
 
 
-def _default_ignored_spans(tex_content: str) -> list[tuple[int, int]]:
+def _default_ignored_spans(
+    tex_content: str, is_commented: Callable[[int], bool] | None = None
+) -> list[tuple[int, int]]:
     return merge_spans(
-        collect_latex_definition_spans(tex_content)
-        + collect_latex_protected_spans(tex_content)
+        collect_latex_definition_spans(tex_content, is_commented=is_commented)
+        + collect_latex_protected_spans(tex_content, is_commented=is_commented)
     )
 
 
@@ -104,6 +113,7 @@ def collect_latex_environment_math_spans(
     tex_content: str,
     *,
     ignored_spans: Iterable[tuple[int, int]] | None = None,
+    is_commented: Callable[[int], bool] | None = None,
 ) -> list[tuple[int, int]]:
     """Collect equation-like environment spans using nested begin/end tokens."""
     ignored = merge_spans(ignored_spans or [])
@@ -114,7 +124,11 @@ def collect_latex_environment_math_spans(
         token_start = match.start()
         if is_position_in_spans(ignored, token_start):
             continue
-        if is_position_commented(tex_content, token_start):
+        if (
+            is_commented(token_start)
+            if is_commented is not None
+            else is_position_commented(tex_content, token_start)
+        ):
             continue
         if is_escaped(tex_content, token_start):
             continue
@@ -140,12 +154,13 @@ def collect_latex_delimited_math_spans(
     tex_content: str,
     *,
     ignored_spans: Iterable[tuple[int, int]] | None = None,
+    is_commented: Callable[[int], bool] | None = None,
 ) -> list[tuple[int, int]]:
     """Collect ``$``, ``$$``, ``\\(...)``, and ``\\[...]`` math spans."""
     ignored = (
         merge_spans(ignored_spans)
         if ignored_spans is not None
-        else _default_ignored_spans(tex_content)
+        else _default_ignored_spans(tex_content, is_commented)
     )
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -155,7 +170,11 @@ def collect_latex_delimited_math_spans(
             pos = ignored_span[1]
             continue
 
-        if is_position_commented(tex_content, pos):
+        if (
+            is_commented(pos)
+            if is_commented is not None
+            else is_position_commented(tex_content, pos)
+        ):
             # A comment masks the rest of the TeX line; scanning resumes on the
             # next line so delimiters in comments do not capture real content.
             line_end = tex_content.find("\n", pos)

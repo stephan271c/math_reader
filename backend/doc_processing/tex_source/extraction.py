@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
@@ -55,15 +56,15 @@ from .latex_utils.statements.aliases import (
     NormalizedLatexSource,
     normalize_latex_structure_aliases_with_map,
 )
-from .latex_utils.statements.context import line_number_from_pos, line_positions
 from .latex_utils.statements.discovery import discover_statement_environments
-from .latex_utils.syntax.environments import scan_latex_document
+from .latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
+from .latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
 from .reference_linking.target_index import ReferenceTargetIndex
-from .source_graph import select_source_graph
+from .source_graph import SourceCoordinateIndex, _analyze_source_tree, _line_starts
 
 
 _MAX_DIAGNOSTICS = 100
@@ -87,9 +88,8 @@ _VISIBLE_OWNER_RE = re.compile(
 )
 
 
-def _line_span(text: str, start: int, end: int) -> tuple[int, int]:
-    _, positions = line_positions(text)
-    return line_number_from_pos(positions, start), line_number_from_pos(positions, end)
+def _line_span(line_starts: tuple[int, ...], start: int, end: int) -> tuple[int, int]:
+    return bisect_right(line_starts, start), bisect_right(line_starts, end)
 
 
 def _bounded_diagnostics(
@@ -107,10 +107,16 @@ def _bounded_diagnostics(
     )
 
 
-def _source_span(source_file: str, text: str, start: int, end: int) -> TexSourceSpan:
+def _source_span(
+    source_file: str,
+    text: str,
+    line_starts: tuple[int, ...],
+    start: int,
+    end: int,
+) -> TexSourceSpan:
     if start < 0 or end < start or end > len(text):
         raise ValueError(f"public TeX span is outside raw source {source_file}")
-    line_start, line_end = _line_span(text, start, end)
+    line_start, line_end = _line_span(line_starts, start, end)
     return TexSourceSpan(
         source_file=source_file,
         char_start=start,
@@ -121,50 +127,22 @@ def _source_span(source_file: str, text: str, start: int, end: int) -> TexSource
 
 
 def _positions_for_raw_offset(
-    graph: SourceGraph,
+    coordinates: SourceCoordinateIndex,
     source_file: str,
     raw_offset: int,
 ) -> list[TexDocumentPosition]:
-    positions = [
-        TexDocumentPosition(
-            segment_order=segment.document_order,
-            char_offset=raw_offset,
-            source_occurrence=segment.source_occurrence,
-        )
-        for segment in graph.source_segments
-        if segment.source_file == source_file
-        and segment.char_start <= raw_offset < segment.char_end
-    ]
-    if positions:
-        return positions
-    # Empty/end-of-file fragments have no non-empty containing segment. Keep a
-    # deterministic position adjacent to the last occurrence of that source.
-    candidates = [
-        segment
-        for segment in graph.source_segments
-        if segment.source_file == source_file
-    ]
-    if not candidates:
-        return []
-    segment = candidates[-1]
-    return [
-        TexDocumentPosition(
-            segment_order=segment.document_order,
-            char_offset=raw_offset,
-            source_occurrence=segment.source_occurrence,
-        )
-    ]
+    return coordinates.positions_for_raw_offset(source_file, raw_offset)
 
 
 def _expand_statement_rows(
     facts: list[ParsedStatementFact],
     *,
-    graph: SourceGraph,
+    coordinates: SourceCoordinateIndex,
 ) -> list[ParsedStatementFact]:
     expanded: list[ParsedStatementFact] = []
     for fact in facts:
         for position in _positions_for_raw_offset(
-            graph, fact.source_file_rel, fact.statement_span[0]
+            coordinates, fact.source_file_rel, fact.statement_span[0]
         ):
             expanded.append(replace(fact, document_position=position))
     expanded.sort(key=lambda fact: cast(TexDocumentPosition, fact.document_position))
@@ -184,6 +162,7 @@ def _display_number(
 def _canonical_statements(
     facts: list[ParsedStatementFact],
     source_texts: Mapping[str, str],
+    source_line_starts: Mapping[str, tuple[int, ...]],
     aux: AuxCompilationResult,
 ) -> tuple[TexStatement, ...]:
     statements: list[TexStatement] = []
@@ -194,6 +173,7 @@ def _canonical_statements(
         span = _source_span(
             source_file,
             source_texts[source_file],
+            source_line_starts[source_file],
             int(raw_span[0]),
             int(raw_span[1]),
         )
@@ -218,6 +198,7 @@ def _canonical_statements(
                     _source_span(
                         source_file,
                         source_texts[source_file],
+                        source_line_starts[source_file],
                         fact.environment_span[0],
                         fact.environment_span[1],
                     )
@@ -232,6 +213,31 @@ def _canonical_statements(
             )
         )
     return tuple(statements)
+
+
+def _statement_equation_labels(
+    facts: list[ParsedStatementFact],
+    normalized_texts: Mapping[str, str],
+    structural_scans: Mapping[str, LatexDocumentScan],
+) -> dict[int, tuple[str, ...]]:
+    result: dict[int, tuple[str, ...]] = {}
+    for index, fact in enumerate(facts):
+        ranges = [fact.normalized_statement_span]
+        if fact.normalized_proof_span is not None:
+            ranges.append(fact.normalized_proof_span)
+        text = normalized_texts[fact.source_file_rel]
+        labels: list[str] = []
+        for environment in structural_scans[fact.source_file_rel].environments:
+            if environment.base_name not in EQUATION_ENV_NAMES or not any(
+                start <= environment.start and environment.end <= end
+                for start, end in ranges
+            ):
+                continue
+            for label in LABEL_RE.findall(environment.body(text)):
+                if label and label not in labels:
+                    labels.append(label)
+        result[index] = tuple(labels)
+    return result
 
 
 def _owner_label_index(
@@ -259,13 +265,12 @@ def _owner_number_index(
 def _ownership_from_title(
     *,
     title: str | None,
-    statements: tuple[TexStatement, ...],
     proof_position: TexDocumentPosition,
     label_index: Mapping[SourceLabelKey, list[TexStatement]],
+    number_index: Mapping[str, list[TexStatement]],
 ) -> ProofOwnershipResolution:
     if not title:
         return ProofOwnershipResolution(status="none", claim_kind="none")
-    number_index = _owner_number_index(statements)
     explicit_matches = list(_OWNER_REF_RE.finditer(title))
     explicit = explicit_matches[0] if explicit_matches else None
     if explicit is not None:
@@ -411,11 +416,14 @@ def _proof_contracts(
     facts: list[ParsedStatementFact],
     statements: tuple[TexStatement, ...],
     source_texts: Mapping[str, str],
+    source_line_starts: Mapping[str, tuple[int, ...]],
     normalized_sources: Mapping[str, NormalizedLatexSource],
+    structural_scans: Mapping[str, LatexDocumentScan],
     graph: SourceGraph,
-    statement_env_names: list[str],
+    coordinates: SourceCoordinateIndex,
 ) -> tuple[TexProofCandidate, ...]:
     label_index = _owner_label_index(statements)
+    number_index = _owner_number_index(statements)
     structural_owners: dict[tuple[str, int, int, int], TexStatement] = {}
     for fact, statement in zip(facts, statements, strict=True):
         if fact.proof_span is not None:
@@ -435,8 +443,7 @@ def _proof_contracts(
     discovered: dict[tuple[str, int, int], tuple[str, str | None]] = {}
     for source_file in graph.reachable_files:
         normalized_source = normalized_sources[source_file]
-        text = normalized_source.text
-        scan = scan_latex_document(text, [*statement_env_names, "proof"])
+        scan = structural_scans[source_file]
         for environment in scan.environments:
             if environment.base_name != "proof":
                 continue
@@ -463,22 +470,28 @@ def _proof_contracts(
     ] = []
     for key, payload in discovered.items():
         source_file, start, _ = key
-        for position in _positions_for_raw_offset(graph, source_file, start):
+        for position in _positions_for_raw_offset(coordinates, source_file, start):
             ordered.append((position, key, payload))
     ordered.sort(key=lambda item: (item[0], item[1][2]))
     candidates: list[TexProofCandidate] = []
     for source_order, (position, key, (raw_tex, title)) in enumerate(ordered):
         source_file, start, end = key
         proof_id = f"tex-proof-{source_order}"
-        span = _source_span(source_file, source_texts[source_file], start, end)
+        span = _source_span(
+            source_file,
+            source_texts[source_file],
+            source_line_starts[source_file],
+            start,
+            end,
+        )
         if source_texts[source_file][start:end] != raw_tex:
             raise ValueError("proof text does not match its raw source span")
         structural_owner = structural_owners.get((*key, position.source_occurrence))
         explicit_ownership = _ownership_from_title(
             title=title,
-            statements=statements,
             proof_position=position,
             label_index=label_index,
+            number_index=number_index,
         )
         if explicit_ownership.status != "none":
             ownership = explicit_ownership
@@ -512,9 +525,15 @@ def _canonical_parser_targets(
     aux_label_to_number: Mapping[SourceLabelKey, str],
     source_texts: Mapping[str, str],
     graph: SourceGraph,
+    source_line_starts: Mapping[str, tuple[int, ...]] | None = None,
+    coordinates: SourceCoordinateIndex | None = None,
 ) -> tuple[TexReferenceTarget, ...]:
     """Expand typed parser facts and construct canonical targets exactly once."""
 
+    effective_line_starts = source_line_starts or {
+        source_file: _line_starts(text) for source_file, text in source_texts.items()
+    }
+    effective_coordinates = coordinates or SourceCoordinateIndex.from_graph(graph)
     targets: list[TexReferenceTarget] = []
     normalized_aux_labels = {
         normalized: str(number)
@@ -592,7 +611,13 @@ def _canonical_parser_targets(
                 )
             start, end = fact.char_span
             source_text = source_texts[fact.source_file_rel]
-            span = _source_span(fact.source_file_rel, source_text, start, end)
+            span = _source_span(
+                fact.source_file_rel,
+                source_text,
+                effective_line_starts[fact.source_file_rel],
+                start,
+                end,
+            )
             if source_text[start:end] != fact.raw_tex:
                 raise ValueError("reference-object text does not match its source span")
             if fact.line_span != (span.line_start, span.line_end):
@@ -600,7 +625,7 @@ def _canonical_parser_targets(
                     "reference-object line span does not match its character span"
                 )
             source_positions = _positions_for_raw_offset(
-                graph, fact.source_file_rel, start
+                effective_coordinates, fact.source_file_rel, start
             )
             if source_positions:
                 positions = tuple(source_positions)
@@ -652,7 +677,8 @@ def _resolve_owner_mentions(
     reference_policy: ReferencePolicy,
     aux_compile_available: bool,
     source_texts: Mapping[str, str],
-    graph: SourceGraph,
+    source_line_starts: Mapping[str, tuple[int, ...]],
+    coordinates: SourceCoordinateIndex,
 ) -> tuple[tuple[TexReferenceMention, ...], tuple[TexReferenceTarget, ...]]:
     """Parse, resolve, and construct canonical mentions in one pass."""
     resolution_policy = ReferenceResolutionPolicy(
@@ -712,51 +738,18 @@ def _resolve_owner_mentions(
             span = _source_span(
                 owner_span.source_file,
                 source_texts[owner_span.source_file],
+                source_line_starts[owner_span.source_file],
                 owner_span.char_start + mention.char_start,
                 owner_span.char_start + mention.char_end,
             )
             target_ids: tuple[str, ...] = ()
             linked_target = resolution.target
             if resolution.status == "linked" and linked_target is not None:
-                semantic_id = linked_target.semantic_id or linked_target.target_id
-                candidates = [
-                    target
-                    for target in target_index.targets
-                    if (target.semantic_id or target.target_id) == semantic_id
-                    and target.target_kind == linked_target.target_kind
-                    and target.latex_label == linked_target.latex_label
-                    and target.display_number == linked_target.display_number
-                    and target.statement_id == linked_target.statement_id
-                    and target.bibliography_key == linked_target.bibliography_key
-                ] or [linked_target]
-                matching_occurrence = [
-                    target
-                    for target in candidates
-                    if target.span is not None
-                    and target.span.source_file == owner_span.source_file
-                    and target.document_position is not None
-                    and target.document_position.source_occurrence
-                    == owner_position.source_occurrence
-                ]
-                positioned = [
-                    target
-                    for target in candidates
-                    if target.document_position is not None
-                ]
-                preceding = [
-                    target
-                    for target in positioned
-                    if target.document_position is not None
-                    and target.document_position <= owner_position
-                ]
-                chosen = (
-                    matching_occurrence[0]
-                    if matching_occurrence
-                    else preceding[-1]
-                    if preceding
-                    else positioned[0]
-                    if positioned
-                    else candidates[0]
+                chosen = target_index.target_for_occurrence(
+                    linked_target,
+                    source_file=owner_span.source_file,
+                    source_occurrence=owner_position.source_occurrence,
+                    owner_position=owner_position,
                 )
                 target_ids = (chosen.target_id,)
             status: ReferenceResolutionStatus = (
@@ -788,7 +781,7 @@ def _resolve_owner_mentions(
                     resolution_status=status,
                     target_ids=target_ids,
                     document_position=_mention_document_position(
-                        graph, span, owner_position
+                        coordinates, span, owner_position
                     ),
                     kind=mention.kind,
                     ref_type=mention.ref_type,
@@ -833,11 +826,13 @@ def _resolve_owner_mentions(
 
 
 def _mention_document_position(
-    graph: SourceGraph,
+    coordinates: SourceCoordinateIndex,
     span: TexSourceSpan,
     owner_position: TexDocumentPosition,
 ) -> TexDocumentPosition:
-    candidates = _positions_for_raw_offset(graph, span.source_file, span.char_start)
+    candidates = _positions_for_raw_offset(
+        coordinates, span.source_file, span.char_start
+    )
     return next(
         (
             position
@@ -883,8 +878,8 @@ def extract_tex_directory(
     state for the compiler.
     """
 
-    graph = select_source_graph(source_root)
-    if graph is None:
+    analysis = _analyze_source_tree(source_root)
+    if analysis is None:
         return _unavailable_result(
             (
                 TexSourceDiagnostic(
@@ -893,38 +888,55 @@ def extract_tex_directory(
                 ),
             )
         )
+    graph = analysis.graph
+    coordinates = SourceCoordinateIndex.from_graph(graph)
     diagnostics = list(graph.diagnostics)
-    source_texts: dict[str, str] = {}
-    for relative in graph.reachable_files:
-        try:
-            source_texts[relative] = (source_root / relative).read_text(
-                encoding="utf-8", errors="replace"
-            )
-        except OSError as exc:
-            diagnostics.append(
-                TexSourceDiagnostic(
-                    code="tex_source_read_failed",
-                    message=f"reachable TeX source could not be read: {exc.__class__.__name__}",
-                    severity="error",
-                    source_file=relative,
-                )
-            )
+    source_texts = {
+        relative: analysis.files[relative].text for relative in graph.reachable_files
+    }
+    source_line_starts = {
+        relative: analysis.files[relative].line_starts
+        for relative in graph.reachable_files
+    }
+    source_lines = {
+        relative: analysis.files[relative].lines for relative in graph.reachable_files
+    }
+    source_comment_masks = {
+        relative: analysis.files[relative].bibliography_comment_mask
+        for relative in graph.reachable_files
+    }
 
     statement_env_names, statement_env_to_type = discover_statement_environments(
         source_texts
     )
     normalized_sources: dict[str, NormalizedLatexSource] = {}
     normalized_texts: dict[str, str] = {}
-    statement_facts: list[ParsedStatementFact] = []
     for relative in graph.reachable_files:
         raw_text = source_texts.get(relative)
         if raw_text is None:
             continue
+        # Alias normalization analyzes raw text to create a new coordinate system;
+        # that bounded raw-source work cannot reuse the normalized scan below.
         normalized_source = normalize_latex_structure_aliases_with_map(
             raw_text, statement_env_names
         )
         normalized_sources[relative] = normalized_source
         normalized_texts[relative] = normalized_source.text
+    structural_environment_names = [
+        *statement_env_names,
+        "proof",
+        *EQUATION_ENV_NAMES,
+    ]
+    structural_scans = {
+        relative: scan_latex_document(content, structural_environment_names)
+        for relative, content in normalized_texts.items()
+    }
+    statement_facts: list[ParsedStatementFact] = []
+    for relative in graph.reachable_files:
+        raw_text = source_texts.get(relative)
+        if raw_text is None:
+            continue
+        normalized_source = normalized_sources[relative]
         statement_facts.extend(
             parse_statement_facts(
                 raw_text,
@@ -934,11 +946,13 @@ def extract_tex_directory(
                 source_file_rel=relative,
                 statement_env_names=statement_env_names,
                 statement_env_to_type=statement_env_to_type,
+                raw_line_starts=source_line_starts[relative],
+                structural_scan=structural_scans[relative],
             )
         )
     statement_facts = _expand_statement_rows(
         statement_facts,
-        graph=graph,
+        coordinates=coordinates,
     )
 
     aux = AuxCompilationResult()
@@ -956,14 +970,18 @@ def extract_tex_directory(
                     ),
                 ),
             )
-    statements = _canonical_statements(statement_facts, source_texts, aux)
+    statements = _canonical_statements(
+        statement_facts, source_texts, source_line_starts, aux
+    )
     proofs = _proof_contracts(
         facts=statement_facts,
         statements=statements,
         source_texts=source_texts,
+        source_line_starts=source_line_starts,
         normalized_sources=normalized_sources,
+        structural_scans=structural_scans,
         graph=graph,
-        statement_env_names=statement_env_names,
+        coordinates=coordinates,
     )
     blocked_spans = _collect_blocked_spans(statement_facts)
     reference_facts: list[ParsedReferenceObjectFact] = []
@@ -977,6 +995,9 @@ def extract_tex_directory(
                 aux_label_to_number=dict(aux.label_to_display_number),
                 raw_tex_content=source_texts[relative],
                 normalized_to_raw=normalized_sources[relative].raw_boundaries,
+                raw_lines=source_lines[relative],
+                raw_line_starts=source_line_starts[relative],
+                structural_scan=structural_scans[relative],
             )
         )
     bibliography_registry = extract_bibliography_registry(
@@ -984,11 +1005,25 @@ def extract_tex_directory(
         source_texts,
         dict(aux.bibliography_key_to_marker),
         source_graph=graph,
+        source_comment_masks=source_comment_masks,
+        source_line_starts=source_line_starts,
     )
     effective_policy = reference_policy or ReferencePolicy()
     non_math_label_scopes = collect_non_math_label_scopes(source_texts)
-    reference_facts.extend(collect_non_math_label_objects(source_texts))
-    reference_facts.extend(build_global_label_index(source_texts))
+    reference_facts.extend(
+        collect_non_math_label_objects(
+            source_texts,
+            source_lines=source_lines,
+            source_line_starts=source_line_starts,
+        )
+    )
+    reference_facts.extend(
+        build_global_label_index(
+            source_texts,
+            source_lines=source_lines,
+            source_line_starts=source_line_starts,
+        )
+    )
     reference_facts.extend(
         fact
         for facts in bibliography_registry.candidates_by_key.values()
@@ -1008,12 +1043,19 @@ def extract_tex_directory(
         for key, marker in aux.bibliography_key_to_marker.items()
         if bibliography_registry.compatible_source_key(str(key)) is None
     )
+    parser_source_texts = {**source_texts, **bibliography_registry.source_texts}
+    parser_line_starts = {
+        **source_line_starts,
+        **bibliography_registry.source_line_starts,
+    }
     parser_targets = _canonical_parser_targets(
         statements=statements,
         facts=reference_facts,
         aux_label_to_number=aux.label_to_display_number,
-        source_texts={**source_texts, **bibliography_registry.source_texts},
+        source_texts=parser_source_texts,
         graph=graph,
+        source_line_starts=parser_line_starts,
+        coordinates=coordinates,
     )
     target_index = build_tex_reference_target_index(
         statements,
@@ -1027,6 +1069,11 @@ def extract_tex_directory(
             index: "\n".join(value for value in (fact.statement, fact.proof) if value)
             for index, fact in enumerate(statement_facts)
         },
+        statement_equation_labels=_statement_equation_labels(
+            statement_facts,
+            normalized_texts,
+            structural_scans,
+        ),
     )
     mentions, targets = _resolve_owner_mentions(
         statements=statements,
@@ -1035,7 +1082,8 @@ def extract_tex_directory(
         reference_policy=effective_policy,
         aux_compile_available=aux.mappings_available,
         source_texts=source_texts,
-        graph=graph,
+        source_line_starts=source_line_starts,
+        coordinates=coordinates,
     )
     status = (
         "partial"

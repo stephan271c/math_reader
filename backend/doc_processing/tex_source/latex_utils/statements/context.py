@@ -7,6 +7,7 @@ payloads, while positions passed in remain zero-based source offsets.
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections.abc import Sequence
 
 from .proof import line_has_statement_delimiter
 
@@ -21,7 +22,7 @@ def line_positions(text: str) -> tuple[list[str], list[int]]:
     return lines, positions
 
 
-def line_number_from_pos(line_positions: list[int], pos: int) -> int:
+def line_number_from_pos(line_positions: Sequence[int], pos: int) -> int:
     return bisect_right(line_positions, pos)
 
 
@@ -31,7 +32,7 @@ def _sanitize_line_context(line: str | None) -> str:
     return line.strip()
 
 
-def extract_line_context(lines: list[str], line_number: int) -> dict[str, str]:
+def extract_line_context(lines: Sequence[str], line_number: int) -> dict[str, str]:
     """Return nearby text without bleeding across statement/proof delimiters."""
     idx = line_number - 1
     prev_line = lines[idx - 1] if idx - 1 >= 0 else None

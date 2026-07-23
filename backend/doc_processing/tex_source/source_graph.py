@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
 
-from .contracts import SourceGraph, SourceSegment, TexSourceDiagnostic
+from doc_processing.latex_utils.syntax.text import mask_latex_comments
+
+from .contracts import (
+    SourceGraph,
+    SourceSegment,
+    TexDocumentPosition,
+    TexSourceDiagnostic,
+)
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
@@ -29,13 +37,111 @@ _MAX_DIAGNOSTICS = 100
 
 
 @dataclass(frozen=True, slots=True)
-class _SourceFile:
+class _SourceSnapshot:
     relative_path: str
+    resolved_path: Path
     text: str
+    graph_comment_mask: str
+    bibliography_comment_mask: str
+    lines: tuple[str, ...]
+    line_starts: tuple[int, ...]
 
 
-def _mask_comments(text: str) -> str:
-    """Mask TeX comments while preserving offsets and newlines."""
+@dataclass(frozen=True, slots=True)
+class _SourceTreeAnalysis:
+    graph: SourceGraph
+    files: dict[str, _SourceSnapshot]
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceOccurrenceSegments:
+    starts: tuple[int, ...]
+    segments: tuple[SourceSegment, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCoordinateIndex:
+    """Extraction-local raw-offset index over include-expanded source segments."""
+
+    _by_source: dict[str, tuple[_SourceOccurrenceSegments, ...]]
+    _last_segment_by_source: dict[str, SourceSegment]
+
+    @classmethod
+    def from_graph(cls, graph: SourceGraph) -> SourceCoordinateIndex:
+        grouped: dict[str, dict[int, list[SourceSegment]]] = {}
+        last_segment_by_source: dict[str, SourceSegment] = {}
+        for segment in graph.source_segments:
+            grouped.setdefault(segment.source_file, {}).setdefault(
+                segment.source_occurrence, []
+            ).append(segment)
+            last_segment_by_source[segment.source_file] = segment
+
+        by_source: dict[str, tuple[_SourceOccurrenceSegments, ...]] = {}
+        for source_file, by_occurrence in grouped.items():
+            occurrences: list[_SourceOccurrenceSegments] = []
+            for segments in by_occurrence.values():
+                # Traversal appends each occurrence's slices in increasing raw
+                # offset and encounters occurrences in document order.
+                ordered = tuple(segments)
+                occurrences.append(
+                    _SourceOccurrenceSegments(
+                        starts=tuple(item.char_start for item in ordered),
+                        segments=ordered,
+                    )
+                )
+            by_source[source_file] = tuple(occurrences)
+        return cls(
+            _by_source=by_source,
+            _last_segment_by_source=last_segment_by_source,
+        )
+
+    def positions_for_raw_offset(
+        self, source_file: str, raw_offset: int
+    ) -> list[TexDocumentPosition]:
+        positioned: list[tuple[int, TexDocumentPosition]] = []
+        for occurrence in self._by_source.get(source_file, ()):
+            index = bisect_right(occurrence.starts, raw_offset) - 1
+            if index < 0:
+                continue
+            segment = occurrence.segments[index]
+            if raw_offset >= segment.char_end:
+                continue
+            positioned.append(
+                (
+                    segment.document_order,
+                    TexDocumentPosition(
+                        segment_order=segment.document_order,
+                        char_offset=raw_offset,
+                        source_occurrence=segment.source_occurrence,
+                    ),
+                )
+            )
+        if positioned:
+            return [position for _, position in positioned]
+
+        # Empty/end-of-file fragments have no non-empty containing segment.
+        # Retain the historical position adjacent to the source's last segment.
+        segment = self._last_segment_by_source.get(source_file)
+        if segment is None:
+            return []
+        return [
+            TexDocumentPosition(
+                segment_order=segment.document_order,
+                char_offset=raw_offset,
+                source_occurrence=segment.source_occurrence,
+            )
+        ]
+
+
+def _line_starts(text: str) -> tuple[int, ...]:
+    return (
+        0,
+        *(index + 1 for index, character in enumerate(text) if character == "\n"),
+    )
+
+
+def _mask_source_graph_comments(text: str) -> str:
+    """Mask graph-selection comments using its historical LF-only semantics."""
 
     chars = list(text)
     line_start = 0
@@ -62,9 +168,9 @@ def _mask_comments(text: str) -> str:
 
 def _read_tex_files(
     source_root: Path,
-) -> tuple[dict[str, _SourceFile], list[TexSourceDiagnostic]]:
+) -> tuple[dict[str, _SourceSnapshot], list[TexSourceDiagnostic]]:
     diagnostics: list[TexSourceDiagnostic] = []
-    files: dict[str, _SourceFile] = {}
+    files: dict[str, _SourceSnapshot] = {}
     resolved_root = source_root.resolve()
     for candidate in sorted(
         source_root.rglob("*.tex"), key=lambda path: path.as_posix()
@@ -112,19 +218,42 @@ def _read_tex_files(
                 )
             )
             continue
-        files[relative] = _SourceFile(relative_path=relative, text=text)
+        files[relative] = _SourceSnapshot(
+            relative_path=relative,
+            resolved_path=resolved,
+            text=text,
+            graph_comment_mask=_mask_source_graph_comments(text),
+            # Bibliography discovery historically uses splitlines semantics,
+            # which differ from graph selection for uncommon bare-CR input.
+            bibliography_comment_mask=mask_latex_comments(text),
+            lines=tuple(text.split("\n")),
+            line_starts=_line_starts(text),
+        )
     return files, diagnostics
 
 
-def _readme_hints(source_root: Path, paths: set[str]) -> set[str]:
+def _readme_hints(
+    source_root: Path,
+    paths: set[str],
+    files: dict[str, _SourceSnapshot],
+) -> set[str]:
     hints: set[str] = set()
     for readme in sorted(source_root.glob("00README*")):
         if not readme.is_file() or readme.is_symlink():
             continue
-        try:
-            text = readme.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        relative = readme.relative_to(source_root).as_posix()
+        snapshot = files.get(relative)
+        if snapshot is not None:
+            text = snapshot.text
+        else:
+            if readme.name.endswith(".tex"):
+                # A TeX README rejected at source admission cannot re-enter as
+                # an unbounded root-ranking hint through this secondary path.
+                continue
+            try:
+                text = readme.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
         lower_text = text.casefold()
         for path in paths:
             if (
@@ -135,16 +264,15 @@ def _readme_hints(source_root: Path, paths: set[str]) -> set[str]:
     return hints
 
 
-def _root_score(source: _SourceFile, *, readme_hint: bool) -> tuple[int, int, str]:
-    masked = _mask_comments(source.text)
+def _root_score(source: _SourceSnapshot, *, readme_hint: bool) -> tuple[int, int, str]:
     name = Path(source.relative_path).name.casefold()
     score = 0
-    if _DOCUMENTCLASS_RE.search(masked):
+    if _DOCUMENTCLASS_RE.search(source.graph_comment_mask):
         score += 100
     score += _CONVENTIONAL_ROOTS.get(name, 0)
     if readme_hint:
         score += 45
-    if "\\begin{document}" in masked:
+    if "\\begin{document}" in source.graph_comment_mask:
         score += 15
     if any(token in name for token in _ROOT_PENALTIES):
         score -= 80
@@ -156,7 +284,7 @@ def _resolve_include(
     *,
     current_file: str,
     raw_path: str,
-    available: dict[str, _SourceFile],
+    available: dict[str, _SourceSnapshot],
 ) -> str | None:
     token = raw_path.strip().strip("\"'")
     if not token or "\\" in token:
@@ -181,7 +309,7 @@ def _resolve_include(
 
 def _traverse(
     selected_root: str,
-    files: dict[str, _SourceFile],
+    files: dict[str, _SourceSnapshot],
     diagnostics: list[TexSourceDiagnostic],
 ) -> tuple[list[str], list[SourceSegment]]:
     ordered: list[str] = []
@@ -207,9 +335,8 @@ def _traverse(
             ordered.append(relative)
         active.append(relative)
         source = files[relative]
-        masked = _mask_comments(source.text)
         cursor = 0
-        for match in _INCLUDE_RE.finditer(masked):
+        for match in _INCLUDE_RE.finditer(source.graph_comment_mask):
             raw_path = match.group("braced") or match.group("bare") or ""
             resolved = _resolve_include(
                 current_file=relative,
@@ -253,7 +380,7 @@ def _traverse(
     return ordered, segments
 
 
-def _source_tree_hash(files: dict[str, _SourceFile], ordered: list[str]) -> str:
+def _source_tree_hash(files: dict[str, _SourceSnapshot], ordered: list[str]) -> str:
     digest = hashlib.sha256()
     for relative in ordered:
         encoded_path = relative.encode("utf-8")
@@ -265,8 +392,8 @@ def _source_tree_hash(files: dict[str, _SourceFile], ordered: list[str]) -> str:
     return digest.hexdigest()
 
 
-def select_source_graph(source_root: Path) -> SourceGraph | None:
-    """Select one document root and traverse reachable inputs deterministically.
+def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
+    """Admit and analyze each TeX source once for one extraction lifecycle.
 
     When no document root can be identified, the documented fallback chooses
     the highest-ranked lexical file and appends every other readable TeX file in
@@ -277,18 +404,22 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
     files, diagnostics = _read_tex_files(source_root)
     if not files:
         return None
-    hints = _readme_hints(source_root, set(files))
-    ranked = sorted(
-        files.values(),
-        key=lambda source: (
-            -_root_score(source, readme_hint=source.relative_path in hints)[0],
-            -_root_score(source, readme_hint=source.relative_path in hints)[1],
-            _root_score(source, readme_hint=source.relative_path in hints)[2],
-        ),
-    )
+    hints = _readme_hints(source_root, set(files), files)
+    scored = [
+        (source, _root_score(source, readme_hint=source.relative_path in hints))
+        for source in files.values()
+    ]
+    ranked = [
+        source
+        for source, _ in sorted(
+            scored,
+            key=lambda item: (-item[1][0], -item[1][1], item[1][2]),
+        )
+    ]
     selected = ranked[0].relative_path
+    selected_source = files[selected]
     has_identifiable_root = bool(
-        _DOCUMENTCLASS_RE.search(_mask_comments(files[selected].text))
+        _DOCUMENTCLASS_RE.search(selected_source.graph_comment_mask)
         or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS
         or selected in hints
     )
@@ -301,7 +432,8 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
                 source_file=selected,
             )
         )
-        remaining = [path for path in sorted(files) if path not in set(ordered)]
+        ordered_set = set(ordered)
+        remaining = [path for path in sorted(files) if path not in ordered_set]
         for path in remaining:
             ordered.append(path)
             segments.append(
@@ -323,14 +455,24 @@ def select_source_graph(source_root: Path) -> SourceGraph | None:
                 message=f"{omitted} additional source diagnostics were omitted",
             ),
         ]
-    return SourceGraph(
-        selected_root=selected,
-        reachable_files=tuple(ordered),
-        alternative_roots=alternatives,
-        source_tree_hash=_source_tree_hash(files, ordered),
-        source_segments=tuple(segments),
-        diagnostics=tuple(diagnostics),
+    return _SourceTreeAnalysis(
+        graph=SourceGraph(
+            selected_root=selected,
+            reachable_files=tuple(ordered),
+            alternative_roots=alternatives,
+            source_tree_hash=_source_tree_hash(files, ordered),
+            source_segments=tuple(segments),
+            diagnostics=tuple(diagnostics),
+        ),
+        files=files,
     )
 
 
-__all__ = ["select_source_graph"]
+def select_source_graph(source_root: Path) -> SourceGraph | None:
+    """Select one document root and traverse reachable inputs deterministically."""
+
+    analysis = _analyze_source_tree(source_root)
+    return analysis.graph if analysis is not None else None
+
+
+__all__ = ["SourceCoordinateIndex", "select_source_graph"]

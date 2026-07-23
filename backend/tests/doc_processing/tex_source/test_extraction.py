@@ -5,6 +5,13 @@ from pathlib import Path
 
 import pytest
 
+import doc_processing.tex_source.extraction as tex_extraction_module
+from doc_processing.tex_source.latex_parser import equation_candidates
+from doc_processing.tex_source.latex_parser import label_index as label_index_module
+from doc_processing.tex_source.latex_parser import non_math_labels
+from doc_processing.tex_source.latex_parser import statement_extraction
+from doc_processing.tex_source.latex_utils.references import bibliography
+import doc_processing.tex_source.source_graph as source_graph_module
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source import (
     AuxCompilationResult,
@@ -244,6 +251,126 @@ def test_source_graph_only_expands_exact_include_control_words(
     )
 
 
+def test_source_graph_retains_lf_only_comment_semantics(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "% hidden through vertical tab\v\\input{hidden}\nvisible",
+        encoding="utf-8",
+    )
+    (tmp_path / "hidden.tex").write_text("hidden", encoding="utf-8")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.selected_root == "main.tex"
+    assert graph.reachable_files == ("main.tex",)
+
+
+def test_source_graph_preserves_source_admission_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\begin{document}x\\end{document}",
+        encoding="utf-8",
+    )
+    unreadable = tmp_path / "unreadable.tex"
+    unreadable.write_text("unreadable", encoding="utf-8")
+    oversized = tmp_path / "00README-oversized.tex"
+    with oversized.open("wb") as stream:
+        stream.truncate(64 * 1024 * 1024 + 1)
+    (tmp_path / "linked.tex").symlink_to(tmp_path / "main.tex")
+    original_read_text = Path.read_text
+
+    def fail_unreadable(path: Path, *args, **kwargs):
+        if path == unreadable:
+            raise PermissionError("fixture")
+        if path == oversized:
+            pytest.fail("rejected TeX README re-entered through root hints")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_unreadable)
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    diagnostics = {(item.code, item.source_file) for item in graph.diagnostics}
+    assert ("source_file_unreadable", "unreadable.tex") in diagnostics
+    assert ("source_file_too_large", "00README-oversized.tex") in diagnostics
+    assert ("source_symlink_ignored", "linked.tex") in diagnostics
+
+
+def test_extraction_reads_masks_and_indexes_each_tex_source_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sources = {
+        "main.tex": (
+            "\\documentclass{article}\n"
+            "% \\input{ignored}\n"
+            "escaped \\% remains visible\n"
+            "\\input{section}\n"
+            "\\begin{document}x\\end{document}\n"
+        ),
+        "section.tex": "\\begin{theorem}Result.\\end{theorem}\n",
+        "unrelated.tex": "fragment\n",
+        "00README.tex": "Compile main.tex\n",
+    }
+    for relative, text in sources.items():
+        (tmp_path / relative).write_text(text, encoding="utf-8")
+
+    reads: dict[str, int] = {}
+    masks: dict[str, int] = {}
+    graph_masks: dict[str, int] = {}
+    indexes: dict[str, int] = {}
+    original_read_text = Path.read_text
+    original_mask = source_graph_module.mask_latex_comments
+    original_graph_mask = source_graph_module._mask_source_graph_comments
+    original_line_starts = source_graph_module._line_starts
+
+    def counted_read_text(path: Path, *args, **kwargs):
+        if path.parent == tmp_path and path.suffix == ".tex":
+            reads[path.name] = reads.get(path.name, 0) + 1
+        return original_read_text(path, *args, **kwargs)
+
+    def counted_mask(text: str) -> str:
+        masks[text] = masks.get(text, 0) + 1
+        return original_mask(text)
+
+    def counted_graph_mask(text: str) -> str:
+        graph_masks[text] = graph_masks.get(text, 0) + 1
+        return original_graph_mask(text)
+
+    def counted_line_starts(text: str) -> tuple[int, ...]:
+        indexes[text] = indexes.get(text, 0) + 1
+        return original_line_starts(text)
+
+    def reject_reindex(*args, **kwargs):
+        pytest.fail("an admitted TeX source rebuilt its line-position index")
+
+    monkeypatch.setattr(Path, "read_text", counted_read_text)
+    monkeypatch.setattr(source_graph_module, "mask_latex_comments", counted_mask)
+    monkeypatch.setattr(
+        source_graph_module, "_mask_source_graph_comments", counted_graph_mask
+    )
+    monkeypatch.setattr(source_graph_module, "_line_starts", counted_line_starts)
+    for module in (
+        equation_candidates,
+        label_index_module,
+        non_math_labels,
+        statement_extraction,
+    ):
+        monkeypatch.setattr(module, "line_positions", reject_reindex)
+    monkeypatch.setattr(bibliography, "mask_latex_comments", reject_reindex)
+
+    result = extract_tex_directory(tmp_path)
+
+    assert result.reachable_files == ("main.tex", "section.tex")
+    assert reads == {relative: 1 for relative in sources}
+    assert masks == {text: 1 for text in sources.values()}
+    assert graph_masks == {text: 1 for text in sources.values()}
+    assert indexes == {text: 1 for text in sources.values()}
+
+
 def test_typed_extraction_retains_display_numbers_and_delayed_proof_ownership(
     tmp_path: Path,
 ) -> None:
@@ -383,7 +510,7 @@ def test_exact_punctuated_source_label_resolves_with_aux_metadata(
 
 
 def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     aliases = ("thm", "(thm)", "[thm]", "thm(a)", "Thm")
     declarations = "".join(
@@ -397,6 +524,24 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
     (tmp_path / "main.tex").write_text(
         rf"\begin{{theorem}}{declarations}Exact aliases.\end{{theorem}}{proofs}",
         encoding="utf-8",
+    )
+    owner_index_calls = {"labels": 0, "numbers": 0}
+    original_label_index = tex_extraction_module._owner_label_index
+    original_number_index = tex_extraction_module._owner_number_index
+
+    def counting_label_index(*args: object, **kwargs: object) -> object:
+        owner_index_calls["labels"] += 1
+        return original_label_index(*args, **kwargs)  # type: ignore[arg-type]
+
+    def counting_number_index(*args: object, **kwargs: object) -> object:
+        owner_index_calls["numbers"] += 1
+        return original_number_index(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        tex_extraction_module, "_owner_label_index", counting_label_index
+    )
+    monkeypatch.setattr(
+        tex_extraction_module, "_owner_number_index", counting_number_index
     )
 
     result = extract_tex_directory(tmp_path)
@@ -416,6 +561,7 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
     ]
     assert [mention.labels[0] for mention in command_mentions] == list(aliases)
     assert all(mention.resolution_status == "linked" for mention in command_mentions)
+    assert owner_index_calls == {"labels": 1, "numbers": 1}
 
 
 def test_case_distinct_source_labels_and_aux_entries_resolve_independently(
@@ -1783,7 +1929,9 @@ def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
             assert raw[target.span.char_start : target.span.char_end] == target.raw_tex
 
 
-def test_1606_fixture_omits_canonical_only_fields_from_research_adapter() -> None:
+def test_synthetic_case_fixture_reuses_one_structural_scan_per_normalized_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source_root = (
         Path(__file__).resolve().parents[2]
         / "fixtures"
@@ -1792,10 +1940,27 @@ def test_1606_fixture_omits_canonical_only_fields_from_research_adapter() -> Non
         / "source"
     )
 
-    payload = legacy_payload_from_result(
-        extract_tex_directory(source_root), paper_id="2012.40009"
-    )
+    scan_count = 0
+    original_scan = tex_extraction_module.scan_latex_document
 
+    def counted_scan(*args, **kwargs):
+        nonlocal scan_count
+        scan_count += 1
+        return original_scan(*args, **kwargs)
+
+    def reject_rescan(*args, **kwargs):
+        pytest.fail("normalized source was structurally rescanned by a consumer")
+
+    monkeypatch.setattr(tex_extraction_module, "scan_latex_document", counted_scan)
+    monkeypatch.setattr(statement_extraction, "scan_latex_document", reject_rescan)
+    monkeypatch.setattr(equation_candidates, "scan_latex_document", reject_rescan)
+
+    result = extract_tex_directory(source_root)
+    payload = legacy_payload_from_result(result, paper_id="2012.40009")
+
+    # Baseline profiling built 43 full scans for this one-file fixture. The live
+    # path now constructs one normalized-file scan and filters it downstream.
+    assert scan_count == len(result.reachable_files)
     assert payload["paper_id"] == "2012.40009"
     assert len(payload["statements"]) == 20
     assert [row["index"] for row in payload["statements"]] == list(range(20))

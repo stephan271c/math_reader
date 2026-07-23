@@ -5,6 +5,7 @@ from inspect import signature
 import pytest
 
 from doc_processing.tex_source.contracts import (
+    TexDocumentPosition,
     TexReferenceTarget,
     TexSourceSpan,
     TexStatement,
@@ -91,6 +92,22 @@ def test_tex_enrichment_accepts_only_canonical_target_collections() -> None:
     assert "parser_targets" in parameters
 
 
+def test_tex_enrichment_extends_occurrence_groups_without_rebuilding_existing() -> None:
+    base = build_statement_reference_target_index([_statement(0)])
+    statement_group = next(iter(base.occurrences_by_semantic.values()))
+
+    enrich_tex_reference_target_index(
+        base,
+        parser_targets=[
+            TexReferenceTarget(target_id="equation", target_kind="equation")
+        ],
+        non_math_label_scopes={},
+    )
+
+    assert statement_group in base.occurrences_by_semantic.values()
+    assert next(iter(base.occurrences_by_semantic.values())) is statement_group
+
+
 def test_tex_target_index_covers_typed_objects_and_aux_maps() -> None:
     base = build_statement_reference_target_index(
         [], aux_label_to_number={" EQ:AUX ": " { 9.9 } "}
@@ -131,3 +148,77 @@ def test_tex_target_index_covers_typed_objects_and_aux_maps() -> None:
     assert result.aux_label_to_number == {" EQ:AUX ": "9.9"}
     assert result.aux_number_to_labels == {"9.9": [" EQ:AUX "]}
     assert result.aux_bibliography_by_key["Aux24"] == aux_bibliography
+
+
+def test_target_occurrence_selection_uses_owned_semantic_group() -> None:
+    def target(
+        target_id: str,
+        *,
+        order: int,
+        source_file: str,
+        occurrence: int,
+        semantic_id: str = "shared-equation",
+    ) -> TexReferenceTarget:
+        return TexReferenceTarget(
+            target_id=target_id,
+            target_kind="equation",
+            semantic_id=semantic_id,
+            latex_label="eq:shared",
+            span=TexSourceSpan(source_file, 0, 1, 1, 1),
+            document_position=TexDocumentPosition(order, 0, occurrence),
+            source_file_rel=source_file,
+            line_number=1,
+        )
+
+    preceding = target("preceding", order=10, source_file="first.tex", occurrence=0)
+    exact = target("exact", order=50, source_file="chapter.tex", occurrence=1)
+    later = target("later", order=90, source_file="last.tex", occurrence=0)
+    unrelated = [
+        target(
+            f"unrelated-{index}",
+            order=100 + index,
+            source_file=f"unrelated-{index}.tex",
+            occurrence=0,
+            semantic_id=f"unrelated-{index}",
+        )
+        for index in range(100)
+    ]
+    index = enrich_tex_reference_target_index(
+        build_statement_reference_target_index([]),
+        parser_targets=[preceding, exact, later, *unrelated],
+        non_math_label_scopes={},
+    )
+
+    class _RejectIteration(list[TexReferenceTarget]):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            raise AssertionError("occurrence lookup rescanned all targets")
+
+    index.targets = _RejectIteration(index.targets)
+
+    assert (
+        index.target_for_occurrence(
+            preceding,
+            source_file="chapter.tex",
+            source_occurrence=1,
+            owner_position=TexDocumentPosition(70, 0, 1),
+        )
+        is exact
+    )
+    assert (
+        index.target_for_occurrence(
+            preceding,
+            source_file="missing.tex",
+            source_occurrence=0,
+            owner_position=TexDocumentPosition(70, 0, 0),
+        )
+        is exact
+    )
+    assert (
+        index.target_for_occurrence(
+            preceding,
+            source_file="missing.tex",
+            source_occurrence=0,
+            owner_position=TexDocumentPosition(0, 0, 0),
+        )
+        is preceding
+    )

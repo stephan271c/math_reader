@@ -13,6 +13,7 @@ from doc_processing.tex_source import (
     TexSourceDiagnostic,
     materialize_source_archive,
 )
+from doc_processing.tex_source.archive import _materialize_plain_tex
 
 
 def _tar_payload(tmp_path: Path, files: dict[str, bytes]) -> Path:
@@ -133,6 +134,52 @@ def test_materializes_plain_tex_uncompressed_tar_and_empty_tar(tmp_path: Path) -
     assert empty_result.status == "available"
     assert empty_result.expanded_bytes == 0
     assert empty_result.file_count == 0
+
+
+def test_plain_tex_materialization_uses_one_source_stream(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "plain-source"
+    payload = rb"\documentclass{article}\begin{document}x\end{document}"
+    source.write_bytes(payload)
+    destination = tmp_path / "output"
+    destination.mkdir()
+    source_opens = 0
+    original_open = Path.open
+
+    def counted_open(path: Path, *args, **kwargs):
+        nonlocal source_opens
+        if path == source and (not args or args[0] == "rb"):
+            source_opens += 1
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counted_open)
+
+    written, file_count = _materialize_plain_tex(
+        source,
+        destination,
+        ArchiveLimits(),
+    )
+
+    assert written == len(payload)
+    assert file_count == 1
+    assert source_opens == 1
+
+
+def test_plain_tex_retains_expanded_limit_cleanup(tmp_path: Path) -> None:
+    source = tmp_path / "plain-source"
+    source.write_bytes(rb"\documentclass{article}\begin{document}x\end{document}")
+    destination = tmp_path / "output"
+
+    result = materialize_source_archive(
+        source,
+        destination,
+        limits=ArchiveLimits(max_expanded_bytes=16),
+    )
+
+    assert result.status == "invalid"
+    assert result.diagnostics[0].code == "archive_invalid"
+    assert not destination.exists()
 
 
 def test_pdf_only_and_unknown_payloads_are_typed_outcomes(tmp_path: Path) -> None:

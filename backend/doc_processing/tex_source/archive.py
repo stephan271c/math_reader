@@ -177,18 +177,23 @@ def _materialize_plain_tex(
     destination: Path,
     limits: ArchiveLimits,
 ) -> tuple[int, int]:
-    output_name = _single_file_name(archive_path, archive_path.read_bytes()[:4096])
-    relative = _safe_relative_path(output_name, limits)
-    with (
-        archive_path.open("rb") as source,
-        (destination / relative).open("xb") as target,
-    ):
-        written = _copy_bounded(
-            source,
-            target,
-            max_file_bytes=limits.max_file_bytes,
-            remaining_total_bytes=limits.max_expanded_bytes,
-        )
+    with archive_path.open("rb") as source:
+        prefix = source.read(4096)
+        output_name = _single_file_name(archive_path, prefix)
+        relative = _safe_relative_path(output_name, limits)
+        with (destination / relative).open("xb") as target:
+            if len(prefix) > limits.max_file_bytes:
+                raise _ArchiveRejected("plain TeX exceeds the individual-file limit")
+            if len(prefix) > limits.max_expanded_bytes:
+                raise _ArchiveRejected("archive exceeds the expanded-byte limit")
+            target.write(prefix)
+            remainder = _copy_bounded(
+                source,
+                target,
+                max_file_bytes=limits.max_file_bytes - len(prefix),
+                remaining_total_bytes=limits.max_expanded_bytes - len(prefix),
+            )
+    written = len(prefix) + remainder
     return written, 1
 
 

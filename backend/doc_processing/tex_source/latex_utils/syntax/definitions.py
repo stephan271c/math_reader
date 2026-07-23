@@ -7,6 +7,7 @@ normalizers; malformed or parameter-heavy definitions stay opaque.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .comments import is_position_commented
@@ -131,7 +132,11 @@ def _parse_environment_definition(
     return LatexDefinition(start, end, None, f"{begin_body}\n{end_body}")
 
 
-def collect_latex_definitions(tex_content: str) -> list[LatexDefinition]:
+def collect_latex_definitions(
+    tex_content: str,
+    *,
+    is_commented: Callable[[int], bool] | None = None,
+) -> list[LatexDefinition]:
     """Collect recognized definitions outside commented source."""
     definitions: list[LatexDefinition] = []
     pos = 0
@@ -139,7 +144,11 @@ def collect_latex_definitions(tex_content: str) -> list[LatexDefinition]:
         start = tex_content.find("\\", pos)
         if start < 0:
             break
-        if is_position_commented(tex_content, start):
+        if (
+            is_commented(start)
+            if is_commented is not None
+            else is_position_commented(tex_content, start)
+        ):
             pos = start + 1
             continue
 
@@ -166,11 +175,17 @@ def collect_latex_definitions(tex_content: str) -> list[LatexDefinition]:
     return definitions
 
 
-def collect_latex_definition_spans(tex_content: str) -> list[tuple[int, int]]:
+def collect_latex_definition_spans(
+    tex_content: str,
+    *,
+    is_commented: Callable[[int], bool] | None = None,
+) -> list[tuple[int, int]]:
     return merge_spans(
         [
             (definition.start, definition.end)
-            for definition in collect_latex_definitions(tex_content)
+            for definition in collect_latex_definitions(
+                tex_content, is_commented=is_commented
+            )
         ]
     )
 

@@ -6,6 +6,7 @@ The mapping view retains first-source precedence for research callers while
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import re
 import stat
 from collections import defaultdict, deque
@@ -130,6 +131,8 @@ class BibliographyRegistry(Mapping[str, ParsedReferenceObjectFact]):
     first_by_key: Mapping[str, ParsedReferenceObjectFact]
     candidates_by_key: Mapping[str, tuple[ParsedReferenceObjectFact, ...]]
     source_texts: Mapping[str, str]
+    source_line_starts: Mapping[str, tuple[int, ...]]
+    source_key_by_casefold: Mapping[str, str | None]
 
     def __getitem__(self, key: str) -> ParsedReferenceObjectFact:
         return self.first_by_key[key]
@@ -144,16 +147,31 @@ class BibliographyRegistry(Mapping[str, ParsedReferenceObjectFact]):
         """Return the one source key compatible with existing citation policy."""
         if key in self.first_by_key:
             return key
-        matches = [
-            source_key
-            for source_key in self.first_by_key
-            if source_key.casefold() == key.casefold()
-        ]
-        return matches[0] if len(matches) == 1 else None
+        return self.source_key_by_casefold.get(key.casefold())
 
 
-def _line_span(text: str, start: int, end: int) -> tuple[int, int]:
-    return text.count("\n", 0, start) + 1, text.count("\n", 0, end) + 1
+def _unambiguous_casefold_lookup(
+    values: Mapping[str, str],
+) -> dict[str, str | None]:
+    result: dict[str, str | None] = {}
+    for raw_key, value in values.items():
+        folded = raw_key.casefold()
+        if folded in result:
+            result[folded] = None
+        else:
+            result[folded] = value
+    return result
+
+
+def _line_starts(text: str) -> tuple[int, ...]:
+    return (
+        0,
+        *(index + 1 for index, character in enumerate(text) if character == "\n"),
+    )
+
+
+def _line_span(line_starts: tuple[int, ...], start: int, end: int) -> tuple[int, int]:
+    return bisect_right(line_starts, start), bisect_right(line_starts, end)
 
 
 def _parse_bibitems_from_text(
@@ -162,7 +180,9 @@ def _parse_bibitems_from_text(
     *,
     source_kind: Literal["inline", "bbl"],
     compilation_id: str | None = None,
+    line_starts: tuple[int, ...] | None = None,
 ) -> list[_BibliographyEntry]:
+    effective_line_starts = line_starts or _line_starts(text)
     items: list[_BibliographyEntry] = []
     matches = list(BIBITEM_RE.finditer(text))
     for idx, match in enumerate(matches):
@@ -184,7 +204,7 @@ def _parse_bibitems_from_text(
                 source_file_rel=source_file_rel,
                 source_kind=source_kind,
                 char_span=(char_start, char_end),
-                line_span=_line_span(text, char_start, char_end),
+                line_span=_line_span(effective_line_starts, char_start, char_end),
                 compilation_id=compilation_id,
             )
         )
@@ -196,7 +216,9 @@ def _parse_biblatex_entries_from_text(
     source_file_rel: str,
     *,
     compilation_id: str | None = None,
+    line_starts: tuple[int, ...] | None = None,
 ) -> list[_BibliographyEntry]:
+    effective_line_starts = line_starts or _line_starts(text)
     items: list[_BibliographyEntry] = []
     for match in BBL_ENTRY_RE.finditer(text):
         key = match.group(1).strip()
@@ -209,7 +231,7 @@ def _parse_biblatex_entries_from_text(
                 source_file_rel=source_file_rel,
                 source_kind="bbl",
                 char_span=(match.start(), match.end()),
-                line_span=_line_span(text, match.start(), match.end()),
+                line_span=_line_span(effective_line_starts, match.start(), match.end()),
                 compilation_id=compilation_id,
             )
         )
@@ -217,22 +239,16 @@ def _parse_biblatex_entries_from_text(
 
 
 def _citation_marker_for_key(
-    key: str, aux_bib_key_to_marker: dict[str, str]
+    key: str,
+    aux_bib_key_to_marker: Mapping[str, str],
+    aux_marker_by_casefold: Mapping[str, str | None],
 ) -> str | None:
     """Resolve AUX citation markers, allowing one unambiguous case-only match."""
     direct = aux_bib_key_to_marker.get(key)
     if direct:
         return direct
 
-    needle = key.casefold()
-    candidates = [
-        marker
-        for raw_key, marker in aux_bib_key_to_marker.items()
-        if raw_key.casefold() == needle
-    ]
-    if len(candidates) == 1:
-        return candidates[0]
-    return None
+    return aux_marker_by_casefold.get(key.casefold())
 
 
 def _entry_semantic_id(item: _BibliographyEntry) -> str:
@@ -250,6 +266,8 @@ def _build_registry_facts(
     dict[str, tuple[ParsedReferenceObjectFact, ...]],
 ]:
     """Group only unique, graph-proven representations of one compiled key."""
+
+    aux_marker_by_casefold = _unambiguous_casefold_lookup(aux_bib_key_to_marker)
 
     entries_by_key: dict[str, list[_BibliographyEntry]] = defaultdict(list)
     for item in entries:
@@ -307,7 +325,9 @@ def _build_registry_facts(
                 line_span=item.line_span,
                 bibliography_key=item.key,
                 citation_marker=_citation_marker_for_key(
-                    item.key, aux_bib_key_to_marker
+                    item.key,
+                    aux_bib_key_to_marker,
+                    aux_marker_by_casefold,
                 ),
                 bibliography_resolution_id=resolution_ids[index],
             )
@@ -378,6 +398,7 @@ def _extract_referenced_bib_paths(
     tex_contents: dict[str, str],
     *,
     source_graph: SourceGraph | None,
+    source_comment_masks: Mapping[str, str] | None,
 ) -> tuple[list[_CanonicalBibliographyPath], set[Path]]:
     candidates: list[_CanonicalBibliographyPath] = []
     seen: set[Path] = set()
@@ -426,7 +447,13 @@ def _extract_referenced_bib_paths(
         else tex_contents.items()
     )
     for source_file_rel, content in admitted_tex_contents:
-        active_content = mask_latex_comments(content)
+        active_content = (
+            source_comment_masks.get(source_file_rel)
+            if source_comment_masks is not None
+            else None
+        )
+        if active_content is None:
+            active_content = mask_latex_comments(content)
         command_matches = [
             *(
                 (match.start(), "bibliography", match)
@@ -454,10 +481,14 @@ def _iter_fallback_bib_files(
     tex_contents: dict[str, str],
     *,
     source_graph: SourceGraph | None,
+    source_comment_masks: Mapping[str, str] | None,
 ) -> list[tuple[_CanonicalBibliographyPath, bool]]:
     """Prefer explicitly referenced ``.bib`` files, then scan extras."""
     explicit, compilation_resources = _extract_referenced_bib_paths(
-        source_dir, tex_contents, source_graph=source_graph
+        source_dir,
+        tex_contents,
+        source_graph=source_graph,
+        source_comment_masks=source_comment_masks,
     )
     all_bib_by_identity: dict[str, _CanonicalBibliographyPath] = {}
     for path in source_dir.rglob("*.bib"):
@@ -483,9 +514,11 @@ def _parse_bib_entries_from_text(
     source_file_rel: str,
     *,
     compilation_id: str | None = None,
+    line_starts: tuple[int, ...] | None = None,
 ) -> list[_BibliographyEntry]:
     """Scan complete BibTeX entries without interpreting their field values."""
 
+    effective_line_starts = line_starts or _line_starts(text)
     entries: list[_BibliographyEntry] = []
     cursor = 0
     ignored_entry_types = {"comment", "preamble", "string"}
@@ -549,7 +582,9 @@ def _parse_bib_entries_from_text(
                         source_file_rel=source_file_rel,
                         source_kind="bib",
                         char_span=(header.start(), entry_end),
-                        line_span=_line_span(text, header.start(), entry_end),
+                        line_span=_line_span(
+                            effective_line_starts, header.start(), entry_end
+                        ),
                         compilation_id=compilation_id,
                     )
                 )
@@ -563,10 +598,13 @@ def extract_bibliography_registry(
     aux_bib_key_to_marker: dict[str, str],
     *,
     source_graph: SourceGraph | None = None,
+    source_comment_masks: Mapping[str, str] | None = None,
+    source_line_starts: Mapping[str, tuple[int, ...]] | None = None,
 ) -> BibliographyRegistry:
     """Return first-precedence records plus all concrete key occurrences."""
     entries: list[_BibliographyEntry] = []
     bibliography_source_texts: dict[str, str] = {}
+    bibliography_source_line_starts: dict[str, tuple[int, ...]] = {}
 
     reachable = set(source_graph.reachable_files) if source_graph is not None else set()
     compilation_id = (
@@ -581,6 +619,7 @@ def extract_bibliography_registry(
             source_file_rel,
             source_kind="inline",
             compilation_id=(compilation_id if source_file_rel in reachable else None),
+            line_starts=(source_line_starts or {}).get(source_file_rel),
         ):
             entries.append(item)
 
@@ -616,7 +655,9 @@ def extract_bibliography_registry(
             continue
 
         source_file_rel = bbl_file.source_file_rel
+        line_starts = _line_starts(text)
         bibliography_source_texts[source_file_rel] = text
+        bibliography_source_line_starts[source_file_rel] = line_starts
         bbl_compilation_id = compilation_id if belongs_to_selected_compilation else None
 
         for item in _parse_bibitems_from_text(
@@ -624,15 +665,22 @@ def extract_bibliography_registry(
             source_file_rel,
             source_kind="bbl",
             compilation_id=bbl_compilation_id,
+            line_starts=line_starts,
         ):
             entries.append(item)
         for item in _parse_biblatex_entries_from_text(
-            text, source_file_rel, compilation_id=bbl_compilation_id
+            text,
+            source_file_rel,
+            compilation_id=bbl_compilation_id,
+            line_starts=line_starts,
         ):
             entries.append(item)
 
     for bib_file, belongs_to_compilation in _iter_fallback_bib_files(
-        source_dir, tex_contents, source_graph=source_graph
+        source_dir,
+        tex_contents,
+        source_graph=source_graph,
+        source_comment_masks=source_comment_masks,
     ):
         try:
             text = bib_file.filesystem_path.read_text(
@@ -642,12 +690,15 @@ def extract_bibliography_registry(
             continue
 
         source_file_rel = bib_file.source_file_rel
+        line_starts = _line_starts(text)
         bibliography_source_texts[source_file_rel] = text
+        bibliography_source_line_starts[source_file_rel] = line_starts
         entries.extend(
             _parse_bib_entries_from_text(
                 text,
                 source_file_rel,
                 compilation_id=(compilation_id if belongs_to_compilation else None),
+                line_starts=line_starts,
             )
         )
 
@@ -659,4 +710,8 @@ def extract_bibliography_registry(
         first_by_key=first_by_key,
         candidates_by_key=candidates_by_key,
         source_texts=bibliography_source_texts,
+        source_line_starts=bibliography_source_line_starts,
+        source_key_by_casefold=_unambiguous_casefold_lookup(
+            {key: key for key in first_by_key}
+        ),
     )

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
-import hashlib
 from pathlib import Path
 import tempfile
 from threading import Event
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from doc_processing.tex_source import (
+    TEX_EXTRACTION_SCHEMA_VERSION,
     TexExtractionResult,
     compile_aux,
     extract_tex_source,
@@ -32,6 +34,65 @@ class OptionalTexSourceFailure(RuntimeError):
 
 
 _COMPILABLE_SOURCE_MAGIC_TYPES = frozenset({"gzip_tar", "tar", "gzip_tex", "tex"})
+_SHA256_LENGTH = 64
+_TEX_RESULT_CACHE_MAX_ENTRIES = 32
+# These identities deliberately version the parser and fixed AUX policy represented
+# by a cached result. A deployment restart naturally discards older entries.
+_TEX_PARSER_IDENTITY = "canonical-tex-parser-v1"
+_AUX_POLICY_IDENTITY = "trusted-arxiv-local-v4"
+
+
+@dataclass(frozen=True, slots=True)
+class _TexResultCacheKey:
+    document_id: UUID
+    aux_compilation_enabled: bool
+    aux_timeout_seconds: float | None
+    schema_version: int
+    parser_identity: str
+    aux_policy_identity: str | None
+
+
+_TEX_RESULT_CACHE: OrderedDict[_TexResultCacheKey, TexExtractionResult] = OrderedDict()
+
+
+def _cache_key(
+    document_id: UUID,
+    *,
+    aux_compilation_enabled: bool,
+    aux_timeout_seconds: float,
+) -> _TexResultCacheKey:
+    return _TexResultCacheKey(
+        document_id=document_id,
+        aux_compilation_enabled=aux_compilation_enabled,
+        aux_timeout_seconds=aux_timeout_seconds if aux_compilation_enabled else None,
+        schema_version=TEX_EXTRACTION_SCHEMA_VERSION,
+        parser_identity=_TEX_PARSER_IDENTITY,
+        aux_policy_identity=(_AUX_POLICY_IDENTITY if aux_compilation_enabled else None),
+    )
+
+
+def _cached_tex_result(key: _TexResultCacheKey) -> TexExtractionResult | None:
+    result = _TEX_RESULT_CACHE.get(key)
+    if result is not None:
+        _TEX_RESULT_CACHE.move_to_end(key)
+    return result
+
+
+def _is_stable_cache_result(
+    result: TexExtractionResult, *, aux_compilation_enabled: bool
+) -> bool:
+    if not aux_compilation_enabled:
+        return True
+    # Every enabled non-success outcome is retried: even an unavailable runtime or
+    # target posture can change while this long-lived API process remains alive.
+    return result.aux.status == "available"
+
+
+def _remember_tex_result(key: _TexResultCacheKey, result: TexExtractionResult) -> None:
+    _TEX_RESULT_CACHE[key] = result
+    _TEX_RESULT_CACHE.move_to_end(key)
+    while len(_TEX_RESULT_CACHE) > _TEX_RESULT_CACHE_MAX_ENTRIES:
+        _TEX_RESULT_CACHE.popitem(last=False)
 
 
 def _canonical_downloaded_source_archive(source: ArxivDocumentSource) -> bytes | None:
@@ -65,7 +126,11 @@ def _canonical_downloaded_source_archive(source: ArxivDocumentSource) -> bytes |
     if (
         payload is None
         or source.source_size != len(payload)
-        or source.source_sha256 != hashlib.sha256(payload).hexdigest()
+        or not isinstance(source.source_sha256, str)
+        or len(source.source_sha256) != _SHA256_LENGTH
+        or any(
+            character not in "0123456789abcdef" for character in source.source_sha256
+        )
         or source.source_magic_type not in _COMPILABLE_SOURCE_MAGIC_TYPES
     ):
         raise PersistedTexSourceInvariantError(
@@ -114,6 +179,15 @@ async def load_document_tex_result(
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
+    key = _cache_key(
+        document_id,
+        aux_compilation_enabled=aux_compilation_enabled,
+        aux_timeout_seconds=aux_timeout_seconds,
+    )
+    cached = _cached_tex_result(key)
+    if cached is not None:
+        return cached
+
     async with session_factory() as session:
         source = await ArxivDocumentSourceRepository(session).get(document_id)
         if source is None:
@@ -136,7 +210,7 @@ async def load_document_tex_result(
         )
     )
     try:
-        return await asyncio.shield(worker)
+        result = await asyncio.shield(worker)
     except asyncio.CancelledError:
         cancellation_event.set()
         while not worker.done():
@@ -146,6 +220,9 @@ async def load_document_tex_result(
             with suppress(Exception):
                 worker.result()
         raise
+    if _is_stable_cache_result(result, aux_compilation_enabled=aux_compilation_enabled):
+        _remember_tex_result(key, result)
+    return result
 
 
 __all__ = [

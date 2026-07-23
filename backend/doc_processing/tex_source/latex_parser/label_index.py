@@ -7,6 +7,8 @@ collectors before reference resolution.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
@@ -23,13 +25,23 @@ from .reference_object_facts import ParsedReferenceObjectFact
 
 def build_global_label_index(
     tex_contents: dict[str, str],
+    *,
+    source_lines: Mapping[str, Sequence[str]] | None = None,
+    source_line_starts: Mapping[str, Sequence[int]] | None = None,
 ) -> list[ParsedReferenceObjectFact]:
     """Index all \\label definitions across source files by canonical key."""
     facts: list[ParsedReferenceObjectFact] = []
     seen: set[tuple[str, str, int]] = set()
 
     for source_file_rel, content in tex_contents.items():
-        lines, line_positions_index = line_positions(content)
+        lines = source_lines.get(source_file_rel) if source_lines is not None else None
+        line_positions_index = (
+            source_line_starts.get(source_file_rel)
+            if source_line_starts is not None
+            else None
+        )
+        if lines is None or line_positions_index is None:
+            lines, line_positions_index = line_positions(content)
         for match in LABEL_RE.finditer(content):
             if is_position_commented(content, match.start()):
                 continue
