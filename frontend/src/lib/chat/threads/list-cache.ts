@@ -3,8 +3,9 @@ import { InfiniteQueryObserver, type QueryClient } from "@tanstack/react-query";
 import type { ChatThread } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
+  appendProjectThreadPageParam,
   projectThreadPageHasContinuation,
-  renderedProjectThreadsFromInfiniteData,
+  projectThreadPageVisibleCount,
   type ProjectThreadInfiniteData,
   type ProjectThreadPaginationConfig,
   type ProjectThreadPaginationProfile,
@@ -17,9 +18,12 @@ export type ProjectThreadScope = {
   projectId: string;
 };
 
-export type ProjectThreadDirectorySnapshot = Readonly<{
+type ProjectThreadDirectorySourcePage = Readonly<{
   hasMore: boolean;
+  nextOffset: number;
+  pageIndex: number;
   threads: readonly ChatThread[];
+  visibleCount: number;
 }>;
 
 export type ProjectThreadDirectoryPage = Readonly<{
@@ -28,9 +32,9 @@ export type ProjectThreadDirectoryPage = Readonly<{
 }>;
 
 type ProjectThreadDirectorySource = Readonly<{
-  ensure: () => Promise<ProjectThreadDirectorySnapshot>;
-  loadMore: () => Promise<ProjectThreadDirectorySnapshot>;
-  read: () => ProjectThreadDirectorySnapshot | undefined;
+  ensure: () => Promise<void>;
+  loadMore: (renderedThreadCount: number) => Promise<void>;
+  readPage: (pageIndex: number) => ProjectThreadDirectorySourcePage | undefined;
 }>;
 
 function hasProjectThreadScope(scope: ProjectThreadScope): boolean {
@@ -58,21 +62,26 @@ function isProjectThreadsListQuery(
   return queryKey.length === rootKey.length;
 }
 
-export function projectThreadDirectorySnapshot(
+function projectThreadDirectorySourcePage(
   config: ProjectThreadPaginationConfig,
   data: ProjectThreadInfiniteData | undefined,
-): ProjectThreadDirectorySnapshot {
-  if (!data || data.pages.length === 0) {
-    return { hasMore: false, threads: [] };
+  pageIndex: number,
+): ProjectThreadDirectorySourcePage | undefined {
+  const page = data?.pages[pageIndex];
+  if (!page) {
+    return undefined;
   }
-  const pageIndex = data.pages.length - 1;
   return {
-    hasMore: projectThreadPageHasContinuation(
-      config,
-      data.pages[pageIndex] ?? [],
-      pageIndex,
-    ),
-    threads: renderedProjectThreadsFromInfiniteData(config, data),
+    hasMore:
+      pageIndex + 1 < data.pages.length ||
+      projectThreadPageHasContinuation(config, page, pageIndex),
+    nextOffset:
+      data.pageParams[pageIndex + 1]?.offset ??
+      (data.pageParams[pageIndex]?.offset ?? 0) +
+        projectThreadPageVisibleCount(config, pageIndex),
+    pageIndex,
+    threads: page,
+    visibleCount: projectThreadPageVisibleCount(config, pageIndex),
   };
 }
 
@@ -80,39 +89,77 @@ export class ProjectThreadDirectory {
   readonly #source: ProjectThreadDirectorySource;
   readonly #deliveredThreadIds = new Set<CanonicalThreadId>();
   #cursorGeneration = 0;
+  #firstProcessedPage: readonly ChatThread[] | undefined;
+  #hasMore = false;
   #nextCursor: string | undefined;
+  #nextOffset = 0;
+  #processedPageCount = 0;
 
   constructor(source: ProjectThreadDirectorySource) {
     this.#source = source;
   }
 
+  #rewindReplacedPages(): void {
+    const firstPage = this.#source.readPage(0)?.threads;
+    if (
+      this.#processedPageCount > 0 &&
+      firstPage !== this.#firstProcessedPage
+    ) {
+      this.#processedPageCount = 0;
+      this.#hasMore = false;
+      this.#nextOffset = 0;
+    }
+    this.#firstProcessedPage = firstPage;
+  }
+
+  #readAvailableThreads(): ChatThread[] {
+    const threads: ChatThread[] = [];
+    for (;;) {
+      const page = this.#source.readPage(this.#processedPageCount);
+      if (!page) {
+        return threads;
+      }
+      let renderedFromPage = 0;
+      for (const thread of page.threads) {
+        if (this.#deliveredThreadIds.has(thread.id)) {
+          continue;
+        }
+        this.#deliveredThreadIds.add(thread.id);
+        threads.push(thread);
+        renderedFromPage += 1;
+        if (renderedFromPage >= page.visibleCount) {
+          break;
+        }
+      }
+      this.#processedPageCount = page.pageIndex + 1;
+      this.#hasMore = page.hasMore;
+      this.#nextOffset = page.nextOffset;
+    }
+  }
+
   async list(after?: string): Promise<ProjectThreadDirectoryPage> {
-    let snapshot: ProjectThreadDirectorySnapshot;
     if (after === undefined) {
       this.#deliveredThreadIds.clear();
       this.#cursorGeneration += 1;
-      snapshot = await this.#source.ensure();
+      this.#firstProcessedPage = undefined;
+      this.#hasMore = false;
+      this.#nextOffset = 0;
+      this.#processedPageCount = 0;
+      await this.#source.ensure();
     } else {
       if (after !== this.#nextCursor) {
         throw new Error("The project thread directory cursor is stale.");
       }
-      snapshot = this.#source.read() ?? (await this.#source.ensure());
-      if (
-        !snapshot.threads.some(
-          (thread) => !this.#deliveredThreadIds.has(thread.id),
-        ) &&
-        snapshot.hasMore
-      ) {
-        snapshot = await this.#source.loadMore();
-      }
     }
 
-    const threads = snapshot.threads.filter((thread) => {
-      if (this.#deliveredThreadIds.has(thread.id)) return false;
-      this.#deliveredThreadIds.add(thread.id);
-      return true;
-    });
-    this.#nextCursor = snapshot.hasMore
+    this.#rewindReplacedPages();
+    let threads = this.#readAvailableThreads();
+    if (after !== undefined && threads.length === 0 && this.#hasMore) {
+      await this.#source.loadMore(this.#nextOffset);
+      this.#rewindReplacedPages();
+      threads = this.#readAvailableThreads();
+    }
+    this.#nextCursor = this.#hasMore
       ? `${this.#cursorGeneration}:${this.#deliveredThreadIds.size}`
       : undefined;
     return {
@@ -132,20 +179,37 @@ export function projectThreadDirectoryForQuery(
     scope.projectId,
     profile,
   );
-  const snapshot = (data: ProjectThreadInfiniteData | undefined) =>
-    projectThreadDirectorySnapshot(profile.pagination, data);
   return new ProjectThreadDirectory({
-    ensure: async () =>
-      snapshot(await queryClient.ensureInfiniteQueryData(options)),
-    loadMore: async () => {
-      const observer = new InfiniteQueryObserver(queryClient, options);
+    ensure: async () => {
+      await queryClient.ensureInfiniteQueryData(options);
+    },
+    loadMore: async (renderedThreadCount) => {
+      const observer = new InfiniteQueryObserver(queryClient, {
+        ...options,
+        getNextPageParam: (lastPage, allPages) =>
+          projectThreadPageHasContinuation(
+            profile.pagination,
+            lastPage,
+            allPages.length - 1,
+          )
+            ? appendProjectThreadPageParam(
+                profile.pagination,
+                renderedThreadCount,
+              )
+            : undefined,
+      });
       try {
-        return snapshot((await observer.fetchNextPage()).data);
+        await observer.fetchNextPage();
       } finally {
         observer.destroy();
       }
     },
-    read: () => snapshot(queryClient.getQueryData(options.queryKey)),
+    readPage: (pageIndex) =>
+      projectThreadDirectorySourcePage(
+        profile.pagination,
+        queryClient.getQueryData(options.queryKey),
+        pageIndex,
+      ),
   });
 }
 

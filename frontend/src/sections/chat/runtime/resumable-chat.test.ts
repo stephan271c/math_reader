@@ -176,7 +176,7 @@ for (const terminalType of ["finish", "error"] as const) {
   });
 }
 
-test("only the newest completed record is parsed", (t) => {
+test("all terminal-looking records completed by the current chunk are inspected", (t) => {
   const originalParse = JSON.parse;
   const parsed: string[] = [];
   t.mock.method(JSON, "parse", (source: string) => {
@@ -196,10 +196,19 @@ test("only the newest completed record is parsed", (t) => {
     ),
     true,
   );
-  assert.deepEqual(parsed, ['{"type":"finish"}']);
+  assert.deepEqual(parsed, [
+    '{"type":"text-delta","delta":"error is only text"}',
+    '{"type":"finish"}',
+  ]);
 });
 
-test("a prior nested error remains nonterminal after a multibyte token", () => {
+test("a prior nested error is not reparsed after a multibyte token", (t) => {
+  const originalParse = JSON.parse;
+  const parsed: string[] = [];
+  t.mock.method(JSON, "parse", (source: string) => {
+    parsed.push(source);
+    return originalParse(source) as unknown;
+  });
   const prior = 'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n';
   const current = 'data: {"type":"text-delta","delta":"π"}\n\n';
 
@@ -210,6 +219,17 @@ test("a prior nested error remains nonterminal after a multibyte token", () => {
     ),
     false,
   );
+  assert.deepEqual(parsed, []);
+});
+
+test("a terminal record is detected before later ordinary records in one chunk", () => {
+  const text = [
+    'data: {"type":"finish"}',
+    'data: {"type":"text-delta","delta":"later"}',
+    "",
+  ].join("\n\n");
+
+  assert.equal(isTerminalText(text), true);
 });
 
 test("terminal records support LF, CRLF, and multiline data fields", () => {

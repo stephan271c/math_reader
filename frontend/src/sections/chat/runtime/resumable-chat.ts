@@ -215,59 +215,57 @@ export function isTerminalUiMessageStreamEvent(
   if (!accumulator.includes("finish") && !accumulator.includes("error")) {
     return false;
   }
-  const candidate = newestCompletedTerminalCandidateRecord(accumulator);
-  if (candidate === null) return false;
+  let currentChunkLineFeeds = 0;
+  for (const byte of chunk) {
+    if (byte === 10) currentChunkLineFeeds += 1;
+  }
+  let firstCurrentLineFeed = accumulator.length;
+  for (let index = 0; index < currentChunkLineFeeds; index += 1) {
+    firstCurrentLineFeed = accumulator.lastIndexOf(
+      "\n",
+      firstCurrentLineFeed - 1,
+    );
+  }
 
-  const dataLines: string[] = [];
-  for (const line of candidate.split(/\r?\n/)) {
-    if (line.startsWith("data:")) {
-      dataLines.push(line.slice(5).trimStart());
+  const separator = /\r?\n\r?\n/g;
+  let recordStart = 0;
+  for (const match of accumulator.matchAll(separator)) {
+    const separatorText = match[0];
+    const recordEnd = match.index;
+    const completedAt = recordEnd + separatorText.length;
+    const record = accumulator.slice(recordStart, recordEnd);
+    recordStart = completedAt;
+    if (
+      completedAt <= firstCurrentLineFeed ||
+      (!record.includes("finish") && !record.includes("error"))
+    ) {
+      continue;
+    }
+
+    const dataLines: string[] = [];
+    for (const line of record.split(/\r?\n/)) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) continue;
+
+    try {
+      const event: unknown = JSON.parse(dataLines.join("\n"));
+      if (
+        typeof event === "object" &&
+        event !== null &&
+        "type" in event &&
+        typeof event.type === "string" &&
+        TERMINAL_UI_MESSAGE_TYPES.has(event.type)
+      ) {
+        return true;
+      }
+    } catch {
+      // Malformed provider records are not terminal.
     }
   }
-  if (dataLines.length === 0) return false;
-
-  try {
-    const event: unknown = JSON.parse(dataLines.join("\n"));
-    return (
-      typeof event === "object" &&
-      event !== null &&
-      "type" in event &&
-      typeof event.type === "string" &&
-      TERMINAL_UI_MESSAGE_TYPES.has(event.type)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function newestCompletedTerminalCandidateRecord(
-  accumulator: string,
-): string | null {
-  const lastCompletedSeparator = Math.max(
-    accumulator.lastIndexOf("\n\n"),
-    accumulator.lastIndexOf("\r\n\r\n"),
-  );
-  if (lastCompletedSeparator < 0) return null;
-  const discriminator = Math.max(
-    accumulator.lastIndexOf("finish", lastCompletedSeparator),
-    accumulator.lastIndexOf("error", lastCompletedSeparator),
-  );
-  if (discriminator < 0) return null;
-
-  const nextLf = accumulator.indexOf("\n\n", discriminator);
-  const nextCrlf = accumulator.indexOf("\r\n\r\n", discriminator);
-  const recordEnd =
-    nextLf < 0 ? nextCrlf : nextCrlf < 0 ? nextLf : Math.min(nextLf, nextCrlf);
-  if (recordEnd < 0) return null;
-  const previousLf = accumulator.lastIndexOf("\n\n", discriminator);
-  const previousCrlf = accumulator.lastIndexOf("\r\n\r\n", discriminator);
-  const previousSeparator = Math.max(previousLf, previousCrlf);
-  const recordStart =
-    previousSeparator < 0
-      ? 0
-      : previousSeparator +
-        (previousSeparator === previousCrlf ? "\r\n\r\n".length : 2);
-  return accumulator.slice(recordStart, recordEnd);
+  return false;
 }
 
 export function createCanonicalHydrationBarrier(): CanonicalHydrationBarrier {

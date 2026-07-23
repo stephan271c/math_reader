@@ -7,11 +7,7 @@ import {
   documentStatementCatalogQueryOptions,
   documentStatementDetailQueryOptions,
 } from "@/hooks/use-server-state";
-import {
-  citationDocumentIdsFromKey,
-  citationDocumentIdsFromMessages,
-  citationDocumentIdsKey,
-} from "@/sections/chat/citations/documents";
+import { citationDocumentIdsFromMessages } from "@/sections/chat/citations/documents";
 import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
@@ -32,13 +28,9 @@ export function useStatementCitationTargets(
   const { apiUrl, messages } = options;
   const queryClient = useQueryClient();
 
-  const statementCitationDocumentIdKey = useMemo(
-    () => citationDocumentIdsKey(citationDocumentIdsFromMessages(messages)),
-    [messages],
-  );
   const documentIds = useMemo(
-    () => citationDocumentIdsFromKey(statementCitationDocumentIdKey),
-    [statementCitationDocumentIdKey],
+    () => citationDocumentIdsFromMessages(messages),
+    [messages],
   );
 
   const combineCatalogQueries = useCallback(

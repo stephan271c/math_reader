@@ -9,13 +9,17 @@ import {
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
-import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
+import {
+  projectThreadPageHasContinuation,
+  projectThreadPageVisibleCount,
+  type ProjectThreadInfiniteData,
+  type ProjectThreadPaginationConfig,
+} from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
   ProjectThreadDirectory,
   projectThreadDirectoryForQuery,
-  projectThreadDirectorySnapshot,
   projectThreadsFromCachedQueryData,
   removeProjectThread,
   upsertProjectThread,
@@ -39,6 +43,46 @@ function threadFixture(id: string, projectId = scope.projectId): ChatThread {
       schemaVersion: 1,
     },
   };
+}
+
+function directorySourcePage(
+  pagination: ProjectThreadPaginationConfig,
+  data: ProjectThreadInfiniteData | undefined,
+  pageIndex: number,
+) {
+  const page = data?.pages[pageIndex];
+  if (!page) return undefined;
+  return {
+    hasMore:
+      pageIndex + 1 < data.pages.length ||
+      projectThreadPageHasContinuation(pagination, page, pageIndex),
+    nextOffset:
+      data.pageParams[pageIndex + 1]?.offset ??
+      (data.pageParams[pageIndex]?.offset ?? 0) +
+        projectThreadPageVisibleCount(pagination, pageIndex),
+    pageIndex,
+    threads: page,
+    visibleCount: projectThreadPageVisibleCount(pagination, pageIndex),
+  };
+}
+
+function inspectionCountingPage(
+  threads: ChatThread[],
+  inspect: () => void,
+): ChatThread[] {
+  return new Proxy(threads, {
+    get(target, property, receiver) {
+      if (property !== Symbol.iterator) {
+        return Reflect.get(target, property, receiver);
+      }
+      return function* () {
+        for (const thread of target) {
+          inspect();
+          yield thread;
+        }
+      };
+    },
+  });
 }
 
 test("projectThreadsFromCachedQueryData reads list and infinite thread caches", () => {
@@ -189,14 +233,15 @@ test("project thread directory hydrates every cached page and loads one bounded 
   hydrate(queryClient, dehydrate(serverQueryClient));
   let initialFetches = 0;
   let continuationFetches = 0;
-  const read = () =>
-    projectThreadDirectorySnapshot(
+  const readPage = (pageIndex: number) =>
+    directorySourcePage(
       pagination,
       queryClient.getQueryData<ProjectThreadInfiniteData>(key),
+      pageIndex,
     );
   const directory = new ProjectThreadDirectory({
     ensure: async () => {
-      const data = await queryClient.ensureInfiniteQueryData({
+      await queryClient.ensureInfiniteQueryData({
         getNextPageParam: () => undefined,
         initialPageParam: { limit: 3, offset: 0 },
         queryFn: async () => {
@@ -205,7 +250,6 @@ test("project thread directory hydrates every cached page and loads one bounded 
         },
         queryKey: key,
       });
-      return projectThreadDirectorySnapshot(pagination, data);
     },
     loadMore: async () => {
       continuationFetches += 1;
@@ -215,9 +259,8 @@ test("project thread directory hydrates every cached page and loads one bounded 
         pageParams: [...current.pageParams, { limit: 3, offset: 4 }],
         pages: [...current.pages, [fifth, sixth]],
       });
-      return read();
     },
-    read,
+    readPage,
   });
 
   const initial = await directory.list();
@@ -258,18 +301,18 @@ test("project thread directory publishes a page loaded by the shared cache exact
     pages: [[first, second]],
   });
   let bridgeFetches = 0;
-  const read = () =>
-    projectThreadDirectorySnapshot(
+  const readPage = (pageIndex: number) =>
+    directorySourcePage(
       pagination,
       queryClient.getQueryData<ProjectThreadInfiniteData>(key),
+      pageIndex,
     );
   const directory = new ProjectThreadDirectory({
-    ensure: async () => read(),
+    ensure: async () => undefined,
     loadMore: async () => {
       bridgeFetches += 1;
-      return read();
     },
-    read,
+    readPage,
   });
   const initial = await directory.list();
   assert.deepEqual(initial.threads, [first]);
@@ -373,14 +416,15 @@ test("canonical refetch after deletion restores overfetched directory continuati
     pageParams: [{ limit: 51, offset: 0 }],
     pages: [serverThreads.slice(0, 51)],
   });
-  const read = () =>
-    projectThreadDirectorySnapshot(
+  const readPage = (pageIndex: number) =>
+    directorySourcePage(
       pagination,
       queryClient.getQueryData<ProjectThreadInfiniteData>(key),
+      pageIndex,
     );
   let nextOffset = 50;
   const directory = new ProjectThreadDirectory({
-    ensure: async () => read(),
+    ensure: async () => undefined,
     loadMore: async () => {
       const current = queryClient.getQueryData<ProjectThreadInfiniteData>(key);
       assert.ok(current);
@@ -390,9 +434,8 @@ test("canonical refetch after deletion restores overfetched directory continuati
         pages: [...current.pages, page],
       });
       nextOffset += 10;
-      return read();
     },
-    read,
+    readPage,
   });
 
   const initial = await directory.list();
@@ -400,12 +443,12 @@ test("canonical refetch after deletion restores overfetched directory continuati
   assert.ok(initial.nextCursor);
 
   removeProjectThread(queryClient, scope, deleted.id);
-  assert.equal(read().hasMore, false);
+  assert.equal(readPage(0)?.hasMore, false);
   queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
     pageParams: [{ limit: 51, offset: 0 }],
     pages: [survivors.slice(0, 51)],
   });
-  assert.equal(read().hasMore, true);
+  assert.equal(readPage(0)?.hasMore, true);
 
   const delivered = initial.threads.filter(
     (thread) => thread.id !== deleted.id,
@@ -422,6 +465,160 @@ test("canonical refetch after deletion restores overfetched directory continuati
     survivors.map((thread) => thread.id),
   );
   assert.equal(new Set(delivered.map((thread) => thread.id)).size, 61);
+});
+
+test("project thread directory inspects a linear number of threads across many pages", async () => {
+  const threads = Array.from({ length: 250 }, (_, index) =>
+    threadFixture(`linear-${index.toString().padStart(3, "0")}`),
+  );
+  let inspections = 0;
+  const pages = Array.from(
+    { length: Math.ceil(threads.length / 10) },
+    (_, pageIndex) =>
+      inspectionCountingPage(
+        threads.slice(pageIndex * 10, pageIndex * 10 + 11),
+        () => {
+          inspections += 1;
+        },
+      ),
+  );
+  let availablePageCount = 1;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => {
+      availablePageCount += 1;
+    },
+    readPage: (pageIndex) => {
+      if (pageIndex >= availablePageCount) return undefined;
+      const page = pages[pageIndex];
+      assert.ok(page);
+      return {
+        hasMore: pageIndex + 1 < availablePageCount || page.length > 10,
+        nextOffset: (pageIndex + 1) * 10,
+        pageIndex,
+        threads: page,
+        visibleCount: 10,
+      };
+    },
+  });
+
+  const delivered: ChatThread[] = [];
+  let page = await directory.list();
+  delivered.push(...page.threads);
+  while (page.nextCursor) {
+    page = await directory.list(page.nextCursor);
+    delivered.push(...page.threads);
+  }
+
+  assert.deepEqual(delivered, threads);
+  assert.ok(inspections <= threads.length * 2);
+});
+
+test("project thread directory preserves order and rejects stale cursors across duplicate boundaries", async () => {
+  const pagination = {
+    appendLimit: 3,
+    appendVisibleCount: 2,
+    initialLimit: 3,
+    initialVisibleCount: 2,
+  };
+  const [first, second, third, fourth, fifth] = [
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+  ].map((id) => threadFixture(id));
+  const pages = [
+    [first!, second!, third!],
+    [second!, third!, fourth!],
+    [fourth!, fifth!],
+  ];
+  let availablePageCount = 1;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => {
+      availablePageCount += 1;
+    },
+    readPage: (pageIndex) =>
+      directorySourcePage(
+        pagination,
+        {
+          pageParams: pages.slice(0, availablePageCount).map((_, index) => ({
+            limit: 3,
+            offset: index * 2,
+          })),
+          pages: pages.slice(0, availablePageCount),
+        },
+        pageIndex,
+      ),
+  });
+
+  const initial = await directory.list();
+  assert.deepEqual(initial.threads, [first, second]);
+  assert.ok(initial.nextCursor);
+  const continuation = await directory.list(initial.nextCursor);
+  assert.deepEqual(continuation.threads, [third, fourth]);
+  assert.ok(continuation.nextCursor);
+  await assert.rejects(
+    directory.list(initial.nextCursor),
+    /directory cursor is stale/,
+  );
+  const finalPage = await directory.list(continuation.nextCursor);
+  assert.deepEqual(finalPage.threads, [fifth]);
+  assert.equal(finalPage.nextCursor, undefined);
+});
+
+test("project thread directory continues after a page with no unseen threads", async () => {
+  const pagination = {
+    appendLimit: 2,
+    appendVisibleCount: 1,
+    initialLimit: 2,
+    initialVisibleCount: 1,
+  };
+  const first = threadFixture("first");
+  const second = threadFixture("second");
+  const pages = [[first, first], [first, first], [second]];
+  let availablePageCount = 1;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => {
+      availablePageCount += 1;
+    },
+    readPage: (pageIndex) =>
+      directorySourcePage(
+        pagination,
+        {
+          pageParams: pages.slice(0, availablePageCount).map((_, index) => ({
+            limit: 2,
+            offset: index,
+          })),
+          pages: pages.slice(0, availablePageCount),
+        },
+        pageIndex,
+      ),
+  });
+
+  const initial = await directory.list();
+  assert.deepEqual(initial.threads, [first]);
+  assert.ok(initial.nextCursor);
+  const emptyContinuation = await directory.list(initial.nextCursor);
+  assert.deepEqual(emptyContinuation.threads, []);
+  assert.ok(emptyContinuation.nextCursor);
+  const finalPage = await directory.list(emptyContinuation.nextCursor);
+  assert.deepEqual(finalPage.threads, [second]);
+  assert.equal(finalPage.nextCursor, undefined);
+
+  const emptyDirectory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => assert.fail("empty directory must not load more"),
+    readPage: (pageIndex) =>
+      directorySourcePage(
+        pagination,
+        { pageParams: [{ limit: 2, offset: 0 }], pages: [[]] },
+        pageIndex,
+      ),
+  });
+  assert.deepEqual(await emptyDirectory.list(), { threads: [] });
 });
 
 test("upsertProjectThread publishes create, rename, and fork results to paginated owners", () => {

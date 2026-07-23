@@ -7,27 +7,15 @@ type CitationMessageLike = {
   } | null;
 };
 
-const CITATION_DOCUMENT_ID_SEPARATOR = "\n";
-
 export function citationDocumentIdsFromMessages(
   messages: CitationMessageLike[],
 ): string[] {
-  return Array.from(
-    new Set(
-      messages.flatMap((message) => {
-        if (message.role !== "assistant") return [];
-        const documentId =
-          message.metadata?.citation_context?.current_pdf_document_id?.trim();
-        return documentId ? [documentId] : [];
-      }),
-    ),
-  ).sort();
-}
-
-export function citationDocumentIdsKey(documentIds: string[]): string {
-  return documentIds.join(CITATION_DOCUMENT_ID_SEPARATOR);
-}
-
-export function citationDocumentIdsFromKey(key: string): string[] {
-  return key ? key.split(CITATION_DOCUMENT_ID_SEPARATOR) : [];
+  const documentIds = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const documentId =
+      message.metadata?.citation_context?.current_pdf_document_id?.trim();
+    if (documentId) documentIds.add(documentId);
+  }
+  return [...documentIds].sort();
 }

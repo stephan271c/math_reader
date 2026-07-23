@@ -67,9 +67,7 @@ export function ChatPanel() {
   const threadMessages = useAuiState((state) => state.thread.messages);
   const runtimeMessages = useMemo(
     () =>
-      threadMessages.flatMap((message) =>
-        getExternalStoreMessages<PdfChatMessage>(message),
-      ),
+      getExternalStoreMessages<PdfChatMessage>({ messages: threadMessages }),
     [threadMessages],
   );
   const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
