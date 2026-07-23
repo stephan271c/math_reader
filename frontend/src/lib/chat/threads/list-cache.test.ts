@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dehydrate, hydrate, QueryClient } from "@tanstack/react-query";
+import {
+  dehydrate,
+  hydrate,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
@@ -105,18 +110,50 @@ test("removeProjectThread leaves missing cache entries missing", () => {
 test("invalidateProjectThreads targets the scoped query prefix", async (t) => {
   const queryClient = new QueryClient();
   const invalidations: unknown[] = [];
-  t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
-    invalidations.push(filters);
-    return Promise.resolve();
-  });
+  t.mock.method(
+    queryClient,
+    "invalidateQueries",
+    (filters: unknown, options: unknown) => {
+      invalidations.push([filters, options]);
+      return Promise.resolve();
+    },
+  );
 
   await invalidateProjectThreads(queryClient, scope);
 
   assert.deepEqual(invalidations, [
-    {
-      queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
-    },
+    [
+      {
+        queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+      },
+      { throwOnError: true },
+    ],
   ]);
+});
+
+test("invalidateProjectThreads rejects a failed active refetch", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const failure = new Error("Project thread refetch failed.");
+  queryClient.setQueryData(queryKey, [threadFixture("thread-1")]);
+  const observer = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      throw failure;
+    },
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+
+  try {
+    await assert.rejects(
+      invalidateProjectThreads(queryClient, scope),
+      (error) => error === failure,
+    );
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("project thread directory hydrates every cached page and loads one bounded continuation without duplicates", async () => {
@@ -312,6 +349,79 @@ test("query-backed directory reuses hydrated data and requests only bounded cont
       { limit: "2", offset: "2" },
     ],
   );
+});
+
+test("canonical refetch after deletion restores overfetched directory continuation", async () => {
+  const pagination = {
+    appendLimit: 11,
+    appendVisibleCount: 10,
+    initialLimit: 51,
+    initialVisibleCount: 50,
+  };
+  const key = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "delete-repair-test",
+  );
+  const serverThreads = Array.from({ length: 62 }, (_, index) =>
+    threadFixture(`thread-${index.toString().padStart(2, "0")}`),
+  );
+  const deleted = serverThreads[10]!;
+  const survivors = serverThreads.filter((thread) => thread !== deleted);
+  const queryClient = new QueryClient();
+  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+    pageParams: [{ limit: 51, offset: 0 }],
+    pages: [serverThreads.slice(0, 51)],
+  });
+  const read = () =>
+    projectThreadDirectorySnapshot(
+      pagination,
+      queryClient.getQueryData<ProjectThreadInfiniteData>(key),
+    );
+  let nextOffset = 50;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => read(),
+    loadMore: async () => {
+      const current = queryClient.getQueryData<ProjectThreadInfiniteData>(key);
+      assert.ok(current);
+      const page = survivors.slice(nextOffset, nextOffset + 11);
+      queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+        pageParams: [...current.pageParams, { limit: 11, offset: nextOffset }],
+        pages: [...current.pages, page],
+      });
+      nextOffset += 10;
+      return read();
+    },
+    read,
+  });
+
+  const initial = await directory.list();
+  assert.equal(initial.threads.length, 50);
+  assert.ok(initial.nextCursor);
+
+  removeProjectThread(queryClient, scope, deleted.id);
+  assert.equal(read().hasMore, false);
+  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
+    pageParams: [{ limit: 51, offset: 0 }],
+    pages: [survivors.slice(0, 51)],
+  });
+  assert.equal(read().hasMore, true);
+
+  const delivered = initial.threads.filter(
+    (thread) => thread.id !== deleted.id,
+  );
+  let cursor: string | undefined = initial.nextCursor;
+  while (cursor) {
+    const page = await directory.list(cursor);
+    delivered.push(...page.threads);
+    cursor = page.nextCursor;
+  }
+
+  assert.deepEqual(
+    delivered.map((thread) => thread.id),
+    survivors.map((thread) => thread.id),
+  );
+  assert.equal(new Set(delivered.map((thread) => thread.id)).size, 61);
 });
 
 test("upsertProjectThread publishes create, rename, and fork results to paginated owners", () => {

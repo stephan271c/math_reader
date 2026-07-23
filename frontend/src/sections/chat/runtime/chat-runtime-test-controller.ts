@@ -5,6 +5,7 @@ import type {
 } from "@assistant-ui/react";
 
 import type { MathReaderRunContext } from "./stream-request";
+import { regenerationRunConfig } from "./stream-request";
 
 export type ChatRuntimeObservedThread = Readonly<{
   composer: Pick<ComposerState, "canSend" | "runConfig" | "text">;
@@ -20,7 +21,13 @@ export type ChatRuntimeTestController = Readonly<{
     ) => void;
     cancelThread: (threadId: string) => void;
     deleteThreadItem: (threadId: string) => Promise<void>;
+    editSelectedMessage: (
+      messageId: string,
+      text: string,
+      context: MathReaderRunContext,
+    ) => Promise<void>;
     reloadSelectedMessageIfIdle: (messageId: string) => boolean;
+    loadMoreThreadItems: () => Promise<void>;
     sendComposer: (threadId: string) => void;
     setComposerText: (threadId: string, text: string) => void;
     switchToThread: (threadId: string) => Promise<void>;
@@ -33,6 +40,8 @@ export type ChatRuntimeTestController = Readonly<{
     getThread: (threadId: string) => ChatRuntimeObservedThread;
     getThreadList: () => Readonly<{
       archivedThreadIds: readonly string[];
+      hasMore: boolean;
+      isLoadingMore: boolean;
       mainThreadId: string;
       newThreadId: string | undefined;
       threadIds: readonly string[];
@@ -59,10 +68,23 @@ export function createChatRuntimeTestController(
       deleteThreadItem(threadId) {
         return runtime.threads.getItemById(threadId).delete();
       },
+      async editSelectedMessage(messageId, text, context) {
+        const composer = runtime.thread.getMessageById(messageId).composer;
+        composer.beginEdit();
+        await Promise.resolve();
+        composer.setText(text);
+        composer.setRunConfig({ custom: { mathReader: context } });
+        composer.send();
+      },
       reloadSelectedMessageIfIdle(messageId) {
         if (runtime.thread.getState().isRunning) return false;
-        runtime.thread.getMessageById(messageId).reload();
+        runtime.thread
+          .getMessageById(messageId)
+          .reload({ runConfig: regenerationRunConfig(messageId) });
         return true;
+      },
+      loadMoreThreadItems() {
+        return runtime.threads.loadMore();
       },
       sendComposer(threadId) {
         runtime.threads.getById(threadId).composer.send();
@@ -100,6 +122,8 @@ export function createChatRuntimeTestController(
         const state = runtime.threads.getState();
         return {
           archivedThreadIds: state.archivedThreadIds,
+          hasMore: state.hasMore,
+          isLoadingMore: state.isLoadingMore,
           mainThreadId: state.mainThreadId,
           newThreadId: state.newThreadId,
           threadIds: state.threadIds,

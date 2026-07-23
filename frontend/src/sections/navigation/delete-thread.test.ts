@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { queryKeys } from "@/lib/query-keys";
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
@@ -159,27 +159,80 @@ test("deleteThreadWithCache invalidates only captured key on error", async (t) =
   ]);
 });
 
-test("deleteThreadWithCache rethrows backend delete error when error invalidation fails", async (t) => {
+test("deleteThreadWithCache rethrows backend delete error when error invalidation fails", async () => {
   const queryClient = new QueryClient();
   const deleteError = new Error("delete failed");
   const invalidationError = new Error("invalidation failed");
-  t.mock.method(queryClient, "invalidateQueries", () =>
-    Promise.reject(invalidationError),
-  );
+  const queryKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  queryClient.setQueryData(queryKey, [threadFixture("thread-1")]);
+  const observer = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      throw invalidationError;
+    },
+    queryKey,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
 
-  await assert.rejects(
-    () =>
-      deleteThreadWithCache({
-        clearThreadId: () => undefined,
-        deleteThread: async () => {
-          throw deleteError;
-        },
-        getCurrentThreadId: () => request.threadId,
-        queryClient,
-        request,
-      }),
-    (error) => error === deleteError,
-  );
+  try {
+    await assert.rejects(
+      () =>
+        deleteThreadWithCache({
+          clearThreadId: () => undefined,
+          deleteThread: async () => {
+            throw deleteError;
+          },
+          getCurrentThreadId: () => request.threadId,
+          queryClient,
+          request,
+        }),
+      (error) => error === deleteError,
+    );
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("deleteThreadWithCache attempts a failed post-delete refetch only once", async () => {
+  const queryClient = new QueryClient();
+  const queryKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const refetchError = new Error("refetch failed");
+  let deleteCalls = 0;
+  let refetchCalls = 0;
+  let clearedThreadId = false;
+  queryClient.setQueryData(queryKey, [threadFixture("thread-1")]);
+  const observer = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      refetchCalls += 1;
+      throw refetchError;
+    },
+    queryKey,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+
+  try {
+    await deleteThreadWithCache({
+      clearThreadId: () => {
+        clearedThreadId = true;
+      },
+      deleteThread: async () => {
+        deleteCalls += 1;
+      },
+      getCurrentThreadId: () => request.threadId,
+      queryClient,
+      request,
+    });
+
+    assert.equal(deleteCalls, 1);
+    assert.equal(refetchCalls, 1);
+    assert.equal(clearedThreadId, true);
+    assert.deepEqual(queryClient.getQueryData(queryKey), []);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("deleteThreadWithCache does not clear a newer selected thread", async () => {

@@ -49,6 +49,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { reconcileCleanChatHistory } from "@/lib/chat/threads/history-cache";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import {
+  invalidateProjectThreads,
   projectThreadDirectoryForQuery,
   upsertProjectThread,
 } from "@/lib/chat/threads/list-cache";
@@ -487,8 +488,7 @@ function ChatRuntimeProviderImplementation<TController>({
       },
       async delete(remoteId) {
         const targetThreadId = canonicalThreadId(remoteId);
-        const scope = { apiUrl, projectId };
-        const owner = ownershipForCanonical(scope, targetThreadId);
+        const owner = threadOwnerships.findCanonical(targetThreadId);
         if (!owner) {
           throw new Error(
             "Cannot delete a chat thread before its canonical owner is registered.",
@@ -496,15 +496,24 @@ function ChatRuntimeProviderImplementation<TController>({
         }
         await deleteCanonicalThread(
           targetThreadId,
-          (threadId) => ownershipForCanonical(scope, threadId),
+          () => owner,
           deleteProjectChatThreadForApi,
           (localThreadId) => threadOwnerships.delete(localThreadId),
         );
-        removeDeletedThreadFromCache(queryClient, {
-          apiUrl: owner.apiUrl,
-          projectId: owner.projectId,
-          threadId: targetThreadId,
-        });
+        try {
+          removeDeletedThreadFromCache(queryClient, {
+            apiUrl: owner.apiUrl,
+            projectId: owner.projectId,
+            threadId: targetThreadId,
+          });
+        } catch (error) {
+          logApiError("Failed to remove deleted chat thread from cache", error);
+        }
+        try {
+          await invalidateProjectThreads(queryClient, owner);
+        } catch (error) {
+          logApiError("Failed to refresh chat threads after deletion", error);
+        }
       },
       archive() {
         return Promise.resolve();
@@ -764,6 +773,8 @@ function useMathReaderThreadRuntime(
   });
   const hydratedAtRef = useRef(0);
   const initialHydrationImportedRef = useRef(false);
+  const settlementAttemptRef = useRef(0);
+  const pendingCleanSettlementRef = useRef<number | null>(null);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -786,6 +797,7 @@ function useMathReaderThreadRuntime(
 
   const settleCanonicalHistory = useCallback(
     (threadId: CanonicalThreadId, settlement: CanonicalHistorySettlement) => {
+      const settlementAttempt = ++settlementAttemptRef.current;
       const owner = ownershipForCanonical(
         { apiUrl: ownedApiUrl, projectId: ownedProjectId },
         threadId,
@@ -808,13 +820,25 @@ function useMathReaderThreadRuntime(
         });
         return;
       }
+      if (pendingCleanSettlementRef.current !== null) {
+        void queryClient.invalidateQueries({
+          queryKey: messagesKey,
+          exact: true,
+        });
+        return;
+      }
+      pendingCleanSettlementRef.current = settlementAttempt;
       void reconcileCleanChatHistory(
         queryClient,
         targetApiUrl,
         threadId,
         settlement,
+        {
+          isCurrent: () => settlementAttemptRef.current === settlementAttempt,
+        },
       )
         .then(() => {
+          if (settlementAttemptRef.current !== settlementAttempt) return;
           hydratedAtRef.current =
             queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
         })
@@ -824,6 +848,11 @@ function useMathReaderThreadRuntime(
             queryKey: messagesKey,
             exact: true,
           });
+        })
+        .finally(() => {
+          if (pendingCleanSettlementRef.current === settlementAttempt) {
+            pendingCleanSettlementRef.current = null;
+          }
         });
     },
     [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
@@ -935,15 +964,21 @@ function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
   message: AppendMessage,
 ): CreateUIMessage<UI_MESSAGE> {
   const context = mathReaderRunContext(message.runConfig);
+  const sourceId = message.sourceId?.trim();
   return {
-    id: uuidv4(),
+    id: sourceId || uuidv4(),
     role: message.role,
     parts: message.content
       .filter((part) => part.type === "text")
       .map((part) => ({ type: "text" as const, text: part.text })),
     metadata: {
       ...(context?.selections.length ? { selections: context.selections } : {}),
-      ...(message.sourceId ? { edit_target_message_id: message.sourceId } : {}),
+      ...(sourceId
+        ? {
+            backend_message_id: sourceId,
+            edit_target_message_id: sourceId,
+          }
+        : {}),
     },
   } as unknown as CreateUIMessage<UI_MESSAGE>;
 }

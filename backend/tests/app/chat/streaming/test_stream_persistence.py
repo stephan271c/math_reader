@@ -4,6 +4,7 @@ from typing import cast
 from uuid import uuid4
 
 import pytest
+from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -13,12 +14,13 @@ from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import project_public_chat_message_metadata
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
-from app.chat.streaming.mapper import AssistantStreamState
+from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.persistence import (
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
 )
+from app.chat.streaming.protocol import ToolInputAvailableChunk
 from app.chat.streaming.tool_parts import ToolOutputResult
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.factories import AppTestFactory
@@ -166,18 +168,61 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         turn_id = human.turn_id
 
     state = AssistantStreamState()
-    state.start_tool_call(
-        tool_call_id="call-1",
-        tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
+    events = StreamEventMapper(state).events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "id": "call-1",
+                                    "name": "list_project_documents",
+                                    "args": {},
+                                    "type": "tool_call",
+                                },
+                                {
+                                    "id": "call-2",
+                                    "name": "statement_search",
+                                    "args": {
+                                        "query": "Theorem 1.1",
+                                        "document_id": "doc-1",
+                                    },
+                                    "type": "tool_call",
+                                },
+                            ],
+                        )
+                    ]
+                }
+            },
+        }
     )
+    tool_input_event = events[1]
+    assert isinstance(tool_input_event, ToolInputAvailableChunk)
+    assert tool_input_event.input == {}
+    statement_input_event = events[3]
+    assert isinstance(statement_input_event, ToolInputAvailableChunk)
+    assert statement_input_event.input == {
+        "query": "Theorem 1.1",
+        "document_id": "doc-1",
+    }
     state.complete_tool_call(
         tool_call_id="call-1",
         output_result=ToolOutputResult(
             status="success",
             output=[{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
             tool_name="list_project_documents",
+        ),
+        data_chunks=(),
+    )
+    state.complete_tool_call(
+        tool_call_id="call-2",
+        output_result=ToolOutputResult(
+            status="success",
+            output=None,
+            tool_name="statement_search",
         ),
         data_chunks=(),
     )
@@ -197,6 +242,8 @@ async def test_repository_json_is_detached_from_completed_stream_state(
     )
 
     completed_tool = cast(PersistedToolPart, completed.persisted_ui_parts[1])
+    completed_statement = cast(PersistedToolPart, completed.persisted_ui_parts[3])
+    assert completed_statement["input"] == statement_input_event.input
     completed_tool["output"][0]["title"] = "Completed-state mutation"
 
     async with session_factory() as session:
@@ -207,16 +254,23 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         assert stored is not None
         assert stored.metadata_json is not None
         stored_tool = cast(PersistedToolPart, stored.metadata_json["ui_parts"][1])
+        stored_statement = cast(
+            PersistedToolPart,
+            stored.metadata_json["ui_parts"][3],
+        )
+        assert stored_tool["input"] == tool_input_event.input
         assert stored_tool["output"][0]["title"] == "Notes"
+        assert stored_statement["input"] == statement_input_event.input
         projected = project_public_chat_message_metadata(
             role=stored.role,
             metadata=stored.metadata_json,
         )
         assert projected is not None
-        assert (
-            projected.model_dump(mode="json")["ui_parts"][1]["output"][0]["title"]
-            == "Notes"
-        )
+        projected_tool = projected.model_dump(mode="json")["ui_parts"][1]
+        projected_statement = projected.model_dump(mode="json")["ui_parts"][3]
+        assert projected_tool["input"] == tool_input_event.input
+        assert projected_tool["output"][0]["title"] == "Notes"
+        assert projected_statement["input"] == statement_input_event.input
         stored_tool["output"][0]["title"] = "ORM mutation"
 
     assert completed_tool["output"][0]["title"] == "Completed-state mutation"

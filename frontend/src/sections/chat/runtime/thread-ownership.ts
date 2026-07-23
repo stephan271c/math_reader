@@ -185,6 +185,21 @@ export class ThreadOwnershipDirectory {
     );
   }
 
+  findCanonical(canonicalId: CanonicalThreadId): ThreadOwnership | null {
+    let match: ThreadOwnership | null = null;
+    for (const ownership of this.#byLocalThreadId.values()) {
+      if (
+        ownership.lifecycle.state !== "ready" ||
+        ownership.lifecycle.canonicalThreadId !== canonicalId
+      ) {
+        continue;
+      }
+      if (match) return null;
+      match = ownership;
+    }
+    return match;
+  }
+
   claim(
     localThreadId: string,
     owner: ThreadRouteOwner,

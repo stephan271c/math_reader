@@ -9,7 +9,9 @@ from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.tool import ToolCall
+from pydantic import ValidationError
 
+from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.message_metadata_types import (
     PersistedDataPart,
     PersistedStepStartPart,
@@ -351,4 +353,13 @@ def _required_tool_call_input(
         raise ChatStreamArtifactContractError(
             f"Tool input for {tool_call_id!r} args must be a mapping."
         )
-    return tool_call_id, tool_name, tool_input
+    try:
+        canonical_input = canonicalize_pdf_chat_tool_input(
+            tool_name=tool_name,
+            tool_input=tool_input,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise ChatStreamArtifactContractError(
+            f"Tool input for {tool_call_id!r} is malformed: {exc}"
+        ) from exc
+    return tool_call_id, tool_name, canonical_input

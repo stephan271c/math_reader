@@ -60,13 +60,21 @@ type ChatMessageTailFetcher = (
   fromMessageId: string,
 ) => Promise<PdfChatMessage[]>;
 
+type CleanChatHistoryReconciliationOptions = Readonly<{
+  fetchTail?: ChatMessageTailFetcher;
+  isCurrent?: () => boolean;
+}>;
+
 export async function reconcileCleanChatHistory(
   queryClient: QueryClient,
   apiUrl: string,
   threadId: CanonicalThreadId,
   settlement: CleanChatHistorySettlement,
-  fetchTail: ChatMessageTailFetcher = listChatThreadMessageTailForApi,
+  options: CleanChatHistoryReconciliationOptions = {},
 ): Promise<PdfChatMessage[]> {
+  const key = queryKeys.threadMessages(apiUrl, threadId);
+  const expected = queryClient.getQueryData<PdfChatMessage[]>(key);
+  const fetchTail = options.fetchTail ?? listChatThreadMessageTailForApi;
   const tail = await fetchTail(apiUrl, threadId, settlement.fromMessageId);
   if (
     tail.at(0)?.id !== settlement.fromMessageId ||
@@ -80,8 +88,14 @@ export async function reconcileCleanChatHistory(
     throw new Error("Canonical chat tail did not match the completed stream.");
   }
 
-  const key = queryKeys.threadMessages(apiUrl, threadId);
-  const current = queryClient.getQueryData<PdfChatMessage[]>(key) ?? [];
+  if (
+    options.isCurrent?.() === false ||
+    queryClient.getQueryData<PdfChatMessage[]>(key) !== expected
+  ) {
+    throw new Error("Canonical chat tail settlement is no longer current.");
+  }
+
+  const current = expected ?? [];
   const startIndex = current.findIndex(
     (message) => message.id === settlement.fromMessageId,
   );

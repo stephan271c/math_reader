@@ -26,12 +26,15 @@ import type {
   ChatMessageRead,
   ChatStreamRequest,
   ChatThreadCreate,
+  DocumentChatAnchorRead,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
+import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { Toaster } from "@/components/ui/sonner";
@@ -164,7 +167,7 @@ export function historyMessage(
   };
 }
 
-function threadFixture(id: string, projectId: string): ChatThread {
+export function threadFixture(id: string, projectId: string): ChatThread {
   return {
     created_at: now,
     id: canonicalThreadId(id),
@@ -194,6 +197,7 @@ type ControlledStream = Readonly<{
 }>;
 
 function createControlledStream(
+  streamKey: string,
   messageId: string,
   signal: AbortSignal,
   streams: Map<string, ControlledStream>,
@@ -210,7 +214,7 @@ function createControlledStream(
   const release = () => {
     signal.removeEventListener("abort", abort);
     activeStreams.delete(controlledStream);
-    if (streams.get(messageId) === controlledStream) streams.delete(messageId);
+    if (streams.get(streamKey) === controlledStream) streams.delete(streamKey);
   };
   const abort = () => {
     if (settled) return;
@@ -251,7 +255,7 @@ function createControlledStream(
     pushText: (text) =>
       enqueue({ type: "text-delta", id: "text-1", delta: text }),
   };
-  streams.set(messageId, controlledStream);
+  streams.set(streamKey, controlledStream);
   activeStreams.add(controlledStream);
   if (signal.aborted) abort();
   else signal.addEventListener("abort", abort, { once: true });
@@ -331,6 +335,16 @@ function ProjectKeyedProbe({
       <Probe onSnapshot={onSnapshot} />
     </WorkspaceSelectionScope>
   );
+}
+
+function SelectedProjectThreadQueryObserver() {
+  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
+  useProjectThreadsInfinite(
+    scopeApiUrl,
+    activeProjectId,
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+  );
+  return null;
 }
 
 function WorkspaceCaptureRegistration({
@@ -497,6 +511,9 @@ export type RuntimeHarness = Readonly<{
   forkRequests: string[];
   getCachedThread: (threadId: string) => ChatThread | undefined;
   getCachedMessages: (threadId: string) => PdfChatMessage[] | undefined;
+  getCachedDocumentAnchors: (
+    documentId: string,
+  ) => DocumentChatAnchorRead[] | undefined;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
   messageRequests: Array<
@@ -543,6 +560,7 @@ export type RuntimeHarness = Readonly<{
 export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
+    assistantMessageIds?: readonly string[];
     delayInitialization?: boolean;
     delayMessages?: boolean;
     delayStreamResponse?: boolean;
@@ -552,13 +570,26 @@ export function renderRuntimeHarness(
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatMessageRead[];
+    initialDocumentAnchors?: readonly Readonly<{
+      anchors: DocumentChatAnchorRead[];
+      documentId: string;
+    }>[];
     messagesResponse?: Readonly<{
       body?: BodyInit | null;
       headers?: HeadersInit;
       status: number;
     }>;
+    messagesForRequest?: (
+      request: Readonly<{
+        fromMessageId: string | null;
+        threadId: string;
+      }>,
+    ) => ChatMessageRead[] | Promise<ChatMessageRead[]>;
     onResumeRequest?: (threadId: string, streamId: string) => void;
+    observeSelectedProjectThreads?: boolean;
     pendingSelectionText?: string;
+    projectThreads?: readonly ChatThread[];
+    projectThreadRefetchFailuresAfterDelete?: number;
     renderChatPanel?: boolean;
     renderMessages?: boolean;
     renderProjectNavigation?: boolean;
@@ -594,6 +625,7 @@ export function renderRuntimeHarness(
   const activeStreams = new Set<ControlledStream>();
   const aborted = new Set<string>();
   const deletedThreads = new Set<string>();
+  const availableThreads = options.projectThreads ?? threads;
   const ensuredThreads: ChatThread[] = [];
   const events: string[] = [];
   const forkRequests: string[] = [];
@@ -641,6 +673,12 @@ export function renderRuntimeHarness(
     }
     return invalidateQueries(filters, options);
   }) as typeof queryClient.invalidateQueries;
+  for (const fixture of options.initialDocumentAnchors ?? []) {
+    queryClient.setQueryData(
+      queryKeys.documentChatAnchors(apiUrl, fixture.documentId),
+      fixture.anchors,
+    );
+  }
   let latest: RuntimeSnapshot | undefined;
   let testController: ChatRuntimeTestController | null = null;
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
@@ -653,6 +691,8 @@ export function renderRuntimeHarness(
   const workspaceStateForRegistration = options.workspaceStateForRegistration;
   let initializationSettled = !options.delayInitialization;
   let initializationFailuresRemaining = options.failInitialization ? 1 : 0;
+  let projectThreadRefetchFailuresAfterDelete =
+    options.projectThreadRefetchFailuresAfterDelete ?? 0;
   let resolveInitializationGate: (() => void) | undefined;
   let resolveMessagesGate: (() => void) | undefined;
   let resolveStreamResponseGate: (() => void) | undefined;
@@ -760,8 +800,8 @@ export function renderRuntimeHarness(
     const forkMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/fork$/,
     );
-    const knownThread = threads.find((candidate) =>
-      url.pathname.includes(candidate.id),
+    const knownThread = [...ensuredThreads, ...availableThreads].find(
+      (candidate) => url.pathname.includes(candidate.id),
     );
 
     if (request.method === "GET" && url.pathname === "/api/v1/projects") {
@@ -780,14 +820,32 @@ export function renderRuntimeHarness(
       request.method === "GET" &&
       /^\/api\/v1\/projects\/[^/]+\/chat\/threads$/.test(url.pathname)
     ) {
+      if (
+        deletedThreads.size > 0 &&
+        projectThreadRefetchFailuresAfterDelete > 0
+      ) {
+        projectThreadRefetchFailuresAfterDelete -= 1;
+        return Response.json(
+          {
+            error: {
+              code: "thread_directory_refetch_failed",
+              message: "Synthetic project-thread refetch failure.",
+            },
+          },
+          { status: 500 },
+        );
+      }
       const targetProjectId = url.pathname.split("/")[4];
-      return Response.json(
-        [...ensuredThreads, ...threads].filter(
-          (candidate) =>
-            candidate.project_id === targetProjectId &&
-            !deletedThreads.has(candidate.id),
-        ),
+      const matchingThreads = [...ensuredThreads, ...availableThreads].filter(
+        (candidate) =>
+          candidate.project_id === targetProjectId &&
+          !deletedThreads.has(candidate.id),
       );
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const limit = Number(
+        url.searchParams.get("limit") ?? String(matchingThreads.length),
+      );
+      return Response.json(matchingThreads.slice(offset, offset + limit));
     }
     if (request.method === "PUT" && projectThreadMatch) {
       const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;
@@ -831,8 +889,12 @@ export function renderRuntimeHarness(
       const threadId = url.pathname.split("/")[5];
       const fromMessageId = url.searchParams.get("from_message_id");
       events.push(`messages:${threadId}`);
-      messageRequests.push({ fromMessageId, threadId });
+      const messageRequest = { fromMessageId, threadId };
+      messageRequests.push(messageRequest);
       await messagesGate;
+      if (options.messagesForRequest) {
+        return Response.json(await options.messagesForRequest(messageRequest));
+      }
       if (options.messagesResponse) {
         return new Response(options.messagesResponse.body ?? null, {
           headers: options.messagesResponse.headers,
@@ -847,13 +909,21 @@ export function renderRuntimeHarness(
         const storedHuman = (options.initialMessages ?? []).find(
           (message) => message.id === fromMessageId && message.role === "human",
         );
+        const latestSubmitted = streamBodies.findLast(
+          (body) => body.id === threadId && body.trigger === "submit-message",
+        );
         const submittedText =
           requestBody.trigger === "submit-message"
             ? requestBody.message.parts
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("")
-            : (storedHuman?.content ?? "");
+            : latestSubmitted?.trigger === "submit-message"
+              ? latestSubmitted.message.parts
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("")
+              : (storedHuman?.content ?? "");
         const human = {
           ...(storedHuman ??
             historyMessage(threadId, fromMessageId, "human", submittedText)),
@@ -976,6 +1046,7 @@ export function renderRuntimeHarness(
       }
       const controlled = createControlledStream(
         threadId,
+        options.assistantMessageIds?.[streamBodies.length - 1] ?? threadId,
         request.signal,
         streams,
         activeStreams,
@@ -1069,6 +1140,9 @@ export function renderRuntimeHarness(
                   createElement(ProjectKeyedProbe, {
                     onSnapshot: handleSnapshot,
                   }),
+                  options.observeSelectedProjectThreads
+                    ? createElement(SelectedProjectThreadQueryObserver)
+                    : null,
                   options.renderProjectNavigation
                     ? createElement(ProjectNavigation)
                     : null,
@@ -1184,6 +1258,10 @@ export function renderRuntimeHarness(
     getCachedThread: (threadId) =>
       queryClient.getQueryData<ChatThread>(
         queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
+      ),
+    getCachedDocumentAnchors: (documentId) =>
+      queryClient.getQueryData<DocumentChatAnchorRead[]>(
+        queryKeys.documentChatAnchors(apiUrl, documentId),
       ),
     getCachedMessages: (threadId) =>
       queryClient.getQueryData<PdfChatMessage[]>(

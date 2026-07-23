@@ -51,13 +51,14 @@ export async function deleteThreadWithCache({
 
   try {
     removeDeletedThreadFromCache(queryClient, request);
+  } catch {
+    // Backend delete succeeded; immediate Query cleanup is best-effort.
+  }
+
+  try {
     await invalidateProjectThreads(queryClient, scope);
   } catch {
-    try {
-      await invalidateProjectThreads(queryClient, scope);
-    } catch {
-      // Backend delete succeeded; Query cleanup invalidation is best-effort.
-    }
+    // Backend delete succeeded; directory invalidation is best-effort.
   }
 
   if (getCurrentThreadId() !== request.threadId) {

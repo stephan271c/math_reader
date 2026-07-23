@@ -303,7 +303,10 @@ export function invalidateProjectThreads(
     return Promise.resolve();
   }
 
-  return queryClient.invalidateQueries({
-    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
-  });
+  return queryClient.invalidateQueries(
+    {
+      queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+    },
+    { throwOnError: true },
+  );
 }

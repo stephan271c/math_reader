@@ -25,6 +25,7 @@ import {
   threadA,
   threadB,
   threadC,
+  threadFixture,
   waitForRemoteThread,
   waitForRunning,
   waitForStopped,
@@ -34,6 +35,55 @@ import {
 const streamFixtureRoot = new URL(
   "../../../../../backend/tests/fixtures/chat_ui_stream/",
   import.meta.url,
+);
+
+test(
+  "adapter deletion repairs an overfetched directory before later pages load",
+  { timeout: 5_000 },
+  async (t) => {
+    const directoryThreads = Array.from({ length: 62 }, (_, index) =>
+      threadFixture(
+        index === 0
+          ? threadA
+          : `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+        projectA,
+      ),
+    );
+    const deleted = directoryThreads[10]!;
+    const survivorIds = directoryThreads
+      .filter((thread) => thread.id !== deleted.id)
+      .map((thread) => thread.id);
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      observeSelectedProjectThreads: true,
+      projectThreads: directoryThreads,
+    });
+    const sessionRuntime = (await waitForRemoteThread(harness, threadA))
+      .controller;
+    await waitFor(() => {
+      const state = sessionRuntime.observation.getThreadList();
+      assert.equal(state.threadIds.length, 50);
+      assert.equal(state.hasMore, true);
+    }, boundedWait);
+
+    await act(async () => {
+      await sessionRuntime.actions.deleteThreadItem(deleted.id);
+    });
+    assert.equal(
+      sessionRuntime.observation.getThreadList().threadIds.includes(deleted.id),
+      false,
+    );
+
+    while (sessionRuntime.observation.getThreadList().hasMore) {
+      await act(async () => {
+        await sessionRuntime.actions.loadMoreThreadItems();
+      });
+    }
+    const delivered = sessionRuntime.observation.getThreadList().threadIds;
+    assert.deepEqual(delivered, survivorIds);
+    assert.equal(new Set(delivered).size, 61);
+  },
 );
 
 async function streamFixture(name: "success" | "error") {
@@ -383,6 +433,227 @@ test(
         .messages.filter((message) => message.id === threadA).length,
       1,
     );
+  },
+);
+
+test(
+  "overlapping clean completions immediately request canonical history",
+  { timeout: 5_000 },
+  async (t) => {
+    type HistoryMessage = ReturnType<typeof historyMessage>;
+    const initialMessages = [
+      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(threadA, "assistant-1", "ai", "Answer"),
+    ];
+    let canonicalMessages: HistoryMessage[] = initialMessages;
+    const submittedIds: { second?: string; third?: string } = {};
+    let resolveOlderTail!: (messages: HistoryMessage[]) => void;
+    const olderTail = new Promise<HistoryMessage[]>((resolve) => {
+      resolveOlderTail = resolve;
+    });
+    const harness = renderRuntimeHarness(t, {
+      assistantMessageIds: ["assistant-2", "assistant-3"],
+      initialMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      messagesForRequest: ({ fromMessageId }) => {
+        if (fromMessageId === null) return canonicalMessages;
+        if (fromMessageId === submittedIds.second) return olderTail;
+        if (fromMessageId === submittedIds.third) {
+          return [
+            historyMessage(threadA, fromMessageId, "human", "Turn 3"),
+            historyMessage(threadA, "assistant-3", "ai", ""),
+          ];
+        }
+        throw new Error(`Unexpected message cursor ${fromMessageId}.`);
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+      ]);
+    }, boundedWait);
+
+    await appendRun(runtime, "Turn 2");
+    await waitForStream(harness, threadA);
+    const secondRequest = harness.streamBodies.at(-1);
+    assert.ok(secondRequest && secondRequest.trigger === "submit-message");
+    const secondHumanId = secondRequest.message.id;
+    submittedIds.second = secondHumanId;
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: secondHumanId, threadId: threadA },
+      ]);
+    }, boundedWait);
+
+    await appendRun(runtime, "Turn 3");
+    await waitForStream(harness, threadA);
+    const thirdRequest = harness.streamBodies.at(-1);
+    assert.ok(thirdRequest && thirdRequest.trigger === "submit-message");
+    const thirdHumanId = thirdRequest.message.id;
+    submittedIds.third = thirdHumanId;
+    canonicalMessages = [
+      ...initialMessages,
+      historyMessage(threadA, secondHumanId, "human", "Turn 2"),
+      historyMessage(threadA, "assistant-2", "ai", ""),
+      historyMessage(threadA, thirdHumanId, "human", "Turn 3"),
+      historyMessage(threadA, "assistant-3", "ai", ""),
+    ];
+    const invalidationsBeforeOverlap = harness.invalidatedQueryKeys.length;
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: secondHumanId, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
+      ]);
+      assertCanonicalHistoryEventuallyRefreshed(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeOverlap),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+      );
+      assert.deepEqual(
+        harness.getCachedMessages(threadA)?.map((message) => message.id),
+        canonicalMessages.map((message) => message.id),
+      );
+    }, boundedWait);
+
+    await act(async () => {
+      resolveOlderTail([
+        historyMessage(threadA, secondHumanId, "human", "Turn 2"),
+        historyMessage(threadA, "assistant-2", "ai", ""),
+      ]);
+    });
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: secondHumanId, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
+      ]);
+      assert.deepEqual(
+        harness.getCachedMessages(threadA)?.map((message) => message.id),
+        canonicalMessages.map((message) => message.id),
+      );
+    }, boundedWait);
+  },
+);
+
+test(
+  "clean edit and immediate regeneration preserve canonical message identity",
+  { timeout: 5_000 },
+  async (t) => {
+    const humanId = "canonical-human-id";
+    const initialAssistantId = "canonical-assistant-old";
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: [
+        historyMessage(threadA, humanId, "human", "Original question"),
+        historyMessage(threadA, initialAssistantId, "ai", "Original answer"),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+      ]);
+    }, boundedWait);
+
+    await act(async () => {
+      runtime.actions.editSelectedMessage(humanId, "Edited question", {
+        selections: [],
+        settings: {},
+        workspaceState: {
+          activeDocumentId: null,
+          openDocumentIds: [],
+          pageByDocumentId: {},
+        },
+      });
+    });
+    await waitForStream(harness, threadA);
+    const editRequest = harness.streamBodies.at(-1);
+    assert.ok(editRequest && editRequest.trigger === "submit-message");
+    assert.deepEqual(editRequest.action, {
+      type: "edit",
+      targetMessageId: humanId,
+    });
+    assert.equal(editRequest.message.id, humanId);
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: humanId, threadId: threadA },
+      ]);
+      assert.deepEqual(
+        harness
+          .getCachedMessages(threadA)
+          ?.map((message) => [message.id, message.role]),
+        [
+          [humanId, "user"],
+          [threadA, "assistant"],
+        ],
+      );
+      assert.deepEqual(
+        runtime.observation
+          .getThread(threadA)
+          .messages.map((message) => [message.id, message.role]),
+        [
+          [humanId, "user"],
+          [threadA, "assistant"],
+        ],
+      );
+    }, boundedWait);
+
+    await act(async () => {
+      assert.equal(runtime.actions.reloadSelectedMessageIfIdle(threadA), true);
+    });
+    await waitForStream(harness, threadA);
+    const regenerationRequest = harness.streamBodies.at(-1);
+    assert.ok(
+      regenerationRequest &&
+        regenerationRequest.trigger === "regenerate-message",
+    );
+    assert.equal(regenerationRequest.messageId, threadA);
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: humanId, threadId: threadA },
+        { fromMessageId: humanId, threadId: threadA },
+      ]);
+      const cached = harness.getCachedMessages(threadA);
+      assert.ok(cached);
+      assert.deepEqual(
+        cached.map((message) => [message.id, message.role]),
+        [
+          [humanId, "user"],
+          [threadA, "assistant"],
+        ],
+      );
+      assert.equal(new Set(cached.map((message) => message.id)).size, 2);
+      const runtimeMessages = runtime.observation.getThread(threadA).messages;
+      assert.deepEqual(
+        runtimeMessages.map((message) => [message.id, message.role]),
+        [
+          [humanId, "user"],
+          [threadA, "assistant"],
+        ],
+      );
+      assert.equal(
+        new Set(runtimeMessages.map((message) => message.id)).size,
+        2,
+      );
+    }, boundedWait);
   },
 );
 
@@ -858,6 +1129,7 @@ test(
       harness.stream(threadC).finish();
     });
     await waitForStopped(sessionRuntime, [threadA, threadC]);
+    const invalidationsBeforeDelete = harness.invalidatedQueryKeys.length;
     const harnessFetch = globalThis.fetch;
     const deleteUrls: string[] = [];
     globalThis.fetch = async (input, init) => {
@@ -876,10 +1148,111 @@ test(
     assert.deepEqual(deleteUrls, [
       `${apiUrl}/api/v1/projects/${projectA}/chat/threads/${threadA}`,
     ]);
+    const deleteInvalidations = harness.invalidatedQueryKeys.slice(
+      invalidationsBeforeDelete,
+    );
+    assert.ok(
+      deleteInvalidations.some((queryKey) =>
+        isDeepStrictEqual(
+          queryKey,
+          queryKeys.projectThreadsRoot(apiUrl, projectA),
+        ),
+      ),
+    );
+    assert.equal(
+      deleteInvalidations.some((queryKey) =>
+        isDeepStrictEqual(
+          queryKey,
+          queryKeys.projectThreadsRoot(apiUrl, projectB),
+        ),
+      ),
+      false,
+    );
     assert.ok(
       harness.runtimeIdentities.every(
         (identity) => identity === sessionRuntime.observation.sessionIdentity,
       ),
+    );
+  },
+);
+
+test(
+  "post-commit directory invalidation failure does not fail or repeat deletion",
+  { timeout: 5_000 },
+  async (t) => {
+    const loggedErrors: unknown[][] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => {
+      loggedErrors.push(args);
+    });
+    const harness = renderRuntimeHarness(t, {
+      initialDocumentAnchors: [
+        {
+          anchors: [
+            {
+              created_at: "2026-07-23T12:00:00.000Z",
+              document_id: "doc-1",
+              id: "anchor-thread-b",
+              message_id: null,
+              pages: [],
+              selected_text: null,
+              selection_index: null,
+              thread_id: threadB,
+              updated_at: "2026-07-23T12:00:00.000Z",
+            },
+          ],
+          documentId: "doc-1",
+        },
+      ],
+      initialMessages: [
+        historyMessage(threadB, "human-b", "human", "Question B"),
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadB,
+      observeSelectedProjectThreads: true,
+      projectThreadRefetchFailuresAfterDelete: 1,
+    });
+    const sessionRuntime = (await waitForRemoteThread(harness, threadB))
+      .controller;
+    await waitFor(() => {
+      assert.ok(
+        sessionRuntime.observation.getThreadList().threadIds.includes(threadB),
+      );
+      assert.ok(harness.getCachedThread(threadB));
+      assert.ok(harness.getCachedMessages(threadB));
+      assert.equal(harness.getCachedDocumentAnchors("doc-1")?.length, 1);
+    }, boundedWait);
+
+    await act(async () => {
+      await sessionRuntime.actions.deleteThreadItem(threadB);
+    });
+
+    assert.deepEqual(
+      harness.events.filter((event) => event === `delete:${threadB}`),
+      [`delete:${threadB}`],
+    );
+    assert.ok(
+      harness.invalidatedQueryKeys.some((queryKey) =>
+        isDeepStrictEqual(
+          queryKey,
+          queryKeys.projectThreadsRoot(apiUrl, projectA),
+        ),
+      ),
+    );
+    assert.equal(
+      sessionRuntime.observation.getThreadList().threadIds.includes(threadB),
+      false,
+    );
+    assert.equal(harness.getCachedThread(threadB), undefined);
+    assert.equal(harness.getCachedMessages(threadB), undefined);
+    assert.deepEqual(harness.getCachedDocumentAnchors("doc-1"), []);
+    assert.deepEqual(
+      loggedErrors
+        .filter(
+          ([message]) =>
+            message === "Failed to refresh chat threads after deletion",
+        )
+        .map(([message]) => message),
+      ["Failed to refresh chat threads after deletion"],
     );
   },
 );

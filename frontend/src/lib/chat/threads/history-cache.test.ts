@@ -286,9 +286,11 @@ test("clean settlement appends only the bounded canonical tail", async () => {
       fromMessageId: "human-2",
       requireExistingMessage: false,
     },
-    async (...args) => {
-      requests.push(args);
-      return tail;
+    {
+      fetchTail: async (...args) => {
+        requests.push(args);
+        return tail;
+      },
     },
   );
 
@@ -326,7 +328,7 @@ test("clean edit or regeneration replaces the cached canonical tail", async () =
       fromMessageId: "human-2",
       requireExistingMessage: true,
     },
-    async () => canonicalTail,
+    { fetchTail: async () => canonicalTail },
   );
 
   assert.deepEqual(reconciled, [...retainedPrefix, ...canonicalTail]);
@@ -359,7 +361,9 @@ test("an invalid clean-settlement tail leaves canonical cache untouched", async 
         fromMessageId: "human-1",
         requireExistingMessage: true,
       },
-      async () => [messageFixture("wrong-start", "user", "Wrong")],
+      {
+        fetchTail: async () => [messageFixture("wrong-start", "user", "Wrong")],
+      },
     ),
     /did not match the completed stream/,
   );
@@ -367,4 +371,41 @@ test("an invalid clean-settlement tail leaves canonical cache untouched", async 
     queryClient.getQueryData(queryKeys.threadMessages(apiUrl, threadId)),
     existing,
   );
+});
+
+test("an older clean tail cannot overwrite canonical recovery", async () => {
+  const queryClient = createTestQueryClient();
+  const threadId = canonicalThreadId("55555555-5555-4555-8555-555555555555");
+  const key = queryKeys.threadMessages(apiUrl, threadId);
+  queryClient.setQueryData(key, [
+    messageFixture("human-1", "user", "Question"),
+  ]);
+
+  let resolveTail!: (tail: PdfChatMessage[]) => void;
+  const deferredTail = new Promise<PdfChatMessage[]>((resolve) => {
+    resolveTail = resolve;
+  });
+  const pending = reconcileCleanChatHistory(
+    queryClient,
+    apiUrl,
+    threadId,
+    {
+      completedAssistantMessageId: "assistant-stale",
+      fromMessageId: "human-stale",
+      requireExistingMessage: false,
+    },
+    { fetchTail: async () => deferredTail },
+  );
+  const recovered = [
+    messageFixture("human-recovered", "user", "Recovered question"),
+    messageFixture("assistant-recovered", "assistant", "Recovered answer"),
+  ];
+  queryClient.setQueryData(key, recovered);
+  resolveTail([
+    messageFixture("human-stale", "user", "Stale question"),
+    messageFixture("assistant-stale", "assistant", "Stale answer"),
+  ]);
+
+  await assert.rejects(pending, /no longer current/);
+  assert.deepEqual(queryClient.getQueryData(key), recovered);
 });

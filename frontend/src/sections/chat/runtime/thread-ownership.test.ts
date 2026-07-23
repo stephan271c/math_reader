@@ -222,12 +222,15 @@ test("directory scopes canonical identity and removes both indexes on deletion a
 
   assert.equal(directory.getCanonical(owner, candidate), first);
   assert.equal(directory.getCanonical(otherOwner, candidate), second);
+  assert.equal(directory.findCanonical(candidate), null);
   assert.equal(directory.delete("local-a"), true);
   assert.equal(directory.get("local-a"), undefined);
   assert.equal(directory.getCanonical(owner, candidate), null);
   assert.equal(directory.getCanonical(otherOwner, candidate), second);
+  assert.equal(directory.findCanonical(candidate), second);
 
   directory.clear();
   assert.equal(directory.size, 0);
   assert.equal(directory.getCanonical(otherOwner, candidate), null);
+  assert.equal(directory.findCanonical(candidate), null);
 });
