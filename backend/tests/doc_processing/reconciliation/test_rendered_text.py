@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import pytest
 
@@ -127,15 +127,28 @@ def test_projection_renders_ref_star_eqref_and_repeated_commands_in_order() -> N
         ),
     )
 
-    serialized_before = asdict(result)
+    statements_before = result.statements
+    mentions_before = result.reference_mentions
+    targets_before = result.reference_targets
+    aux_before = (
+        dict(result.aux.label_to_display_number),
+        dict(result.aux.bibliography_key_to_marker),
+        dict(result.aux.metadata),
+    )
     projection = build_rendered_tex_matching_projection(result)
 
     assert projection.statement_text(result.statements[0]) == (
         r"By Lemma~4.2, compare (7), then 4.2. \label{owner}"
     )
     assert result.statements[0].raw_tex == text
-    assert result.reference_mentions == (first, equation, starred)
-    assert asdict(result) == serialized_before
+    assert result.statements == statements_before
+    assert result.reference_mentions == mentions_before == (first, equation, starred)
+    assert result.reference_targets == targets_before
+    assert (
+        dict(result.aux.label_to_display_number),
+        dict(result.aux.bibliography_key_to_marker),
+        dict(result.aux.metadata),
+    ) == aux_before
 
 
 def test_duplicate_rows_for_one_span_render_once_but_multi_label_abstains() -> None:

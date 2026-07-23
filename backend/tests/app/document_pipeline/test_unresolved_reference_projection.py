@@ -9,6 +9,7 @@ from app.ingestion.statements import StatementExtractionService
 from app.statement_index.models import DocumentStatement
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -31,30 +32,34 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 2},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "Statement text.",
-                        "references": [{"raw": "Theorem 1", "resolved_index": 0}],
-                    },
-                    {
-                        "index": 1,
-                        "type": "Lemma",
-                        "author_label": "2",
-                        "statement": "Unresolved reference statement.",
-                        "references": [{"raw": "Theorem 9", "resolved_index": None}],
-                    },
-                ],
-                "summary": {},
-            },
-        }
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 2},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Statement text.",
+                            "references": [{"raw": "Theorem 1", "resolved_index": 0}],
+                        },
+                        {
+                            "index": 1,
+                            "type": "Lemma",
+                            "author_label": "2",
+                            "statement": "Unresolved reference statement.",
+                            "references": [
+                                {"raw": "Theorem 9", "resolved_index": None}
+                            ],
+                        },
+                    ],
+                    "summary": {},
+                },
+            }
+        )
 
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",

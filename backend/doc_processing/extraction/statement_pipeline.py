@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
@@ -32,18 +33,65 @@ from .progress import ProgressCallback, report_required_progress
 from .region_enrichment import run_enrichment
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class StatementPipelineResult(Mapping[str, Any]):
     """Response-shaped pipeline payload with a typed observability side result."""
 
-    _payload: Mapping[str, Any]
+    _payload: dict[str, Any]
     reconciliation_summary: ReconciliationObservabilitySummary
 
-    def __post_init__(self) -> None:
-        if not isinstance(
-            self.reconciliation_summary, ReconciliationObservabilitySummary
-        ):
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise TypeError("Use StatementPipelineResult.from_pipeline_data().")
+
+    @classmethod
+    def from_pipeline_data(
+        cls,
+        *,
+        chunking: Mapping[str, Any],
+        extraction: Mapping[str, Any],
+        enrichment: Mapping[str, Any],
+        resolved_statements: Mapping[str, Any],
+        reconciliation_summary: ReconciliationObservabilitySummary,
+    ) -> StatementPipelineResult:
+        """Serialize one typed reconciliation authority into response data."""
+
+        if not isinstance(reconciliation_summary, ReconciliationObservabilitySummary):
             raise ValueError("pipeline reconciliation summary is not typed")
+        resolved_payload = dict(resolved_statements)
+        raw_resolved_summary = resolved_payload.get("summary")
+        if not isinstance(raw_resolved_summary, dict):
+            raise ValueError("resolved statement summary must be a concrete dictionary")
+        resolved_summary = dict(raw_resolved_summary)
+        enrichment_payload = dict(enrichment)
+        reconciliation_payload = reconciliation_summary.to_payload()
+        resolved_summary["reconciliation"] = deepcopy(reconciliation_payload)
+        resolved_payload["summary"] = resolved_summary
+        enrichment_payload["reconciliation_totals"] = deepcopy(
+            reconciliation_payload["statement_counts"]
+        )
+        enrichment_payload["reference_projection_totals"] = deepcopy(
+            reconciliation_payload.get("reference_projection_totals")
+        )
+
+        instance = object.__new__(cls)
+        object.__setattr__(
+            instance,
+            "_payload",
+            {
+                "chunking": dict(chunking),
+                "extraction": dict(extraction),
+                "enrichment": enrichment_payload,
+                "resolved_statements": resolved_payload,
+            },
+        )
+        object.__setattr__(instance, "reconciliation_summary", reconciliation_summary)
+        return instance
+
+    def to_payload(self) -> dict[str, Any]:
+        """Return a concrete mutable payload for JSON and app boundaries."""
+
+        return deepcopy(self._payload)
 
     def __getitem__(self, key: str) -> Any:
         return self._payload[key]
@@ -164,13 +212,11 @@ async def run_statement_pipeline_async(
         emit_started=False,
         emit_completed=False,
     )
-    return StatementPipelineResult(
-        _payload={
-            "chunking": chunking,
-            "extraction": extraction,
-            "enrichment": enrichment,
-            "resolved_statements": resolved_statements,
-        },
+    return StatementPipelineResult.from_pipeline_data(
+        chunking=chunking,
+        extraction=extraction,
+        enrichment=enrichment,
+        resolved_statements=resolved_statements,
         reconciliation_summary=reconciliation_summary,
     )
 

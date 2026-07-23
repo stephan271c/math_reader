@@ -33,6 +33,7 @@ from doc_processing.tex_source import (
     TexExtractionResult,
     extract_tex_directory,
 )
+from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -305,14 +306,9 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
 
 def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
     result = _tex_result()
-    metadata = result.aux.metadata
-    assert isinstance(metadata, dict)
-    metadata.update(
-        {
-            "engine": "pdflatex",
-            "host_path": "/private/source/main.tex",
-        }
-    )
+    metadata = dict(result.aux.metadata)
+    metadata.update({"engine": "pdflatex", "host_path": "/private/source/main.tex"})
+    result = replace(result, aux=replace(result.aux, metadata=metadata))
 
     assert tex_aux_payload(result) == {
         "aux_status": "available",
@@ -328,7 +324,12 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
     }
     metadata["runner_profile"] = "/private/runner"
     metadata["runner_policy_version"] = "/private/policy"
-    assert tex_aux_payload(result) == {
+    assert tex_aux_payload(result)["aux_runner_profile"] == (
+        TRUSTED_ARXIV_LOCAL_PROFILE
+    )
+
+    unsafe_result = replace(result, aux=replace(result.aux, metadata=metadata))
+    assert tex_aux_payload(unsafe_result) == {
         "aux_status": "available",
         "aux_available": True,
         "aux_attempt_count": 1,
@@ -445,6 +446,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
     tex_result = _tex_result()
     reconciliation = _reconciliation_summary()
+    pipeline_results: list[StatementPipelineResult] = []
 
     async def fake_load(*args, **kwargs):
         assert kwargs["aux_compilation_enabled"] is False
@@ -454,8 +456,8 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is tex_result
         assert not kwargs["reconciliation_policy"].automatic_recovery_enabled
-        return StatementPipelineResult(
-            _payload={
+        result = build_statement_pipeline_result(
+            {
                 "chunking": {"chunk_count": 1},
                 "extraction": {"processed": 1},
                 "enrichment": {"statements_total": 1},
@@ -468,11 +470,13 @@ async def test_statement_service_keeps_tex_intermediates_transient(
                             "statement": markdown,
                         }
                     ],
-                    "summary": {"reconciliation": reconciliation.to_payload()},
+                    "summary": {"statements_total": 1},
                 },
             },
             reconciliation_summary=reconciliation,
         )
+        pipeline_results.append(result)
+        return result
 
     monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
     monkeypatch.setattr(
@@ -542,6 +546,29 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         assert "raw-tex-secret" not in persisted_payloads
         assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
         assert "pdflatex" in persisted_payloads
+        events_by_type = {event.event_type: event for event in events}
+        assert events_by_type[
+            "document_pipeline.statement_extraction.tex_reconcile.completed"
+        ].payload_json == {
+            "stage": "tex_reconcile",
+            "status": "completed",
+            **reconciliation.reconciliation_event_payload(),
+        }
+        assert events_by_type[
+            "document_pipeline.statement_extraction.tex_reference_projection.completed"
+        ].payload_json == {
+            "stage": "tex_reference_projection",
+            "status": "completed",
+            **reconciliation.reference_projection_event_payload(),
+        }
+
+    assert len(pipeline_results) == 1
+    pipeline_result = pipeline_results[0]
+    assert pipeline_result.reconciliation_summary is reconciliation
+    assert (
+        pipeline_result.to_payload()["resolved_statements"]["summary"]["reconciliation"]
+        == reconciliation.to_payload()
+    )
 
 
 async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
@@ -664,31 +691,33 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     assert reconciliation_event.payload_json["matched_statement_count"] == 1
 
 
+@pytest.mark.parametrize("tex_status", ["available", "partial"])
 async def test_missing_projection_summary_records_no_completed_resolution_event(
     session_factory,
     app_factory,
     monkeypatch,
+    tex_status: str,
 ) -> None:
     markdown = "Statement text."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
-    tex_result = _tex_result()
+    tex_result = replace(_tex_result(), status=tex_status)
     summary = _reconciliation_summary(projection=False)
 
     async def fake_load(*args, **kwargs):
         return tex_result
 
     async def fake_pipeline(**kwargs):
-        return StatementPipelineResult(
-            _payload={
+        return build_statement_pipeline_result(
+            {
                 "chunking": {"chunk_count": 1},
                 "extraction": {"processed": 1},
                 "enrichment": {"statements_total": 0},
                 "resolved_statements": {
                     "statements": [],
-                    "summary": {"reconciliation": summary.to_payload()},
+                    "summary": {},
                 },
             },
             reconciliation_summary=summary,
@@ -714,6 +743,8 @@ async def test_missing_projection_summary_records_no_completed_resolution_event(
                         [
                             "document_pipeline.statement_extraction.tex_reconcile.completed",
                             "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                            "document_pipeline.statement_extraction.tex_reconcile.failed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.failed",
                         ]
                     ),
                 )
@@ -781,8 +812,8 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is None
         reconciliation = _reconciliation_summary(projection=False)
-        return StatementPipelineResult(
-            _payload={
+        return build_statement_pipeline_result(
+            {
                 "chunking": {"chunk_count": 1},
                 "extraction": {"processed": 1},
                 "enrichment": {"statements_total": 1},

@@ -13,7 +13,7 @@ from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
-from doc_processing.arxiv import ArxivReference
+from doc_processing.arxiv import ArxivReference, is_compatible_exact_resolution
 
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ class ArxivImportService:
     ) -> Document:
         acquired = await self.client.acquire(requested, observer=observer)
         exact = acquired.metadata.reference
+        if not is_compatible_exact_resolution(requested, exact):
+            raise ValueError("Resolved arXiv identity disagrees with the request.")
         title = (
             acquired.metadata.title or requested_title or f"arXiv {exact.requested_id}"
         )[:255]

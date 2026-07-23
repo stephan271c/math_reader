@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 from core.digests import canonical_json_sha256, sha256_hex
@@ -28,6 +29,7 @@ from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statem
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     AuxCompilationSummary,
@@ -57,6 +59,12 @@ class HistoricalTexExtraction:
 
     result: TexExtractionResult
     aux_summary: AuxCompilationSummary
+
+
+@dataclass(frozen=True, slots=True)
+class _HistoricalLlmStatements:
+    statements: tuple[FlattenedStatement, ...]
+    statement_spans: Mapping[int, TextSpan | None]
 
 
 def _load_object(path: Path) -> dict[str, Any]:
@@ -249,7 +257,7 @@ def _historical_reference(
             f"{artifact} statement {statement_index} reference {reference_index} "
             "field 'raw' must be a string"
         )
-    if kind not in REFERENCE_KINDS:
+    if not isinstance(kind, str) or kind not in REFERENCE_KINDS:
         raise ValueError(
             f"{artifact} statement {statement_index} reference {reference_index} "
             "field 'kind' is invalid"
@@ -268,14 +276,15 @@ def _historical_reference(
 
 
 def _llm_statements(
-    payload: Mapping[str, Any], *, artifact: Path
-) -> tuple[FlattenedStatement, ...]:
+    payload: Mapping[str, Any], *, artifact: Path, markdown: str
+) -> _HistoricalLlmStatements:
     """Adapt legacy resolved-statement JSON at its historical file boundary."""
 
     rows = payload.get("statements")
     if not isinstance(rows, list):
         raise ValueError(f"{artifact} requires a statements array")
     adapted: list[dict[str, Any]] = []
+    raw_spans: list[tuple[bool, object, bool, object]] = []
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             raise ValueError(f"{artifact} statement {index} must be an object")
@@ -301,6 +310,14 @@ def _llm_statements(
             raise ValueError(
                 f"{artifact} statement {index} field 'references' must be a list"
             )
+        raw_spans.append(
+            (
+                "markdown_start_offset" in row,
+                row.get("markdown_start_offset"),
+                "markdown_end_offset" in row,
+                row.get("markdown_end_offset"),
+            )
+        )
         adapted.append(
             {
                 "type": statement_type,
@@ -325,27 +342,88 @@ def _llm_statements(
             }
         )
     try:
-        return admit_flattened_statements(adapted)
+        statements = admit_flattened_statements(adapted)
     except ValueError as exc:
         raise ValueError(
             f"{artifact} violates the flattened statement contract: {exc}"
         ) from exc
 
+    spans = {
+        index: _historical_statement_span(
+            raw_start,
+            raw_end,
+            start_present=start_present,
+            end_present=end_present,
+            statement=statements[index],
+            markdown=markdown,
+            artifact=artifact,
+            statement_index=index,
+        )
+        for index, (start_present, raw_start, end_present, raw_end) in enumerate(
+            raw_spans
+        )
+    }
+    return _HistoricalLlmStatements(
+        statements=statements,
+        statement_spans=MappingProxyType(spans),
+    )
+
+
+def _historical_statement_span(
+    raw_start: object,
+    raw_end: object,
+    *,
+    start_present: bool,
+    end_present: bool,
+    statement: FlattenedStatement,
+    markdown: str,
+    artifact: Path,
+    statement_index: int,
+) -> TextSpan | None:
+    start_field = "markdown_start_offset"
+    end_field = "markdown_end_offset"
+    if start_present != end_present:
+        raise ValueError(
+            f"{artifact} statement {statement_index} fields {start_field!r} and "
+            f"{end_field!r} must be provided together"
+        )
+    if not start_present:
+        return None
+    if raw_start is None and raw_end is None:
+        return None
+    for field_name, value in ((start_field, raw_start), (end_field, raw_end)):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(
+                f"{artifact} statement {statement_index} field {field_name!r} "
+                "must be a non-boolean integer"
+            )
+    span = TextSpan.try_from_offsets(raw_start, raw_end, text_length=len(markdown))
+    if span is None:
+        raise ValueError(
+            f"{artifact} statement {statement_index} fields {start_field!r} and "
+            f"{end_field!r} do not form a non-empty in-bounds span"
+        )
+    if markdown[span.start : span.end] != statement.statement:
+        raise ValueError(
+            f"{artifact} statement {statement_index} fields {start_field!r} and "
+            f"{end_field!r} do not select the admitted statement text"
+        )
+    return span
+
 
 def _llm_spans(
-    statements: Sequence[Mapping[str, Any]], markdown: str
+    adapted: _HistoricalLlmStatements, markdown: str
 ) -> dict[int, tuple[int, int] | None]:
     spans: dict[int, tuple[int, int] | None] = {}
     cursor = 0
-    for index, statement in enumerate(statements):
-        start = _strict_int(statement.get("markdown_start_offset"))
-        end = _strict_int(statement.get("markdown_end_offset"))
-        text = statement.get("statement")
-        if start is not None and end is not None and markdown[start:end] == text:
-            spans[index] = (start, end)
-            cursor = end
+    for index, statement in enumerate(adapted.statements):
+        explicit = adapted.statement_spans[index]
+        if explicit is not None:
+            spans[index] = (explicit.start, explicit.end)
+            cursor = explicit.end
             continue
-        if not isinstance(text, str) or not text:
+        text = statement.statement
+        if not text:
             spans[index] = None
             continue
         located = markdown.find(text, cursor)
@@ -385,9 +463,9 @@ def _evaluate_paper(
     historical = _legacy_tex_result(tex_payload)
     tex_result = historical.result
     aux_summary = historical.aux_summary
-    llm = _llm_statements(llm_payload, artifact=resolved_path)
+    llm = _llm_statements(llm_payload, artifact=resolved_path, markdown=markdown)
     reconciliation = reconcile_statements(
-        llm,
+        llm.statements,
         markdown_text=markdown,
         tex_result=tex_result,
         llm_spans=_llm_spans(llm, markdown),
@@ -442,7 +520,7 @@ def _evaluate_paper(
         "reachable_files": list(tex_result.reachable_files),
         "excluded_tex_files": list(tex_result.alternative_roots),
         "tex_statement_count": len(tex_result.statements),
-        "llm_statement_count": len(llm),
+        "llm_statement_count": len(llm.statements),
         "final_statement_count": len(reconciliation.statements),
         "llm_matched_count": classifications["matched"],
         "classifications": dict(sorted(classifications.items())),

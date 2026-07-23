@@ -1298,13 +1298,34 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
     assert "unique insertion point" in (result.statement_decisions[0].reason or "")
 
 
-def test_malformed_inputs_are_fatal_but_missing_tex_is_usable() -> None:
+def test_typed_llm_input_is_preserved_when_tex_is_missing() -> None:
     text = "Every compact metric space has a finite epsilon net."
-    malformed = replace(_llm(text, 0), index=2)
-    with pytest.raises(ValueError, match="contiguous"):
-        reconcile_statements([malformed], markdown_text=text, tex_result=None)
-    result = reconcile_statements([_llm(text, 0)], markdown_text=text, tex_result=None)
-    assert result.statements[0]["statement"] == text
+    source = FlattenedStatement.from_payload(
+        {
+            "type": "Theorem",
+            "author_label": "Author 1",
+            "system_number": "1",
+            "inferred": True,
+            "statement": text,
+            "proof": "A retained proof.",
+            "equations": ["x = y"],
+            "references": [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": "L1",
+                    "target": "1",
+                }
+            ],
+            "index": 0,
+            "part_file": "part-7.json",
+            "part_statement_index": 3,
+        }
+    )
+
+    result = reconcile_statements([source], markdown_text=text, tex_result=None)
+
+    assert result.statements == (source.to_payload(),)
 
 
 @pytest.mark.parametrize(

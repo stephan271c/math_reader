@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 import re
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from doc_processing.latex_utils.references.normalization import (
@@ -259,6 +260,17 @@ class AuxCompilationResult:
     metadata: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "label_to_display_number",
+            MappingProxyType(dict(self.label_to_display_number)),
+        )
+        object.__setattr__(
+            self,
+            "bibliography_key_to_marker",
+            MappingProxyType(dict(self.bibliography_key_to_marker)),
+        )
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
         if isinstance(self.attempt_count, bool) or not isinstance(
             self.attempt_count, int
         ):

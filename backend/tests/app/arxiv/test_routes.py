@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import httpx
@@ -20,8 +21,10 @@ from doc_processing.arxiv import (
 )
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.arxiv.service import ArxivImportService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
 
@@ -65,11 +68,12 @@ def _acquired(
     *,
     source: ArxivSourceFetch | None = None,
     title: str | None = "Resolved arXiv title",
+    reference: ArxivReference | None = None,
 ) -> AcquiredArxivDocument:
     source_payload = b"\\documentclass{article}"
     return AcquiredArxivDocument(
         metadata=ResolvedArxivMetadata(
-            reference=ArxivReference("2012.40013", 2),
+            reference=reference or ArxivReference("2012.40013", 2),
             title=title,
             license_uri="https://creativecommons.org/licenses/by/4.0/",
         ),
@@ -188,6 +192,21 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert all(event.request_id == "req_arxiv_import" for event in events)
         assert all(event.project_id == UUID(project_id) for event in events)
         assert all(event.pipeline_phase == "arxiv_import" for event in events)
+        submitted_url = "https://www.arxiv.org/pdf/2012.40013?download=1"
+        assert submitted_url not in str(
+            {
+                "abstract_url": provenance.abstract_url,
+                "pdf_url": provenance.pdf_url,
+                "source_url": provenance.source_url,
+                "metadata_title": provenance.metadata_title,
+                "license_uri": provenance.license_uri,
+            }
+        )
+        assert all(
+            submitted_url
+            not in str((event.message, event.error_message, event.payload_json))
+            for event in events
+        )
 
 
 def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
@@ -233,6 +252,54 @@ async def test_repository_rejects_resolved_identity_mismatch(
                 metadata=ResolvedArxivMetadata(resolved, None, None),
                 source=ArxivSourceFetch.unavailable("fixture"),
             )
+
+
+@pytest.mark.parametrize(
+    ("requested", "resolved"),
+    [
+        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1)),
+        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3)),
+    ],
+)
+async def test_import_service_rejects_identity_mismatch_before_document_work(
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: ArxivReference,
+    resolved: ArxivReference,
+) -> None:
+    validation = Mock(side_effect=AssertionError("PDF validation must not run"))
+    document_create = AsyncMock(
+        side_effect=AssertionError("document creation must not run")
+    )
+    source_create = AsyncMock(
+        side_effect=AssertionError("source persistence must not run")
+    )
+    monkeypatch.setattr(ValidatedSourcePdf, "from_bytes", validation)
+
+    async with session_factory() as session:
+        service = ArxivImportService(
+            session,
+            _FakeArxivClient(_acquired(pdf_bytes, reference=resolved)),
+        )
+        monkeypatch.setattr(
+            service.ingest,
+            "create_validated_document_record",
+            document_create,
+        )
+        monkeypatch.setattr(service.sources, "create", source_create)
+
+        with pytest.raises(ValueError, match="disagrees with the request"):
+            await service.create_record(
+                project_id=uuid4(),
+                document_id=uuid4(),
+                requested=requested,
+                requested_title=None,
+            )
+
+    validation.assert_not_called()
+    document_create.assert_not_awaited()
+    source_create.assert_not_awaited()
 
 
 async def test_arxiv_import_network_retries_persist_and_dispatch_once(

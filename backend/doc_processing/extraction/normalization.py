@@ -41,7 +41,7 @@ def _is_optional_string(value: Any) -> bool:
 def _validate_reference_item(
     item: Any, *, statement_index: int, reference_index: int
 ) -> None:
-    if not isinstance(item, Mapping):
+    if type(item) is not dict:
         raise ValueError(
             f"Statement {statement_index} reference {reference_index} is not an object"
         )
@@ -58,7 +58,8 @@ def _validate_reference_item(
         raise ValueError(
             f"Statement {statement_index} reference {reference_index} raw is not a string"
         )
-    if item.get("kind") not in REFERENCE_KINDS:
+    kind = item.get("kind")
+    if not isinstance(kind, str) or kind not in REFERENCE_KINDS:
         raise ValueError(
             f"Statement {statement_index} reference {reference_index} has invalid kind"
         )
@@ -73,7 +74,7 @@ def _validate_reference_item(
 
 
 def _validate_statement_item(item: Any, *, statement_index: int) -> None:
-    if not isinstance(item, Mapping):
+    if type(item) is not dict:
         raise ValueError(f"Statement {statement_index} is not an object")
 
     expected_keys = {
@@ -113,13 +114,13 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         raise ValueError(f"Statement {statement_index} proof is not string|null")
 
     equations = item.get("equations")
-    if not isinstance(equations, list) or not all(
+    if type(equations) is not list or not all(
         isinstance(equation, str) for equation in equations
     ):
         raise ValueError(f"Statement {statement_index} equations is not a string list")
 
     references = item.get("references")
-    if not isinstance(references, list):
+    if type(references) is not list:
         raise ValueError(f"Statement {statement_index} references is not a list")
     for reference_index, reference in enumerate(references):
         _validate_reference_item(
@@ -128,7 +129,7 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
 
 
 def as_extracted_statement_payload(
-    item: Mapping[str, Any],
+    item: dict[str, Any],
     *,
     statement_index: int,
 ) -> ExtractedStatementPayload:

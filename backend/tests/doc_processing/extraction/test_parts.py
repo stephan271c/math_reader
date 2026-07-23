@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -14,6 +16,7 @@ from doc_processing.extraction.parts import (
     attach_part_metadata,
     flatten_statement_payloads_strict,
 )
+import doc_processing.extraction.parts as parts_module
 
 
 def _statement(**overrides: Any) -> ExtractedStatementPayload:
@@ -97,20 +100,8 @@ def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
     assert flattened.skipped == 0
     assert flattened.source_files == ["chapter1.md", "chapter2.md"]
     assert flattened.valid_part_names == ["part_001.json", "part_002.json"]
-    required_flattened_keys = {
-        "type",
-        "author_label",
-        "system_number",
-        "inferred",
-        "statement",
-        "proof",
-        "equations",
-        "references",
-        "index",
-        "part_file",
-        "part_statement_index",
-    }
-    assert required_flattened_keys <= set(flattened.statements[0])
+    assert flattened.statements[0].equations == ("1.1",)
+    assert flattened.statements[0].references == (("Lemma 1", "absolute", None, "1"),)
     assert [statement.to_payload() for statement in flattened.statements] == [
         {
             **statement_a,
@@ -148,9 +139,9 @@ def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:
         for key, value in flattened.to_payload().items()
         if key not in {"index", "part_file", "part_statement_index"}
     } == statement
-    assert flattened["index"] == 4
-    assert flattened["part_file"] == "part_003.json"
-    assert flattened["part_statement_index"] == 2
+    assert flattened.index == 4
+    assert flattened.part_file == "part_003.json"
+    assert flattened.part_statement_index == 2
 
 
 def _flattened_payload(**overrides: Any) -> dict[str, Any]:
@@ -208,6 +199,19 @@ def test_flattened_statement_admission_rejects_unknown_fields() -> None:
         FlattenedStatement.from_payload(_flattened_payload(unknown=True))
 
 
+@pytest.mark.parametrize("kind", [[], {}, 1, True, None])
+def test_flattened_statement_rejects_non_string_reference_kinds(kind: object) -> None:
+    reference = {
+        "raw": "Lemma 1",
+        "kind": kind,
+        "citation": None,
+        "target": "1",
+    }
+
+    with pytest.raises(ValueError, match="invalid kind"):
+        FlattenedStatement(_flattened_payload(references=[reference]))
+
+
 @pytest.mark.parametrize("indices", [(0, 0), (0, 2), (1, 2)])
 def test_flattened_statement_collection_requires_contiguous_indices(
     indices: tuple[int, int],
@@ -221,10 +225,96 @@ def test_flattened_statement_collection_requires_contiguous_indices(
         admit_flattened_statements(payloads)
 
 
-def test_flattened_statement_is_immutable_and_round_trips_exactly() -> None:
+def test_flattened_statement_owns_inputs_and_returns_fresh_payloads() -> None:
     payload = _flattened_payload()
-    admitted = admit_flattened_statements([payload])[0]
+    equations = payload["equations"]
+    references = payload["references"]
+    assert isinstance(equations, list)
+    assert isinstance(references, list)
+    reference = references[0]
+    assert isinstance(reference, dict)
+    admitted = FlattenedStatement(payload)
 
-    assert admitted.to_payload() == payload
+    equations.append("late")
+    reference["raw"] = "Changed"
+
+    first_payload = admitted.to_payload()
+    first_payload["equations"].append("response-only")
+    first_payload["references"][0]["raw"] = "Response-only"
+
+    assert admitted.equations == ("1.1",)
+    assert admitted.references == (("Lemma 1", "absolute", None, "1"),)
+    assert admitted.to_payload() == _flattened_payload()
     with pytest.raises(AttributeError):
         admitted.part_file = "replacement.json"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("field", ["equations", "references"])
+def test_flattened_statement_rejects_list_subclasses(field: str) -> None:
+    class UnsupportedList(list[object]):
+        pass
+
+    with pytest.raises(ValueError, match=field):
+        FlattenedStatement(_flattened_payload(**{field: UnsupportedList()}))
+
+
+def test_flattened_statement_rejects_dict_subclasses() -> None:
+    class UnsupportedDict(dict[str, Any]):
+        pass
+
+    with pytest.raises(ValueError, match="payload must be an object"):
+        FlattenedStatement(UnsupportedDict(_flattened_payload()))
+
+    reference = UnsupportedDict(_statement()["references"][0])
+    with pytest.raises(ValueError, match="reference 0 is not an object"):
+        FlattenedStatement(_flattened_payload(references=[reference]))
+
+
+def test_flattened_statement_has_one_non_mapping_construction_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    real_admit = parts_module.as_extracted_statement_payload
+
+    def counted_admit(*args: Any, **kwargs: Any) -> ExtractedStatementPayload:
+        nonlocal calls
+        calls += 1
+        return real_admit(*args, **kwargs)
+
+    monkeypatch.setattr(parts_module, "as_extracted_statement_payload", counted_admit)
+    admitted = FlattenedStatement.from_payload(_flattened_payload())
+
+    assert calls == 1
+    assert not isinstance(admitted, Mapping)
+    with pytest.raises(TypeError):
+        admitted["statement"]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        replace(admitted, equations=("bypass",))
+
+    with pytest.raises(TypeError, match="cannot be subclassed"):
+
+        class InvalidFlattenedStatement(FlattenedStatement):
+            pass
+
+
+def test_fieldwise_or_malformed_direct_construction_cannot_bypass_admission() -> None:
+    with pytest.raises(TypeError):
+        FlattenedStatement(  # type: ignore[call-arg]
+            type="Theorem",
+            author_label=None,
+            system_number=None,
+            inferred=False,
+            statement="Statement",
+            proof=None,
+            equations=("1",),
+            references=(),
+            index=0,
+            part_file="part.json",
+            part_statement_index=0,
+        )
+    with pytest.raises(ValueError, match="string list"):
+        FlattenedStatement(_flattened_payload(equations="12"))
+    with pytest.raises(ValueError, match="not an object"):
+        FlattenedStatement(
+            _flattened_payload(references=[("raw", "absolute", None, None)])
+        )

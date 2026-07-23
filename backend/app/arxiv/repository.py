@@ -7,7 +7,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.arxiv.models import ArxivDocumentSource
-from doc_processing.arxiv import ArxivReference, ArxivSourceFetch, ResolvedArxivMetadata
+from doc_processing.arxiv import (
+    ArxivReference,
+    ArxivSourceFetch,
+    ResolvedArxivMetadata,
+    is_compatible_exact_resolution,
+)
 
 
 class ArxivDocumentSourceRepository:
@@ -25,10 +30,7 @@ class ArxivDocumentSourceRepository:
         exact = metadata.reference
         if exact.requested_version is None:
             raise ValueError("Persisted arXiv provenance requires an exact version.")
-        if exact.base_id != requested.base_id or (
-            requested.requested_version is not None
-            and exact.requested_version != requested.requested_version
-        ):
+        if not is_compatible_exact_resolution(requested, exact):
             raise ValueError("Resolved arXiv identity disagrees with the request.")
         record = ArxivDocumentSource(
             document_id=document_id,

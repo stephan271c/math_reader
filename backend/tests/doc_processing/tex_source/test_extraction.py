@@ -129,6 +129,29 @@ def test_nonavailable_extraction_rejects_source_identity_and_aux_mappings(
         )
 
 
+def test_nonavailable_extraction_keeps_empty_aux_mapping_snapshots() -> None:
+    labels: dict[str, str] = {}
+    bibliography: dict[str, str] = {}
+    aux = AuxCompilationResult(
+        label_to_display_number=labels,
+        bibliography_key_to_marker=bibliography,
+    )
+    result = _tex_result(
+        status="unavailable",
+        selected_root=None,
+        reachable_files=(),
+        source_tree_hash=None,
+        aux=aux,
+    )
+
+    labels["late"] = "1"
+    bibliography["late"] = "2"
+
+    assert result.aux.mappings_available is False
+    assert dict(result.aux.label_to_display_number) == {}
+    assert dict(result.aux.bibliography_key_to_marker) == {}
+
+
 def test_valid_extraction_variants_allow_empty_statements() -> None:
     assert _tex_result().status == "available"
     partial = _tex_result(
@@ -239,14 +262,17 @@ Apply Lemma~\ref{helper} and conclude.
 """,
         encoding="utf-8",
     )
+    labels = {"main": "4.2", "helper": "4.3"}
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
             attempt_count=1,
             engine="fixture",
-            label_to_display_number={"main": "4.2", "helper": "4.3"},
+            label_to_display_number=labels,
         )
     )
+    labels["main"] = "wrong"
+    labels["late"] = "9.9"
 
     result = extract_tex_directory(tmp_path, aux_compiler=compiler)
 

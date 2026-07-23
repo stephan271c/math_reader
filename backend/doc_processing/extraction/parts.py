@@ -7,9 +7,9 @@ inside the source chunk before translating to document offsets.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, final
 
 from doc_processing.extraction.contracts import (
     ExtractedStatementPayload,
@@ -41,8 +41,9 @@ _FLATTENED_STATEMENT_KEYS = (
 _ReferenceValue = tuple[str, ReferenceKind, str | None, str | None]
 
 
-@dataclass(frozen=True, slots=True)
-class FlattenedStatement(Mapping[str, object]):
+@final
+@dataclass(frozen=True, slots=True, init=False)
+class FlattenedStatement:
     """Immutable normalized statement paired with its document-order origin."""
 
     type: str
@@ -57,25 +58,11 @@ class FlattenedStatement(Mapping[str, object]):
     part_file: str
     part_statement_index: int
 
-    def __post_init__(self) -> None:
-        as_extracted_statement_payload(
-            self._extracted_payload(), statement_index=self.index
-        )
-        for field_name, value in (
-            ("index", self.index),
-            ("part_statement_index", self.part_statement_index),
-        ):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-                raise ValueError(
-                    f"Flattened statement {field_name} must be a non-negative integer"
-                )
-        if not isinstance(self.part_file, str) or not self.part_file:
-            raise ValueError("Flattened statement part_file must be a non-empty string")
+    def __init__(self, payload: dict[str, Any]) -> None:
+        """Admit one complete payload and store its immutable representation."""
 
-    @classmethod
-    def from_payload(cls, payload: Mapping[str, Any]) -> FlattenedStatement:
-        """Admit one complete mapping without defaults or coercion."""
-
+        if type(payload) is not dict:
+            raise ValueError("Flattened statement payload must be an object")
         actual_keys = set(payload)
         expected_keys = set(_FLATTENED_STATEMENT_KEYS)
         if actual_keys != expected_keys:
@@ -83,10 +70,7 @@ class FlattenedStatement(Mapping[str, object]):
                 "Flattened statement keys mismatch: "
                 f"expected {sorted(expected_keys)}, got {sorted(actual_keys)}"
             )
-        extracted = as_extracted_statement_payload(
-            {key: payload[key] for key in _FLATTENED_STATEMENT_KEYS[:8]},
-            statement_index=_display_index(payload.get("index")),
-        )
+
         index = _required_non_negative_int(payload.get("index"), field_name="index")
         part_statement_index = _required_non_negative_int(
             payload.get("part_statement_index"), field_name="part_statement_index"
@@ -94,15 +78,22 @@ class FlattenedStatement(Mapping[str, object]):
         part_file = payload.get("part_file")
         if not isinstance(part_file, str) or not part_file:
             raise ValueError("Flattened statement part_file must be a non-empty string")
-        return cls(
-            type=extracted["type"],
-            author_label=extracted["author_label"],
-            system_number=extracted["system_number"],
-            inferred=extracted["inferred"],
-            statement=extracted["statement"],
-            proof=extracted["proof"],
-            equations=tuple(extracted["equations"]),
-            references=tuple(
+
+        extracted = as_extracted_statement_payload(
+            {key: payload[key] for key in _FLATTENED_STATEMENT_KEYS[:8]},
+            statement_index=index,
+        )
+        object.__setattr__(self, "type", extracted["type"])
+        object.__setattr__(self, "author_label", extracted["author_label"])
+        object.__setattr__(self, "system_number", extracted["system_number"])
+        object.__setattr__(self, "inferred", extracted["inferred"])
+        object.__setattr__(self, "statement", extracted["statement"])
+        object.__setattr__(self, "proof", extracted["proof"])
+        object.__setattr__(self, "equations", tuple(extracted["equations"]))
+        object.__setattr__(
+            self,
+            "references",
+            tuple(
                 (
                     reference["raw"],
                     reference["kind"],
@@ -111,10 +102,20 @@ class FlattenedStatement(Mapping[str, object]):
                 )
                 for reference in extracted["references"]
             ),
-            index=index,
-            part_file=part_file,
-            part_statement_index=part_statement_index,
         )
+        object.__setattr__(self, "index", index)
+        object.__setattr__(self, "part_file", part_file)
+        object.__setattr__(self, "part_statement_index", part_statement_index)
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        del kwargs
+        raise TypeError("FlattenedStatement cannot be subclassed")
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> FlattenedStatement:
+        """Admit one complete mapping without defaults or coercion."""
+
+        return cls(payload)
 
     def to_payload(self) -> FlattenedStatementPayload:
         """Create the mutable response shape at an explicit mutation boundary."""
@@ -146,21 +147,6 @@ class FlattenedStatement(Mapping[str, object]):
             ],
         )
 
-    def __getitem__(self, key: str) -> object:
-        if key not in _FLATTENED_STATEMENT_KEYS:
-            raise KeyError(key)
-        return getattr(self, key)
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(_FLATTENED_STATEMENT_KEYS)
-
-    def __len__(self) -> int:
-        return len(_FLATTENED_STATEMENT_KEYS)
-
-
-def _display_index(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else -1
-
 
 def _required_non_negative_int(value: object, *, field_name: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -171,7 +157,7 @@ def _required_non_negative_int(value: object, *, field_name: str) -> int:
 
 
 def admit_flattened_statements(
-    payloads: Sequence[Mapping[str, Any]],
+    payloads: Sequence[dict[str, Any]],
 ) -> tuple[FlattenedStatement, ...]:
     """Admit a complete zero-based flattened collection exactly once."""
 

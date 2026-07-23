@@ -267,7 +267,7 @@ class StatementExtractionService:
     ) -> StoredStatementExtractionResult:
         async with self.session_factory() as session:
             stored_result = StoredStatementExtractionResult.from_pipeline_payload(
-                result
+                result.to_payload()
             )
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,

@@ -112,6 +112,22 @@ class ArxivReference:
         return ArxivReference(self.base_id, version)
 
 
+def is_compatible_exact_resolution(
+    requested: ArxivReference,
+    resolved: ArxivReference,
+) -> bool:
+    """Return whether an exact resolved identity satisfies the request."""
+
+    return (
+        resolved.requested_version is not None
+        and resolved.base_id == requested.base_id
+        and (
+            requested.requested_version is None
+            or resolved.requested_version == requested.requested_version
+        )
+    )
+
+
 def normalize_arxiv_reference(value: str) -> ArxivReference:
     if not isinstance(value, str):
         raise InvalidArxivReferenceError()
@@ -203,4 +219,9 @@ def _identifier_parts(identifier: str, match: re.Match[str]) -> tuple[str, int |
     )
 
 
-__all__ = ["ArxivReference", "InvalidArxivReferenceError", "normalize_arxiv_reference"]
+__all__ = [
+    "ArxivReference",
+    "InvalidArxivReferenceError",
+    "is_compatible_exact_resolution",
+    "normalize_arxiv_reference",
+]

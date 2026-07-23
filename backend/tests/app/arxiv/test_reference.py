@@ -6,6 +6,7 @@ from doc_processing.arxiv import (
     ArxivReference,
     InvalidArxivReferenceError,
     ResolvedArxivMetadata,
+    is_compatible_exact_resolution,
     normalize_arxiv_reference,
 )
 
@@ -173,6 +174,24 @@ def test_canonical_references_retain_equality_hash_and_round_trip() -> None:
     assert exact == normalize_arxiv_reference(exact.requested_id)
     assert {latest, exact, ArxivReference("2012.40013", 2)} == {latest, exact}
     assert latest.with_version(2) == exact
+
+
+@pytest.mark.parametrize(
+    ("requested", "resolved", "expected"),
+    [
+        (ArxivReference("2012.40013", None), ArxivReference("2012.40013", 2), True),
+        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 2), True),
+        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1), False),
+        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3), False),
+        (ArxivReference("2012.40013", None), ArxivReference("2012.40013", None), False),
+    ],
+)
+def test_exact_resolution_compatibility(
+    requested: ArxivReference,
+    resolved: ArxivReference,
+    expected: bool,
+) -> None:
+    assert is_compatible_exact_resolution(requested, resolved) is expected
 
 
 def test_resolved_metadata_requires_canonical_exact_reference() -> None:

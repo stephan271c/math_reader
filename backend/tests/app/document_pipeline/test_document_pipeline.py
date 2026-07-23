@@ -38,6 +38,7 @@ from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
+from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -139,28 +140,30 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "Statement text.",
-                        "part_file": "part_001.json",
-                        "part_statement_index": 0,
-                        "source_chunk": "chunk_001",
-                        "source_offsets": {"start": 0, "end": 15},
-                        "proof_source_offsets": None,
-                        "debug_note": "drop me",
-                    }
-                ],
-                "summary": {"statements_total": 1},
-            },
-        }
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Statement text.",
+                            "part_file": "part_001.json",
+                            "part_statement_index": 0,
+                            "source_chunk": "chunk_001",
+                            "source_offsets": {"start": 0, "end": 15},
+                            "proof_source_offsets": None,
+                            "debug_note": "drop me",
+                        }
+                    ],
+                    "summary": {"statements_total": 1},
+                },
+            }
+        )
 
     monkeypatch.setattr(
         DocumentPipelineStateService,
@@ -235,26 +238,30 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "The\x00orem",
-                        "author_label": "1\x00",
-                        "statement": "Statement\x00 text.",
-                        "references": [{"raw": "Bad\x00 ref", "resolved_index": 0}],
-                        "used_by": [{"statement_index": 0, "note": "Used\x00 later"}],
-                        "source_offsets": {"start": 0, "end": "bad\x00"},
-                        "debug_note": "Bad\x00 debug",
-                    },
-                ],
-                "summary": {"note": "bad\x00char"},
-            },
-        }
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "The\x00orem",
+                            "author_label": "1\x00",
+                            "statement": "Statement\x00 text.",
+                            "references": [{"raw": "Bad\x00 ref", "resolved_index": 0}],
+                            "used_by": [
+                                {"statement_index": 0, "note": "Used\x00 later"}
+                            ],
+                            "source_offsets": {"start": 0, "end": "bad\x00"},
+                            "debug_note": "Bad\x00 debug",
+                        },
+                    ],
+                    "summary": {"note": "bad\x00char"},
+                },
+            }
+        )
 
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
@@ -325,22 +332,24 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         await capture_progress()
         await progress_callback(2, 3)
         await capture_progress()
-        return {
-            "chunking": {"chunk_count": 3},
-            "extraction": {"processed": 2},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "Statement text.",
-                    }
-                ],
-                "summary": {},
-            },
-        }
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 3},
+                "extraction": {"processed": 2},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Statement text.",
+                        }
+                    ],
+                    "summary": {},
+                },
+            }
+        )
 
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
@@ -728,22 +737,24 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "New statement.",
-                    }
-                ],
-                "summary": {},
-            },
-        }
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "New statement.",
+                        }
+                    ],
+                    "summary": {},
+                },
+            }
+        )
 
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",

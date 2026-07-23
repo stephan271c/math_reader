@@ -58,6 +58,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
     StatementDecisionCounts,
 )
+from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
 from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
 
@@ -98,6 +99,61 @@ def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
         statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
         proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
     )
+
+
+def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None:
+    summary = ReconciliationObservabilitySummary(
+        policy_version=RECONCILIATION_POLICY_VERSION,
+        statement_counts=StatementDecisionCounts(1, 2, 3, 4, 5),
+        proof_counts=ProofDecisionCounts(6, 7, 8, 9, 10, 11, 12, 13),
+        reference_projection_totals=TexReferenceProjectionTotals(
+            14, 15, 16, 17, 18, 19, 20, 21
+        ),
+    )
+    result = StatementPipelineResult.from_pipeline_data(
+        chunking={"chunk_count": 1},
+        extraction={"processed": 1},
+        enrichment={
+            "statements_total": 1,
+            "reconciliation_totals": {"matched": 999},
+            "reference_projection_totals": {"mentions_considered": 999},
+        },
+        resolved_statements={
+            "statements": [],
+            "summary": {"reconciliation": {"policy_version": "divergent"}},
+        },
+        reconciliation_summary=summary,
+    )
+
+    payload = result.to_payload()
+    summary_payload = summary.to_payload()
+    assert result.reconciliation_summary is summary
+    assert payload["resolved_statements"]["summary"]["reconciliation"] == (
+        summary_payload
+    )
+    assert (
+        payload["enrichment"]["reconciliation_totals"]
+        == summary_payload["statement_counts"]
+    )
+    assert (
+        payload["enrichment"]["reference_projection_totals"]
+        == summary_payload["reference_projection_totals"]
+    )
+    assert json.loads(json.dumps(payload)) == payload
+
+    payload["resolved_statements"]["summary"]["reconciliation"]["policy_version"] = (
+        "mutated"
+    )
+    assert (
+        result.to_payload()["resolved_statements"]["summary"]["reconciliation"]
+        == summary_payload
+    )
+
+    with pytest.raises(TypeError, match="from_pipeline_data"):
+        StatementPipelineResult(
+            _payload=payload,
+            reconciliation_summary=summary,
+        )
 
 
 def test_pre_reconciliation_rejects_near_complete_prefix_fallback(

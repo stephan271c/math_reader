@@ -502,7 +502,6 @@ def run_enrichment(
         reconciliation_result,
         projection=projection_result,
     )
-    reconciliation_payload = reconciliation_summary.to_payload()
     result = {
         "statements": resolved_statements,
         "summary": build_reference_resolution_summary(
@@ -514,7 +513,6 @@ def run_enrichment(
                 "parts_processed": len(parts) - parts_skipped,
                 "parts_skipped": parts_skipped,
                 "statement_span_counts": statement_span_counts,
-                "reconciliation": reconciliation_payload,
             },
         ),
     }
@@ -522,9 +520,5 @@ def run_enrichment(
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": highlighted_statements,
         "statement_span_counts": statement_span_counts,
-        "reconciliation_totals": reconciliation_payload["statement_counts"],
-        "reference_projection_totals": reconciliation_payload.get(
-            "reference_projection_totals"
-        ),
     }
     return result, details, reconciliation_summary
