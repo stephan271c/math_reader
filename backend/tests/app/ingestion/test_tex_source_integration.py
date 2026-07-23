@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from uuid import UUID
@@ -18,6 +18,12 @@ from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.ingestion.tex_observability import tex_aux_payload
 from app.observability.models import ObservabilityEvent
+from doc_processing.arxiv import (
+    ArxivReference,
+    ArxivSourceFetch,
+    ArxivSourceMagicType,
+    ResolvedArxivMetadata,
+)
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
@@ -91,31 +97,74 @@ async def _seed_arxiv_source(
     session_factory,
     document_id,
     *,
-    payload=b"source",
-    stored_sha256: str | None = None,
-):
+    payload: bytes = b"source",
+    source: ArxivSourceFetch | None = None,
+) -> None:
+    requested = ArxivReference("2012.40012", None)
+    metadata = ResolvedArxivMetadata(
+        reference=ArxivReference("2012.40012", 1),
+        title="Fixture",
+        license_uri=None,
+    )
+    canonical_source = source or ArxivSourceFetch.downloaded(
+        payload,
+        magic_type=ArxivSourceMagicType.tex,
+    )
     async with session_factory() as session:
-        session.add(
-            ArxivDocumentSource(
-                document_id=document_id,
-                base_id="2012.40012",
-                requested_version=None,
-                resolved_arxiv_id="2012.40012v1",
-                resolved_version=1,
-                abstract_url="https://arxiv.org/abs/2012.40012v1",
-                pdf_url="https://arxiv.org/pdf/2012.40012v1.pdf",
-                source_url="https://arxiv.org/e-print/2012.40012v1",
-                metadata_title="Fixture",
-                license_uri=None,
-                source_fetch_status="downloaded",
-                source_fetch_diagnostic="downloaded",
-                source_archive=payload,
-                source_size=len(payload),
-                source_magic_type="tex",
-                source_sha256=stored_sha256 or hashlib.sha256(payload).hexdigest(),
-            )
+        await ArxivDocumentSourceRepository(session).create(
+            document_id=document_id,
+            requested=requested,
+            metadata=metadata,
+            source=canonical_source,
         )
         await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("source", "pdf_only"),
+    [
+        (
+            ArxivSourceFetch.downloaded(
+                b"archive-bytes",
+                magic_type=ArxivSourceMagicType.tex,
+            ),
+            False,
+        ),
+        (ArxivSourceFetch.unavailable("source_http_404"), True),
+        (ArxivSourceFetch.transient("source_http_503"), True),
+    ],
+    ids=("downloaded", "unavailable", "transient_failure"),
+)
+async def test_persisted_source_outcomes_round_trip_through_repository(
+    session_factory,
+    app_factory,
+    source: ArxivSourceFetch,
+    pdf_only: bool,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, source=source)
+
+    async with session_factory() as session:
+        persisted = await ArxivDocumentSourceRepository(session).get(document_id)
+
+    assert persisted is not None
+    assert persisted.source_fetch_status == source.status.value
+    assert persisted.source_fetch_diagnostic == source.diagnostic
+    if pdf_only:
+        assert persisted.source_archive is None
+        assert (
+            await load_document_tex_result(session_factory, document_id=document_id)
+            is None
+        )
+    else:
+        assert persisted.source_archive == source.payload
+        assert persisted.source_size == source.size_bytes
+        assert persisted.source_sha256 == source.sha256
+        assert source.magic_type is not None
+        assert persisted.source_magic_type == source.magic_type.value
 
 
 async def test_ordinary_pdf_document_never_constructs_aux_runner(
@@ -437,7 +486,7 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
     }
 
 
-async def test_load_document_tex_result_uses_persisted_source_archive(
+async def test_supported_persisted_source_hydration_uses_archive_without_rehashing(
     session_factory,
     app_factory,
     monkeypatch,
@@ -468,6 +517,19 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
         "app.ingestion.tex_source._extract_source_archive",
         fake_extract,
     )
+
+    def forbidden_hash(*args, **kwargs):
+        raise AssertionError("persisted source hydration rehashed canonical bytes")
+
+    hash_functions = (
+        hashlib.new,
+        hashlib.sha256,
+    )
+    for name, value in vars(tex_source_module).items():
+        if any(value is hash_function for hash_function in hash_functions):
+            monkeypatch.setattr(tex_source_module, name, forbidden_hash)
+    monkeypatch.setattr(hashlib, "new", forbidden_hash)
+    monkeypatch.setattr(hashlib, "sha256", forbidden_hash)
 
     assert (
         await load_document_tex_result(session_factory, document_id=document_id)
@@ -510,42 +572,6 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
     assert received == [b"archive-bytes", b"archive-bytes", b"archive-bytes"]
     assert aux_modes == [True, True, False]
     assert aux_timeouts == [45.0, 8.0, 8.0]
-
-
-async def test_persisted_source_hydration_trusts_stored_digest(
-    session_factory,
-    app_factory,
-    monkeypatch,
-) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="Statement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
-    )
-    payload = b"application-owned-source"
-    await _seed_arxiv_source(
-        session_factory,
-        document_id,
-        payload=payload,
-        stored_sha256="0" * 64,
-    )
-    received: list[bytes] = []
-
-    def fake_extract(source_archive: bytes, **kwargs):
-        received.append(source_archive)
-        return _tex_result()
-
-    monkeypatch.setattr(
-        "app.ingestion.tex_source._extract_source_archive", fake_extract
-    )
-
-    result = await load_document_tex_result(
-        session_factory,
-        document_id=document_id,
-        aux_compilation_enabled=False,
-    )
-
-    assert result is not None
-    assert received == [payload]
 
 
 async def test_load_document_tex_result_cancellation_reaches_worker(

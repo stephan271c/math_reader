@@ -24,8 +24,8 @@ class StatementReferenceFacts:
     """Complete statement-owned facts used to construct reference targets."""
 
     statement_index: int
-    statement_type: str | None = None
-    locator: str | None = None
+    statement_type: str
+    locator: str | None
     labels: tuple[str, ...] = ()
     equation_labels: tuple[str, ...] = ()
     equation_numbers: tuple[str, ...] = ()
@@ -353,6 +353,11 @@ def build_statement_reference_target_index_from_facts(
             )
         facts_by_index[facts.statement_index] = facts
 
+    missing_indexes = set(range(len(canonical_statements))) - facts_by_index.keys()
+    if missing_indexes:
+        missing = ", ".join(str(index) for index in sorted(missing_indexes))
+        raise ValueError(f"missing statement reference facts for indexes {missing}")
+
     targets: list[TexReferenceTarget] = []
     by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]] = defaultdict(list)
@@ -365,15 +370,7 @@ def build_statement_reference_target_index_from_facts(
     )
 
     for index, statement in enumerate(canonical_statements):
-        facts = facts_by_index.get(
-            index,
-            StatementReferenceFacts(
-                statement_index=index,
-                statement_type=statement.canonical_type,
-                locator=statement.display_number,
-                labels=(statement.latex_label,) if statement.latex_label else (),
-            ),
-        )
+        facts = facts_by_index[index]
         equation_labels = _dedupe_source_labels(facts.equation_labels)
         equation_label_set = set(equation_labels)
         labels = [
@@ -381,12 +378,8 @@ def build_statement_reference_target_index_from_facts(
             for label in _dedupe_source_labels(facts.labels)
             if label not in equation_label_set
         ]
-        locator = normalize_reference_label_canonical(
-            facts.locator or statement.display_number
-        )
-        normalized_type = normalize_type(
-            facts.statement_type or statement.canonical_type
-        )
+        locator = normalize_reference_label_canonical(facts.locator)
+        normalized_type = normalize_type(facts.statement_type)
         statement_target = TexReferenceTarget(
             target_id=f"tex-target-statement-{index}",
             target_kind="statement",

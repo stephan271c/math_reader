@@ -847,13 +847,19 @@ def test_independently_discovered_owned_proof_keeps_references(tmp_path: Path) -
     assert all(mention.target_ids for mention in proof_mentions)
 
 
+@pytest.mark.parametrize(
+    "equation_end",
+    [r"\end{equation}", r"\end{ equation }"],
+    ids=["compact-end", "spaced-end"],
+)
 def test_statement_local_equation_retains_equation_kind_and_owner_metadata(
-    tmp_path: Path,
+    tmp_path: Path, equation_end: str
 ) -> None:
     (tmp_path / "main.tex").write_text(
         "\\documentclass{article}\n"
         "\\begin{theorem}Owner "
-        "\\begin{equation}\\label{eq:inside}x=y\\end{equation}"
+        "\\begin{equation}\\label{eq:inside}x=y"
+        f"{equation_end}"
         "\\end{theorem}\n"
         "\\begin{remark}Use \\eqref{eq:inside}.\\end{remark}\n",
         encoding="utf-8",
@@ -867,8 +873,11 @@ def test_statement_local_equation_retains_equation_kind_and_owner_metadata(
         row for row in result.reference_targets if row.target_id in mention.target_ids
     )
 
+    assert target.target_id == "tex-target-statement-equation-0-label-0"
     assert target.target_kind == "equation"
+    assert target.latex_label == "eq:inside"
     assert target.statement_id == result.statements[0].tex_id
+    assert mention.target_ids == (target.target_id,)
     assert result.statements[0].latex_label is None
     assert not any(
         row.target_kind == "label" and row.latex_label == "eq:inside"

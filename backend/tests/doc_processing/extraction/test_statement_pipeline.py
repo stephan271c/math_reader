@@ -1335,7 +1335,7 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
     )
 
 
-async def test_real_2101_fixture_enriches_accepted_proof_exactly_once(
+async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture_root = Path(__file__).parents[2] / "fixtures"
@@ -1691,7 +1691,7 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
     assert statement["proof_line_regions"] == []
 
 
-async def test_recovered_reconciliation_location_is_authoritative_for_regions(
+async def test_recovered_canonical_statement_location_is_authoritative_for_regions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

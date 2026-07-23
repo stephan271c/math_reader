@@ -91,6 +91,10 @@ _VISIBLE_OWNER_RE = re.compile(
     r"(?P<number>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)",
     re.I,
 )
+_RAW_ENVIRONMENT_TOKEN_RE = re.compile(
+    r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
+    re.IGNORECASE,
+)
 
 
 def _line_span(line_starts: tuple[int, ...], start: int, end: int) -> tuple[int, int]:
@@ -249,7 +253,9 @@ def _statement_reference_facts(
                 environment.body_end
             ]
             canonical_begin = re.escape(rf"\begin{{{environment.name}}}")
-            canonical_end = re.escape(rf"\end{{{environment.name}}}")
+            raw_end = _RAW_ENVIRONMENT_TOKEN_RE.match(
+                raw_text, raw_environment_end_start
+            )
             if (
                 re.match(
                     canonical_begin,
@@ -257,12 +263,10 @@ def _statement_reference_facts(
                     flags=re.IGNORECASE,
                 )
                 is None
-                or re.match(
-                    canonical_end,
-                    raw_text[raw_environment_end_start:],
-                    flags=re.IGNORECASE,
-                )
-                is None
+                or raw_end is None
+                or raw_end.group("kind").casefold() != "end"
+                or raw_end.group("name").strip().casefold()
+                != environment.name.casefold()
             ):
                 continue
             raw_body_start, raw_body_end = normalized_source.raw_span(

@@ -73,16 +73,77 @@ def test_statement_target_index_rejects_unknown_and_duplicate_facts() -> None:
     statement = _statement(0)
     with pytest.raises(ValueError, match="unknown statement index 2"):
         build_statement_reference_target_index_from_facts(
-            [statement], [StatementReferenceFacts(statement_index=2)]
+            [statement],
+            [
+                StatementReferenceFacts(
+                    statement_index=2, statement_type="theorem", locator=None
+                )
+            ],
         )
     with pytest.raises(ValueError, match="duplicate statement reference facts"):
         build_statement_reference_target_index_from_facts(
             [statement],
             [
-                StatementReferenceFacts(statement_index=0),
-                StatementReferenceFacts(statement_index=0),
+                StatementReferenceFacts(
+                    statement_index=0, statement_type="theorem", locator=None
+                ),
+                StatementReferenceFacts(
+                    statement_index=0, statement_type="theorem", locator=None
+                ),
             ],
         )
+
+
+def test_statement_target_index_requires_one_fact_per_statement() -> None:
+    with pytest.raises(ValueError, match="missing statement reference facts.*1"):
+        build_statement_reference_target_index_from_facts(
+            [_statement(0), _statement(1)],
+            [
+                StatementReferenceFacts(
+                    statement_index=0, statement_type="theorem", locator=None
+                )
+            ],
+        )
+
+
+def test_statement_target_index_binds_reordered_facts_by_index() -> None:
+    index = build_statement_reference_target_index_from_facts(
+        [_statement(0), _statement(1)],
+        [
+            StatementReferenceFacts(
+                statement_index=1,
+                statement_type="lemma",
+                locator="2",
+                labels=("lem:second",),
+            ),
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator="1",
+                labels=("thm:first",),
+            ),
+        ],
+    )
+
+    assert index.by_label["thm:first"][0].statement_id == "statement-0"
+    assert index.by_label["lem:second"][0].statement_id == "statement-1"
+    assert index.by_type_number[("theorem", "1")][0].statement_id == "statement-0"
+    assert index.by_type_number[("lemma", "2")][0].statement_id == "statement-1"
+
+
+def test_statement_target_index_respects_explicit_absent_locator() -> None:
+    index = build_statement_reference_target_index_from_facts(
+        [_statement(0, display_number="2.1")],
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator=None,
+            )
+        ],
+    )
+
+    assert ("theorem", "2.1") not in index.by_type_number
 
 
 def test_tex_enrichment_accepts_only_canonical_target_collections() -> None:

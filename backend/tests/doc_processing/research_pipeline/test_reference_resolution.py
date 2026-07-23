@@ -182,6 +182,7 @@ def test_typed_reference_uses_number_before_label_suffix() -> None:
             StatementReferenceFacts(
                 statement_index=1,
                 statement_type="theorem",
+                locator=None,
                 labels=("thm:1",),
             ),
         ],
