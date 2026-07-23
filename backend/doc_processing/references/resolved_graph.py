@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, TypeAlias, cast
+from typing import Any, Literal, Protocol, TypeAlias, TypeVar, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
@@ -29,6 +29,7 @@ ReferenceClassification = Literal["citation", "equation", "merge_eligible"]
 ResolvedReferencePair: TypeAlias = tuple[
     ResolverReferencePayload, ReferenceResolutionState | None
 ]
+_StatementPayloadT = TypeVar("_StatementPayloadT", bound=Mapping[str, Any])
 
 
 class StatementTargetEdge(Protocol):
@@ -533,9 +534,13 @@ class ResolvedReferenceGraph:
         self,
         statements: Sequence[InternalReferenceResolverStatementPayload],
         entries_by_source: Mapping[int, Sequence[ResolvedReferenceEntry]],
+        *,
+        _admitted_statement_by_index: dict[
+            int, InternalReferenceResolverStatementPayload
+        ],
     ) -> None:
         self._statements = list(statements)
-        self._statement_by_index = statement_by_index(self._statements)
+        self._statement_by_index = _admitted_statement_by_index
         if entries_by_source.keys() != self._statement_by_index.keys():
             raise ValueError(
                 "resolved references must be keyed by every source statement index"
@@ -552,6 +557,7 @@ class ResolvedReferenceGraph:
         cls, statements: Sequence[Mapping[str, Any]]
     ) -> ResolvedReferenceGraph:
         projected = build_internal_reference_resolver_statements(statements)
+        admitted_statement_by_index = statement_by_index(projected)
         entries_by_source = {
             statement["index"]: [
                 ResolvedReferenceEntry.from_payload(reference)
@@ -559,7 +565,11 @@ class ResolvedReferenceGraph:
             ]
             for statement in projected
         }
-        return cls(projected, entries_by_source)
+        return cls(
+            projected,
+            entries_by_source,
+            _admitted_statement_by_index=admitted_statement_by_index,
+        )
 
     @property
     def statement_count(self) -> int:
@@ -604,6 +614,7 @@ class ResolvedReferenceGraph:
         """Publish one detached ordinary payload and build reverse links once."""
 
         published: list[InternalReferenceResolverStatementPayload] = []
+        published_by_index: dict[int, InternalReferenceResolverStatementPayload] = {}
         pairs_by_source: dict[int, list[ResolvedReferencePair]] = {}
         for statement in self._statements:
             source_index = statement["index"]
@@ -619,11 +630,13 @@ class ResolvedReferenceGraph:
                 for entry in self._sources[source_index].entries
             ]
             statement_payload["references"] = [payload for payload, _state in pairs]
-            published.append(
-                cast(InternalReferenceResolverStatementPayload, statement_payload)
+            published_statement = cast(
+                InternalReferenceResolverStatementPayload, statement_payload
             )
+            published.append(published_statement)
+            published_by_index[source_index] = published_statement
             pairs_by_source[source_index] = pairs
-        attach_used_by_resolved_links(published, pairs_by_source)
+        attach_used_by_resolved_links(published_by_index, pairs_by_source)
         return published
 
 
@@ -658,9 +671,11 @@ def require_statement_index(
 
 
 def statement_by_index(
-    statements: Sequence[InternalReferenceResolverStatementPayload],
-) -> dict[int, InternalReferenceResolverStatementPayload]:
-    indexed: dict[int, InternalReferenceResolverStatementPayload] = {}
+    statements: Sequence[_StatementPayloadT],
+) -> dict[int, _StatementPayloadT]:
+    """Validate statement identity once at an owned admission boundary."""
+
+    indexed: dict[int, _StatementPayloadT] = {}
     for position, statement in enumerate(statements):
         index = require_statement_index(statement, position=position)
         if index in indexed:
@@ -670,27 +685,25 @@ def statement_by_index(
 
 
 def attach_used_by_resolved_links(
-    statements: Sequence[InternalReferenceResolverStatementPayload],
+    statement_by_index: Mapping[int, InternalReferenceResolverStatementPayload],
     references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
 ) -> None:
-    """Attach reverse links from final source-indexed payload/state pairs."""
+    """Attach reverse links to an already admitted statement index."""
 
-    indexed = statement_by_index(statements)
-    if references_by_source.keys() != indexed.keys():
+    if references_by_source.keys() != statement_by_index.keys():
         raise ValueError(
             "resolved references must be keyed by every source statement index"
         )
 
     pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
-    for position, source_statement in enumerate(statements):
-        source_index = require_statement_index(source_statement, position=position)
+    for source_index in statement_by_index:
         for reference, state in references_by_source[source_index]:
             if state is None:
                 continue
             for target_index in state.indices:
                 if target_index == source_index:
                     continue
-                if target_index not in indexed:
+                if target_index not in statement_by_index:
                     raise ValueError(
                         "resolved reference from statement "
                         f"{source_index} points to unknown statement index "
@@ -706,10 +719,10 @@ def attach_used_by_resolved_links(
                     target_links[source_index] = source_entry
                 source_entry["references"].append(compact_used_by_reference(reference))
 
-    for statement in statements:
+    for statement in statement_by_index.values():
         statement["used_by"] = []
     for target_index, source_entries in pending_by_target.items():
-        indexed[target_index]["used_by"] = sorted(
+        statement_by_index[target_index]["used_by"] = sorted(
             source_entries.values(),
             key=lambda entry: entry["statement_index"],
         )

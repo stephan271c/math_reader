@@ -15,7 +15,6 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from core.digests import canonical_json_sha256
 from app.documents.regions import (
     hydrate_line_regions_from_canonical_payload,
     hydrate_pdf_regions_from_canonical_payload,
@@ -43,12 +42,6 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
-
-
-def _canonical_json_sha256(payload: Any) -> str | None:
-    if payload is None:
-        return None
-    return canonical_json_sha256(payload)
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
@@ -195,14 +188,11 @@ class StatementIndexRepository:
     ) -> list[DocumentStatement]:
         """Replace a document's statement index from sanitized resolver output."""
 
-        app_resolved_statements_json = app_resolved_statements.as_dict()
-
-        source_hash = _canonical_json_sha256(app_resolved_statements_json)
         drafts = build_statement_row_drafts(
             StatementIndexInput(
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
-                source_payload_hash=source_hash,
+                source_payload_hash=app_resolved_statements.canonical_sha256,
             )
         )
         linked_drafts = link_statement_graph(drafts)

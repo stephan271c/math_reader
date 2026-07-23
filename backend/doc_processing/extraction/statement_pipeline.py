@@ -93,6 +93,12 @@ class StatementPipelineResult:
 
         return deepcopy(self._payload)
 
+    @property
+    def resolved_statements(self) -> Mapping[str, Any]:
+        """Expose only the resolver subtree for trusted application projection."""
+
+        return self._payload["resolved_statements"]
+
 
 async def run_statement_pipeline_async(
     *,

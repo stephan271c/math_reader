@@ -137,6 +137,7 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
     with pytest.raises(TypeError):
         result["resolved_statements"]  # type: ignore[index]
     assert result.reconciliation_summary is summary
+    assert result.resolved_statements["statements"] == []
     assert payload["resolved_statements"]["summary"]["reconciliation"] == (
         summary_payload
     )

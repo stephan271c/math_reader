@@ -20,9 +20,12 @@ from app.ingestion.extraction_cache import (
     DocumentStatementExtractionCache,
     DocumentStatementExtractionCacheInvariantError,
 )
+from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
+from app.statement_index import repository as statement_index_repository
+from app.statement_index.contracts import StatementIndexContractError
 from app.documents.enums import DocumentStatus
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
@@ -34,6 +37,7 @@ from doc_processing.extraction.contracts import (
     NormalizedExtractionPayload,
     StatementPipelineConfig,
 )
+from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
@@ -45,6 +49,12 @@ from tests.ocr_fixtures import canonical_ocr_payload
 def _canonical_json_sha256(payload: object) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+class _RejectDeepcopy:
+    def __deepcopy__(self, memo):
+        del memo
+        raise AssertionError("unrelated pipeline sections must not be copied")
 
 
 def _normalized_extraction_payload(
@@ -113,26 +123,49 @@ async def test_document_pipeline_service_stores_statement_outputs(
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
-    stored_statement_payloads: list[dict] = []
-    indexed_statement_payloads: list[dict] = []
+    stored_projections: list[AppResolvedStatements] = []
+    indexed_projections: list[AppResolvedStatements] = []
+    row_builder_projections: list[AppResolvedStatements] = []
+    sanitized_projections: list[AppResolvedStatements] = []
+    raw_resolved_subtrees: list[object] = []
+    pipeline_results: list[StatementPipelineResult] = []
     original_store_statement_success = (
         DocumentPipelineStateService.store_statement_success
     )
     original_replace_for_document = StatementIndexRepository.replace_for_document
+    original_build_statement_row_drafts = (
+        statement_index_repository.build_statement_row_drafts
+    )
+    original_from_pipeline_payload = AppResolvedStatements.from_pipeline_payload
 
     async def spy_store_statement_success(self, *args, **kwargs):
         app_resolved_statements = kwargs["app_resolved_statements"]
         assert isinstance(app_resolved_statements, AppResolvedStatements)
         stored_statement_markdown.append(kwargs["ocr_markdown"])
-        stored_statement_payloads.append(app_resolved_statements.as_dict())
+        stored_projections.append(app_resolved_statements)
         return await original_store_statement_success(self, *args, **kwargs)
 
     async def spy_replace_for_document(self, *args, **kwargs):
         app_resolved_statements = kwargs["app_resolved_statements"]
         assert isinstance(app_resolved_statements, AppResolvedStatements)
         indexed_statement_markdown.append(kwargs["ocr_markdown"])
-        indexed_statement_payloads.append(app_resolved_statements.as_dict())
+        indexed_projections.append(app_resolved_statements)
         return await original_replace_for_document(self, *args, **kwargs)
+
+    def spy_build_statement_row_drafts(statement_input):
+        row_builder_projections.append(statement_input.app_resolved_statements)
+        return original_build_statement_row_drafts(statement_input)
+
+    def spy_from_pipeline_payload(cls, raw_payload):
+        del cls
+        raw_resolved_subtrees.append(raw_payload)
+        projection = original_from_pipeline_payload(raw_payload)
+        sanitized_projections.append(projection)
+        return projection
+
+    def reject_full_payload_materialization(self):
+        del self
+        raise AssertionError("statement storage must not serialize the full result")
 
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
@@ -140,11 +173,14 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        return build_statement_pipeline_result(
+        result = build_statement_pipeline_result(
             {
-                "chunking": {"chunk_count": 1},
-                "extraction": {"processed": 1},
-                "enrichment": {"statements_total": 1},
+                "chunking": {"chunk_count": 1, "large_debug": _RejectDeepcopy()},
+                "extraction": {"processed": 1, "large_debug": _RejectDeepcopy()},
+                "enrichment": {
+                    "statements_total": 1,
+                    "large_debug": _RejectDeepcopy(),
+                },
                 "resolved_statements": {
                     "statements": [
                         {
@@ -164,6 +200,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
                 },
             }
         )
+        pipeline_results.append(result)
+        return result
 
     monkeypatch.setattr(
         DocumentPipelineStateService,
@@ -174,6 +212,21 @@ async def test_document_pipeline_service_stores_statement_outputs(
         StatementIndexRepository,
         "replace_for_document",
         spy_replace_for_document,
+    )
+    monkeypatch.setattr(
+        statement_index_repository,
+        "build_statement_row_drafts",
+        spy_build_statement_row_drafts,
+    )
+    monkeypatch.setattr(
+        AppResolvedStatements,
+        "from_pipeline_payload",
+        classmethod(spy_from_pipeline_payload),
+    )
+    monkeypatch.setattr(
+        StatementPipelineResult,
+        "to_payload",
+        reject_full_payload_materialization,
     )
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
@@ -196,11 +249,19 @@ async def test_document_pipeline_service_stores_statement_outputs(
             }
         ]
     }
-    assert result["resolved_statements"] == projected_resolved_statements
+    assert result == 1
     assert stored_statement_markdown == [source_markdown]
     assert indexed_statement_markdown == [source_markdown]
-    assert stored_statement_payloads == [projected_resolved_statements]
-    assert indexed_statement_payloads == [projected_resolved_statements]
+    assert len(sanitized_projections) == 1
+    projection = sanitized_projections[0]
+    assert projection.as_dict() == projected_resolved_statements
+    assert raw_resolved_subtrees[0] is pipeline_results[0].resolved_statements
+    assert len(stored_projections) == 1
+    assert len(indexed_projections) == 1
+    assert len(row_builder_projections) == 1
+    assert stored_projections[0] is projection
+    assert indexed_projections[0] is projection
+    assert row_builder_projections[0] is projection
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -222,6 +283,68 @@ async def test_document_pipeline_service_stores_statement_outputs(
             document_id=document_id
         )
         assert stored_statements[0].statement_text == "Statement text."
+        stored_event = await session.scalar(
+            select(ObservabilityEvent).where(
+                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.event_type
+                == "document_pipeline.statement_extraction.resolved_statements.stored",
+            )
+        )
+        assert stored_event is not None
+        assert stored_event.payload_json["statement_count"] == 1
+
+
+async def test_document_pipeline_service_rejects_malformed_statements_before_replacement(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        del kwargs
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": "malformed",
+                    "summary": {"statements_total": 1},
+                },
+            }
+        )
+
+    async def reject_replacement(self, *args, **kwargs):
+        del self, args, kwargs
+        raise AssertionError("malformed statements reached destructive replacement")
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+    monkeypatch.setattr(
+        StatementIndexRepository,
+        "replace_for_document",
+        reject_replacement,
+    )
+
+    with pytest.raises(
+        StatementIndexContractError,
+        match="Resolved statements JSON statements must be a list; got str.",
+    ):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.ocr_ready
 
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(

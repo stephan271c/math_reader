@@ -1,16 +1,8 @@
-"""Bridge OCR artifacts into the app-owned statement extraction state.
-
-doc_processing returns pipeline-shaped data. This module projects that output
-into validated statement-index rows while preserving a response-shaped payload
-for callers.
-"""
+"""Bridge OCR artifacts into the app-owned statement extraction state."""
 
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import dataclass
 import logging
-from typing import Any, Mapping
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -50,44 +42,6 @@ from doc_processing.reconciliation import ReconciliationPolicy
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
-class StoredStatementExtractionResult:
-    """Validated app projection of a statement pipeline result."""
-
-    app_resolved_statements: AppResolvedStatements
-    _response_payload: Mapping[str, Any]
-
-    @classmethod
-    def from_pipeline_payload(
-        cls,
-        result: Mapping[str, Any],
-    ) -> StoredStatementExtractionResult:
-        """Validate pipeline statements before exposing or storing app state."""
-
-        if "resolved_statements" not in result:
-            raise ValueError("Statement pipeline result requires resolved_statements.")
-        app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
-            result["resolved_statements"]
-        )
-        response_payload = {
-            key: deepcopy(value)
-            for key, value in result.items()
-            if key != "resolved_statements"
-        }
-        response_payload["resolved_statements"] = app_resolved_statements.as_dict()
-        return cls(
-            app_resolved_statements=app_resolved_statements,
-            _response_payload=response_payload,
-        )
-
-    @property
-    def statement_count(self) -> int:
-        return len(self.app_resolved_statements.statement_rows())
-
-    def as_response_payload(self) -> dict[str, Any]:
-        return deepcopy(dict(self._response_payload))
-
-
 class StatementExtractionService:
     def __init__(
         self,
@@ -106,7 +60,7 @@ class StatementExtractionService:
         extraction_payloads: list[dict] | None = None,
         force_refresh: bool = False,
         correlation: CorrelationSnapshot | None = None,
-    ) -> dict:
+    ) -> int:
         """Run extraction from PDF-backed OCR and store app-valid statements."""
 
         stage_recorder = statement_stage_recorder(
@@ -242,7 +196,7 @@ class StatementExtractionService:
             tex_result=tex_result,
             reconciliation=result.reconciliation_summary,
         )
-        stored = await run_observed_stage(
+        statement_count = await run_observed_stage(
             recorder=stage_recorder,
             stage="resolved_statements",
             started_message="Statement extraction resolved statement storage started.",
@@ -253,10 +207,10 @@ class StatementExtractionService:
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
             ),
-            completed_payload=lambda value: {"statement_count": value.statement_count},
+            completed_payload=lambda value: {"statement_count": value},
             failed_message="Statement extraction resolved statement storage failed.",
         )
-        return stored.as_response_payload()
+        return statement_count
 
     async def _store_resolved_statements(
         self,
@@ -264,18 +218,18 @@ class StatementExtractionService:
         document_id: UUID,
         result: StatementPipelineResult,
         ocr_markdown: str,
-    ) -> StoredStatementExtractionResult:
+    ) -> int:
         async with self.session_factory() as session:
-            stored_result = StoredStatementExtractionResult.from_pipeline_payload(
-                result.to_payload()
+            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
+                result.resolved_statements
             )
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
-                app_resolved_statements=stored_result.app_resolved_statements,
+                app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
             )
             await session.commit()
-            return stored_result
+            return len(app_resolved_statements.statement_rows())
 
 
 def _source_ocr_loaded_payload(

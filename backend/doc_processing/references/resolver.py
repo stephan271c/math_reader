@@ -45,6 +45,7 @@ from .resolved_graph import (
     ResolvedReferencePair,
     attach_used_by_resolved_links,
     require_statement_index,
+    statement_by_index,
 )
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
@@ -159,47 +160,15 @@ def build_equation_statement_registry(
     return eq_registry
 
 
-def _required_resolver_statement_index(
-    statement: ReferenceResolverStatementPayload
-    | InternalReferenceResolverStatementPayload,
-    *,
-    position: int,
-) -> int:
-    return require_statement_index(statement, position=position)
-
-
-def _statement_by_index(
-    statements: Sequence[_ResolverStatementT],
-) -> dict[int, _ResolverStatementT]:
-    indexed: dict[int, _ResolverStatementT] = {}
-    for position, statement in enumerate(statements):
-        index = _required_resolver_statement_index(statement, position=position)
-        if index in indexed:
-            raise ValueError(f"resolver statement index {index} appears more than once")
-        indexed[index] = statement
-    return indexed
-
-
-def _attach_used_by_resolved_links(
-    statements: Sequence[_ResolverStatementT],
-    references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
-) -> None:
-    """Compatibility wrapper around final typed-state reverse-link construction."""
-
-    attach_used_by_resolved_links(
-        cast(Sequence[InternalReferenceResolverStatementPayload], statements),
-        references_by_source,
-    )
-
-
 def attach_used_by_links(
     statements: Sequence[_ResolverStatementT],
 ) -> None:
     """Attach reverse statement-use links derived from validated references."""
 
+    indexed = statement_by_index(statements)
     references_by_source: dict[int, list[ResolvedReferencePair]] = {}
     for position, statement in enumerate(statements):
-        source_index = _required_resolver_statement_index(statement, position=position)
+        source_index = require_statement_index(statement, position=position)
         references_by_source[source_index] = [
             (
                 reference,
@@ -212,7 +181,13 @@ def attach_used_by_links(
                 position=position,
             )
         ]
-    _attach_used_by_resolved_links(statements, references_by_source)
+    attach_used_by_resolved_links(
+        cast(
+            Mapping[int, InternalReferenceResolverStatementPayload],
+            indexed,
+        ),
+        references_by_source,
+    )
 
 
 def _resolve_statement_references(
@@ -339,19 +314,19 @@ def resolve_reference_graph(
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
     resolver_statements = build_internal_reference_resolver_statements(statements)
-    statement_by_index = _statement_by_index(resolver_statements)
+    admitted_statement_by_index = statement_by_index(resolver_statements)
     registry = build_statement_registry(resolver_statements)
     equation_statement_registry = build_equation_statement_registry(resolver_statements)
 
     context = ResolutionContext(
         statements=resolver_statements,
-        statement_by_index=statement_by_index,
+        statement_by_index=admitted_statement_by_index,
         registry=registry,
         equation_statement_registry=equation_statement_registry,
         bbox_index=bbox_index,
         statement_norms={
             index: normalize_statement_text(statement.get("statement", ""))
-            for index, statement in statement_by_index.items()
+            for index, statement in admitted_statement_by_index.items()
         },
     )
 
@@ -370,7 +345,11 @@ def resolve_reference_graph(
         entries_by_source[statement["index"]] = updated_references
 
     return ResolvedReferenceGraphResult(
-        graph=ResolvedReferenceGraph(resolver_statements, entries_by_source),
+        graph=ResolvedReferenceGraph(
+            resolver_statements,
+            entries_by_source,
+            _admitted_statement_by_index=admitted_statement_by_index,
+        ),
         stats=stats.as_raw_dict(),
         unresolved=unresolved,
     )

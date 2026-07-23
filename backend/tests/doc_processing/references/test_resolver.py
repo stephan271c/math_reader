@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
+from doc_processing.references import resolved_graph, resolver as resolver_module
 from doc_processing.references.contracts import (
     RESOLVER_STATEMENT_FIELDS,
     ReferenceResolverStatementPayload,
@@ -24,6 +27,33 @@ def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
     }
     payload.update(overrides)
     return payload
+
+
+def test_live_resolver_builds_one_canonical_statement_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    original_index = resolved_graph.statement_by_index
+
+    def spy_index(statements: object) -> dict[int, object]:
+        nonlocal calls
+        calls += 1
+        return original_index(statements)  # type: ignore[arg-type,return-value]
+
+    monkeypatch.setattr(resolver_module, "statement_by_index", spy_index)
+    monkeypatch.setattr(resolved_graph, "statement_by_index", spy_index)
+
+    result = resolver_module.resolve_reference_graph(
+        [_resolver_statement(index=4), _resolver_statement(index=9)],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    assert calls == 1
+    assert [statement["index"] for statement in result.graph.publish()] == [4, 9]
 
 
 def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> None:

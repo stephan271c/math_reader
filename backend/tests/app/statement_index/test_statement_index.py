@@ -2560,7 +2560,10 @@ async def test_statement_search_rejects_dangling_relationship_pointers(
             )
 
 
-async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
+async def test_statement_index_hash_uses_sanitized_payload(
+    session_factory,
+    monkeypatch,
+) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
     payload = {
@@ -2585,7 +2588,15 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         "summary": {"note": "bad\x00char"},
     }
     app_resolved_statements = _app_resolved(payload)
-    expected_hash = _canonical_json_sha256(app_resolved_statements.as_dict())
+    exported_projection = app_resolved_statements.as_dict()
+    expected_hash = _canonical_json_sha256(exported_projection)
+    assert app_resolved_statements.canonical_sha256 == expected_hash
+
+    def reject_mutable_export(self):
+        del self
+        raise AssertionError("row persistence must not export the canonical projection")
+
+    monkeypatch.setattr(AppResolvedStatements, "as_dict", reject_mutable_export)
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
@@ -2615,7 +2626,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            app_resolved_statements=_app_resolved(app_resolved_statements.as_dict()),
+            app_resolved_statements=_app_resolved(exported_projection),
             ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()

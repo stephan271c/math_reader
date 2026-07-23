@@ -793,15 +793,21 @@ def test_publish_rebuilds_reverse_links_once_from_final_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = 0
+    published_index_keys: tuple[int, ...] | None = None
     original_attach = resolved_graph.attach_used_by_resolved_links
 
     def spy_attach(
-        statements: object,
+        statements_by_index: object,
         entries_by_source: object,
     ) -> None:
-        nonlocal calls
+        nonlocal calls, published_index_keys
         calls += 1
-        original_attach(statements, entries_by_source)  # type: ignore[arg-type]
+        assert isinstance(statements_by_index, dict)
+        published_index_keys = tuple(statements_by_index)
+        original_attach(  # type: ignore[arg-type]
+            statements_by_index,
+            entries_by_source,
+        )
 
     monkeypatch.setattr(resolved_graph, "attach_used_by_resolved_links", spy_attach)
     graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
@@ -823,7 +829,55 @@ def test_publish_rebuilds_reverse_links_once_from_final_entries(
     published = graph.publish()
 
     assert calls == 1
+    assert published_index_keys == (0, 1)
     assert published[0]["used_by"][0]["statement_index"] == 1
+
+
+def test_from_payloads_indexes_once_and_publication_does_not_reindex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    original_index = resolved_graph.statement_by_index
+
+    def spy_index(statements: object) -> dict[int, object]:
+        nonlocal calls
+        calls += 1
+        return original_index(statements)  # type: ignore[arg-type,return-value]
+
+    monkeypatch.setattr(resolved_graph, "statement_by_index", spy_index)
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_statement(3), _statement(8)]
+    )
+
+    assert calls == 1
+
+    def reject_reindex(_statements: object) -> dict[int, object]:
+        raise AssertionError("publication reindexed its detached statements")
+
+    monkeypatch.setattr(resolved_graph, "statement_by_index", reject_reindex)
+
+    assert [statement["index"] for statement in graph.publish()] == [3, 8]
+
+
+def test_from_payloads_rejects_non_integer_statement_index_at_admission() -> None:
+    statement = _statement(0)
+    statement["index"] = True
+
+    with pytest.raises(
+        ValueError,
+        match="resolver statement at position 0 is missing integer index",
+    ):
+        resolved_graph.ResolvedReferenceGraph.from_payloads([statement])
+
+
+def test_from_payloads_rejects_duplicate_statement_index_at_admission() -> None:
+    with pytest.raises(
+        ValueError,
+        match="resolver statement index 4 appears more than once",
+    ):
+        resolved_graph.ResolvedReferenceGraph.from_payloads(
+            [_statement(4), _statement(4)]
+        )
 
 
 def test_final_publication_detaches_each_retained_payload_once(

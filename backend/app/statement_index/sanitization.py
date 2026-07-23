@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, cast
 
+from core.digests import canonical_json_sha256
 from app.db.sanitization import strip_nul_chars
 from app.documents.regions import (
     AppLineRegion,
@@ -554,6 +555,7 @@ class AppResolvedStatements:
 
     _payload: Mapping[str, Any]
     _statement_rows: tuple[AppStatementRow, ...]
+    _canonical_sha256: str
 
     def __init__(self) -> None:
         raise TypeError(
@@ -565,7 +567,7 @@ class AppResolvedStatements:
     def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
         """Create the app projection from raw pipeline/resolver JSON."""
 
-        payload = deepcopy(_sanitize_resolved_statements_for_app(raw_payload))
+        payload = _sanitize_resolved_statements_for_app(raw_payload)
         statements = payload.get("statements", [])
         if not isinstance(statements, list):
             raise TypeError("AppResolvedStatements payload statements must be a list.")
@@ -581,6 +583,9 @@ class AppResolvedStatements:
             instance, "_payload", cast(Mapping[str, Any], _frozen_json(payload))
         )
         object.__setattr__(instance, "_statement_rows", rows)
+        object.__setattr__(
+            instance, "_canonical_sha256", canonical_json_sha256(payload)
+        )
         return instance
 
     def as_dict(self) -> dict[str, Any]:
@@ -588,3 +593,9 @@ class AppResolvedStatements:
 
     def statement_rows(self) -> tuple[AppStatementRow, ...]:
         return self._statement_rows
+
+    @property
+    def canonical_sha256(self) -> str:
+        """Return the canonical identity of this sanitized app projection."""
+
+        return self._canonical_sha256

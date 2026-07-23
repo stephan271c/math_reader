@@ -669,7 +669,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         fake_pipeline,
     )
 
-    response = await StatementExtractionService(
+    statement_count = await StatementExtractionService(
         session_factory,
         settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
     ).run_statement_extraction(
@@ -692,7 +692,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
             "matcher_version",
         ):
             assert not hasattr(stored, legacy_field)
-        assert response["resolved_statements"]["statements"][0]["statement"] == markdown
+        assert statement_count == 1
 
         events = list(
             await session.scalars(
@@ -850,7 +850,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         }
     ]
 
-    response = await StatementExtractionService(
+    statement_count = await StatementExtractionService(
         session_factory,
         settings=Settings(_env_file=None),
     ).run_statement_extraction(
@@ -859,7 +859,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         extraction_payloads=extraction_payloads,
     )
 
-    assert response["resolved_statements"]["statements"][0]["statement"] == rendered
+    assert statement_count == 1
     assert (
         tuple(statement.raw_tex for statement in tex_result.statements)
         == raw_statements
@@ -1025,14 +1025,14 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
         "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
     )
 
-    response = await StatementExtractionService(
+    statement_count = await StatementExtractionService(
         session_factory, settings=Settings(_env_file=None)
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )
 
-    assert response["resolved_statements"]["statements"][0]["statement"] == markdown
+    assert statement_count == 1
     async with session_factory() as session:
         events = list(
             await session.scalars(
