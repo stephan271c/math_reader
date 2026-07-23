@@ -19,11 +19,11 @@ from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.references.contracts import (
     InternalReferenceResolverStatementPayload,
 )
-from doc_processing.references.resolver import resolve_references
+from doc_processing.references.resolver import resolve_reference_graph
 from doc_processing.references.summary import build_reference_resolution_summary
 from doc_processing.references.tex_overlay import (
     TexReferenceProjectionResult,
-    project_reconciled_tex_statement_reference_edges,
+    project_reconciled_tex_statement_reference_graph,
 )
 from doc_processing.reconciliation import ReconciliationPolicy, ReconciliationResult
 from doc_processing.reconciliation.contracts import _CanonicalStatementLocation
@@ -538,7 +538,7 @@ def run_enrichment(
         reconciliation_result=reconciliation_result,
     )
 
-    resolution_result = resolve_references(
+    resolution_result = resolve_reference_graph(
         statements,
         bbox_index=layout_context.bbox_index,
         link_equation_bboxes=config.link_equation_bboxes,
@@ -546,15 +546,22 @@ def run_enrichment(
         bbox_global_fallback=config.bbox_global_fallback,
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
-    resolved_statements = resolution_result.statements
+    reference_graph = resolution_result.graph
     projection_result: TexReferenceProjectionResult | None = None
     if tex_result is not None and tex_result.status in {"available", "partial"}:
-        projection_result = project_reconciled_tex_statement_reference_edges(
-            resolved_statements,
+        projection = project_reconciled_tex_statement_reference_graph(
+            reference_graph,
             tex_result=tex_result,
             reconciliation=reconciliation_result,
         )
-        resolved_statements = list(projection_result.statements)
+        resolved_statements = reference_graph.publish()
+        projection_result = TexReferenceProjectionResult(
+            statements=tuple(resolved_statements),
+            decisions=projection.decisions,
+            totals=projection.totals,
+        )
+    else:
+        resolved_statements = reference_graph.publish()
     trusted_statement_locations = dict(reconciliation_result.statement_locations)
     trusted_proof_spans = {
         proof.owner_final_index: TextSpan(

@@ -286,7 +286,7 @@ def _resolve_primary_absolute_reference(
     *,
     statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
-) -> None:
+) -> tuple[ReferenceResolutionState, AbsoluteReferenceIdentity]:
     reference_identity = AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
     parsed_type = reference_identity.statement_type
     parsed_label_from_raw = reference_identity.parsed_label
@@ -354,7 +354,7 @@ def _resolve_primary_absolute_reference(
             if confidence == "high" and len(resolved_indices) == len(selected_labels)
             else "medium"
         )
-        _resolution_state_from_indices(
+        state = _resolution_state_from_indices(
             indices=resolved_indices,
             source_statement=statement,
             context=context,
@@ -362,8 +362,9 @@ def _resolve_primary_absolute_reference(
             method=method,
             confidence=final_confidence,
             sub_locator=sub_locator,
-        ).apply_to_payload(ref_copy)
-        return
+        )
+        state.apply_to_payload(ref_copy)
+        return state, reference_identity
 
     unresolved_method = method
     if method == "absolute_parse_failure":
@@ -375,7 +376,7 @@ def _resolve_primary_absolute_reference(
     else:
         unresolved_method = "absolute_not_found"
 
-    ReferenceResolutionState(
+    state = ReferenceResolutionState(
         indices=(),
         primary_index=None,
         resolved_type=None,
@@ -383,7 +384,9 @@ def _resolve_primary_absolute_reference(
         confidence="low",
         candidate_resolutions=tuple(candidate_resolutions),
         sub_locator=sub_locator,
-    ).apply_to_payload(ref_copy)
+    )
+    state.apply_to_payload(ref_copy)
+    return state, reference_identity
 
 
 def resolve_single_absolute_reference(
@@ -396,15 +399,14 @@ def resolve_single_absolute_reference(
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> None:
-    _resolve_primary_absolute_reference(
+) -> tuple[ReferenceResolutionState, AbsoluteReferenceIdentity]:
+    state, reference_identity = _resolve_primary_absolute_reference(
         ref_copy,
         statement=statement,
         context=context,
     )
 
     if ref_copy.get("equation_reference") and link_equation_bboxes:
-        reference_identity = AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
         parsed_type = reference_identity.statement_type or normalize_type(
             ref_copy.get("_parsed_type")
         )
@@ -426,34 +428,35 @@ def resolve_single_absolute_reference(
             allow_statement_links=not prefer_statement_target,
         )
 
-        combined = set(ReferenceResolutionState.from_payload(ref_copy).indices)
+        combined = set(state.indices)
         if not prefer_statement_target:
             combined.update(linked_indices)
         combined_indices = sorted(combined)
-        existing_state = ReferenceResolutionState.from_payload(ref_copy)
-        _resolution_state_from_indices(
+        state = _resolution_state_from_indices(
             indices=combined_indices,
             source_statement=statement,
             context=context,
-            preferred_primary=existing_state.primary_index,
-            method=existing_state.method,
-            confidence=existing_state.confidence,
-            candidate_resolutions=existing_state.candidate_resolutions,
-            sub_locator=existing_state.sub_locator,
-        ).apply_to_payload(ref_copy)
+            preferred_primary=state.primary_index,
+            method=state.method,
+            confidence=state.confidence,
+            candidate_resolutions=state.candidate_resolutions,
+            sub_locator=state.sub_locator,
+        )
+        state.apply_to_payload(ref_copy)
 
         if (
             prefer_statement_target
             and not combined
             and equation_link_is_bbox_only(ref_copy.get("equation_link"))
         ):
-            current_state = ReferenceResolutionState.from_payload(ref_copy)
-            ReferenceResolutionState(
-                indices=current_state.indices,
-                primary_index=current_state.primary_index,
-                resolved_type=current_state.resolved_type,
+            state = ReferenceResolutionState(
+                indices=state.indices,
+                primary_index=state.primary_index,
+                resolved_type=state.resolved_type,
                 method="equation_fallback_rejected_statement_preferred",
                 confidence="low",
-                candidate_resolutions=current_state.candidate_resolutions,
-                sub_locator=current_state.sub_locator,
-            ).apply_to_payload(ref_copy)
+                candidate_resolutions=state.candidate_resolutions,
+                sub_locator=state.sub_locator,
+            )
+            state.apply_to_payload(ref_copy)
+    return state, reference_identity

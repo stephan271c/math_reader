@@ -11,8 +11,15 @@ from doc_processing.references.equation_link import equation_link_is_success
 from doc_processing.references.resolution_state import ReferenceResolutionState
 
 
-def _is_success_reference(ref_copy: dict[str, object]) -> bool:
-    if ReferenceResolutionState.from_payload(ref_copy).is_resolved:
+def _is_success_reference(
+    ref_copy: dict[str, object],
+    *,
+    state: ReferenceResolutionState | None = None,
+) -> bool:
+    resolved_state = (
+        state if state is not None else ReferenceResolutionState.from_payload(ref_copy)
+    )
+    if resolved_state.is_resolved:
         return True
     return equation_link_is_success(ref_copy.get("equation_link"))
 
@@ -34,8 +41,12 @@ def is_citation_reference(reference: Mapping[str, Any]) -> bool:
     return False
 
 
-def assign_analysis_status(ref_copy: dict[str, object]) -> str:
-    if _is_success_reference(ref_copy):
+def assign_analysis_status(
+    ref_copy: dict[str, object],
+    *,
+    state: ReferenceResolutionState | None = None,
+) -> str:
+    if _is_success_reference(ref_copy, state=state):
         status = "success"
     elif is_citation_reference(ref_copy):
         status = "citation"

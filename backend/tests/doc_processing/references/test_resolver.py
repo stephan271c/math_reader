@@ -490,7 +490,7 @@ def test_resolve_references_counts_list_only_resolved_indices_as_resolved() -> N
     )
 
     result = resolve_references(
-        [statement],
+        [statement, _resolver_statement(index=2), _resolver_statement(index=4)],
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,

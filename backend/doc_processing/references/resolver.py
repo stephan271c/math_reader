@@ -5,7 +5,8 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeAlias, TypeVar, cast
+from dataclasses import dataclass
+from typing import Any, TypeVar, cast
 
 from doc_processing.extraction.contracts import (
     FlattenedStatementPayload,
@@ -31,14 +32,20 @@ from .contracts import (
     InternalReferenceResolverStatementPayload,
     ReferenceResolverStatementPayload,
     ResolverReferencePayload,
-    UsedByReferencePayload,
-    UsedByStatementPayload,
     build_internal_reference_resolver_statements,
     required_resolver_reference_list,
     resolver_semantic_locator_components_from_payload,
 )
 from .equations import load_bbox_index
+from .identity import AbsoluteReferenceIdentity
 from .resolution_state import ReferenceResolutionState
+from .resolved_graph import (
+    ResolvedReferenceEntry,
+    ResolvedReferenceGraph,
+    ResolvedReferencePair,
+    attach_used_by_resolved_links,
+    require_statement_index,
+)
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .summary import build_reference_resolution_summary
@@ -71,10 +78,6 @@ _ResolverStatementT = TypeVar(
     ReferenceResolverStatementPayload,
     InternalReferenceResolverStatementPayload,
 )
-
-_ResolvedReferencePair: TypeAlias = tuple[
-    ResolverReferencePayload, ReferenceResolutionState | None
-]
 
 
 def load_flattened_statements(
@@ -156,98 +159,37 @@ def build_equation_statement_registry(
     return eq_registry
 
 
-def _compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
-    compact: UsedByReferencePayload = {}
-    for field_name in (
-        "raw",
-        "kind",
-        "resolved_type",
-        "resolved_author_label",
-        "resolved_system_number",
-        "resolution_method",
-        "resolution_confidence",
-    ):
-        value = ref.get(field_name)
-        if value is not None:
-            compact[field_name] = value
-    return compact
-
-
 def _required_resolver_statement_index(
     statement: ReferenceResolverStatementPayload
     | InternalReferenceResolverStatementPayload,
     *,
     position: int,
 ) -> int:
-    index = statement.get("index")
-    if not isinstance(index, int) or isinstance(index, bool):
-        raise ValueError(
-            f"resolver statement at position {position} is missing integer index"
-        )
-    return index
+    return require_statement_index(statement, position=position)
 
 
 def _statement_by_index(
     statements: Sequence[_ResolverStatementT],
 ) -> dict[int, _ResolverStatementT]:
-    statement_by_index: dict[int, _ResolverStatementT] = {}
+    indexed: dict[int, _ResolverStatementT] = {}
     for position, statement in enumerate(statements):
         index = _required_resolver_statement_index(statement, position=position)
-        if index in statement_by_index:
+        if index in indexed:
             raise ValueError(f"resolver statement index {index} appears more than once")
-        statement_by_index[index] = statement
-    return statement_by_index
+        indexed[index] = statement
+    return indexed
 
 
 def _attach_used_by_resolved_links(
     statements: Sequence[_ResolverStatementT],
-    references_by_source: Mapping[int, Sequence[_ResolvedReferencePair]],
+    references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
 ) -> None:
-    """Attach reverse links from source-indexed payload/state pairs."""
+    """Compatibility wrapper around final typed-state reverse-link construction."""
 
-    statement_by_index = _statement_by_index(statements)
-    if references_by_source.keys() != statement_by_index.keys():
-        raise ValueError(
-            "resolved references must be keyed by every source statement index"
-        )
-
-    pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
-    for position, source_statement in enumerate(statements):
-        source_index = _required_resolver_statement_index(
-            source_statement,
-            position=position,
-        )
-        for reference, state in references_by_source[source_index]:
-            if state is None:
-                continue
-            for target_index in state.indices:
-                if target_index == source_index:
-                    continue
-                if target_index not in statement_by_index:
-                    raise ValueError(
-                        "resolved reference from statement "
-                        f"{source_index} points to unknown statement index "
-                        f"{target_index}"
-                    )
-
-                target_links = pending_by_target[target_index]
-                source_entry = target_links.get(source_index)
-                if source_entry is None:
-                    source_entry = UsedByStatementPayload(
-                        statement_index=source_index,
-                        references=[],
-                    )
-                    target_links[source_index] = source_entry
-                source_entry["references"].append(_compact_used_by_reference(reference))
-
-    for statement in statements:
-        statement["used_by"] = []
-
-    for target_index, source_entries in pending_by_target.items():
-        statement_by_index[target_index]["used_by"] = sorted(
-            source_entries.values(),
-            key=lambda entry: entry["statement_index"],
-        )
+    attach_used_by_resolved_links(
+        cast(Sequence[InternalReferenceResolverStatementPayload], statements),
+        references_by_source,
+    )
 
 
 def attach_used_by_links(
@@ -255,7 +197,7 @@ def attach_used_by_links(
 ) -> None:
     """Attach reverse statement-use links derived from validated references."""
 
-    references_by_source: dict[int, list[_ResolvedReferencePair]] = {}
+    references_by_source: dict[int, list[ResolvedReferencePair]] = {}
     for position, statement in enumerate(statements):
         source_index = _required_resolver_statement_index(statement, position=position)
         references_by_source[source_index] = [
@@ -283,8 +225,8 @@ def _resolve_statement_references(
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> list[ResolverReferencePayload]:
-    updated_references: list[ResolverReferencePayload] = []
+) -> list[ResolvedReferenceEntry]:
+    updated_references: list[ResolvedReferenceEntry] = []
     references = statement["references"]
 
     for ref in references:
@@ -320,16 +262,28 @@ def _resolve_statement_references(
                     ref_copy,
                     unresolved=not resolution_state.is_resolved,
                 )
-                status = assign_analysis_status(ref_copy)
+                status = assign_analysis_status(ref_copy, state=resolution_state)
                 stats.record_analysis_status(status, kind_key=kind_key)
-                updated_references.append(cast(ResolverReferencePayload, ref_copy))
+                identity = (
+                    None
+                    if is_citation_reference(ref_copy)
+                    or ref_copy.get("equation_reference") is True
+                    else AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
+                )
+                updated_references.append(
+                    ResolvedReferenceEntry.from_resolved_payload(
+                        cast(ResolverReferencePayload, ref_copy),
+                        state=resolution_state,
+                        identity=identity,
+                    )
+                )
                 continue
 
             stats.record_absolute_reference()
             if ref_copy.get("grouped_atomic"):
                 ref_copy["resolution_method"] = "grouped_atomic_member"
 
-            resolve_single_absolute_reference(
+            resolution_state, identity = resolve_single_absolute_reference(
                 ref_copy,
                 statement=statement,
                 context=context,
@@ -339,7 +293,6 @@ def _resolve_statement_references(
                 bbox_global_fallback=bbox_global_fallback,
                 bbox_anchor_topk=bbox_anchor_topk,
             )
-            resolution_state = ReferenceResolutionState.from_payload(ref_copy)
             stats.record_resolution_method(
                 ref_copy,
                 unresolved=not resolution_state.is_resolved,
@@ -351,14 +304,29 @@ def _resolve_statement_references(
                 unresolved.append(
                     UnresolvedReferenceRecord.from_payload(statement, ref_copy)
                 )
-            status = assign_analysis_status(ref_copy)
+            status = assign_analysis_status(ref_copy, state=resolution_state)
             stats.record_analysis_status(status, kind_key="absolute")
-            updated_references.append(cast(ResolverReferencePayload, ref_copy))
+            updated_references.append(
+                ResolvedReferenceEntry.from_resolved_payload(
+                    cast(ResolverReferencePayload, ref_copy),
+                    state=resolution_state,
+                    identity=(
+                        None if ref_copy.get("equation_reference") is True else identity
+                    ),
+                )
+            )
 
     return updated_references
 
 
-def resolve_references(
+@dataclass(frozen=True, slots=True)
+class ResolvedReferenceGraphResult:
+    graph: ResolvedReferenceGraph
+    stats: dict[str, Any]
+    unresolved: list[UnresolvedReferenceRecord]
+
+
+def resolve_reference_graph(
     statements: Sequence[Mapping[str, Any]],
     *,
     bbox_index: DocumentBboxIndex | None,
@@ -366,8 +334,8 @@ def resolve_references(
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> ReferenceResolutionResult:
-    """Resolve references in validated traversal order and return mutable payloads."""
+) -> ResolvedReferenceGraphResult:
+    """Resolve references once into an owned graph without publishing payloads."""
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
     resolver_statements = build_internal_reference_resolver_statements(statements)
@@ -387,6 +355,7 @@ def resolve_references(
         },
     )
 
+    entries_by_source: dict[int, list[ResolvedReferenceEntry]] = {}
     for statement in resolver_statements:
         updated_references = _resolve_statement_references(
             statement,
@@ -398,13 +367,38 @@ def resolve_references(
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
         )
-        statement["references"] = updated_references
+        entries_by_source[statement["index"]] = updated_references
 
-    attach_used_by_links(resolver_statements)
-    return ReferenceResolutionResult(
+    return ResolvedReferenceGraphResult(
+        graph=ResolvedReferenceGraph(resolver_statements, entries_by_source),
         stats=stats.as_raw_dict(),
         unresolved=unresolved,
-        statements=resolver_statements,
+    )
+
+
+def resolve_references(
+    statements: Sequence[Mapping[str, Any]],
+    *,
+    bbox_index: DocumentBboxIndex | None,
+    link_equation_bboxes: bool,
+    bbox_near_window: int,
+    bbox_global_fallback: bool,
+    bbox_anchor_topk: int,
+) -> ReferenceResolutionResult:
+    """Resolve standalone input and immediately publish one detached payload."""
+
+    resolved = resolve_reference_graph(
+        statements,
+        bbox_index=bbox_index,
+        link_equation_bboxes=link_equation_bboxes,
+        bbox_near_window=bbox_near_window,
+        bbox_global_fallback=bbox_global_fallback,
+        bbox_anchor_topk=bbox_anchor_topk,
+    )
+    return ReferenceResolutionResult(
+        stats=resolved.stats,
+        unresolved=resolved.unresolved,
+        statements=resolved.graph.publish(),
     )
 
 

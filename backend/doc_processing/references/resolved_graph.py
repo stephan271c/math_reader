@@ -1,0 +1,724 @@
+"""Owned resolved-reference entries and their single publication boundary."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol, TypeAlias, cast
+
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical,
+    normalize_type,
+)
+
+from .classification import is_citation_reference
+from .contracts import (
+    InternalReferenceResolverStatementPayload,
+    ResolverReferencePayload,
+    UsedByReferencePayload,
+    UsedByStatementPayload,
+    build_internal_reference_resolver_statements,
+)
+from .identity import AbsoluteReferenceIdentity
+from .resolution_state import ReferenceResolutionState
+
+
+ReferenceClassification = Literal["citation", "equation", "merge_eligible"]
+ResolvedReferencePair: TypeAlias = tuple[
+    ResolverReferencePayload, ReferenceResolutionState | None
+]
+
+
+class StatementTargetEdge(Protocol):
+    @property
+    def mention_id(self) -> str: ...
+
+    @property
+    def target_final_index(self) -> int: ...
+
+    @property
+    def raw_tex(self) -> str: ...
+
+    @property
+    def target_type(self) -> str: ...
+
+    @property
+    def target_label(self) -> str | None: ...
+
+    @property
+    def target_display_number(self) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceSnapshot:
+    payload: ResolverReferencePayload
+    state: ReferenceResolutionState | None
+    identity: AbsoluteReferenceIdentity | None
+    classification: ReferenceClassification
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalStatementTarget:
+    """Validated canonical facts shared by target payload, state, and identity."""
+
+    index: int
+    statement_type: str
+    parsed_label: str
+    source_label: str | None
+    display_locator: str | None
+    target_text: str
+    target_label: str
+    author_label: str | None
+    system_number: str | None
+    author_locator: str | None
+    system_locator: str | None
+
+    @classmethod
+    def from_edge_and_statement(
+        cls,
+        edge: StatementTargetEdge,
+        statement: InternalReferenceResolverStatementPayload,
+    ) -> CanonicalStatementTarget:
+        statement_type = normalize_type(edge.target_type)
+        if statement_type is None:
+            raise ValueError("TeX reference edge has unknown target statement type")
+        if edge.target_type != statement_type:
+            raise ValueError("TeX reference edge target type must be canonical")
+
+        normalized_statement_type = normalize_type(statement.get("type"))
+        if normalized_statement_type != statement_type:
+            raise ValueError(
+                "TeX reference edge target type disagrees with target statement"
+            )
+
+        index = require_index(
+            edge.target_final_index,
+            field="TeX edge target final index",
+        )
+        statement_index = require_index(
+            statement.get("index"),
+            field="target statement index",
+        )
+        if statement_index != index:
+            raise ValueError(
+                "TeX reference edge target index disagrees with target statement"
+            )
+
+        label_locator = normalize_reference_label_canonical(edge.target_label)
+        display_locator = normalize_reference_label_canonical(
+            edge.target_display_number
+        )
+        parsed_label = label_locator or display_locator
+        if parsed_label is None:
+            raise ValueError("TeX reference edge target requires a usable locator")
+
+        if display_locator is not None:
+            target_text = cast(str, edge.target_display_number)
+            target_label = display_locator
+        else:
+            target_text = cast(str, edge.target_label)
+            target_label = cast(str, label_locator)
+
+        author_label = statement.get("author_label")
+        system_number = statement.get("system_number")
+        return cls(
+            index=index,
+            statement_type=statement_type,
+            parsed_label=parsed_label,
+            source_label=label_locator,
+            display_locator=display_locator,
+            target_text=target_text,
+            target_label=target_label,
+            author_label=author_label if isinstance(author_label, str) else None,
+            system_number=system_number if isinstance(system_number, str) else None,
+            author_locator=normalize_reference_label_canonical(author_label),
+            system_locator=normalize_reference_label_canonical(system_number),
+        )
+
+    def resolution_state(self, *, method: str) -> ReferenceResolutionState:
+        return ReferenceResolutionState.for_statement_target(
+            index=self.index,
+            statement={
+                "type": self.statement_type,
+                "author_label": self.author_label,
+                "system_number": self.system_number,
+            },
+            method=method,
+            confidence="high",
+        )
+
+    @property
+    def identity(self) -> AbsoluteReferenceIdentity:
+        return AbsoluteReferenceIdentity(
+            self.statement_type,
+            self.parsed_label,
+            self.target_label,
+        )
+
+
+class ResolvedReferenceEntry:
+    """One owned reference payload and its coherent parsed lifecycle facts."""
+
+    __slots__ = ("__snapshot",)
+
+    def __init__(
+        self,
+        payload: ResolverReferencePayload,
+        *,
+        state: ReferenceResolutionState | None = None,
+        identity: AbsoluteReferenceIdentity | None = None,
+        parsed: bool = False,
+    ) -> None:
+        owned_payload = deepcopy(payload)
+        if is_citation_reference(owned_payload):
+            self.__snapshot = ReferenceSnapshot(
+                owned_payload,
+                None,
+                None,
+                "citation",
+            )
+            return
+
+        if not parsed:
+            state = ReferenceResolutionState.from_payload(owned_payload)
+            identity = (
+                None
+                if owned_payload.get("equation_reference") is True
+                else AbsoluteReferenceIdentity.from_reference_payload(owned_payload)
+            )
+        elif state is None:
+            raise ValueError("parsed non-citation reference entry requires state")
+        if owned_payload.get("equation_reference") is True:
+            identity = None
+        self.__snapshot = ReferenceSnapshot(
+            owned_payload,
+            state,
+            identity,
+            "equation" if identity is None else "merge_eligible",
+        )
+
+    @classmethod
+    def from_payload(cls, payload: ResolverReferencePayload) -> ResolvedReferenceEntry:
+        return cls(payload)
+
+    @classmethod
+    def from_resolved_payload(
+        cls,
+        payload: ResolverReferencePayload,
+        *,
+        state: ReferenceResolutionState,
+        identity: AbsoluteReferenceIdentity | None,
+    ) -> ResolvedReferenceEntry:
+        return cls(payload, state=state, identity=identity, parsed=True)
+
+    @classmethod
+    def for_statement_target(
+        cls,
+        *,
+        edge: StatementTargetEdge,
+        target_statement: InternalReferenceResolverStatementPayload,
+        method: str,
+    ) -> ResolvedReferenceEntry:
+        target_fact = CanonicalStatementTarget.from_edge_and_statement(
+            edge,
+            target_statement,
+        )
+        return cls._for_canonical_statement_target(
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+
+    @classmethod
+    def _for_canonical_statement_target(
+        cls,
+        *,
+        edge: StatementTargetEdge,
+        target_fact: CanonicalStatementTarget,
+        method: str,
+    ) -> ResolvedReferenceEntry:
+        payload: ResolverReferencePayload = {
+            "raw": edge.raw_tex,
+            "kind": "absolute",
+            "citation": None,
+        }
+        snapshot = cls._statement_target_snapshot(
+            payload,
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+        entry = cls.__new__(cls)
+        entry.__snapshot = snapshot
+        return entry
+
+    @property
+    def payload(self) -> ResolverReferencePayload:
+        """Return a detached payload for callers outside graph orchestration."""
+
+        return deepcopy(self.__snapshot.payload)
+
+    @property
+    def _owned_payload(self) -> ResolverReferencePayload:
+        """Return the owned payload to trusted reference-graph orchestration."""
+
+        return self.__snapshot.payload
+
+    @property
+    def state(self) -> ReferenceResolutionState | None:
+        return deepcopy(self.__snapshot.state)
+
+    @property
+    def _owned_state(self) -> ReferenceResolutionState | None:
+        return self.__snapshot.state
+
+    @property
+    def identity(self) -> AbsoluteReferenceIdentity | None:
+        return self.__snapshot.identity
+
+    @property
+    def classification(self) -> ReferenceClassification:
+        return self.__snapshot.classification
+
+    @staticmethod
+    def _statement_target_snapshot(
+        payload: ResolverReferencePayload,
+        *,
+        edge: StatementTargetEdge,
+        target_fact: CanonicalStatementTarget,
+        method: str,
+    ) -> ReferenceSnapshot:
+        if is_citation_reference(payload) or payload.get("equation_reference") is True:
+            raise ValueError("only merge-eligible entries can target a statement")
+
+        updated_payload = deepcopy(payload)
+        state = target_fact.resolution_state(method=method)
+        identity = target_fact.identity
+        state.apply_to_payload(updated_payload)
+        updated_payload["target"] = target_fact.target_text
+        updated_payload["_parsed_type"] = target_fact.statement_type
+        updated_payload["_parsed_label"] = target_fact.parsed_label
+        updated_payload["tex_mention_id"] = edge.mention_id
+        updated_payload["analysis_status"] = "success"
+        if (
+            state.indices != (target_fact.index,)
+            or state.primary_index != target_fact.index
+            or state.resolved_type != target_fact.statement_type
+            or updated_payload.get("resolved_index") != target_fact.index
+            or updated_payload.get("resolved_type") != target_fact.statement_type
+            or identity.statement_type != target_fact.statement_type
+            or identity.parsed_label != target_fact.parsed_label
+            or identity.target_label != target_fact.target_label
+        ):
+            raise ValueError(
+                "canonical statement target snapshot is internally inconsistent"
+            )
+        return ReferenceSnapshot(updated_payload, state, identity, "merge_eligible")
+
+    def resolve_to_statement(
+        self,
+        *,
+        edge: StatementTargetEdge,
+        target_statement: InternalReferenceResolverStatementPayload,
+        method: str,
+    ) -> None:
+        if self.classification != "merge_eligible":
+            raise ValueError("only merge-eligible entries can target a statement")
+        target_fact = CanonicalStatementTarget.from_edge_and_statement(
+            edge,
+            target_statement,
+        )
+        self._resolve_to_canonical_statement(
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+
+    def _resolve_to_canonical_statement(
+        self,
+        *,
+        edge: StatementTargetEdge,
+        target_fact: CanonicalStatementTarget,
+        method: str,
+    ) -> None:
+        if self.classification != "merge_eligible":
+            raise ValueError("only merge-eligible entries can target a statement")
+        snapshot = self._statement_target_snapshot(
+            self.__snapshot.payload,
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+        self.__snapshot = snapshot
+
+    def retain_indices(self, indices: tuple[int, ...]) -> None:
+        state = self.__snapshot.state
+        if state is None:
+            raise ValueError("citation entries have no resolution state")
+        retained = state.retaining_indices(indices)
+        updated_payload = deepcopy(self.__snapshot.payload)
+        if retained.indices != state.indices or "resolved_index" not in updated_payload:
+            retained.apply_to_payload(updated_payload)
+        self.__snapshot = ReferenceSnapshot(
+            updated_payload,
+            retained,
+            self.__snapshot.identity,
+            self.__snapshot.classification,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _EntryIndexKeys:
+    targets: frozenset[int]
+    mention_id: str | None
+    identities: frozenset[tuple[str, str]]
+
+
+class SourceReferenceEntries:
+    """Ordered source entries plus policy-specific lookup multimaps."""
+
+    __slots__ = (
+        "_entries",
+        "_keys_by_entry",
+        "_mention_entries",
+        "_identity_entries",
+        "_target_entries",
+        "_order",
+        "_next_order",
+    )
+
+    def __init__(self, entries: Sequence[ResolvedReferenceEntry]) -> None:
+        self._entries: list[ResolvedReferenceEntry] = []
+        self._keys_by_entry: dict[ResolvedReferenceEntry, _EntryIndexKeys] = {}
+        self._mention_entries: dict[str, list[ResolvedReferenceEntry]] = defaultdict(
+            list
+        )
+        self._identity_entries: dict[tuple[str, str], list[ResolvedReferenceEntry]] = (
+            defaultdict(list)
+        )
+        self._target_entries: dict[int, list[ResolvedReferenceEntry]] = defaultdict(
+            list
+        )
+        self._order: dict[ResolvedReferenceEntry, int] = {}
+        self._next_order = 0
+        for entry in entries:
+            self.append(entry)
+
+    @property
+    def entries(self) -> tuple[ResolvedReferenceEntry, ...]:
+        return tuple(self._entries)
+
+    @staticmethod
+    def _keys(entry: ResolvedReferenceEntry) -> _EntryIndexKeys:
+        state = entry._owned_state
+        payload = entry._owned_payload
+        mention_id = payload.get("tex_mention_id")
+        identity = entry.identity
+        merge_eligible = entry.classification == "merge_eligible"
+        identities: set[tuple[str, str]] = set()
+        if identity is not None and identity.statement_type is not None:
+            for locator in (identity.target_label, identity.parsed_label):
+                if locator:
+                    identities.add((identity.statement_type, locator))
+        return _EntryIndexKeys(
+            targets=frozenset(
+                state.indices if state is not None and merge_eligible else ()
+            ),
+            mention_id=(
+                mention_id
+                if merge_eligible and isinstance(mention_id, str) and mention_id
+                else None
+            ),
+            identities=frozenset(identities),
+        )
+
+    @staticmethod
+    def _remove_from_group(
+        groups: dict[Any, list[ResolvedReferenceEntry]],
+        key: Any,
+        entry: ResolvedReferenceEntry,
+    ) -> None:
+        group = groups.get(key)
+        if group is None:
+            return
+        group.remove(entry)
+        if not group:
+            groups.pop(key, None)
+
+    def _add_keys(self, entry: ResolvedReferenceEntry, keys: _EntryIndexKeys) -> None:
+        for target in keys.targets:
+            self._target_entries[target].append(entry)
+        if keys.mention_id is not None:
+            self._mention_entries[keys.mention_id].append(entry)
+        for identity in keys.identities:
+            self._identity_entries[identity].append(entry)
+        self._keys_by_entry[entry] = keys
+
+    def append(self, entry: ResolvedReferenceEntry) -> None:
+        if entry in self._keys_by_entry:
+            raise ValueError("reference entry is already indexed")
+        self._order[entry] = self._next_order
+        self._next_order += 1
+        self._entries.append(entry)
+        self._add_keys(entry, self._keys(entry))
+
+    def refresh(self, entry: ResolvedReferenceEntry) -> None:
+        old = self._keys_by_entry[entry]
+        for target in old.targets:
+            self._remove_from_group(self._target_entries, target, entry)
+        if old.mention_id is not None:
+            self._remove_from_group(self._mention_entries, old.mention_id, entry)
+        for identity in old.identities:
+            self._remove_from_group(self._identity_entries, identity, entry)
+        self._add_keys(entry, self._keys(entry))
+
+    def remove(self, entry: ResolvedReferenceEntry) -> None:
+        old = self._keys_by_entry.pop(entry)
+        for target in old.targets:
+            self._remove_from_group(self._target_entries, target, entry)
+        if old.mention_id is not None:
+            self._remove_from_group(self._mention_entries, old.mention_id, entry)
+        for identity in old.identities:
+            self._remove_from_group(self._identity_entries, identity, entry)
+        self._entries.remove(entry)
+        self._order.pop(entry)
+
+    def target_matches(self, target_index: int) -> tuple[ResolvedReferenceEntry, ...]:
+        return tuple(self._target_entries.get(target_index, ()))
+
+    def mention_matches(self, mention_id: str) -> tuple[ResolvedReferenceEntry, ...]:
+        return tuple(self._mention_entries.get(mention_id, ()))
+
+    def identity_matches(
+        self,
+        *,
+        target_type: str,
+        locator_values: Sequence[str | None],
+    ) -> tuple[ResolvedReferenceEntry, ...]:
+        matches: dict[ResolvedReferenceEntry, None] = {}
+        for locator in locator_values:
+            if locator:
+                for entry in self._identity_entries.get((target_type, locator), ()):
+                    matches[entry] = None
+        return tuple(sorted(matches, key=self._order.__getitem__))
+
+
+class ResolvedReferenceGraph:
+    """One owned forward graph from resolver admission through publication."""
+
+    __slots__ = ("_sources", "_statement_by_index", "_statements")
+
+    def __init__(
+        self,
+        statements: Sequence[InternalReferenceResolverStatementPayload],
+        entries_by_source: Mapping[int, Sequence[ResolvedReferenceEntry]],
+    ) -> None:
+        self._statements = list(statements)
+        self._statement_by_index = statement_by_index(self._statements)
+        if entries_by_source.keys() != self._statement_by_index.keys():
+            raise ValueError(
+                "resolved references must be keyed by every source statement index"
+            )
+        self._sources = {
+            source_index: SourceReferenceEntries(entries_by_source[source_index])
+            for source_index in self._statement_by_index
+        }
+        for statement in self._statements:
+            statement["references"] = []
+
+    @classmethod
+    def from_payloads(
+        cls, statements: Sequence[Mapping[str, Any]]
+    ) -> ResolvedReferenceGraph:
+        projected = build_internal_reference_resolver_statements(statements)
+        entries_by_source = {
+            statement["index"]: [
+                ResolvedReferenceEntry.from_payload(reference)
+                for reference in statement["references"]
+            ]
+            for statement in projected
+        }
+        return cls(projected, entries_by_source)
+
+    @property
+    def statement_count(self) -> int:
+        return len(self._statements)
+
+    @property
+    def statement_indices(self) -> tuple[int, ...]:
+        return tuple(statement["index"] for statement in self._statements)
+
+    def statement(self, index: int) -> InternalReferenceResolverStatementPayload:
+        return self._statement_by_index[index]
+
+    def source(self, index: int) -> SourceReferenceEntries:
+        return self._sources[index]
+
+    def retain_unique_forward_targets(self) -> None:
+        """Apply overlay self/duplicate cleanup while keeping indexes coherent."""
+
+        for statement in self._statements:
+            source_index = statement["index"]
+            source = self._sources[source_index]
+            seen_targets: set[int] = set()
+            for entry in source.entries:
+                state = entry._owned_state
+                if state is None or not state.is_resolved:
+                    continue
+                retained = tuple(
+                    index
+                    for index in state.indices
+                    if index != source_index and index not in seen_targets
+                )
+                if not retained:
+                    source.remove(entry)
+                    continue
+                entry.retain_indices(retained)
+                source.refresh(entry)
+                retained_state = entry._owned_state
+                if retained_state is None:
+                    raise AssertionError("retained non-citation entry lost its state")
+                seen_targets.update(retained_state.indices)
+
+    def publish(self) -> list[InternalReferenceResolverStatementPayload]:
+        """Publish one detached ordinary payload and build reverse links once."""
+
+        published: list[InternalReferenceResolverStatementPayload] = []
+        pairs_by_source: dict[int, list[ResolvedReferencePair]] = {}
+        for statement in self._statements:
+            source_index = statement["index"]
+            statement_payload = deepcopy(
+                {
+                    key: value
+                    for key, value in statement.items()
+                    if key not in {"references", "used_by"}
+                }
+            )
+            pairs = [
+                (entry.payload, entry._owned_state)
+                for entry in self._sources[source_index].entries
+            ]
+            statement_payload["references"] = [payload for payload, _state in pairs]
+            published.append(
+                cast(InternalReferenceResolverStatementPayload, statement_payload)
+            )
+            pairs_by_source[source_index] = pairs
+        attach_used_by_resolved_links(published, pairs_by_source)
+        return published
+
+
+def compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
+    compact: UsedByReferencePayload = {}
+    for field_name in (
+        "raw",
+        "kind",
+        "resolved_type",
+        "resolved_author_label",
+        "resolved_system_number",
+        "resolution_method",
+        "resolution_confidence",
+    ):
+        value = ref.get(field_name)
+        if value is not None:
+            compact[field_name] = value
+    return compact
+
+
+def require_statement_index(
+    statement: Mapping[str, Any],
+    *,
+    position: int,
+) -> int:
+    index = statement.get("index")
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ValueError(
+            f"resolver statement at position {position} is missing integer index"
+        )
+    return index
+
+
+def statement_by_index(
+    statements: Sequence[InternalReferenceResolverStatementPayload],
+) -> dict[int, InternalReferenceResolverStatementPayload]:
+    indexed: dict[int, InternalReferenceResolverStatementPayload] = {}
+    for position, statement in enumerate(statements):
+        index = require_statement_index(statement, position=position)
+        if index in indexed:
+            raise ValueError(f"resolver statement index {index} appears more than once")
+        indexed[index] = statement
+    return indexed
+
+
+def attach_used_by_resolved_links(
+    statements: Sequence[InternalReferenceResolverStatementPayload],
+    references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
+) -> None:
+    """Attach reverse links from final source-indexed payload/state pairs."""
+
+    indexed = statement_by_index(statements)
+    if references_by_source.keys() != indexed.keys():
+        raise ValueError(
+            "resolved references must be keyed by every source statement index"
+        )
+
+    pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
+    for position, source_statement in enumerate(statements):
+        source_index = require_statement_index(source_statement, position=position)
+        for reference, state in references_by_source[source_index]:
+            if state is None:
+                continue
+            for target_index in state.indices:
+                if target_index == source_index:
+                    continue
+                if target_index not in indexed:
+                    raise ValueError(
+                        "resolved reference from statement "
+                        f"{source_index} points to unknown statement index "
+                        f"{target_index}"
+                    )
+                target_links = pending_by_target[target_index]
+                source_entry = target_links.get(source_index)
+                if source_entry is None:
+                    source_entry = UsedByStatementPayload(
+                        statement_index=source_index,
+                        references=[],
+                    )
+                    target_links[source_index] = source_entry
+                source_entry["references"].append(compact_used_by_reference(reference))
+
+    for statement in statements:
+        statement["used_by"] = []
+    for target_index, source_entries in pending_by_target.items():
+        indexed[target_index]["used_by"] = sorted(
+            source_entries.values(),
+            key=lambda entry: entry["statement_index"],
+        )
+
+
+def require_index(
+    value: object,
+    *,
+    field: str,
+    upper_bound: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer")
+    if value < 0 or (upper_bound is not None and value >= upper_bound):
+        raise ValueError(f"{field} is outside its valid range")
+    return value
+
+
+__all__ = [
+    "CanonicalStatementTarget",
+    "ReferenceClassification",
+    "ResolvedReferenceEntry",
+    "ResolvedReferenceGraph",
+    "ResolvedReferencePair",
+    "SourceReferenceEntries",
+    "attach_used_by_resolved_links",
+    "require_index",
+    "require_statement_index",
+    "statement_by_index",
+]
