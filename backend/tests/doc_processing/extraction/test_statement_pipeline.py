@@ -1104,6 +1104,49 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     assert proof_counts["abstained"] == 1
 
 
+async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:
+    fixture_root = Path(__file__).parents[2] / "fixtures"
+    fixture = json.loads(
+        (fixture_root / "reconciliation" / "2012.40046_theorem3.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    tex_result = extract_tex_directory(
+        fixture_root / "research_statement_compatibility" / "2012.40046" / "source"
+    )
+    markdown = fixture["markdown"]
+
+    result = await run_statement_pipeline_async(
+        document_id="2012.40046",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="2012.40046",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="2012.40046-page-4.json",
+                response=[fixture["extraction_statement"]],
+            )
+        ],
+        tex_result=tex_result,
+        reconciliation_policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    statements = result["resolved_statements"]["statements"]
+    proof_counts = result["resolved_statements"]["summary"]["reconciliation"][
+        "proof_counts"
+    ]
+    assert len(statements) == 1
+    assert proof_counts["attached"] == 1
+    assert proof_counts["already_complete"] == 0
+    assert statements[0]["proof"] == markdown[slice(*fixture["proof_span"])]
+    assert statements[0]["proof_markdown_start_offset"] == fixture["proof_span"][0]
+    assert statements[0]["proof_markdown_end_offset"] == fixture["proof_span"][1]
+
+
 async def test_statement_pipeline_rejects_statement_text_from_another_chunk() -> None:
     first_statement = "Lemma 1. The first chunk stays here."
     second_statement = "Theorem 2. This text belongs only to the second chunk."

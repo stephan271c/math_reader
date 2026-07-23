@@ -13,7 +13,6 @@ from typing import cast
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
     normalize_label_canonical,
-    normalize_reference_label_canonical,
     normalize_source_label_key,
     normalize_type,
 )
@@ -70,7 +69,7 @@ from .source_graph import select_source_graph
 TEX_EXTRACTION_SCHEMA_VERSION = 1
 _MAX_DIAGNOSTICS = 100
 _OWNER_REF_RE = re.compile(
-    r"\\(?:ref|autoref|cref|Cref|eqref)\*?\s*\{\s*([^{}]+?)\s*\}",
+    r"\\(?:ref|autoref|cref|Cref|eqref)\*?\s*\{([^{}]+)\}",
     re.I,
 )
 _OWNER_TYPE_PATTERN = (
@@ -225,9 +224,11 @@ def _canonical_statements(
                     )
                 ),
                 source_labels=tuple(
-                    label
-                    for raw_label in fact.statement_labels
-                    if (label := normalize_source_label_key(raw_label)) is not None
+                    dict.fromkeys(
+                        label
+                        for raw_label in fact.statement_labels
+                        if (label := normalize_source_label_key(raw_label)) is not None
+                    )
                 ),
             )
         )
@@ -509,30 +510,28 @@ def _canonical_parser_targets(
     *,
     statements: tuple[TexStatement, ...],
     facts: list[ParsedReferenceObjectFact],
-    aux_label_to_number: Mapping[str, str],
+    aux_label_to_number: Mapping[SourceLabelKey, str],
     source_texts: Mapping[str, str],
     graph: SourceGraph,
 ) -> tuple[TexReferenceTarget, ...]:
     """Expand typed parser facts and construct canonical targets exactly once."""
 
-    next_object_index = 0
-    next_aux_bibliography_index = 0
     targets: list[TexReferenceTarget] = []
     normalized_aux_labels = {
         normalized: str(number)
         for label, number in aux_label_to_number.items()
-        if (normalized := normalize_reference_label_canonical(label))
+        if (normalized := normalize_source_label_key(label))
     }
     statement_labels = {
         normalized
         for statement in statements
-        if (normalized := normalize_reference_label_canonical(statement.latex_label))
+        if (normalized := normalize_source_label_key(statement.latex_label))
     }
     statement_labels.update(
         normalized
         for statement in statements
         for raw_label in LABEL_RE.findall(statement.raw_tex)
-        if (normalized := normalize_reference_label_canonical(raw_label))
+        if (normalized := normalize_source_label_key(raw_label))
     )
     equation_labels = {
         label
@@ -563,8 +562,11 @@ def _canonical_parser_targets(
         result: list[tuple[str | None, str | None]] = []
         claimed_numbers: set[str] = set()
         for label_index, label in enumerate(labels):
-            display_number = normalized_aux_labels.get(
-                normalize_reference_label_canonical(label) or ""
+            source_label = normalize_source_label_key(label)
+            display_number = (
+                normalized_aux_labels.get(source_label)
+                if source_label is not None
+                else None
             )
             if display_number is None and len(numbers) == len(labels):
                 display_number = numbers[label_index]
@@ -584,35 +586,33 @@ def _canonical_parser_targets(
 
         span: TexSourceSpan | None = None
         positions: tuple[TexDocumentPosition | None, ...] = (None,)
-        if fact.char_span is not None and fact.source_file_rel in source_texts:
+        if fact.char_span is not None:
+            if fact.source_file_rel not in source_texts:
+                raise ValueError(
+                    "spanned reference-object fact names an unknown source file"
+                )
             start, end = fact.char_span
             source_text = source_texts[fact.source_file_rel]
             span = _source_span(fact.source_file_rel, source_text, start, end)
             if source_text[start:end] != fact.raw_tex:
                 raise ValueError("reference-object text does not match its source span")
+            if fact.line_span != (span.line_start, span.line_end):
+                raise ValueError(
+                    "reference-object line span does not match its character span"
+                )
             source_positions = _positions_for_raw_offset(
                 graph, fact.source_file_rel, start
             )
             if source_positions:
                 positions = tuple(source_positions)
-        elif fact.char_span is not None and fact.line_span is not None:
-            span = TexSourceSpan(
-                source_file=fact.source_file_rel,
-                char_start=fact.char_span[0],
-                char_end=fact.char_span[1],
-                line_start=fact.line_span[0],
-                line_end=fact.line_span[1],
-            )
 
-        for latex_label, display_number in projections(fact):
-            if fact.provenance == "aux_bibcite":
-                target_id_base = (
-                    f"tex-target-aux-bibliography-{next_aux_bibliography_index}"
-                )
-                next_aux_bibliography_index += 1
-            else:
-                target_id_base = f"tex-target-object-{next_object_index}"
-                next_object_index += 1
+        fact_projections = projections(fact)
+        for projection_index, (latex_label, display_number) in enumerate(
+            fact_projections
+        ):
+            target_id_base = f"tex-target-{fact.semantic_id}"
+            if len(fact_projections) > 1:
+                target_id_base = f"{target_id_base}-projection-{projection_index}"
             for occurrence, document_position in enumerate(positions):
                 target_id = target_id_base
                 if len(positions) > 1:
@@ -626,12 +626,13 @@ def _canonical_parser_targets(
                         display_number=display_number,
                         bibliography_key=fact.bibliography_key,
                         citation_marker=fact.citation_marker,
+                        bibliography_resolution_id=(fact.bibliography_resolution_id),
                         span=span,
                         raw_tex=fact.raw_tex,
                         document_position=document_position,
                         provenance=fact.provenance,
                         source_file_rel=fact.source_file_rel,
-                        line_number=fact.line_number,
+                        line_number=span.line_start if span is not None else None,
                         line_context=(
                             dict(fact.line_context)
                             if fact.line_context is not None
@@ -877,8 +878,8 @@ def extract_tex_directory(
 ) -> TexExtractionResult:
     """Extract typed statements and reference evidence from one explicit tree.
 
-    AUX enrichment, when configured, gets the graph's one selected root exactly
-    once.  Its typed failure or partial result never prevents structural TeX
+    AUX enrichment, when configured, gets the full materialized source tree.
+    Its typed failure or partial result never prevents structural TeX
     extraction; source-selection diagnostics are observability, not control
     state for the compiler.
     """
@@ -944,7 +945,7 @@ def extract_tex_directory(
     aux = AuxCompilationResult()
     if aux_compiler is not None:
         try:
-            aux = aux_compiler(source_root, graph.selected_root)
+            aux = aux_compiler(source_root)
         except Exception as exc:
             aux = AuxCompilationResult(
                 status="failed",
@@ -1001,15 +1002,17 @@ def extract_tex_directory(
             raw_tex=f"@aux{{{key}}}",
             bibliography_key=str(key),
             citation_marker=str(marker),
+            bibliography_resolution_id=f"bibliography-key:{key}",
             provenance="aux_bibcite",
         )
         for key, marker in aux.bibliography_key_to_marker.items()
+        if bibliography_registry.compatible_source_key(str(key)) is None
     )
     parser_targets = _canonical_parser_targets(
         statements=statements,
         facts=reference_facts,
         aux_label_to_number=aux.label_to_display_number,
-        source_texts=source_texts,
+        source_texts={**source_texts, **bibliography_registry.source_texts},
         graph=graph,
     )
     target_index = build_tex_reference_target_index(

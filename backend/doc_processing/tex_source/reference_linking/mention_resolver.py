@@ -7,11 +7,13 @@ labels are reported as out of scope unless policy explicitly permits them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
     normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 
 from .mention_contracts import ReferenceMention
@@ -48,7 +50,7 @@ def _dedupe_targets(
 
 def _resolve_non_math_label(
     mention: ReferenceMention,
-    label_key: str,
+    label_key: SourceLabelKey,
     targets: ReferenceTargetIndex,
     policy: ReferenceResolutionPolicy,
 ) -> ReferenceResolutionResult | None:
@@ -177,7 +179,7 @@ def _resolve_semantic(
 def _resolve_aux_number_labels(
     mention: ReferenceMention,
     eq_label: str,
-    aux_label_keys: list[str],
+    aux_label_keys: Sequence[SourceLabelKey],
     targets: ReferenceTargetIndex,
 ) -> ReferenceResolutionResult | None:
     statement_candidates: list[TexReferenceTarget] = []
@@ -230,7 +232,7 @@ def resolve_reference_mention(
     if mention.kind != "absolute":
         return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
-    command_label_key = normalize_reference_label_canonical(mention.label)
+    command_label_key = normalize_source_label_key(mention.label)
     is_command_ref = bool(mention.command and command_label_key)
     if is_command_ref and command_label_key:
         # Command refs prefer in-scope statement/equation hits before generic

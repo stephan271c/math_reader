@@ -162,12 +162,35 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
         isinstance(aux_compile, Mapping) and aux_compile.get("available") is True
     )
     aux_engine = aux_compile.get("engine") if isinstance(aux_compile, Mapping) else None
-    aux_attempted = (
-        isinstance(aux_engine, str)
+    raw_attempts = (
+        aux_compile.get("attempts") if isinstance(aux_compile, Mapping) else 0
+    )
+    aux_attempts = (
+        raw_attempts
+        if isinstance(raw_attempts, int)
+        and not isinstance(raw_attempts, bool)
+        and raw_attempts >= 0
+        else 0
+    )
+    semantic_aux_available = aux_available and aux_attempts > 0
+    successful_engine = (
+        aux_engine
+        if semantic_aux_available
+        and isinstance(aux_engine, str)
         and bool(aux_engine.strip())
-        and isinstance(aux_compile, Mapping)
-        and isinstance(aux_compile.get("attempts"), int)
-        and aux_compile.get("attempts", 0) > 0
+        else None
+    )
+    aux_had_errors = (
+        bool(aux_compile.get("had_errors"))
+        if isinstance(aux_compile, Mapping)
+        else False
+    )
+    aux_status = (
+        "available"
+        if semantic_aux_available
+        else "failed"
+        if aux_attempts > 0
+        else "unavailable"
     )
     return TexExtractionResult(
         schema_version=1,
@@ -182,14 +205,10 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> TexExtractionResult:
         reference_mentions=tuple(mentions),
         reference_targets=tuple(targets[index] for index in sorted(targets)),
         aux=AuxCompilationResult(
-            status="available" if aux_available else "unavailable",
-            attempted=aux_attempted,
-            engine=aux_engine if aux_attempted else None,
-            had_errors=(
-                bool(aux_compile.get("had_errors"))
-                if isinstance(aux_compile, Mapping)
-                else False
-            ),
+            status=aux_status,
+            attempt_count=aux_attempts,
+            engine=successful_engine,
+            had_errors=aux_had_errors,
             metadata={
                 "compiler_identity": "historical-aux-adapter-v1",
             },

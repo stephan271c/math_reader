@@ -31,6 +31,7 @@ from .aux_compiler import (
     AuxCompilationLimits,
     AuxOutputError,
     AuxProcessOutcome,
+    HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "AuxCompiler",
     "AuxOutputError",
     "AuxProcessOutcome",
+    "HISTORICAL_AUX_COMPILATION_PROFILE",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",
     "ProofOwnershipMethod",

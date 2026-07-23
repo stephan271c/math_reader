@@ -49,7 +49,7 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
         aux_label_to_number={"Thm.Main": "2.1"},
     )
 
-    assert index.by_label["thm.main"][0].statement_id == statement.tex_id
+    assert index.by_label["Thm.Main"][0].statement_id == statement.tex_id
     assert index.by_type_number[("theorem", "2.1")][0].statement_id == statement.tex_id
     assert index.by_equation_number["7.1"][0].target_kind == "equation"
     assert index.by_equation_label["eq:inside"][0].statement_id == statement.tex_id
@@ -59,10 +59,10 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
 def test_statement_target_index_derives_canonical_statement_facts() -> None:
     statement = _statement(0, label="Thm.Main", display_number="2.1")
     index = build_statement_reference_target_index(
-        [statement], aux_label_to_number={"THM.MAIN": "2.1"}
+        [statement], aux_label_to_number={"Thm.Main": "2.1"}
     )
 
-    target = index.by_label["thm.main"][0]
+    target = index.by_label["Thm.Main"][0]
     assert target.target_id == "tex-target-statement-0"
     assert target.statement_id == statement.tex_id
     assert target.raw_tex == statement.raw_tex
@@ -128,6 +128,6 @@ def test_tex_target_index_covers_typed_objects_and_aux_maps() -> None:
     assert result.bibliography_by_key["Smith24"] == [bibliography]
     assert result.non_math_objects_by_label["fig:main"] == [figure]
     assert result.label_objects_by_label["sec:intro"] == [label]
-    assert result.aux_label_to_number == {"eq:aux": "9.9"}
-    assert result.aux_number_to_labels == {"9.9": ["eq:aux"]}
+    assert result.aux_label_to_number == {" EQ:AUX ": "9.9"}
+    assert result.aux_number_to_labels == {"9.9": [" EQ:AUX "]}
     assert result.aux_bibliography_by_key["Aux24"] == aux_bibliography

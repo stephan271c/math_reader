@@ -72,10 +72,10 @@ def test_eqref_can_use_aux_only_equation_but_plain_ref_cannot(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
+    def compiler(_root: Path) -> AuxCompilationResult:
         return AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"eq:aux": "3"},
         )
@@ -145,10 +145,10 @@ def test_equation_number_uses_aux_reverse_label_mapping(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    def compiler(_root: Path, _selected: str) -> AuxCompilationResult:
+    def compiler(_root: Path) -> AuxCompilationResult:
         return AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"eq:sys": "3.1"},
         )

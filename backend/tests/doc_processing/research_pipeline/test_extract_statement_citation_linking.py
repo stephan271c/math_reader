@@ -34,9 +34,9 @@ def test_canonical_citation_linking_uses_aux_only_fallback(tmp_path: Path) -> No
 
     result = extract_tex_directory(
         tmp_path,
-        aux_compiler=lambda _root, _selected: AuxCompilationResult(
+        aux_compiler=lambda _root: AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             bibliography_key_to_marker={"key": "7"},
         ),

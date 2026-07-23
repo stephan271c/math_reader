@@ -7,9 +7,13 @@ choose between statement targets, equation targets, and unresolved mentions.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
     normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE, parse_equation_labels
 from ..latex_utils.statements.context import (
@@ -28,7 +32,7 @@ def extract_equation_candidates(
     source_file: str,
     source_file_rel: str | None,
     blocked_spans: list[tuple[int, int]],
-    aux_label_to_number: dict[str, str],
+    aux_label_to_number: Mapping[SourceLabelKey, str],
     raw_tex_content: str | None = None,
     normalized_to_raw: tuple[int, ...] | None = None,
 ) -> list[ParsedReferenceObjectFact]:
@@ -57,9 +61,9 @@ def extract_equation_candidates(
         accepted_equation_spans.append((start, end))
 
         body = env.body(tex_content)
-        labels: list[str] = []
+        labels: list[SourceLabelKey] = []
         for raw_label in LABEL_RE.findall(body):
-            normalized = normalize_reference_label_canonical(raw_label)
+            normalized = normalize_source_label_key(raw_label)
             if normalized and normalized not in labels:
                 labels.append(normalized)
 
@@ -109,7 +113,6 @@ def extract_equation_candidates(
                 ),
                 latex_labels=tuple(labels),
                 display_numbers=tuple(display_numbers),
-                line_number=stmt_line,
                 content_excerpt=raw_text[raw_body_start:raw_body_end].strip()[:220],
                 line_context=line_context,
             )

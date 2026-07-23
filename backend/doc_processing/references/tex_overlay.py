@@ -17,15 +17,15 @@ from doc_processing.tex_source.contracts import (
     TexReferenceMention,
 )
 
-from .classification import is_citation_reference
 from .contracts import (
     InternalReferenceResolverStatementPayload,
     ResolverReferencePayload,
     build_internal_reference_resolver_statements,
 )
+from .classification import is_citation_reference
 from .identity import AbsoluteReferenceIdentity
 from .resolution_state import ReferenceResolutionState
-from .resolver import attach_used_by_links
+from .resolver import _attach_used_by_resolved_links
 
 
 TexEdgeDecisionKind = Literal[
@@ -124,8 +124,64 @@ class TexReferenceProjectionResult:
 
 @dataclass(slots=True)
 class _ReferenceEntry:
+    """One overlay payload coupled to its parsed lifecycle facts."""
+
     payload: ResolverReferencePayload
+    classification: Literal["citation", "equation", "merge_eligible"]
     state: ReferenceResolutionState | None
+    identity: AbsoluteReferenceIdentity | None
+
+    def __post_init__(self) -> None:
+        expected = {
+            "citation": (False, False),
+            "equation": (True, False),
+            "merge_eligible": (True, True),
+        }.get(self.classification)
+        if (
+            expected is None
+            or (
+                self.state is not None,
+                self.identity is not None,
+            )
+            != expected
+        ):
+            raise ValueError(f"invalid {self.classification} entry lifecycle")
+
+    @classmethod
+    def from_payload(cls, payload: ResolverReferencePayload) -> "_ReferenceEntry":
+        if is_citation_reference(payload):
+            return cls(payload, "citation", None, None)
+        state = ReferenceResolutionState.from_payload(payload)
+        is_equation = payload.get("equation_reference") is True
+        return cls(
+            payload,
+            "equation" if is_equation else "merge_eligible",
+            state,
+            None
+            if is_equation
+            else AbsoluteReferenceIdentity.from_reference_payload(payload),
+        )
+
+    def resolve_to_statement(
+        self,
+        state: ReferenceResolutionState,
+        identity: AbsoluteReferenceIdentity,
+    ) -> None:
+        if self.classification != "merge_eligible":
+            raise ValueError("only merge-eligible entries can target a statement")
+        state.apply_to_payload(self.payload)
+        self.state = state
+        self.identity = identity
+
+    def retain_indices(self, indices: tuple[int, ...]) -> None:
+        state = self.state
+        if state is None:
+            raise ValueError("citation entries have no resolution state")
+        original_indices = state.indices
+        retained = state.retaining_indices(indices)
+        if retained.indices != original_indices or "resolved_index" not in self.payload:
+            retained.apply_to_payload(self.payload)
+        self.state = retained
 
 
 def _mention_order_key(mention: TexReferenceMention) -> tuple[int, int, int, str]:
@@ -313,7 +369,9 @@ def _locator_matches(
         return []
     matches: list[_ReferenceEntry] = []
     for entry in entries:
-        identity = AbsoluteReferenceIdentity.from_reference_payload(entry.payload)
+        identity = entry.identity
+        if identity is None:
+            continue
         reference_locators = {identity.target_label, identity.parsed_label} - {None}
         if identity.statement_type == target_type and reference_locators & locators:
             matches.append(entry)
@@ -321,29 +379,40 @@ def _locator_matches(
 
 
 def _apply_target(
-    reference: ResolverReferencePayload,
+    entry: _ReferenceEntry,
     *,
     edge: TexReferenceEdge,
     target_statement: InternalReferenceResolverStatementPayload,
     method: str,
-) -> ReferenceResolutionState:
+) -> None:
+    locator = normalize_reference_label_canonical(
+        edge.target_label
+    ) or normalize_reference_label_canonical(edge.target_display_number)
     state = ReferenceResolutionState.for_statement_target(
         index=edge.target_final_index,
         statement=target_statement,
         method=method,
         confidence="high",
     )
-    state.apply_to_payload(reference)
-    reference["tex_mention_id"] = edge.mention_id
-    reference["analysis_status"] = "success"
-    return state
+    entry.resolve_to_statement(
+        state,
+        AbsoluteReferenceIdentity(
+            edge.target_type,
+            locator,
+            normalize_reference_label_canonical(
+                edge.target_display_number or edge.target_label
+            ),
+        ),
+    )
+    entry.payload["tex_mention_id"] = edge.mention_id
+    entry.payload["analysis_status"] = "success"
 
 
-def _appended_reference(
+def _appended_entry(
     *,
     edge: TexReferenceEdge,
     target_statement: InternalReferenceResolverStatementPayload,
-) -> tuple[ResolverReferencePayload, ReferenceResolutionState]:
+) -> _ReferenceEntry:
     locator = normalize_reference_label_canonical(
         edge.target_label
     ) or normalize_reference_label_canonical(edge.target_display_number)
@@ -357,13 +426,26 @@ def _appended_reference(
     }
     if locator is not None:
         reference["_parsed_label"] = locator
-    state = _apply_target(
-        reference,
-        edge=edge,
-        target_statement=target_statement,
+    state = ReferenceResolutionState.for_statement_target(
+        index=edge.target_final_index,
+        statement=target_statement,
         method="tex_source_graph",
+        confidence="high",
     )
-    return reference, state
+    state.apply_to_payload(reference)
+    entry = _ReferenceEntry(
+        reference,
+        "merge_eligible",
+        state,
+        AbsoluteReferenceIdentity(
+            edge.target_type,
+            locator,
+            normalize_reference_label_canonical(reference["target"]),
+        ),
+    )
+    entry.payload["tex_mention_id"] = edge.mention_id
+    entry.payload["analysis_status"] = "success"
+    return entry
 
 
 def _edge_decision(
@@ -416,22 +498,14 @@ def merge_reference_edges(
         )
         edges_by_source.setdefault(edge.source_final_index, []).append(edge)
 
-    final_states: list[list[ReferenceResolutionState | None]] = []
+    entries_by_source: dict[int, list[_ReferenceEntry]] = {}
     for position, statement in enumerate(projected):
         entries = [
-            _ReferenceEntry(
-                reference,
-                None
-                if is_citation_reference(reference)
-                else ReferenceResolutionState.from_payload(reference),
-            )
+            _ReferenceEntry.from_payload(reference)
             for reference in statement["references"]
         ]
         merge_entries = [
-            entry
-            for entry in entries
-            if entry.state is not None
-            and entry.payload.get("equation_reference") is not True
+            entry for entry in entries if entry.classification == "merge_eligible"
         ]
         for edge in edges_by_source.get(position, ()):
             target = projected[edge.target_final_index]
@@ -450,25 +524,28 @@ def merge_reference_edges(
                 for entry in merge_entries
                 if entry.payload.get("tex_mention_id") == edge.mention_id
             ]
-            strong_matches = _locator_matches(
-                merge_entries,
-                target_type=edge.target_type,
-                locator_values=(edge.target_label,),
-            )
-            fallback_matches = _locator_matches(
-                merge_entries,
-                target_type=edge.target_type,
-                locator_values=(
-                    edge.target_display_number,
-                    target.get("author_label"),
-                    target.get("system_number"),
-                ),
-            )
-            matches = mention_matches or strong_matches or fallback_matches
+            if mention_matches:
+                matches = mention_matches
+            else:
+                matches = _locator_matches(
+                    merge_entries,
+                    target_type=edge.target_type,
+                    locator_values=(edge.target_label,),
+                )
+                if not matches:
+                    matches = _locator_matches(
+                        merge_entries,
+                        target_type=edge.target_type,
+                        locator_values=(
+                            edge.target_display_number,
+                            target.get("author_label"),
+                            target.get("system_number"),
+                        ),
+                    )
             if len(matches) == 1:
                 match = matches[0]
-                match.state = _apply_target(
-                    match.payload,
+                _apply_target(
+                    match,
                     edge=edge,
                     target_statement=target,
                     method="tex_source_graph_override",
@@ -478,8 +555,7 @@ def merge_reference_edges(
                 )
                 continue
 
-            appended, state = _appended_reference(edge=edge, target_statement=target)
-            appended_entry = _ReferenceEntry(appended, state)
+            appended_entry = _appended_entry(edge=edge, target_statement=target)
             entries.append(appended_entry)
             merge_entries.append(appended_entry)
             if len(matches) > 1:
@@ -497,18 +573,14 @@ def merge_reference_edges(
                 )
 
         seen_targets: set[int] = set()
-        deduplicated: list[ResolverReferencePayload] = []
-        retained_states: list[ReferenceResolutionState | None] = []
+        retained_entries: list[_ReferenceEntry] = []
         for entry in entries:
-            reference = entry.payload
             state = entry.state
             if state is None:
-                deduplicated.append(reference)
-                retained_states.append(None)
+                retained_entries.append(entry)
                 continue
             if not state.is_resolved:
-                deduplicated.append(reference)
-                retained_states.append(state)
+                retained_entries.append(entry)
                 continue
             retained = tuple(
                 index
@@ -517,19 +589,21 @@ def merge_reference_edges(
             )
             if not retained:
                 continue
-            original_indices = state.indices
-            needs_primary = "resolved_index" not in reference
-            state = state.retaining_indices(retained)
-            entry.state = state
-            if state.indices != original_indices or needs_primary:
-                state.apply_to_payload(reference)
-            seen_targets.update(state.indices)
-            deduplicated.append(reference)
-            retained_states.append(state)
-        statement["references"] = deduplicated
-        final_states.append(retained_states)
+            entry.retain_indices(retained)
+            if entry.state is None:
+                raise AssertionError("retained non-citation entry lost its state")
+            seen_targets.update(entry.state.indices)
+            retained_entries.append(entry)
+        entries_by_source[position] = retained_entries
+        statement["references"] = [entry.payload for entry in retained_entries]
 
-    attach_used_by_links(projected, reference_states=final_states)
+    _attach_used_by_resolved_links(
+        projected,
+        {
+            source_index: [(entry.payload, entry.state) for entry in entries]
+            for source_index, entries in entries_by_source.items()
+        },
+    )
     final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
     return TexReferenceProjectionResult(
         statements=tuple(projected),

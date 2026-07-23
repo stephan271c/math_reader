@@ -78,7 +78,6 @@ def _extract_source_archive(
     source_archive: bytes,
     *,
     aux_compilation_enabled: bool,
-    aux_engine: str,
     aux_timeout_seconds: float,
     cancellation_event: Event | None = None,
 ) -> TexExtractionResult:
@@ -93,7 +92,6 @@ def _extract_source_archive(
                 aux_compiler=(
                     partial(
                         compile_aux,
-                        engine=aux_engine,
                         timeout_seconds=aux_timeout_seconds,
                         cancellation_event=cancellation_event,
                     )
@@ -112,7 +110,6 @@ async def load_document_tex_result(
     *,
     document_id: UUID,
     aux_compilation_enabled: bool = True,
-    aux_engine: str = "pdflatex",
     aux_timeout_seconds: float = 45.0,
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
@@ -134,7 +131,6 @@ async def load_document_tex_result(
             _extract_source_archive,
             source_archive,
             aux_compilation_enabled=aux_compilation_enabled,
-            aux_engine=aux_engine,
             aux_timeout_seconds=aux_timeout_seconds,
             cancellation_event=cancellation_event,
         )

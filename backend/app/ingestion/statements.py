@@ -141,7 +141,6 @@ class StatementExtractionService:
                 self.session_factory,
                 document_id=document_id,
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
-                aux_engine=self.settings.tex_aux_engine,
                 aux_timeout_seconds=self.settings.tex_aux_timeout_seconds,
             )
         except OptionalTexSourceFailure as exc:

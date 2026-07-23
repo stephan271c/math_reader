@@ -40,8 +40,8 @@ class ParsedReferenceObjectFact:
     display_numbers: tuple[str, ...] = ()
     bibliography_key: str | None = None
     citation_marker: str | None = None
+    bibliography_resolution_id: str | None = None
     provenance: str = "source_registry"
-    line_number: int | None = None
     line_context: Mapping[str, str] | None = None
     content_excerpt: str | None = None
 
@@ -86,35 +86,54 @@ class ParsedReferenceObjectFact:
                 raise ValueError("reference-object facts require a valid line span")
             if self.char_span is None:
                 raise ValueError("reference-object line spans require character spans")
-        if self.line_number is not None and (
-            isinstance(self.line_number, bool)
-            or not isinstance(self.line_number, int)
-            or self.line_number < 1
-        ):
-            raise ValueError("reference-object fact line numbers must be positive")
         if any(not value for value in (*self.latex_labels, *self.display_numbers)):
             raise ValueError("reference-object labels and numbers cannot be empty")
 
         if self.target_kind == "equation":
             if not self.latex_labels and not self.display_numbers:
                 raise ValueError("equation facts require a label or display number")
-            if self.bibliography_key is not None or self.citation_marker is not None:
+            if (
+                self.bibliography_key is not None
+                or self.citation_marker is not None
+                or self.bibliography_resolution_id is not None
+            ):
                 raise ValueError("equation facts cannot carry bibliography fields")
+            self._validate_source_provenance()
             return
 
         if self.target_kind == "bibliography":
             if not self.bibliography_key:
                 raise ValueError("bibliography facts require a bibliography key")
+            if not self.bibliography_resolution_id:
+                raise ValueError(
+                    "bibliography facts require a stable resolution identity"
+                )
             if self.latex_labels or self.display_numbers:
                 raise ValueError("bibliography facts cannot carry labels or numbers")
+            self._validate_source_provenance()
             return
 
         if len(self.latex_labels) != 1:
             raise ValueError("label-object facts require exactly one source label")
         if self.display_numbers:
             raise ValueError("label-object facts cannot carry display numbers")
-        if self.bibliography_key is not None or self.citation_marker is not None:
+        if (
+            self.bibliography_key is not None
+            or self.citation_marker is not None
+            or self.bibliography_resolution_id is not None
+        ):
             raise ValueError("label-object facts cannot carry bibliography fields")
+        self._validate_source_provenance()
+
+    def _validate_source_provenance(self) -> None:
+        if self.char_span is None and self.line_context is not None:
+            raise ValueError(
+                "spanless reference-object facts cannot carry source line context"
+            )
+        if self.char_span is None and self.provenance == "source_registry":
+            raise ValueError(
+                "source-registry reference-object facts require an exact source span"
+            )
 
 
 __all__ = ["ParsedReferenceObjectFact"]

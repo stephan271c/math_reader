@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
     normalize_reference_label_canonical,
+    normalize_source_label_key,
     normalize_type,
 )
 
@@ -16,7 +18,7 @@ from ..contracts import TexReferenceTarget, TexStatement
 
 
 StatementEquationFactProvider = Callable[
-    [str, Mapping[str, str]], tuple[Sequence[str], Sequence[str]]
+    [str, Mapping[SourceLabelKey, str]], tuple[Sequence[str], Sequence[str]]
 ]
 
 
@@ -38,44 +40,48 @@ class ReferenceTargetIndex:
 
     statements: tuple[TexStatement, ...]
     targets: list[TexReferenceTarget]
-    by_label: dict[str, list[TexReferenceTarget]]
+    by_label: dict[SourceLabelKey, list[TexReferenceTarget]]
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]]
     by_type_label_suffix: dict[tuple[str, str], list[TexReferenceTarget]]
     by_equation_number: dict[str, list[TexReferenceTarget]]
-    by_equation_label: dict[str, list[TexReferenceTarget]]
-    equation_by_label: dict[str, list[TexReferenceTarget]] = field(default_factory=dict)
+    by_equation_label: dict[SourceLabelKey, list[TexReferenceTarget]]
+    equation_by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = field(
+        default_factory=dict
+    )
     equation_by_number: dict[str, list[TexReferenceTarget]] = field(
         default_factory=dict
     )
-    label_objects_by_label: dict[str, list[TexReferenceTarget]] = field(
+    label_objects_by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = field(
         default_factory=dict
     )
-    non_math_objects_by_label: dict[str, list[TexReferenceTarget]] = field(
+    non_math_objects_by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = field(
         default_factory=dict
     )
-    non_math_label_scopes: dict[str, str] = field(default_factory=dict)
+    non_math_label_scopes: dict[SourceLabelKey, str] = field(default_factory=dict)
     bibliography_by_key: dict[str, list[TexReferenceTarget]] = field(
         default_factory=dict
     )
     aux_bibliography_by_key: dict[str, TexReferenceTarget] = field(default_factory=dict)
     marker_to_bib_keys: dict[str, list[str]] = field(default_factory=dict)
-    aux_label_to_number: dict[str, str] = field(default_factory=dict)
-    aux_number_to_labels: dict[str, list[str]] = field(default_factory=dict)
+    aux_label_to_number: dict[SourceLabelKey, str] = field(default_factory=dict)
+    aux_number_to_labels: dict[str, list[SourceLabelKey]] = field(default_factory=dict)
 
 
-def _normalized_aux_label_map(
-    aux_label_to_number: Mapping[str, str],
-) -> dict[str, str]:
+def _source_aux_label_map(
+    aux_label_to_number: Mapping[SourceLabelKey, str],
+) -> dict[SourceLabelKey, str]:
     return {
         key: value
         for raw_key, raw_value in aux_label_to_number.items()
-        if (key := normalize_reference_label_canonical(raw_key))
+        if (key := normalize_source_label_key(raw_key))
         and (value := normalize_reference_label_canonical(raw_value))
     }
 
 
-def _aux_number_to_labels(aux_map: Mapping[str, str]) -> dict[str, list[str]]:
-    result: dict[str, list[str]] = defaultdict(list)
+def _aux_number_to_labels(
+    aux_map: Mapping[SourceLabelKey, str],
+) -> dict[str, list[SourceLabelKey]]:
+    result: dict[str, list[SourceLabelKey]] = defaultdict(list)
     for label, number in aux_map.items():
         if label not in result[number]:
             result[number].append(label)
@@ -91,16 +97,25 @@ def _dedupe_normalized(values: Sequence[str]) -> list[str]:
     return result
 
 
+def _dedupe_source_labels(values: Sequence[str]) -> list[SourceLabelKey]:
+    result: list[SourceLabelKey] = []
+    for value in values:
+        key = normalize_source_label_key(value)
+        if key is not None and key not in result:
+            result.append(key)
+    return result
+
+
 def build_statement_reference_target_index_from_facts(
     statements: Sequence[TexStatement],
     statement_facts: Sequence[StatementReferenceFacts],
     *,
-    aux_label_to_number: Mapping[str, str] | None = None,
+    aux_label_to_number: Mapping[SourceLabelKey, str] | None = None,
 ) -> ReferenceTargetIndex:
     """Create statement and statement-local equation targets once."""
 
     canonical_statements = tuple(statements)
-    aux_map = _normalized_aux_label_map(aux_label_to_number or {})
+    aux_map = _source_aux_label_map(aux_label_to_number or {})
     facts_by_index: dict[int, StatementReferenceFacts] = {}
     for facts in statement_facts:
         if isinstance(facts.statement_index, bool) or not isinstance(
@@ -119,13 +134,15 @@ def build_statement_reference_target_index_from_facts(
         facts_by_index[facts.statement_index] = facts
 
     targets: list[TexReferenceTarget] = []
-    by_label: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]] = defaultdict(list)
     by_type_label_suffix: dict[tuple[str, str], list[TexReferenceTarget]] = defaultdict(
         list
     )
     by_equation_number: dict[str, list[TexReferenceTarget]] = defaultdict(list)
-    by_equation_label: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    by_equation_label: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(
+        list
+    )
 
     for index, statement in enumerate(canonical_statements):
         facts = facts_by_index.get(
@@ -137,11 +154,11 @@ def build_statement_reference_target_index_from_facts(
                 labels=(statement.latex_label,) if statement.latex_label else (),
             ),
         )
-        equation_labels = _dedupe_normalized(facts.equation_labels)
+        equation_labels = _dedupe_source_labels(facts.equation_labels)
         equation_label_set = set(equation_labels)
         labels = [
             label
-            for label in _dedupe_normalized(facts.labels)
+            for label in _dedupe_source_labels(facts.labels)
             if label not in equation_label_set
         ]
         locator = normalize_reference_label_canonical(
@@ -170,7 +187,7 @@ def build_statement_reference_target_index_from_facts(
                 by_type_number[(normalized_type, resolved_number)].append(
                     statement_target
                 )
-            typed_suffix = parse_typed_label_suffix(label)
+            typed_suffix = parse_typed_label_suffix(str(label))
             if normalized_type and typed_suffix and typed_suffix[0] == normalized_type:
                 by_type_label_suffix[typed_suffix].append(statement_target)
         if normalized_type and locator:
@@ -233,12 +250,12 @@ def build_statement_reference_target_index_from_facts(
 def build_statement_reference_target_index(
     statements: Sequence[TexStatement],
     *,
-    aux_label_to_number: Mapping[str, str] | None = None,
+    aux_label_to_number: Mapping[SourceLabelKey, str] | None = None,
     equation_fact_provider: StatementEquationFactProvider | None = None,
     statement_label_aliases: Mapping[int, Sequence[str]] | None = None,
     statement_scan_texts: Mapping[int, str] | None = None,
 ) -> ReferenceTargetIndex:
-    aux_map = _normalized_aux_label_map(aux_label_to_number or {})
+    aux_map = _source_aux_label_map(aux_label_to_number or {})
     facts: list[StatementReferenceFacts] = []
     for index, statement in enumerate(statements):
         equation_labels: Sequence[str] = ()
@@ -297,31 +314,44 @@ def enrich_tex_reference_target_index(
         if target.target_kind == "bibliography" and target.provenance == "aux_bibcite"
     ]
 
-    equation_by_label: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    equation_by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(
+        list
+    )
     equation_by_number: dict[str, list[TexReferenceTarget]] = defaultdict(list)
     for target in equation_targets:
-        label = normalize_reference_label_canonical(target.latex_label)
+        label = normalize_source_label_key(target.latex_label)
         number = normalize_reference_label_canonical(target.display_number)
         if label:
             equation_by_label[label].append(target)
         if number:
             equation_by_number[number].append(target)
 
-    label_objects: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    label_objects: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(list)
     for target in label_targets:
-        label = normalize_reference_label_canonical(target.latex_label)
+        label = normalize_source_label_key(target.latex_label)
         if label:
             label_objects[label].append(target)
-    non_math_objects: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    non_math_objects: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(list)
     for target in non_math_targets:
-        label = normalize_reference_label_canonical(target.latex_label)
+        label = normalize_source_label_key(target.latex_label)
         if label:
             non_math_objects[label].append(target)
 
     bibliography: dict[str, list[TexReferenceTarget]] = defaultdict(list)
+    bibliography_resolution_ids: dict[str, set[str]] = defaultdict(set)
     for target in bibliography_targets:
         if target.bibliography_key:
-            bibliography[target.bibliography_key].append(target)
+            resolution_id = (
+                target.bibliography_resolution_id
+                or target.semantic_id
+                or target.target_id
+            )
+            if (
+                resolution_id
+                not in bibliography_resolution_ids[target.bibliography_key]
+            ):
+                bibliography_resolution_ids[target.bibliography_key].add(resolution_id)
+                bibliography[target.bibliography_key].append(target)
     aux_bibliography: dict[str, TexReferenceTarget] = {}
     marker_to_keys: dict[str, list[str]] = defaultdict(list)
     for target in aux_bibliography_targets:
@@ -347,7 +377,7 @@ def enrich_tex_reference_target_index(
     index.non_math_label_scopes = {
         normalized: str(reason)
         for label, reason in non_math_label_scopes.items()
-        if (normalized := normalize_reference_label_canonical(label))
+        if (normalized := normalize_source_label_key(label))
     }
     index.bibliography_by_key = dict(bibliography)
     index.aux_bibliography_by_key = aux_bibliography

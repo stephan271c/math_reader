@@ -20,6 +20,7 @@ from doc_processing.latex_utils.references.commands import (
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
+    normalize_source_label_key,
     normalize_type,
 )
 from doc_processing.latex_utils.references.parsing import (
@@ -79,6 +80,11 @@ def _split_label_list(raw_labels: str) -> list[str]:
         if stripped:
             labels.append(stripped)
     return labels
+
+
+def _split_source_label_list(raw_labels: str) -> list[str]:
+    """Split command syntax while preserving each authoritative key exactly."""
+    return [token for token in raw_labels.split(",") if token]
 
 
 def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
@@ -434,7 +440,7 @@ def parse_reference_mention(
 
     ref_match = REF_COMMAND_RE.fullmatch(text)
     if ref_match:
-        labels = _split_label_list(ref_match.group("labels"))
+        labels = _split_source_label_list(ref_match.group("labels"))
         if not labels:
             return None
         label = labels[0]
@@ -443,7 +449,7 @@ def parse_reference_mention(
         return ReferenceMention(
             raw_text=text,
             kind="absolute",
-            label=normalize_reference_label_canonical(label),
+            label=normalize_source_label_key(label),
             command=command,
             char_start=0,
             char_end=len(text),
@@ -545,11 +551,11 @@ def extract_reference_mentions_from_text(
     for match in REF_COMMAND_RE.finditer(text):
         cmd = match.group("cmd")
         raw_command = match.group(0)
-        for label in _split_label_list(match.group("labels")):
+        for label in _split_source_label_list(match.group("labels")):
             mention = ReferenceMention(
                 raw_text=raw_command,
                 kind="absolute",
-                label=normalize_reference_label_canonical(label),
+                label=normalize_source_label_key(label),
                 command=cmd.lower(),
                 char_start=match.start(),
                 char_end=match.end(),

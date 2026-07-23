@@ -33,7 +33,6 @@ def process_paper(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
-    aux_engine: str = "pdflatex",
     aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
 ) -> LegacyPayload | None:
@@ -52,7 +51,6 @@ def process_paper(
         aux_compiler=(
             partial(
                 compile_aux_source,
-                engine=aux_engine,
                 timeout_seconds=aux_timeout_seconds,
             )
             if compile_aux
@@ -87,7 +85,6 @@ def process_all_papers(
     cleanup: bool = False,
     *,
     compile_aux: bool = True,
-    aux_engine: str = "pdflatex",
     aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
 ) -> list[LegacyPayload]:
@@ -116,7 +113,6 @@ def process_all_papers(
                 data_dir,
                 cleanup=cleanup,
                 compile_aux=compile_aux,
-                aux_engine=aux_engine,
                 aux_timeout_seconds=aux_timeout_seconds,
                 reference_policy=reference_policy,
             )
@@ -153,18 +149,13 @@ def main() -> int:
     parser.add_argument(
         "--no-aux-compile",
         action="store_true",
-        help="Disable best-effort pdflatex aux extraction",
-    )
-    parser.add_argument(
-        "--aux-engine",
-        default="pdflatex",
-        help="TeX engine used for the one AUX compilation attempt",
+        help="Disable the fixed best-effort historical AUX workflow",
     )
     parser.add_argument(
         "--aux-timeout-seconds",
         type=float,
         default=45.0,
-        help="Overall timeout shared by at most two TeX passes",
+        help="Per-attempt timeout for the fixed historical AUX workflow",
     )
     parser.add_argument(
         "--reference-profile",
@@ -215,7 +206,6 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_engine=args.aux_engine,
             aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )
@@ -229,7 +219,6 @@ def main() -> int:
             subdir=args.subdir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_engine=args.aux_engine,
             aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )
@@ -244,7 +233,6 @@ def main() -> int:
             args.data_dir,
             cleanup=args.cleanup,
             compile_aux=compile_aux,
-            aux_engine=args.aux_engine,
             aux_timeout_seconds=args.aux_timeout_seconds,
             reference_policy=reference_policy,
         )

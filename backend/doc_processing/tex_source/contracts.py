@@ -20,7 +20,14 @@ from doc_processing.latex_utils.references.normalization import (
 
 
 ArchiveStatus = Literal["available", "unavailable", "invalid"]
-AuxStatus = Literal["available", "unavailable", "failed", "timed_out"]
+AuxStatus = Literal[
+    "available",
+    "unavailable",
+    "failed",
+    "timed_out",
+    "cancelled",
+    "resource_limited",
+]
 DiagnosticSeverity = Literal["warning", "error"]
 ProofOwnershipStatus = Literal["none", "resolved", "failed"]
 ProofOwnershipClaimKind = Literal["none", "source_label", "visible", "structural"]
@@ -169,37 +176,50 @@ class AuxCompilationResult:
     """Typed best-effort AUX facts for the current extraction only."""
 
     status: AuxStatus = "unavailable"
-    attempted: bool = False
+    attempt_count: int = 0
     engine: str | None = None
-    label_to_display_number: Mapping[str, str] = field(default_factory=dict)
+    label_to_display_number: Mapping[SourceLabelKey, str] = field(default_factory=dict)
     bibliography_key_to_marker: Mapping[str, str] = field(default_factory=dict)
     had_errors: bool = False
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
     metadata: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if isinstance(self.attempt_count, bool) or not isinstance(
+            self.attempt_count, int
+        ):
+            raise TypeError("AUX attempt count must be a strict integer")
+        if self.attempt_count < 0:
+            raise ValueError("AUX attempt count must be non-negative")
         if self.engine is not None and not self.engine.strip():
             raise ValueError("AUX engine must be a non-empty name")
-        if self.attempted != (self.engine is not None):
-            raise ValueError("AUX attempt state and engine must be present together")
-        if (
-            self.status == "available" or self.mappings_available
-        ) and not self.attempted:
+        if self.engine is not None and (
+            self.attempt_count == 0 or self.status != "available"
+        ):
             raise ValueError(
-                "available AUX facts require an explicit compilation attempt"
+                "a successful AUX engine requires attempts and available mappings"
             )
+        if self.status == "available" and self.attempt_count == 0:
+            raise ValueError("available AUX mappings require attempted work")
+        if (
+            self.label_to_display_number or self.bibliography_key_to_marker
+        ) and self.status != "available":
+            raise ValueError("recovered AUX mappings require available status")
+        if any(
+            normalize_source_label_key(label) != label
+            for label in self.label_to_display_number
+        ):
+            raise ValueError("AUX labels must use exact source-label keys")
 
     @property
     def mappings_available(self) -> bool:
-        return bool(self.label_to_display_number or self.bibliography_key_to_marker)
+        return self.status == "available"
 
 
 class AuxCompiler(Protocol):
-    """Compile the one document root already selected by source extraction."""
+    """Run the shared bounded AUX workflow over one full source tree."""
 
-    def __call__(
-        self, source_root: Path, selected_root: str
-    ) -> AuxCompilationResult: ...
+    def __call__(self, source_root: Path) -> AuxCompilationResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +398,7 @@ class TexReferenceTarget:
     statement_id: str | None = None
     bibliography_key: str | None = None
     citation_marker: str | None = None
+    bibliography_resolution_id: str | None = None
     span: TexSourceSpan | None = None
     raw_tex: str | None = None
     document_position: TexDocumentPosition | None = None
@@ -400,6 +421,25 @@ class TexReferenceTarget:
             "item",
         }:
             raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
+        if self.span is not None:
+            if self.line_number != self.span.line_start:
+                raise ValueError(
+                    "spanned reference targets derive line number from their span"
+                )
+            if (
+                self.source_file_rel is not None
+                and self.source_file_rel != self.span.source_file
+            ):
+                raise ValueError(
+                    "reference target source file disagrees with its source span"
+                )
+        if (
+            self.bibliography_resolution_id is not None
+            and self.target_kind != "bibliography"
+        ):
+            raise ValueError(
+                "only bibliography targets can carry bibliography resolution identity"
+            )
 
 
 @dataclass(frozen=True, slots=True)

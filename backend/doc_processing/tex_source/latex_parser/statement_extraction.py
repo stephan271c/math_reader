@@ -12,9 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_verbatim,
-)
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
 from ..contracts import TexDocumentPosition
 from ..latex_utils.syntax.comments import is_position_commented
@@ -193,9 +190,9 @@ def parse_statement_facts(
             for position in range(nested.start, nested.end):
                 statement_label_text[position] = " "
         statement_labels = [
-            label
+            raw_label
             for raw_label in LABEL_RE.findall("".join(statement_label_text))
-            if (label := normalize_label_verbatim(raw_label)) is not None
+            if raw_label
         ]
         # The public label follows the statement text itself; labels discovered
         # only in proof or nested equation content remain private linking facts.
@@ -203,9 +200,8 @@ def parse_statement_facts(
 
         all_labels: list[str] = []
         for raw_label in LABEL_RE.findall(content):
-            normalized_label = normalize_label_verbatim(raw_label)
-            if normalized_label and normalized_label not in all_labels:
-                all_labels.append(normalized_label)
+            if raw_label and raw_label not in all_labels:
+                all_labels.append(raw_label)
 
         trailing_proof_span: tuple[int, int] | None = None
         if proof_text is None:

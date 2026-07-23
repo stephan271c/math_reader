@@ -15,7 +15,7 @@ from doc_processing.latex_utils.references.labels import (
     infer_non_math_label_reason,
 )
 from doc_processing.latex_utils.references.normalization import (
-    normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 from ..latex_utils.syntax.comments import is_position_commented
 
@@ -36,7 +36,7 @@ def collect_non_math_label_scopes(
         for match in LABEL_RE.finditer(content):
             if is_position_commented(content, match.start()):
                 continue
-            normalized_label = normalize_reference_label_canonical(match.group(1))
+            normalized_label = normalize_source_label_key(match.group(1))
             if not normalized_label:
                 continue
             window_start = max(0, match.start() - 220)
@@ -71,7 +71,7 @@ def collect_non_math_label_objects(
         for match in LABEL_RE.finditer(content):
             if is_position_commented(content, match.start()):
                 continue
-            normalized_label = normalize_reference_label_canonical(match.group(1))
+            normalized_label = normalize_source_label_key(match.group(1))
             if not normalized_label:
                 continue
 
@@ -99,7 +99,6 @@ def collect_non_math_label_objects(
                     char_span=(match.start(), match.end()),
                     line_span=(line_number, line_number),
                     latex_labels=(normalized_label,),
-                    line_number=line_number,
                     line_context=extract_line_context(lines, line_number),
                     content_excerpt=context.strip()[:220],
                 )

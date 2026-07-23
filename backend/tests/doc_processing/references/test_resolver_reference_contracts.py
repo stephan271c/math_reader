@@ -10,6 +10,8 @@ from doc_processing.references.contracts import (
     ResolverSemanticLocatorComponents,
     resolver_semantic_locator_components_from_payload,
 )
+from doc_processing.references.identity import AbsoluteReferenceIdentity
+from doc_processing.references.resolution_state import ReferenceResolutionState
 from doc_processing.references.resolver import attach_used_by_links, resolve_references
 
 
@@ -755,6 +757,64 @@ def test_attach_used_by_links_skips_resolved_citation_without_citation_text() ->
 
     assert statements[0]["used_by"] == []
     assert statements[1]["used_by"] == []
+
+
+def test_attach_used_by_links_parses_state_but_never_locator_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_calls: list[str] = []
+    original_state = ReferenceResolutionState.from_payload
+
+    def spy_state(
+        cls: type[ReferenceResolutionState], reference: dict[str, object]
+    ) -> ReferenceResolutionState:
+        del cls
+        state_calls.append(str(reference.get("raw")))
+        return original_state(reference)
+
+    def unexpected_identity(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise AssertionError("ordinary reverse links do not need locator identity")
+
+    monkeypatch.setattr(
+        ReferenceResolutionState,
+        "from_payload",
+        classmethod(spy_state),
+    )
+    monkeypatch.setattr(
+        AbsoluteReferenceIdentity,
+        "from_reference_payload",
+        classmethod(unexpected_identity),
+    )
+    citation = {
+        "raw": "Theorem 1 in [AB12]",
+        "kind": "semantic",
+        "citation_reference": True,
+        "citation_items": ["AB12"],
+        "resolved_index": 10,
+    }
+    equation = {
+        "raw": "Equation (1)",
+        "kind": "absolute",
+        "equation_reference": True,
+        "equation_labels": ["1"],
+        "resolved_index": 10,
+    }
+    absolute = {
+        "raw": "Lemma 10",
+        "kind": "absolute",
+        "target": "10",
+        "resolved_index": 10,
+    }
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(index=20, references=[citation, equation, absolute]),
+    ]
+
+    attach_used_by_links(statements)
+
+    assert state_calls == ["Equation (1)", "Lemma 10"]
+    assert len(statements[0]["used_by"][0]["references"]) == 2
 
 
 def test_attach_used_by_links_accepts_mapping_like_reference_items() -> None:

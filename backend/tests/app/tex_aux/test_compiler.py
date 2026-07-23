@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from functools import partial
+import json
+import operator
 import os
 from pathlib import Path
 import sys
@@ -10,14 +13,26 @@ import time
 import pytest
 
 from doc_processing.tex_source import (
+    AuxCompilationResult,
     AuxCompilationLimits,
+    AuxCompilationSummary,
     AuxOutputError,
     AuxProcessOutcome,
     TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
+    extract_tex_directory,
 )
-from doc_processing.tex_source.aux_compiler import _default_runner, _parse_aux_files
+from doc_processing.tex_source.aux_compiler import (
+    _default_runner,
+    _parse_aux_files,
+    _rank_compile_targets,
+)
 import doc_processing.tex_source.aux_compiler as aux_compiler_module
+
+
+POSTURE_FIXTURES = (
+    Path(__file__).resolve().parents[2] / "fixtures" / "tex_aux_historical_postures"
+)
 
 
 class FakeRunner:
@@ -69,7 +84,7 @@ class FakeRunner:
         )
         payload = self.aux_by_call.get(call_index)
         if payload is not None:
-            (cwd / "main.aux").write_bytes(payload)
+            (cwd / Path(str(args[-1])).with_suffix(".aux").name).write_bytes(payload)
         return self.outcomes.pop(0)
 
 
@@ -90,69 +105,52 @@ def _source_tree(tmp_path: Path) -> Path:
     return source
 
 
-def test_selected_root_and_configured_engine_share_one_workspace_for_two_passes(
-    tmp_path: Path,
-) -> None:
+def _failed_outcomes(count: int) -> list[AuxProcessOutcome]:
+    return [AuxProcessOutcome(return_code=1, timed_out=False) for _ in range(count)]
+
+
+def _call_sequence(runner: FakeRunner) -> list[tuple[object, object]]:
+    return [(call["args"][0], call["args"][-1]) for call in runner.calls]
+
+
+def test_first_pdflatex_attempt_recovers_exact_mappings(tmp_path: Path) -> None:
     runner = FakeRunner(
-        [
-            AuxProcessOutcome(return_code=0, timed_out=False),
-            AuxProcessOutcome(return_code=0, timed_out=False),
-        ],
+        [AuxProcessOutcome(return_code=0, timed_out=False)],
         {
-            0: rb"\newlabel{first}{{1}{1}}",
-            1: (
-                b"\\relax\n"
-                b"\\providecommand\\hyper@newdestlabel[2]{}\n"
-                b"\\providecommand\\HyperFirstAtBeginDocument{\\AtBeginDocument}\n"
-                b"\\HyperFirstAtBeginDocument{\\ifx\\hyper@anchor\\@undefined\n"
-                b"\\global\\let\\oldnewlabel\\newlabel\n"
-                b"\\gdef\\newlabel#1#2{\\newlabelxx{#1}#2}\n"
-                b"\\gdef\\newlabelxx#1#2#3#4#5#6{\\oldnewlabel{#1}{{#2}{#3}}}\n"
-                b"\\fi}\n"
-                rb"\newlabel{Main:Result}{{A.1}{2}{A title with {nested {braces}}}"
-                b"{theorem.1}{}}\n"
+            0: (
+                rb"\newlabel{Main:Result}{{A.1}{2}}"
+                b"\n"
                 rb"\newlabel{Thm(a)}{{A.2}{2}}"
                 b"\n"
-                rb"\newlabel@cref{Main:Result}{{[theorem][1][]A.1}{[1][2][]2}}"
-                b"\n"
-                rb"\bibcite{Smith24}{{7}{2024}{{Smith and {Jones}}}"
-                rb"{{A note with {nested text}}}}"
-            ),
+                rb"\bibcite{Smith24}{7}"
+            )
         },
     )
-    source = _source_tree(tmp_path)
 
-    result = compile_aux(
-        source,
-        "main.tex",
-        engine="xelatex",
-        timeout_seconds=5,
-        runner=runner,
-    )
+    result = compile_aux(_source_tree(tmp_path), timeout_seconds=5, runner=runner)
 
     assert result.status == "available"
-    assert result.attempted is True
-    assert result.engine == "xelatex"
+    assert result.attempt_count == 1
+    assert result.engine == "pdflatex"
     assert result.label_to_display_number == {
-        "main:result": "A.1",
-        "thm(a)": "A.2",
+        "Main:Result": "A.1",
+        "Thm(a)": "A.2",
     }
     assert result.bibliography_key_to_marker == {"Smith24": "7"}
-    assert result.metadata == {
-        "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-        "runner_policy_version": "trusted-arxiv-local-v3",
-        "aux_parser_version": "aux-parser-v3",
-        "engine": "xelatex",
-        "selected_root": "main.tex",
-        "pass_count": 2,
-        "return_codes": [0, 0],
-        "duration_ms": result.metadata["duration_ms"],
-    }
-    assert len(runner.calls) == 2
-    assert {call["args"][0] for call in runner.calls} == {"xelatex"}
-    assert {call["args"][-1] for call in runner.calls} == {"main.tex"}
-    assert len({call["cwd"] for call in runner.calls}) == 1
-    assert all("alternative.tex" in files for files in runner.source_files)
+    assert result.had_errors is False
+    assert _call_sequence(runner) == [("pdflatex", "main.tex")]
+    assert runner.calls[0]["args"] == (
+        "pdflatex",
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "-draftmode",
+        "-no-shell-escape",
+        "main.tex",
+    )
+    assert result.metadata["compilation_profile"] == (
+        "historical-aux-v1-timeout-override"
+    )
+    assert result.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
     environment = runner.calls[0]["environment"]
     assert set(environment) == {
         "PATH",
@@ -165,172 +163,405 @@ def test_selected_root_and_configured_engine_share_one_workspace_for_two_passes(
         "openin_any",
         "openout_any",
     }
-    assert "API_KEY" not in environment
     assert all(not workspace.exists() for workspace in runner.workspaces)
-    assert "cache_key" not in result.metadata
-    assert "attempts" not in result.metadata
 
 
-def test_nonzero_first_pass_uses_partial_mappings_without_fallback(
-    tmp_path: Path,
-) -> None:
+def test_lualatex_fallback_counts_both_attempts_and_prior_error(tmp_path: Path) -> None:
     runner = FakeRunner(
-        [AuxProcessOutcome(return_code=1, timed_out=False, diagnostic="partial")],
-        {0: rb"\newlabel{result}{{2.4}{3}}"},
+        [
+            AuxProcessOutcome(
+                return_code=1,
+                timed_out=False,
+                diagnostic="first compiler failure",
+            ),
+            AuxProcessOutcome(return_code=0, timed_out=False),
+        ],
+        {1: rb"\newlabel{result}{{2.4}{3}}"},
     )
 
-    result = compile_aux(
-        _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
-        runner=runner,
-    )
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
 
     assert result.status == "available"
-    assert result.attempted is True
-    assert result.engine == "pdflatex"
+    assert result.attempt_count == 2
+    assert result.engine == "lualatex"
     assert result.had_errors is True
-    assert result.label_to_display_number == {"result": "2.4"}
-    assert len(runner.calls) == 1
-
-
-def test_failed_selected_root_does_not_try_another_root_or_engine(
-    tmp_path: Path,
-) -> None:
-    runner = FakeRunner(
-        [AuxProcessOutcome(return_code=1, timed_out=False, diagnostic="bad root")]
+    assert len(result.diagnostics) == 1
+    assert result.diagnostics[0].code == "aux_compilation_partial"
+    assert result.diagnostics[0].message == (
+        "attempt 1 (engine=pdflatex, target=main.tex): first compiler failure"
     )
-
-    result = compile_aux(
-        _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
-        runner=runner,
-    )
-
-    assert result.status == "failed"
-    assert result.attempted is True
-    assert result.engine == "pdflatex"
-    assert [(call["args"][0], call["args"][-1]) for call in runner.calls] == [
-        ("pdflatex", "main.tex")
+    assert _call_sequence(runner) == [
+        ("pdflatex", "main.tex"),
+        ("lualatex", "main.tex"),
     ]
 
 
-@pytest.mark.parametrize(
-    ("outcome", "status", "code", "attempted"),
-    [
-        (
-            AuxProcessOutcome(
-                return_code=None,
-                timed_out=False,
-                runtime_unavailable=True,
-            ),
-            "unavailable",
-            "aux_compiler_unavailable",
-            False,
-        ),
-        (
-            AuxProcessOutcome(return_code=None, timed_out=False),
-            "failed",
-            "aux_compilation_failed",
-            True,
-        ),
-        (
-            AuxProcessOutcome(return_code=None, timed_out=True),
-            "timed_out",
-            "aux_compilation_timed_out",
-            True,
-        ),
-    ],
-)
-def test_runtime_launch_and_timeout_statuses(
-    tmp_path: Path,
-    outcome: AuxProcessOutcome,
-    status: str,
-    code: str,
-    attempted: bool,
-) -> None:
-    result = compile_aux(
-        _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
-        runner=FakeRunner([outcome]),
+def test_second_ranked_root_pdflatex_succeeds_on_third_attempt(tmp_path: Path) -> None:
+    runner = FakeRunner(
+        _failed_outcomes(2) + [AuxProcessOutcome(return_code=0, timed_out=False)],
+        {2: rb"\newlabel{alternative}{{3}{1}}"},
     )
 
-    assert result.status == status
-    assert result.attempted is attempted
-    assert result.engine == ("pdflatex" if attempted else None)
-    assert result.diagnostics[0].code == code
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.attempt_count == 3
+    assert result.engine == "pdflatex"
+    assert _call_sequence(runner) == [
+        ("pdflatex", "main.tex"),
+        ("lualatex", "main.tex"),
+        ("pdflatex", "alternative.tex"),
+    ]
 
 
-def test_two_passes_share_one_compiler_execution_timeout(tmp_path: Path) -> None:
-    class SleepingRunner(FakeRunner):
-        def __call__(self, **kwargs) -> AuxProcessOutcome:
-            outcome = super().__call__(**kwargs)
-            time.sleep(0.01)
-            return outcome
+def test_three_roots_exhaust_at_exactly_six_attempts(tmp_path: Path) -> None:
+    runner = FakeRunner(_failed_outcomes(6))
 
-    runner = SleepingRunner(
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "failed"
+    assert result.attempt_count == 6
+    assert result.engine is None
+    assert result.had_errors is True
+    assert len(runner.calls) == 6
+    assert len(result.diagnostics) == 6
+    for ordinal, (diagnostic, (engine, target)) in enumerate(
+        zip(result.diagnostics, _call_sequence(runner), strict=True),
+        start=1,
+    ):
+        assert diagnostic.message.startswith(
+            f"attempt {ordinal} (engine={engine}, target={target}):"
+        )
+
+
+def test_more_than_three_ranked_roots_never_cause_seventh_attempt(
+    tmp_path: Path,
+) -> None:
+    source = _source_tree(tmp_path)
+    (source / "fourth.tex").write_text("fourth", encoding="utf-8")
+    runner = FakeRunner(_failed_outcomes(6))
+
+    result = compile_aux(source, runner=runner)
+
+    assert result.attempt_count == 6
+    assert len(runner.calls) == 6
+
+
+def test_missing_pdflatex_continues_to_successful_lualatex(tmp_path: Path) -> None:
+    runner = FakeRunner(
         [
-            AuxProcessOutcome(return_code=0, timed_out=False),
+            AuxProcessOutcome(
+                return_code=None, timed_out=False, runtime_unavailable=True
+            ),
             AuxProcessOutcome(return_code=0, timed_out=False),
         ],
         {1: rb"\newlabel{x}{{1}{1}}"},
     )
 
-    result = compile_aux(
-        _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=1,
-        runner=runner,
-    )
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
 
-    assert result.status == "available"
-    first_timeout = float(runner.calls[0]["timeout_seconds"])
-    second_timeout = float(runner.calls[1]["timeout_seconds"])
-    assert 0 < second_timeout < first_timeout <= 1
+    assert result.attempt_count == 2
+    assert result.engine == "lualatex"
+    assert result.had_errors is True
 
 
-def test_malformed_aux_fails_closed(tmp_path: Path) -> None:
+def test_missing_engine_is_not_relaunched_for_later_roots(tmp_path: Path) -> None:
     runner = FakeRunner(
         [
-            AuxProcessOutcome(return_code=0, timed_out=False),
-            AuxProcessOutcome(return_code=0, timed_out=False),
-        ],
-        {1: rb"\newlabel{broken}{{1}"},
+            AuxProcessOutcome(
+                return_code=None,
+                timed_out=False,
+                runtime_unavailable=True,
+            ),
+            *_failed_outcomes(3),
+        ]
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "failed"
+    assert result.attempt_count == 4
+    assert _call_sequence(runner) == [
+        ("pdflatex", "main.tex"),
+        ("lualatex", "main.tex"),
+        ("lualatex", "alternative.tex"),
+        ("lualatex", "included.tex"),
+    ]
+
+
+def test_available_engine_without_mappings_is_failed_not_unavailable(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [
+            AuxProcessOutcome(
+                return_code=None,
+                timed_out=False,
+                runtime_unavailable=True,
+            ),
+            *[AuxProcessOutcome(return_code=0, timed_out=False) for _ in range(3)],
+        ]
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "failed"
+    assert result.attempt_count == 4
+    assert _call_sequence(runner) == [
+        ("pdflatex", "main.tex"),
+        ("lualatex", "main.tex"),
+        ("lualatex", "alternative.tex"),
+        ("lualatex", "included.tex"),
+    ]
+
+
+def test_nonzero_completed_process_can_recover_partial_mappings(tmp_path: Path) -> None:
+    runner = FakeRunner(
+        [AuxProcessOutcome(return_code=1, timed_out=False, diagnostic="partial")],
+        {0: rb"\newlabel{result}{{2.4}{3}}"},
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "available"
+    assert result.attempt_count == 1
+    assert result.engine == "pdflatex"
+    assert result.had_errors is True
+    assert len(result.diagnostics) == 1
+    assert result.diagnostics[0].message == (
+        "attempt 1 (engine=pdflatex, target=main.tex): partial"
+    )
+
+
+def test_attempt_diagnostic_sanitizes_workspace_and_bounds_compiler_text(
+    tmp_path: Path,
+) -> None:
+    class WorkspaceDiagnosticRunner(FakeRunner):
+        def __call__(self, **kwargs) -> AuxProcessOutcome:
+            outcome = super().__call__(**kwargs)
+            if len(self.calls) == 1:
+                workspace = self.workspaces[-1]
+                return AuxProcessOutcome(
+                    return_code=outcome.return_code,
+                    timed_out=outcome.timed_out,
+                    diagnostic=f"{workspace}/compiler.log " + "x" * 500,
+                )
+            return outcome
+
+    runner = WorkspaceDiagnosticRunner(
+        _failed_outcomes(1) + [AuxProcessOutcome(return_code=0, timed_out=False)],
+        {1: rb"\newlabel{result}{{2.4}{3}}"},
     )
 
     result = compile_aux(
         _source_tree(tmp_path),
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
+        limits=AuxCompilationLimits(max_diagnostic_chars=80),
         runner=runner,
     )
 
+    message = result.diagnostics[0].message
+    assert result.status == "available"
+    assert result.engine == "lualatex"
+    assert "<workspace>/compiler.log" in message
+    assert all(str(workspace) not in message for workspace in runner.workspaces)
+    prefix = "attempt 1 (engine=pdflatex, target=main.tex): "
+    assert message.startswith(prefix)
+    assert len(message) <= len(prefix) + 80
+
+
+def test_attempt_diagnostic_escapes_target_control_characters() -> None:
+    message = aux_compiler_module._attempt_diagnostic_message(
+        ordinal=1,
+        engine="pdflatex",
+        relative_target=Path("nested/line\ncolumn\ttab\x1b.tex"),
+        message="compiler failed",
+    )
+
+    context = message.removesuffix(": compiler failed")
+    assert "\n" not in context
+    assert "\t" not in context
+    assert "\x1b" not in context
+    assert r"\n" in context
+    assert r"\t" in context
+    assert r"\x1b" in context
+
+
+def test_synthetic_empty_number_boundary_preserves_surrounding_evidence(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "aux"
+    workspace.mkdir()
+    (workspace / "main.aux").write_bytes(
+        rb"\newlabel{before}{{1}{1}}"
+        b"\n"
+        rb"\bibcite{CP}{CP}"
+        b"\n"
+        rb"\newlabel{fig:8}{{}{2}{}{}{}}"
+        b"\n"
+        rb"\newlabel{after}{{3}{3}}"
+        b"\n"
+        rb"\bibcite{FHS21}{FHS21}"
+    )
+
+    labels, bibliography = _parse_aux_files(workspace, AuxCompilationLimits())
+
+    assert labels == {"before": "1", "after": "3"}
+    assert "fig:8" not in labels
+    assert bibliography == {"CP": "CP", "FHS21": "FHS21"}
+
+
+def test_labels_before_and_after_empty_number_label_remain_available(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [AuxProcessOutcome(return_code=0, timed_out=False)],
+        {
+            0: (
+                rb"\newlabel{before}{{1}{1}}"
+                b"\n"
+                rb"\newlabel{fig:8}{{}{2}{}{}{}}"
+                b"\n"
+                rb"\newlabel{after}{{3}{3}}"
+            )
+        },
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "available"
+    assert result.engine == "pdflatex"
+    assert result.attempt_count == 1
+    assert result.label_to_display_number == {"before": "1", "after": "3"}
+    assert "fig:8" not in result.label_to_display_number
+    assert all(
+        value not in {"fig:8", "2", "{}{2}{}{}{}"}
+        for value in result.label_to_display_number.values()
+    )
+
+
+def test_successful_process_with_only_empty_number_labels_is_not_available(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [AuxProcessOutcome(return_code=0, timed_out=False), *_failed_outcomes(5)],
+        {0: rb"\newlabel{fig:8}{{}{1}{}{}{}}"},
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
     assert result.status == "failed"
-    assert result.diagnostics[0].code == "aux_output_invalid"
+    assert result.attempt_count == 6
+    assert result.engine is None
+    assert result.mappings_available is False
+    assert result.label_to_display_number == {}
+    assert result.bibliography_key_to_marker == {}
 
 
-def test_stale_aux_is_not_copied_into_clean_workspace(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "first",
+    [
+        AuxProcessOutcome(return_code=None, timed_out=True),
+        AuxProcessOutcome(return_code=None, timed_out=False),
+        AuxProcessOutcome(
+            return_code=None,
+            timed_out=False,
+            resource_limit="diagnostic_output_bytes",
+        ),
+    ],
+)
+def test_attempt_failures_continue_to_next_engine(
+    tmp_path: Path, first: AuxProcessOutcome
+) -> None:
+    runner = FakeRunner(
+        [first, AuxProcessOutcome(return_code=0, timed_out=False)],
+        {1: rb"\newlabel{x}{{1}{1}}"},
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.attempt_count == 2
+    assert result.engine == "lualatex"
+    assert result.had_errors is True
+    assert all(call["timeout_seconds"] == 45.0 for call in runner.calls)
+
+
+def test_later_attempt_observes_generated_files_in_shared_workspace(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [
+            AuxProcessOutcome(return_code=None, timed_out=True),
+            AuxProcessOutcome(return_code=0, timed_out=False),
+        ],
+        {0: rb"\newlabel{shared}{{1}{1}}"},
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert "main.aux" not in runner.source_files[0]
+    assert "main.aux" in runner.source_files[1]
+    assert result.engine == "lualatex"
+    assert result.label_to_display_number == {"shared": "1"}
+
+
+def test_source_supplied_aux_is_recovered_by_final_parse_without_engine(
+    tmp_path: Path,
+) -> None:
     source = _source_tree(tmp_path)
     (source / "main.aux").write_bytes(rb"\newlabel{stale}{{9.9}{1}}")
-    runner = FakeRunner([AuxProcessOutcome(return_code=1, timed_out=False)])
-
-    result = compile_aux(
-        source,
-        "main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
-        runner=runner,
+    runner = FakeRunner(
+        [
+            AuxProcessOutcome(
+                return_code=None, timed_out=False, runtime_unavailable=True
+            )
+            for _ in range(2)
+        ]
     )
 
-    assert result.status == "failed"
-    assert "main.aux" not in runner.source_files[0]
+    result = compile_aux(source, runner=runner)
+
+    assert result.status == "available"
+    assert result.attempt_count == 2
+    assert result.engine is None
+    assert result.label_to_display_number == {"stale": "9.9"}
+    assert result.had_errors is True
+
+
+def test_cancellation_after_first_attempt_stops_fallbacks(tmp_path: Path) -> None:
+    cancellation = Event()
+
+    class CancellingRunner(FakeRunner):
+        def __call__(self, **kwargs) -> AuxProcessOutcome:
+            outcome = super().__call__(**kwargs)
+            cancellation.set()
+            return outcome
+
+    runner = CancellingRunner(_failed_outcomes(1))
+
+    result = compile_aux(
+        _source_tree(tmp_path), runner=runner, cancellation_event=cancellation
+    )
+
+    assert result.status == "cancelled"
+    assert result.attempt_count == 1
+    assert len(runner.calls) == 1
+
+
+def test_no_candidates_and_prelaunch_cancellation_have_zero_attempts(
+    tmp_path: Path,
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert compile_aux(empty, runner=FakeRunner([])).attempt_count == 0
+    cancellation = Event()
+    cancellation.set()
+    result = compile_aux(
+        _source_tree(tmp_path),
+        runner=FakeRunner([]),
+        cancellation_event=cancellation,
+    )
+    assert result.attempt_count == 0
+    assert result.status == "cancelled"
+    assert result.engine is None
 
 
 def test_invalid_or_symlinked_source_never_reaches_runner(tmp_path: Path) -> None:
@@ -338,19 +569,246 @@ def test_invalid_or_symlinked_source_never_reaches_runner(tmp_path: Path) -> Non
     (source / "unsafe").symlink_to(source / "included.tex")
     runner = FakeRunner([])
 
-    result = compile_aux(
-        source,
-        "../main.tex",
-        engine="pdflatex",
-        timeout_seconds=5,
-        runner=runner,
-    )
+    result = compile_aux(source, runner=runner)
 
     assert result.status == "failed"
     assert result.diagnostics[0].code == "aux_input_invalid"
-    assert result.attempted is False
+    assert result.attempt_count == 0
     assert result.engine is None
     assert runner.calls == []
+
+
+def test_all_resource_limited_attempts_have_typed_terminal_status(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [
+            AuxProcessOutcome(
+                return_code=None,
+                timed_out=False,
+                resource_limit="diagnostic_output_bytes",
+            )
+            for _ in range(6)
+        ]
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "resource_limited"
+    assert result.attempt_count == 6
+    assert result.had_errors is True
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        AuxCompilationLimits(max_tex_candidates=1),
+        AuxCompilationLimits(max_tex_total_bytes=1),
+    ],
+)
+def test_compile_target_enumeration_limits_fail_before_launch(
+    tmp_path: Path,
+    limits: AuxCompilationLimits,
+) -> None:
+    runner = FakeRunner([])
+
+    result = compile_aux(_source_tree(tmp_path), limits=limits, runner=runner)
+
+    assert result.status == "resource_limited"
+    assert result.attempt_count == 0
+    assert result.diagnostics[0].code == "aux_compile_targets_resource_limited"
+    assert runner.calls == []
+
+
+def test_root_ranking_is_score_then_depth_then_lexical_and_skips_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "ranked"
+    nested = source / "nested"
+    nested.mkdir(parents=True)
+    for relative in ("b.tex", "a.tex", "unreadable.tex", "nested/z.tex"):
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(r"\documentclass{article}", encoding="utf-8")
+    real_read_text = Path.read_text
+
+    def selective_read_text(path: Path, *args, **kwargs) -> str:
+        if path.name == "unreadable.tex":
+            raise OSError("simulated unreadable source")
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", selective_read_text)
+
+    assert _rank_compile_targets(source, AuxCompilationLimits()) == (
+        Path("a.tex"),
+        Path("b.tex"),
+        Path("nested/z.tex"),
+    )
+
+
+def test_root_ranking_excludes_editor_and_backup_generated_sources(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "ranked"
+    source.mkdir()
+    for relative in (
+        "main.tex",
+        "chapter.tex",
+        "__latexindent_temp.tex",
+        "paper-backup.tex",
+    ):
+        (source / relative).write_text(r"\documentclass{article}", encoding="utf-8")
+
+    assert _rank_compile_targets(source, AuxCompilationLimits()) == (
+        Path("main.tex"),
+        Path("chapter.tex"),
+    )
+
+
+@pytest.mark.parametrize("timeout_seconds", [0.0, -1.0, float("inf"), float("nan")])
+def test_invalid_timeout_is_rejected_before_launch(
+    tmp_path: Path,
+    timeout_seconds: float,
+) -> None:
+    runner = FakeRunner([])
+
+    result = compile_aux(
+        _source_tree(tmp_path), timeout_seconds=timeout_seconds, runner=runner
+    )
+
+    assert result.status == "failed"
+    assert result.attempt_count == 0
+    assert result.diagnostics[0].code == "aux_configuration_invalid"
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("attempt_count", [True, -1, 1.5])
+def test_aux_result_rejects_non_strict_attempt_counts(attempt_count: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="attempt count"):
+        AuxCompilationResult(status="failed", attempt_count=attempt_count)  # type: ignore[arg-type]
+
+
+def test_aux_result_rejects_engine_without_available_attempt() -> None:
+    with pytest.raises(ValueError, match="engine"):
+        AuxCompilationResult(status="failed", attempt_count=1, engine="pdflatex")
+
+
+def test_aux_result_rejects_available_status_without_mappings() -> None:
+    with pytest.raises(ValueError, match="available AUX status"):
+        AuxCompilationResult(status="available", attempt_count=1)
+
+
+def test_aux_result_rejects_engine_with_available_empty_mappings() -> None:
+    with pytest.raises(ValueError, match="available AUX status"):
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="pdflatex",
+        )
+
+
+def test_aux_result_rejects_mappings_without_available_status() -> None:
+    with pytest.raises(ValueError, match="available AUX status"):
+        AuxCompilationResult(
+            status="failed",
+            attempt_count=1,
+            label_to_display_number={"result": "1"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("labels", "bibliography"),
+    [
+        ({"result": ""}, {}),
+        ({}, {"": "1"}),
+        ({}, {"key": ""}),
+    ],
+)
+def test_aux_result_rejects_mapping_entries_without_usable_values(
+    labels: dict[str, str],
+    bibliography: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            label_to_display_number=labels,
+            bibliography_key_to_marker=bibliography,
+        )
+
+
+def test_aux_result_owns_immutable_mapping_and_metadata_snapshots() -> None:
+    labels = {"result": "1"}
+    bibliography = {"source": "7"}
+    metadata: dict[str, object] = {"profile": "original"}
+    result = AuxCompilationResult(
+        status="available",
+        attempt_count=1,
+        label_to_display_number=labels,
+        bibliography_key_to_marker=bibliography,
+        metadata=metadata,
+    )
+
+    labels["result"] = "changed"
+    labels["later"] = "2"
+    bibliography.clear()
+    metadata["profile"] = "changed"
+    metadata["later"] = True
+
+    assert dict(result.label_to_display_number) == {"result": "1"}
+    assert dict(result.bibliography_key_to_marker) == {"source": "7"}
+    assert dict(result.metadata) == {"profile": "original"}
+    assert result.mappings_available is True
+    assert AuxCompilationSummary.from_result(result).available is True
+    for mapping in (
+        result.label_to_display_number,
+        result.bibliography_key_to_marker,
+        result.metadata,
+    ):
+        with pytest.raises(TypeError):
+            operator.setitem(mapping, "new", "value")
+
+
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        "all-engines-fail",
+        "three-root-failure",
+        "bibliography-fallback",
+        "second-engine-success",
+        "second-root-success",
+    ],
+)
+def test_tracked_synthetic_historical_attempt_postures(fixture_name: str) -> None:
+    fixture = POSTURE_FIXTURES / fixture_name
+    expected = json.loads((fixture / "expected.json").read_text(encoding="utf-8"))
+    attempt_count = int(expected["attempts"])
+    success_index = attempt_count - 1 if expected["available"] else None
+    outcomes = [
+        AuxProcessOutcome(
+            return_code=0 if index == success_index else 1,
+            timed_out=False,
+        )
+        for index in range(attempt_count)
+    ]
+    aux_by_call = (
+        {success_index: rb"\bibcite{SYNTHETIC_SOURCE}{1}"}
+        if success_index is not None
+        else None
+    )
+
+    result = compile_aux(
+        fixture / "source",
+        runner=FakeRunner(outcomes, aux_by_call),
+    )
+
+    assert {
+        "available": result.mappings_available,
+        "engine": result.engine,
+        "attempts": result.attempt_count,
+        "had_errors": result.had_errors,
+    } == expected
 
 
 def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> None:
@@ -410,6 +868,27 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
         unrelated_workspace,
         AuxCompilationLimits(max_aux_path_depth=1),
     ) == ({"x": "1"}, {})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        rb"\newlabel{broken}{{1}{2}",
+        rb"\newlabel{}{{}{1}}",
+        rb"\bibcite{}{1}",
+        b"\\newlabel{valid}{{" + b"1" * 129 + b"}{1}}",
+    ],
+)
+def test_empty_number_recovery_does_not_weaken_invalid_mapping_failures(
+    tmp_path: Path,
+    payload: bytes,
+) -> None:
+    workspace = tmp_path / "invalid"
+    workspace.mkdir()
+    (workspace / "main.aux").write_bytes(payload)
+
+    with pytest.raises(AuxOutputError):
+        _parse_aux_files(workspace, AuxCompilationLimits())
 
 
 def test_default_runner_bounds_output_from_fast_exiting_process(tmp_path: Path) -> None:
@@ -551,7 +1030,7 @@ def test_default_runner_cancellation_stops_real_process_group(tmp_path: Path) ->
         assert "Z (zombie)" in state_line
 
 
-def test_runner_exception_propagates_after_private_workspace_cleanup(
+def test_runner_exception_is_contained_once_by_outer_extractor(
     tmp_path: Path,
 ) -> None:
     workspaces: list[Path] = []
@@ -560,14 +1039,19 @@ def test_runner_exception_propagates_after_private_workspace_cleanup(
         workspaces.append(Path(kwargs["environment"]["HOME"]))
         raise RuntimeError("simulated cancellation")
 
-    with pytest.raises(RuntimeError, match="simulated cancellation"):
-        compile_aux(
-            _source_tree(tmp_path),
-            "main.tex",
-            engine="pdflatex",
+    result = extract_tex_directory(
+        _source_tree(tmp_path),
+        aux_compiler=partial(
+            compile_aux,
             timeout_seconds=5,
             runner=crashing_runner,
-        )
+        ),
+    )
 
-    assert workspaces
+    assert result.status == "available"
+    assert result.aux.status == "failed"
+    assert result.aux.attempt_count == 0
+    assert result.aux.had_errors is True
+    assert result.aux.diagnostics[0].code == "aux_compiler_contract_failure"
+    assert len(workspaces) == 1
     assert all(not workspace.exists() for workspace in workspaces)

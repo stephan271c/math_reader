@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, TypeAlias, TypeVar, cast
 
 from doc_processing.extraction.contracts import (
     FlattenedStatementPayload,
@@ -71,6 +71,10 @@ _ResolverStatementT = TypeVar(
     ReferenceResolverStatementPayload,
     InternalReferenceResolverStatementPayload,
 )
+
+_ResolvedReferencePair: TypeAlias = tuple[
+    ResolverReferencePayload, ReferenceResolutionState | None
+]
 
 
 def load_flattened_statements(
@@ -195,25 +199,17 @@ def _statement_by_index(
     return statement_by_index
 
 
-def attach_used_by_links(
-    statements: Sequence[
-        ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload
-    ],
-    *,
-    reference_states: Sequence[Sequence[ReferenceResolutionState | None]] | None = None,
+def _attach_used_by_resolved_links(
+    statements: Sequence[_ResolverStatementT],
+    references_by_source: Mapping[int, Sequence[_ResolvedReferencePair]],
 ) -> None:
-    """Attach reverse statement-use links derived from resolved non-citation refs."""
-    if reference_states is not None and len(reference_states) != len(statements):
-        raise ValueError("reference states must align with resolver statements")
-    statement_by_index: dict[
-        int,
-        ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload,
-    ] = {}
-    for position, statement in enumerate(statements):
-        index = _required_resolver_statement_index(statement, position=position)
-        if index in statement_by_index:
-            raise ValueError(f"resolver statement index {index} appears more than once")
-        statement_by_index[index] = statement
+    """Attach reverse links from source-indexed payload/state pairs."""
+
+    statement_by_index = _statement_by_index(statements)
+    if references_by_source.keys() != statement_by_index.keys():
+        raise ValueError(
+            "resolved references must be keyed by every source statement index"
+        )
 
     pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
     for position, source_statement in enumerate(statements):
@@ -221,35 +217,9 @@ def attach_used_by_links(
             source_statement,
             position=position,
         )
-        references = (
-            cast(InternalReferenceResolverStatementPayload, source_statement)[
-                "references"
-            ]
-            if reference_states is not None
-            else required_resolver_reference_list(
-                source_statement,
-                position=position,
-            )
-        )
-        states = reference_states[position] if reference_states is not None else None
-        if states is not None and len(states) != len(references):
-            raise ValueError(
-                f"reference states at position {position} do not align with references"
-            )
-
-        for reference_index, ref in enumerate(references):
-            if is_citation_reference(ref):
-                continue
-            state = (
-                states[reference_index]
-                if states is not None
-                else ReferenceResolutionState.from_payload(ref)
-            )
+        for reference, state in references_by_source[source_index]:
             if state is None:
-                raise ValueError(
-                    "non-citation reference state is missing at position "
-                    f"{position}, reference {reference_index}"
-                )
+                continue
             for target_index in state.indices:
                 if target_index == source_index:
                     continue
@@ -268,7 +238,7 @@ def attach_used_by_links(
                         references=[],
                     )
                     target_links[source_index] = source_entry
-                source_entry["references"].append(_compact_used_by_reference(ref))
+                source_entry["references"].append(_compact_used_by_reference(reference))
 
     for statement in statements:
         statement["used_by"] = []
@@ -278,6 +248,29 @@ def attach_used_by_links(
             source_entries.values(),
             key=lambda entry: entry["statement_index"],
         )
+
+
+def attach_used_by_links(
+    statements: Sequence[_ResolverStatementT],
+) -> None:
+    """Attach reverse statement-use links derived from validated references."""
+
+    references_by_source: dict[int, list[_ResolvedReferencePair]] = {}
+    for position, statement in enumerate(statements):
+        source_index = _required_resolver_statement_index(statement, position=position)
+        references_by_source[source_index] = [
+            (
+                reference,
+                None
+                if is_citation_reference(reference)
+                else ReferenceResolutionState.from_payload(reference),
+            )
+            for reference in required_resolver_reference_list(
+                statement,
+                position=position,
+            )
+        ]
+    _attach_used_by_resolved_links(statements, references_by_source)
 
 
 def _resolve_statement_references(

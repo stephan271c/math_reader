@@ -59,7 +59,6 @@ class Settings(BaseSettings):
     )
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
-    tex_aux_engine: str = Field(default="pdflatex", min_length=1)
     tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)
     tex_automatic_recovery_enabled: bool = False
     app_extraction_llm_api_key: str | None = None

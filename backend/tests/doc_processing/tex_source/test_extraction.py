@@ -19,11 +19,11 @@ from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization impor
 @dataclass
 class FakeAuxCompiler:
     result: AuxCompilationResult
-    received: tuple[Path, str] | None = None
-    calls: list[tuple[Path, str]] = field(default_factory=list)
+    received: Path | None = None
+    calls: list[Path] = field(default_factory=list)
 
-    def __call__(self, source_root: Path, selected_root: str) -> AuxCompilationResult:
-        self.received = (source_root, selected_root)
+    def __call__(self, source_root: Path) -> AuxCompilationResult:
+        self.received = source_root
         self.calls.append(self.received)
         return self.result
 
@@ -115,7 +115,7 @@ Apply Lemma~\ref{helper} and conclude.
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"main": "4.2", "helper": "4.3"},
         )
@@ -132,8 +132,8 @@ Apply Lemma~\ref{helper} and conclude.
     assert result.statements[0].latex_label == "main"
     assert result.statements[0].display_number == "4.2"
     assert compiler.received is not None
-    assert compiler.received == (tmp_path, "main.tex")
-    assert compiler.calls == [(tmp_path, "main.tex")]
+    assert compiler.received == tmp_path
+    assert compiler.calls == [tmp_path]
 
     delayed = next(
         proof for proof in result.proof_candidates if proof.title is not None
@@ -205,15 +205,15 @@ def test_exact_punctuated_source_label_resolves_with_aux_metadata(
 ) -> None:
     (tmp_path / "main.tex").write_text(
         r"\begin{theorem}\label{Thm.A(a)}Exact theorem.\end{theorem}"
-        r"\begin{proof}[Proof of Theorem~\ref{ Thm.A(a) }]Exact proof.\end{proof}",
+        r"\begin{proof}[Proof of Theorem~\ref{Thm.A(a)}]Exact proof.\end{proof}",
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
-            label_to_display_number={"thm.a(a)": "4.2"},
+            label_to_display_number={"Thm.A(a)": "4.2"},
         )
     )
 
@@ -225,8 +225,100 @@ def test_exact_punctuated_source_label_resolves_with_aux_metadata(
     assert statement.display_number == "4.2"
     assert ownership.status == "resolved"
     assert ownership.method == "exact_source_label"
-    assert ownership.claim_labels == ("thm.a(a)",)
+    assert ownership.claim_labels == ("Thm.A(a)",)
     assert ownership.owner_statement_id == statement.tex_id
+
+
+def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
+    tmp_path: Path,
+) -> None:
+    aliases = ("thm", "(thm)", "[thm]", "thm(a)", "Thm")
+    declarations = "".join(
+        [r"\label{thm}", r"\label{thm}"]
+        + [rf"\label{{{label}}}" for label in aliases[1:]]
+    )
+    proofs = "".join(
+        rf"\begin{{proof}}[Proof of Theorem~\ref{{{label}}}]Proof {index}.\end{{proof}}"
+        for index, label in enumerate(aliases)
+    )
+    (tmp_path / "main.tex").write_text(
+        rf"\begin{{theorem}}{declarations}Exact aliases.\end{{theorem}}{proofs}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    statement = result.statements[0]
+
+    assert statement.source_labels == aliases
+    assert all(
+        proof.ownership.status == "resolved"
+        and proof.ownership.owner_statement_id == statement.tex_id
+        and proof.ownership.method == "exact_source_label"
+        for proof in result.proof_candidates
+    )
+    command_mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.command == "ref" and mention.owner_kind == "proof"
+    ]
+    assert [mention.labels[0] for mention in command_mentions] == list(aliases)
+    assert all(mention.resolution_status == "linked" for mention in command_mentions)
+
+
+def test_case_distinct_source_labels_and_aux_entries_resolve_independently(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{x}Lower owner.\end{theorem}"
+        r"\begin{theorem}\label{X}Upper owner.\end{theorem}"
+        r"\begin{remark}Use \ref{x} and \ref{X}.\end{remark}",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"x": "1", "X": "2"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.raw_tex in {r"\ref{x}", r"\ref{X}"}
+    ]
+    targets = {target.target_id: target for target in result.reference_targets}
+
+    assert [statement.display_number for statement in result.statements[:2]] == [
+        "1",
+        "2",
+    ]
+    assert [mention.labels for mention in mentions] == [("x",), ("X",)]
+    assert [mention.resolution_status for mention in mentions] == ["linked", "linked"]
+    assert [targets[mention.target_ids[0]].statement_id for mention in mentions] == [
+        statement.tex_id for statement in result.statements[:2]
+    ]
+
+
+@pytest.mark.parametrize("distinct_label", ["Thm", "(thm)", "[thm]", "thm(a)"])
+def test_distinct_source_label_cannot_redirect_proof_ownership(
+    tmp_path: Path, distinct_label: str
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}\label{thm}Owner.\end{theorem}"
+        rf"\begin{{proof}}[Proof of Theorem~\ref{{{distinct_label}}}]"
+        r"Distinct key.\end{proof}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+    ownership = result.proof_candidates[0].ownership
+
+    assert ownership.status == "failed"
+    assert ownership.failure == "unresolved"
+    assert ownership.claim_labels == (distinct_label,)
 
 
 def test_duplicate_exact_source_label_preserves_typed_failure(tmp_path: Path) -> None:
@@ -310,7 +402,7 @@ def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"fragment": "7"},
             had_errors=True,
@@ -321,7 +413,7 @@ def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
 
     assert len(result.statements) == 1
     assert result.statements[0].display_number == "7"
-    assert compiler.calls == [(tmp_path, "fragment.tex")]
+    assert compiler.calls == [tmp_path]
     assert result.aux.status == "available"
     assert result.aux.had_errors is True
     assert {item.code for item in result.diagnostics} >= {"root_fallback"}
@@ -716,6 +808,8 @@ def test_repeated_include_expands_bibliography_spans_by_occurrence(
 
     assert len(mentions) == 2
     assert len(targets) == 2
+    assert len({target.semantic_id for target in targets}) == 1
+    assert len({target.bibliography_resolution_id for target in targets}) == 1
     assert all(target.span is not None for target in targets)
     assert all(
         sub_source[target.span.char_start : target.span.char_end] == target.raw_tex
@@ -763,6 +857,100 @@ def test_copied_bibliography_entries_remain_distinct_and_safely_ambiguous(
         "copy-a.tex",
         "copy-b.tex",
     }
+
+
+def test_compatible_bibliography_representations_share_one_resolution_identity(
+    tmp_path: Path,
+) -> None:
+    main_source = (
+        r"\documentclass{article}\bibliography{refs}"
+        r"\begin{remark}Use \cite{same}.\end{remark}"
+        r"\begin{thebibliography}{9}\bibitem{same}Inline reference."
+        r"\end{thebibliography}"
+    )
+    bbl_source = r"\bibitem{same}Compiled reference."
+    bib_source = "@article{same,\n  title={Originating reference},\n}\n"
+    (tmp_path / "main.tex").write_text(main_source, encoding="utf-8")
+    (tmp_path / "paper.bbl").write_text(bbl_source, encoding="utf-8")
+    (tmp_path / "refs.bib").write_text(bib_source, encoding="utf-8")
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            bibliography_key_to_marker={"SAME": "7"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == r"\cite{same}"
+    )
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "same"
+    ]
+
+    assert mention.resolution_status == "linked"
+    assert mention.candidate_count == 1
+    assert len(targets) == 3
+    assert {target.source_file_rel for target in targets} == {
+        "main.tex",
+        "paper.bbl",
+        "refs.bib",
+    }
+    assert len({target.semantic_id for target in targets}) == 3
+    assert {target.bibliography_resolution_id for target in targets} == {
+        "bibliography-key:same"
+    }
+    assert {target.citation_marker for target in targets} == {"7"}
+    assert not any(target.provenance == "aux_bibcite" for target in targets)
+    for target in targets:
+        assert target.span is not None
+        assert target.line_number == target.span.line_start
+        source = {
+            "main.tex": main_source,
+            "paper.bbl": bbl_source,
+            "refs.bib": bib_source,
+        }[target.source_file_rel or ""]
+        assert source[target.span.char_start : target.span.char_end] == target.raw_tex
+
+
+def test_duplicate_bibtex_declarations_remain_deterministically_ambiguous(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\documentclass{article}\bibliography{first,second}"
+        r"\begin{remark}Use \cite{same}.\end{remark}",
+        encoding="utf-8",
+    )
+    (tmp_path / "first.bib").write_text(
+        "@article{same, title={First}}\n", encoding="utf-8"
+    )
+    (tmp_path / "second.bib").write_text(
+        "@book{same, title={Second}}\n", encoding="utf-8"
+    )
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        item for item in result.reference_mentions if item.raw_tex == r"\cite{same}"
+    )
+    targets = [
+        target
+        for target in result.reference_targets
+        if target.target_kind == "bibliography" and target.bibliography_key == "same"
+    ]
+
+    assert mention.resolution_status == "ambiguous"
+    assert mention.candidate_count == 2
+    assert [target.source_file_rel for target in targets] == [
+        "first.bib",
+        "second.bib",
+    ]
+    assert [target.bibliography_resolution_id for target in targets] == [
+        target.semantic_id for target in targets
+    ]
 
 
 def test_semantic_group_items_resolve_and_serialize_independently(
@@ -969,7 +1157,7 @@ y &= 2 \tag{1.2}\label{eq:b}
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"eq:a": "1.1", "eq:b": "1.2"},
         )
@@ -1008,7 +1196,7 @@ def test_aux_labels_containing_occurrence_text_keep_distinct_identity(
     compiler = FakeAuxCompiler(
         AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={
                 "x-occurrence-a": "1",

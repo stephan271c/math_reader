@@ -9,6 +9,7 @@ from typing import Literal, NotRequired, TypedDict
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
@@ -185,7 +186,7 @@ def _legacy_target_payload(
     common = {
         "index": index,
         "provenance": provenance,
-        "latex_label": target.latex_label,
+        "latex_label": normalize_reference_label_canonical(target.latex_label),
         "source_file": source_file,
         "source_file_rel": target.source_file_rel,
         "line_number": target.line_number,
@@ -218,7 +219,7 @@ def _legacy_mention_payload(
                 (
                     item.strip()
                     for item in matched_argument.group(1).split(",")
-                    if normalize_reference_label_canonical(item) == mention.labels[0]
+                    if normalize_source_label_key(item) == mention.labels[0]
                 ),
                 mention.labels[0],
             )
@@ -303,9 +304,9 @@ def _ordered_unique_references(
 
 def _legacy_aux_payload(aux: AuxCompilationResult) -> LegacyAuxPayload:
     return {
-        "available": aux.status == "available",
-        "engine": aux.engine if aux.attempted else None,
-        "attempts": 1 if aux.attempted else 0,
+        "available": aux.mappings_available,
+        "engine": aux.engine,
+        "attempts": aux.attempt_count,
         "had_errors": aux.had_errors,
     }
 
@@ -327,13 +328,13 @@ def legacy_payload_from_result(
     aux_labels = {
         normalized: str(number)
         for label, number in result.aux.label_to_display_number.items()
-        if (normalized := normalize_reference_label_canonical(label))
+        if (normalized := normalize_source_label_key(label))
     }
     legacy_statement_number: dict[str, str | None] = {}
     for statement in result.statements:
         number = statement.display_number
         for raw_label in LABEL_RE.findall(statement.raw_tex):
-            normalized = normalize_reference_label_canonical(raw_label)
+            normalized = normalize_source_label_key(raw_label)
             if normalized in aux_labels:
                 number = aux_labels[normalized]
         legacy_statement_number[statement.tex_id] = number

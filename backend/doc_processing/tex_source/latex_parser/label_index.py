@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
-    normalize_reference_label_canonical,
+    normalize_source_label_key,
 )
 from ..latex_utils.syntax.comments import is_position_commented
 
@@ -34,7 +34,7 @@ def build_global_label_index(
             if is_position_commented(content, match.start()):
                 continue
 
-            normalized_label = normalize_reference_label_canonical(match.group(1))
+            normalized_label = normalize_source_label_key(match.group(1))
             if not normalized_label:
                 continue
 
@@ -59,7 +59,6 @@ def build_global_label_index(
                     char_span=(match.start(), match.end()),
                     line_span=(line_number, line_number),
                     latex_labels=(normalized_label,),
-                    line_number=line_number,
                     line_context=extract_line_context(lines, line_number),
                     content_excerpt=context.strip()[:220],
                 )

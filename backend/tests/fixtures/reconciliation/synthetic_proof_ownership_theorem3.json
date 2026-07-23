@@ -1,0 +1,36 @@
+{
+  "provenance": "Project-owned synthetic proof-ownership fixture; all prose and mathematical objects are invented for deterministic tests.",
+  "owner_tex_index": 2,
+  "extraction_statement": {
+    "type": "Theorem",
+    "author_label": "3",
+    "system_number": "1",
+    "inferred": false,
+    "statement": "If a violet token has a prime tray $P$, then $P$ has the mirror property.",
+    "proof": null,
+    "equations": [],
+    "references": []
+  },
+  "llm_statement": {
+    "type": "Theorem",
+    "author_label": "3",
+    "system_number": "1",
+    "inferred": false,
+    "statement": "If a violet token has a prime tray $P$, then $P$ has the mirror property.",
+    "proof": null,
+    "equations": [],
+    "references": [],
+    "index": 0,
+    "part_file": "synthetic-proof-page-1.json",
+    "part_statement_index": 0
+  },
+  "llm_span": [
+    11,
+    84
+  ],
+  "proof_span": [
+    128,
+    372
+  ],
+  "markdown": "Theorem 3. If a violet token has a prime tray $P$, then $P$ has the mirror property.\n\nFinally, we return to the third theorem.\n\nProof of Theorem 3. Let $P$ be the prime tray from Theorem 3. First, paint a fresh token violet. Then place it in $P$ and perform the two synthetic checks. The checks establish the mirror property by construction, so the proof is deterministic.\n\nRemark 9. The detached proof above is deliberately separated from its theorem."
+}

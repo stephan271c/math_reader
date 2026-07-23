@@ -6,7 +6,10 @@ from collections.abc import Mapping
 import re
 
 from app.observability.stage_recorder import PipelineStageRecorder
-from doc_processing.tex_source import TRUSTED_ARXIV_LOCAL_PROFILE
+from doc_processing.tex_source import (
+    HISTORICAL_AUX_COMPILATION_PROFILE,
+    TRUSTED_ARXIV_LOCAL_PROFILE,
+)
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.references.tex_overlay import TexReferenceProjectionResult
 from doc_processing.tex_source.contracts import TexExtractionResult
@@ -31,16 +34,25 @@ def tex_aux_payload(result: TexExtractionResult | None) -> dict[str, object]:
     if result is None:
         return {
             "aux_status": "unavailable",
+            "aux_available": False,
+            "aux_attempt_count": 0,
+            "aux_successful_engine": None,
+            "aux_had_errors": False,
             "aux_label_mapping_count": 0,
             "aux_bibliography_mapping_count": 0,
         }
     aux = result.aux
     payload: dict[str, object] = {
         "aux_status": aux.status,
+        "aux_available": aux.mappings_available,
+        "aux_attempt_count": aux.attempt_count,
+        "aux_successful_engine": aux.engine,
+        "aux_had_errors": aux.had_errors,
         "aux_label_mapping_count": len(aux.label_to_display_number),
         "aux_bibliography_mapping_count": len(aux.bibliography_key_to_marker),
     }
     runner_profile = aux.metadata.get("runner_profile")
+    compilation_profile = aux.metadata.get("compilation_profile")
     policy_version = aux.metadata.get("runner_policy_version")
     if runner_profile == TRUSTED_ARXIV_LOCAL_PROFILE:
         payload["aux_runner_profile"] = TRUSTED_ARXIV_LOCAL_PROFILE
@@ -48,6 +60,12 @@ def tex_aux_payload(result: TexExtractionResult | None) -> dict[str, object]:
             policy_version
         ):
             payload["aux_runner_policy_version"] = policy_version
+    if (
+        isinstance(compilation_profile, str)
+        and compilation_profile.startswith(HISTORICAL_AUX_COMPILATION_PROFILE)
+        and _SAFE_VERSION_TOKEN_RE.fullmatch(compilation_profile)
+    ):
+        payload["aux_compilation_profile"] = compilation_profile
     return payload
 
 

@@ -1,16 +1,16 @@
-"""One-shot AUX compilation for a selected trusted TeX document root.
+"""Historical-compatible AUX orchestration for trusted TeX source trees.
 
 arXiv source is trusted-but-fallible enrichment input, not hostile untrusted
 code.  A private temporary workspace, symlink checks, ``-no-shell-escape``, a
 scrubbed environment, subprocess timeout and process-group cleanup, archive
 limits, and AUX output limits are pragmatic safeguards, not a sandbox.
 
-``timeout_seconds`` bounds compiler execution across at most two passes.  The
-bounded local copy and AUX parse are ordinary filesystem work, not a hard
-adversarial wall-clock contract.  Source extraction chooses one root and this
-module tries it with one configured engine; neither root nor engine fallback is
-performed.  Useful mappings survive a nonzero TeX exit, while every typed AUX
-failure leaves structural TeX extraction and the OCR/LLM path available.
+The shared profile ranks at most three candidate roots and tries ``pdflatex``
+then ``lualatex`` exactly once per root.  All attempts share one private source
+copy and each completed process is followed by a bounded AUX parse.  The modern
+runner safety extensions can intentionally differ from the old research
+subprocess for arbitrary TeX, so parity is claimed only for the supported
+trusted-arXiv profile.
 """
 
 from __future__ import annotations
@@ -18,8 +18,9 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+import math
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import selectors
 import shutil
@@ -31,6 +32,7 @@ import time
 from typing import Protocol
 
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
     normalize_source_label_key,
 )
 
@@ -43,21 +45,17 @@ from .contracts import (
 
 
 TRUSTED_ARXIV_LOCAL_PROFILE = "trusted_arxiv_local_profile"
-_RUNNER_POLICY_VERSION = "trusted-arxiv-local-v3"
+HISTORICAL_AUX_COMPILATION_PROFILE = "historical-aux-v1"
+_RUNNER_POLICY_VERSION = "trusted-arxiv-local-v4"
 _AUX_PARSER_VERSION = "aux-parser-v3"
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+_HISTORICAL_ENGINES = ("pdflatex", "lualatex")
+_MAX_COMPILE_TARGETS = 3
+_MAX_TEX_FILE_BYTES = 64 * 1024 * 1024
+_MAX_RESULT_DIAGNOSTICS = 24
 _AUX_DIRECTIVE_RE = re.compile(
     r"^[ \t]*\\(newlabel|bibcite)(?![A-Za-z@])",
     re.MULTILINE,
-)
-_STALE_COMPILER_OUTPUTS = (
-    ".aux",
-    ".fls",
-    ".fdb_latexmk",
-    ".log",
-    ".out",
-    ".synctex.gz",
-    ".toc",
 )
 
 
@@ -66,6 +64,8 @@ class AuxCompilationLimits:
     """Direct output limits for one temporary AUX compilation."""
 
     max_process_output_bytes: int = 256 * 1024
+    max_tex_candidates: int = 10_000
+    max_tex_total_bytes: int = 128 * 1024 * 1024
     max_diagnostic_chars: int = 2_000
     max_aux_files: int = 64
     max_aux_file_bytes: int = 2 * 1024 * 1024
@@ -77,6 +77,8 @@ class AuxCompilationLimits:
     def __post_init__(self) -> None:
         integer_limits = (
             self.max_process_output_bytes,
+            self.max_tex_candidates,
+            self.max_tex_total_bytes,
             self.max_aux_files,
             self.max_aux_file_bytes,
             self.max_aux_total_bytes,
@@ -119,36 +121,12 @@ class AuxOutputError(ValueError):
     """AUX output was malformed or exceeded a parser limit."""
 
 
-def _confined_relative_path(raw_path: str) -> Path:
-    posix = PurePosixPath(raw_path)
-    if (
-        not raw_path
-        or "\x00" in raw_path
-        or "\\" in raw_path
-        or posix.is_absolute()
-        or any(part in {"", ".", ".."} for part in posix.parts)
-    ):
-        raise ValueError("AUX source path is not a confined relative path")
-    return Path(*posix.parts)
-
-
-def _validate_source_tree(source_root: Path, selected_root: str) -> tuple[Path, Path]:
+def _validate_source_tree(source_root: Path) -> Path:
     if source_root.is_symlink():
         raise ValueError("AUX source root must not be a symbolic link")
     resolved_root = source_root.resolve()
     if not resolved_root.is_dir():
         raise ValueError("AUX source root is not a directory")
-    relative_root = _confined_relative_path(selected_root)
-    selected = resolved_root / relative_root
-    if selected.is_symlink():
-        raise ValueError("AUX selected root must not be a symbolic link")
-    resolved_selected = selected.resolve()
-    if (
-        not resolved_selected.is_relative_to(resolved_root)
-        or not resolved_selected.is_file()
-    ):
-        raise ValueError("AUX selected root is missing or escaped the source tree")
-
     for raw_directory, directory_names, file_names in os.walk(
         resolved_root,
         topdown=True,
@@ -158,16 +136,42 @@ def _validate_source_tree(source_root: Path, selected_root: str) -> tuple[Path, 
         for name in (*directory_names, *file_names):
             if (directory / name).is_symlink():
                 raise ValueError("AUX source tree contains a symbolic link")
-    return resolved_root, relative_root
+    return resolved_root
 
 
-def _ignore_stale_compiler_outputs(_directory: str, names: list[str]) -> list[str]:
-    return [
-        name
-        for name in names
-        if name.startswith(".aux-compiler-output-")
-        or name.casefold().endswith(_STALE_COMPILER_OUTPUTS)
-    ]
+def _rank_compile_targets(
+    source_root: Path, limits: AuxCompilationLimits
+) -> tuple[Path, ...]:
+    """Return the first three roots in the historical deterministic order."""
+
+    ranked: list[tuple[int, int, str, Path]] = []
+    candidate_count = 0
+    total_bytes = 0
+    for candidate in source_root.rglob("*.tex"):
+        candidate_count += 1
+        if candidate_count > limits.max_tex_candidates:
+            raise AuxOutputError("TeX candidates exceed the file-count limit")
+        try:
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            relative = candidate.relative_to(source_root)
+            resolved = candidate.resolve()
+            size = candidate.stat().st_size
+            if not resolved.is_relative_to(source_root) or size > _MAX_TEX_FILE_BYTES:
+                continue
+            total_bytes += size
+            if total_bytes > limits.max_tex_total_bytes:
+                raise AuxOutputError("TeX candidates exceed the total-byte limit")
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        score = 10 if re.search(r"\\documentclass", text) else 0
+        if candidate.name.casefold() in {"main.tex", "paper.tex"}:
+            score += 5
+        relative_text = relative.as_posix()
+        ranked.append((-score, len(relative.parts), relative_text, relative))
+    ranked.sort(key=lambda item: item[:3])
+    return tuple(item[3] for item in ranked[:_MAX_COMPILE_TARGETS])
 
 
 def _safe_environment(workspace: Path) -> dict[str, str]:
@@ -467,8 +471,8 @@ def _parse_mapping_directives(text: str) -> Iterator[tuple[str, str, str]]:
 def _parse_aux_files(
     workspace: Path,
     limits: AuxCompilationLimits,
-) -> tuple[dict[str, str], dict[str, str]]:
-    labels: dict[str, str] = {}
+) -> tuple[dict[SourceLabelKey, str], dict[str, str]]:
+    labels: dict[SourceLabelKey, str] = {}
     bibliography: dict[str, str] = {}
 
     def check_mapping_limit() -> None:
@@ -482,7 +486,7 @@ def _parse_aux_files(
             raise AuxOutputError("AUX output exceeds the per-file byte limit")
         text = payload.decode("utf-8", errors="replace")
         for kind, raw_key, raw_value in _parse_mapping_directives(text):
-            key = raw_key.strip()
+            key = raw_key if kind == "newlabel" else raw_key.strip()
             value = raw_value.strip()
             if len(key) > 256 or len(value) > 128:
                 raise AuxOutputError("AUX output contains an oversized mapping")
@@ -508,22 +512,16 @@ def _sanitize_diagnostic(text: str, workspace: Path, limit: int) -> str:
     return printable.replace(str(workspace), "<workspace>")[:limit]
 
 
-def _metadata(
-    *,
-    engine: str,
-    selected_root: str,
-    pass_count: int,
-    return_codes: Sequence[int | None],
-    duration_ms: int,
-) -> dict[str, object]:
+def _metadata(*, timeout_seconds: float, duration_ms: int) -> dict[str, object]:
+    profile = HISTORICAL_AUX_COMPILATION_PROFILE
+    if timeout_seconds != 45.0:
+        profile = f"{profile}-timeout-override"
     return {
+        "compilation_profile": profile,
         "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
         "runner_policy_version": _RUNNER_POLICY_VERSION,
         "aux_parser_version": _AUX_PARSER_VERSION,
-        "engine": engine,
-        "selected_root": selected_root,
-        "pass_count": pass_count,
-        "return_codes": list(return_codes),
+        "per_attempt_timeout_seconds": timeout_seconds,
         "duration_ms": duration_ms,
     }
 
@@ -536,12 +534,12 @@ def _diagnostic_result(
     metadata: Mapping[str, object] | None = None,
     severity: DiagnosticSeverity = "warning",
     had_errors: bool = True,
-    attempted: bool = False,
+    attempt_count: int = 0,
     engine: str | None = None,
 ) -> AuxCompilationResult:
     return AuxCompilationResult(
         status=status,
-        attempted=attempted,
+        attempt_count=attempt_count,
         engine=engine,
         had_errors=had_errors,
         diagnostics=(
@@ -553,187 +551,238 @@ def _diagnostic_result(
 
 def compile_aux(
     source_root: Path,
-    selected_root: str,
     *,
-    engine: str,
-    timeout_seconds: float,
+    timeout_seconds: float = 45.0,
     limits: AuxCompilationLimits | None = None,
     runner: AuxProcessRunner | None = None,
     cancellation_event: Event | None = None,
 ) -> AuxCompilationResult:
-    """Compile one selected root with one engine and at most two shared passes."""
+    """Run the fixed historical root/engine strategy in one safe workspace."""
 
     selected_limits = limits or AuxCompilationLimits()
     selected_runner = runner or _default_runner
     started = time.monotonic()
-    if cancellation_event is not None and cancellation_event.is_set():
-        return _diagnostic_result(
-            "failed",
-            "aux_compilation_cancelled",
-            "AUX compilation was cancelled",
-        )
-    if not engine.strip() or "\x00" in engine or timeout_seconds <= 0:
-        return _diagnostic_result(
-            "failed",
-            "aux_configuration_invalid",
-            "AUX engine and timeout configuration must be valid",
-            severity="error",
-        )
-    try:
-        resolved_root, relative_root = _validate_source_tree(source_root, selected_root)
-    except ValueError as exc:
-        return _diagnostic_result(
-            "failed", "aux_input_invalid", str(exc), severity="error"
-        )
 
-    outcomes: list[AuxProcessOutcome] = []
-    diagnostics: list[str] = []
-
-    def current_metadata() -> dict[str, object]:
+    def metadata() -> dict[str, object]:
         return _metadata(
-            engine=engine,
-            selected_root=selected_root,
-            pass_count=len(outcomes),
-            return_codes=[item.return_code for item in outcomes],
+            timeout_seconds=timeout_seconds,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
 
-    def timeout_result(message: str = "") -> AuxCompilationResult:
+    if cancellation_event is not None and cancellation_event.is_set():
         return _diagnostic_result(
-            "timed_out",
-            "aux_compilation_timed_out",
-            message or "AUX compilation exceeded its overall timeout",
-            metadata=current_metadata(),
-            attempted=True,
+            "cancelled",
+            "aux_compilation_cancelled",
+            "AUX compilation was cancelled",
+            metadata=metadata(),
+        )
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        return _diagnostic_result(
+            "failed",
+            "aux_configuration_invalid",
+            "AUX timeout configuration must be valid",
+            metadata=metadata(),
+            severity="error",
+        )
+    try:
+        resolved_root = _validate_source_tree(source_root)
+    except ValueError as exc:
+        return _diagnostic_result(
+            "failed",
+            "aux_input_invalid",
+            str(exc),
+            metadata=metadata(),
+            severity="error",
+        )
+    try:
+        targets = _rank_compile_targets(resolved_root, selected_limits)
+    except AuxOutputError as exc:
+        return _diagnostic_result(
+            "resource_limited",
+            "aux_compile_targets_resource_limited",
+            str(exc),
+            metadata=metadata(),
+            severity="error",
+        )
+    if not targets:
+        return _diagnostic_result(
+            "unavailable",
+            "aux_no_compile_targets",
+            "source tree contains no readable TeX compile targets",
+            metadata=metadata(),
+            had_errors=False,
+        )
+
+    attempt_count = 0
+    had_errors = False
+    error_kinds: list[str] = []
+    diagnostics: list[TexSourceDiagnostic] = []
+
+    def record(
+        code: str, message: str, *, severity: DiagnosticSeverity = "warning"
+    ) -> None:
+        if len(diagnostics) < _MAX_RESULT_DIAGNOSTICS:
+            diagnostics.append(
+                TexSourceDiagnostic(code=code, message=message, severity=severity)
+            )
+
+    def result(
+        status: AuxStatus,
+        *,
+        engine: str | None = None,
+        labels: Mapping[SourceLabelKey, str] | None = None,
+        bibliography: Mapping[str, str] | None = None,
+    ) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status=status,
+            attempt_count=attempt_count,
             engine=engine,
+            label_to_display_number=labels or {},
+            bibliography_key_to_marker=bibliography or {},
+            had_errors=had_errors,
+            diagnostics=tuple(diagnostics),
+            metadata=metadata(),
         )
 
     with tempfile.TemporaryDirectory(prefix="math_reader_aux_") as raw_tmp:
         workspace = Path(raw_tmp).resolve()
         source_workspace = workspace / "source"
-        shutil.copytree(
-            resolved_root,
-            source_workspace,
-            ignore=_ignore_stale_compiler_outputs,
-        )
-        target = source_workspace / relative_root
+        # Historical source-supplied AUX and later generated files are retained,
+        # but every parse remains subject to the same explicit AUX bounds.
+        shutil.copytree(resolved_root, source_workspace)
         environment = _safe_environment(workspace)
-        deadline = time.monotonic() + timeout_seconds
-        for pass_index in range(2):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return timeout_result()
-            outcome = selected_runner(
-                args=(
-                    engine,
-                    "-interaction=nonstopmode",
-                    "-file-line-error",
-                    "-draftmode",
-                    "-no-shell-escape",
-                    target.name,
-                ),
-                cwd=target.parent,
-                environment=environment,
-                timeout_seconds=remaining,
-                termination_grace_seconds=selected_limits.termination_grace_seconds,
-                max_output_bytes=selected_limits.max_process_output_bytes,
-                cancellation_event=cancellation_event,
-            )
-            outcomes.append(outcome)
-            diagnostics.append(
-                _sanitize_diagnostic(
+        for relative_target in targets:
+            target = source_workspace / relative_target
+            for engine in _HISTORICAL_ENGINES:
+                if cancellation_event is not None and cancellation_event.is_set():
+                    had_errors = True
+                    record(
+                        "aux_compilation_cancelled",
+                        "AUX compilation was cancelled",
+                    )
+                    return result("cancelled")
+                attempt_count += 1
+                try:
+                    outcome = selected_runner(
+                        args=(
+                            engine,
+                            "-interaction=nonstopmode",
+                            "-file-line-error",
+                            "-draftmode",
+                            "-no-shell-escape",
+                            target.name,
+                        ),
+                        cwd=target.parent,
+                        environment=environment,
+                        timeout_seconds=timeout_seconds,
+                        termination_grace_seconds=(
+                            selected_limits.termination_grace_seconds
+                        ),
+                        max_output_bytes=selected_limits.max_process_output_bytes,
+                        cancellation_event=cancellation_event,
+                    )
+                except Exception as exc:
+                    had_errors = True
+                    error_kinds.append("launch")
+                    record(
+                        "aux_compilation_failed",
+                        f"compiler launch failed: {exc.__class__.__name__}",
+                    )
+                    continue
+
+                diagnostic = _sanitize_diagnostic(
                     outcome.diagnostic,
                     workspace,
                     selected_limits.max_diagnostic_chars,
                 )
-            )
-            metadata = current_metadata()
-            if outcome.cancelled:
-                return _diagnostic_result(
-                    "failed",
-                    "aux_compilation_cancelled",
-                    "AUX compilation was cancelled",
-                    metadata=metadata,
-                    attempted=True,
-                    engine=engine,
-                )
-            if time.monotonic() >= deadline:
-                return timeout_result()
-            if outcome.runtime_unavailable:
-                status = "unavailable" if pass_index == 0 else "failed"
-                attempted = status == "failed"
-                return _diagnostic_result(
-                    status,
-                    (
-                        "aux_compiler_unavailable"
-                        if status == "unavailable"
-                        else "aux_compilation_failed"
-                    ),
-                    diagnostics[-1] or "configured AUX compiler is unavailable",
-                    metadata=metadata,
-                    had_errors=status == "failed",
-                    attempted=attempted,
-                    engine=engine if attempted else None,
-                )
-            if outcome.timed_out:
-                return timeout_result(diagnostics[-1])
-            if outcome.resource_limit is not None or outcome.return_code is None:
-                return _diagnostic_result(
-                    "failed",
-                    "aux_compilation_failed",
-                    diagnostics[-1]
-                    or "AUX compiler launch or diagnostic output failed",
-                    metadata=metadata,
-                    attempted=True,
-                    engine=engine,
-                )
-            if outcome.return_code != 0:
-                break
+                if outcome.cancelled:
+                    had_errors = True
+                    record(
+                        "aux_compilation_cancelled",
+                        diagnostic or "AUX compilation was cancelled",
+                    )
+                    return result("cancelled")
+                if outcome.runtime_unavailable:
+                    had_errors = True
+                    error_kinds.append("unavailable")
+                    record(
+                        "aux_compiler_unavailable",
+                        diagnostic or f"{engine} is unavailable",
+                    )
+                    continue
+                if outcome.timed_out:
+                    had_errors = True
+                    error_kinds.append("timeout")
+                    record(
+                        "aux_compilation_timed_out",
+                        diagnostic or f"{engine} compilation timed out",
+                    )
+                    continue
+                if outcome.resource_limit is not None:
+                    had_errors = True
+                    error_kinds.append("resource")
+                    record(
+                        "aux_compilation_resource_limited",
+                        diagnostic or "AUX compiler exceeded an output limit",
+                    )
+                    continue
+                if outcome.return_code is None:
+                    had_errors = True
+                    error_kinds.append("launch")
+                    record(
+                        "aux_compilation_failed",
+                        diagnostic or "AUX compiler launch failed",
+                    )
+                    continue
 
-        metadata = current_metadata()
+                if outcome.return_code != 0:
+                    had_errors = True
+                    error_kinds.append("nonzero")
+                    record(
+                        "aux_compilation_partial",
+                        diagnostic or "AUX compiler exited nonzero",
+                    )
+                try:
+                    labels, bibliography = _parse_aux_files(
+                        source_workspace, selected_limits
+                    )
+                except (OSError, ValueError) as exc:
+                    had_errors = True
+                    error_kinds.append("output")
+                    record("aux_output_invalid", str(exc), severity="error")
+                    continue
+                if labels or bibliography:
+                    return result(
+                        "available",
+                        engine=engine,
+                        labels=labels,
+                        bibliography=bibliography,
+                    )
+
+        # The historical implementation performed one last parse after all
+        # process attempts. This can recover bounded source-supplied AUX facts
+        # without inventing a successful engine.
         try:
             labels, bibliography = _parse_aux_files(source_workspace, selected_limits)
         except (OSError, ValueError) as exc:
-            return _diagnostic_result(
-                "failed",
-                "aux_output_invalid",
-                str(exc),
-                metadata=metadata,
-                severity="error",
-                attempted=True,
-                engine=engine,
+            had_errors = True
+            error_kinds.append("output")
+            record("aux_output_invalid", str(exc), severity="error")
+            return result("failed")
+        if labels or bibliography:
+            return result("available", labels=labels, bibliography=bibliography)
+        if not diagnostics:
+            record(
+                "aux_compilation_failed",
+                "AUX compilation produced no usable mappings",
             )
-        mappings_available = bool(labels or bibliography)
-        had_errors = any(outcome.return_code != 0 for outcome in outcomes)
-        if mappings_available:
-            return AuxCompilationResult(
-                status="available",
-                attempted=True,
-                engine=engine,
-                label_to_display_number=labels,
-                bibliography_key_to_marker=bibliography,
-                had_errors=had_errors,
-                diagnostics=(
-                    (
-                        TexSourceDiagnostic(
-                            code="aux_compilation_partial",
-                            message=diagnostics[-1]
-                            or "AUX mappings were recovered from a nonzero compiler exit",
-                        )
-                    ),
-                )
-                if had_errors
-                else (),
-                metadata=metadata,
-            )
-        return _diagnostic_result(
-            "failed",
-            "aux_compilation_failed",
-            diagnostics[-1] or "AUX compilation produced no usable mappings",
-            metadata=metadata,
-            attempted=True,
-            engine=engine,
-        )
+        if error_kinds and set(error_kinds) == {"unavailable"}:
+            return result("unavailable")
+        if error_kinds and set(error_kinds) == {"timeout"}:
+            return result("timed_out")
+        if error_kinds and set(error_kinds) == {"resource"}:
+            return result("resource_limited")
+        return result("failed")
 
 
 __all__ = [
@@ -741,6 +790,7 @@ __all__ = [
     "AuxOutputError",
     "AuxProcessOutcome",
     "AuxProcessRunner",
+    "HISTORICAL_AUX_COMPILATION_PROFILE",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
 ]

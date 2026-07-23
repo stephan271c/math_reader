@@ -1,9 +1,9 @@
 """Label and type normalization contracts for LaTeX references.
 
-Canonical source labels are lowercased, stripped of outer delimiters, and have
-whitespace removed without changing their identity. Reference-locator helpers
-additionally drop trailing sub-items for prose and cross-reference matching.
-Verbatim labels keep case for callers that need display fidelity.
+Authoritative TeX/AUX labels preserve their argument content exactly. Prose
+locator helpers separately lowercase, strip delimiters and whitespace, and may
+drop trailing sub-items for cross-reference matching. Verbatim prose labels
+keep case for callers that need display fidelity.
 """
 
 from __future__ import annotations
@@ -71,10 +71,15 @@ def normalize_label_canonical(raw_label: Any) -> str | None:
 
 
 def normalize_source_label_key(raw_label: Any) -> SourceLabelKey | None:
-    """Normalize an authoritative TeX/AUX label without locator trimming."""
+    """Validate an authoritative TeX/AUX key without changing its content.
 
-    normalized = normalize_label_canonical(raw_label)
-    return SourceLabelKey(normalized) if normalized is not None else None
+    Whitespace inside a captured command argument is key content in TeX and is
+    therefore preserved along with case, punctuation, delimiters, and subitems.
+    """
+
+    if not isinstance(raw_label, str) or raw_label == "":
+        return None
+    return SourceLabelKey(raw_label)
 
 
 def normalize_label_verbatim(raw_label: Any) -> str | None:

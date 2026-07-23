@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 
@@ -451,7 +452,14 @@ This proof explicitly names an unavailable visible number.
     assert result.proof_decisions[0].ownership.method == "matched_llm_author_label"
 
 
-def test_real_2101_10467_source_resolves_proof_of_theorem_3_end_to_end() -> None:
+@pytest.mark.parametrize("recovery_enabled", [False, True])
+def test_synthetic_proof_source_resolves_fixed_pdf_proof_end_to_end(
+    recovery_enabled: bool,
+) -> None:
+    fixture_root = Path(__file__).parents[2] / "fixtures" / "reconciliation"
+    fixture = json.loads(
+        (fixture_root / "2012.40046_theorem3.json").read_text(encoding="utf-8")
+    )
     source_root = (
         Path(__file__).parents[2]
         / "fixtures"
@@ -460,24 +468,28 @@ def test_real_2101_10467_source_resolves_proof_of_theorem_3_end_to_end() -> None
         / "source"
     )
     tex_result = extract_tex_directory(source_root)
-    owner_tex_index = next(
-        index
-        for index, statement in enumerate(tex_result.statements)
-        if "prime tray $P$" in statement.raw_tex
-    )
+    owner_tex_index = fixture["owner_tex_index"]
     owner = tex_result.statements[owner_tex_index]
     proof = next(
         candidate
         for candidate in tex_result.proof_candidates
         if candidate.title == "Proof of Theorem 3"
     )
-    markdown = f"{owner.raw_tex}\n{proof.raw_tex}"
+    assert "prime tray $P$" in owner.raw_tex
+    assert proof.ownership.status == "failed"
+    assert proof.ownership.claim_kind == "visible"
+    assert proof.ownership.claim_number == "3"
+
+    markdown = fixture["markdown"]
+    llm_span = tuple(fixture["llm_span"])
+    proof_span = tuple(fixture["proof_span"])
 
     result = reconcile_statements(
-        [_llm(owner.raw_tex, 0, author_label="3")],
+        [fixture["llm_statement"]],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={0: (0, len(owner.raw_tex))},
+        llm_spans={0: llm_span},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
 
     decision = next(
@@ -489,6 +501,69 @@ def test_real_2101_10467_source_resolves_proof_of_theorem_3_end_to_end() -> None
     assert decision.ownership.method == "matched_llm_author_label"
     assert decision.ownership.claim_type == "theorem"
     assert decision.ownership.claim_number == "3"
+    assert (decision.markdown_start_offset, decision.markdown_end_offset) == proof_span
+    assert result.statements[0]["proof"] == markdown[slice(*proof_span)]
+    assert sum(item.decision == "attached" for item in result.proof_decisions) == 1
+
+
+@pytest.mark.parametrize("distinct_key", ["thm.owner", "Thm-Owner"])
+def test_synthetic_proof_fixture_distinct_source_key_cannot_redirect_ownership(
+    tmp_path: Path, distinct_key: str
+) -> None:
+    fixture_root = Path(__file__).parents[2] / "fixtures"
+    fixture = json.loads(
+        (fixture_root / "reconciliation" / "2012.40046_theorem3.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    source_path = (
+        fixture_root
+        / "research_statement_compatibility"
+        / "2012.40046"
+        / "source"
+        / "synthetic-proof-ownership.tex"
+    )
+    source = source_path.read_text(encoding="utf-8")
+    statement_marker = (
+        "\\begin{thm}\nIf a violet token has a prime tray $P$, then $P$ has the mirror property."
+    )
+    assert source.count(statement_marker) == 1
+    source = source.replace(
+        statement_marker,
+        "\\begin{thm}\\label{Thm.Owner}\n"
+        "If a violet token has a prime tray $P$, then $P$ has the mirror property.",
+    )
+    assert source.count("[Proof of Theorem 3]") == 1
+    source = source.replace(
+        "[Proof of Theorem 3]",
+        rf"[Proof of Theorem~\ref{{{distinct_key}}}]",
+    )
+    (tmp_path / "synthetic-proof-ownership.tex").write_text(source, encoding="utf-8")
+
+    tex_result = extract_tex_directory(tmp_path)
+    owner = tex_result.statements[fixture["owner_tex_index"]]
+    proof = next(
+        candidate
+        for candidate in tex_result.proof_candidates
+        if candidate.title is not None and distinct_key in candidate.title
+    )
+    assert owner.source_labels == (SourceLabelKey("Thm.Owner"),)
+    assert proof.ownership.status == "failed"
+    assert proof.ownership.failure == "unresolved"
+    assert proof.ownership.claim_labels == (SourceLabelKey(distinct_key),)
+
+    result = reconcile_statements(
+        [fixture["llm_statement"]],
+        markdown_text=fixture["markdown"],
+        tex_result=tex_result,
+        llm_spans={0: tuple(fixture["llm_span"])},
+    )
+    decision = next(
+        item for item in result.proof_decisions if item.proof_id == proof.proof_id
+    )
+    assert decision.decision == "ambiguous"
+    assert decision.owner_tex_index is None
+    assert sum(item.decision == "attached" for item in result.proof_decisions) == 0
 
 
 def test_recovered_latex_label_is_not_visible_owner_evidence() -> None:
@@ -609,10 +684,10 @@ This proof belongs to the named earlier theorem despite the intervening theorem.
         encoding="utf-8",
     )
 
-    def compile_aux(_source_root: Path, _selected_root: str) -> AuxCompilationResult:
+    def compile_aux(_source_root: Path) -> AuxCompilationResult:
         return AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="fixture",
             label_to_display_number={"named": "3", "adjacent": "4"},
         )

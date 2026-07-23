@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
@@ -10,6 +11,87 @@ from doc_processing.tex_source.latex_utils.references.bibliography import (
 
 
 class BibliographyRegistryTests(unittest.TestCase):
+    def test_multiline_bib_entries_retain_exact_balanced_source_slices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            bib_text = (
+                "header text\n"
+                "@article{Alpha,\n"
+                "  title = {Nested {braces} and author@example.test},\n"
+                '  note = "quoted @ value and an escaped \\" quote",\n'
+                "}\n"
+                "between entries\n"
+                "@book(Beta,\n"
+                "  title = {Second (entry)},\n"
+                ")\n"
+            )
+            (source_dir / "refs.bib").write_text(bib_text, encoding="utf-8")
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["Alpha", "Beta"])
+            alpha = registry["Alpha"]
+            beta = registry["Beta"]
+            self.assertIsNotNone(alpha.char_span)
+            self.assertIsNotNone(beta.char_span)
+            assert alpha.char_span is not None
+            assert beta.char_span is not None
+            self.assertEqual(bib_text[slice(*alpha.char_span)], alpha.raw_tex)
+            self.assertEqual(bib_text[slice(*beta.char_span)], beta.raw_tex)
+            self.assertIn("author@example.test", alpha.raw_tex)
+            self.assertIn('quoted @ value and an escaped \\" quote', alpha.raw_tex)
+            self.assertEqual(alpha.line_span, (2, 5))
+            self.assertEqual(beta.line_span, (7, 9))
+            self.assertNotEqual(alpha.semantic_id, beta.semantic_id)
+
+    def test_unbalanced_bib_entry_abstains_without_synthetic_source_fact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{broken, title={Unclosed}\n", encoding="utf-8"
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), [])
+
+    def test_bbl_discovery_is_sorted_by_source_relative_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "z.bbl").write_text(r"\bibitem{same} Z", encoding="utf-8")
+            (source_dir / "a.bbl").write_text(r"\bibitem{same} A", encoding="utf-8")
+            real_rglob = Path.rglob
+
+            def reversed_bbl_discovery(path: Path, pattern: str):
+                discovered = list(real_rglob(path, pattern))
+                return (
+                    iter(reversed(discovered))
+                    if pattern == "*.bbl"
+                    else iter(discovered)
+                )
+
+            with patch.object(Path, "rglob", reversed_bbl_discovery):
+                registry = extract_bibliography_registry(
+                    source_dir,
+                    tex_contents={"main.tex": ""},
+                    aux_bib_key_to_marker={},
+                )
+
+            self.assertEqual(list(registry), ["same"])
+            self.assertEqual(registry["same"].source_file_rel, "a.bbl")
+            self.assertEqual(
+                [fact.source_file_rel for fact in registry.candidates_by_key["same"]],
+                ["a.bbl", "z.bbl"],
+            )
+
     def test_bib_key_registry_fallback_without_bibitem(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)

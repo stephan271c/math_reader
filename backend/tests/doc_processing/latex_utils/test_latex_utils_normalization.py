@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+from doc_processing.latex_utils.references import normalization
+
 from doc_processing.latex_utils.references.commands import (
     BIBITEM_RE,
     CITE_COMMAND_RE,
@@ -15,6 +19,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_verbatim,
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
+    normalize_source_label_key,
     normalize_type,
 )
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
@@ -33,6 +38,28 @@ def test_normalize_type_aliases_and_plural() -> None:
 def test_label_normalization_modes() -> None:
     assert normalize_label_canonical(" (Thm.LD) ") == "thm.ld"
     assert normalize_label_verbatim(" (Thm.LD) ") == "Thm.LD"
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["thm", "(thm)", "[thm]", "{thm}", "thm(a)", "Thm", "thm:a/b-c_d"],
+)
+def test_source_label_keys_preserve_authoritative_content(label: str) -> None:
+    assert normalize_source_label_key(label) == label
+
+
+def test_source_label_normalization_is_independent_of_prose_normalizers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(_value: object) -> None:
+        raise AssertionError("prose label normalization must not be called")
+
+    monkeypatch.setattr(normalization, "normalize_label_canonical", fail)
+    monkeypatch.setattr(normalization, "normalize_reference_label_canonical", fail)
+
+    assert normalize_source_label_key(" [Thm(a)] ") == " [Thm(a)] "
+    assert normalize_source_label_key(3) is None
+    assert normalize_source_label_key("") is None
 
 
 def test_reference_normalization_strips_subitem_and_preserves_mode() -> None:

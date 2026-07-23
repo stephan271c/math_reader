@@ -17,6 +17,7 @@ from app.observability.models import ObservabilityEvent
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import (
     AuxCompilationResult,
+    HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
     TexExtractionResult,
 )
@@ -37,11 +38,12 @@ def _tex_result() -> TexExtractionResult:
         reference_targets=(),
         aux=AuxCompilationResult(
             status="available",
-            attempted=True,
+            attempt_count=1,
             engine="pdflatex",
             metadata={
+                "compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
                 "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-                "runner_policy_version": "trusted-arxiv-local-v3",
+                "runner_policy_version": "trusted-arxiv-local-v4",
                 "aux_parser_version": "aux-parser-v3",
             },
         ),
@@ -151,11 +153,9 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
         assert archive_path.read_bytes() == source_payload
         assert aux_compiler.func is stub_compile_aux
         assert set(aux_compiler.keywords) == {
-            "engine",
             "timeout_seconds",
             "cancellation_event",
         }
-        assert aux_compiler.keywords["engine"] == "xelatex"
         assert aux_compiler.keywords["timeout_seconds"] == 12.5
         assert isinstance(aux_compiler.keywords["cancellation_event"], Event)
         return expected
@@ -172,7 +172,6 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     result = await load_document_tex_result(
         session_factory,
         document_id=document_id,
-        aux_engine="xelatex",
         aux_timeout_seconds=12.5,
     )
 
@@ -291,17 +290,27 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
 
     assert tex_aux_payload(result) == {
         "aux_status": "available",
+        "aux_available": True,
+        "aux_attempt_count": 1,
+        "aux_successful_engine": "pdflatex",
+        "aux_had_errors": False,
         "aux_label_mapping_count": 0,
         "aux_bibliography_mapping_count": 0,
         "aux_runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-        "aux_runner_policy_version": "trusted-arxiv-local-v3",
+        "aux_runner_policy_version": "trusted-arxiv-local-v4",
+        "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
     }
     metadata["runner_profile"] = "/private/runner"
     metadata["runner_policy_version"] = "/private/policy"
     assert tex_aux_payload(result) == {
         "aux_status": "available",
+        "aux_available": True,
+        "aux_attempt_count": 1,
+        "aux_successful_engine": "pdflatex",
+        "aux_had_errors": False,
         "aux_label_mapping_count": 0,
         "aux_bibliography_mapping_count": 0,
+        "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
     }
 
 
@@ -318,19 +327,18 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
     expected = _tex_result()
     received: list[bytes] = []
     aux_modes: list[bool] = []
-    aux_settings: list[tuple[str, float]] = []
+    aux_timeouts: list[float] = []
 
     def fake_extract(
         payload: bytes,
         *,
         aux_compilation_enabled: bool,
-        aux_engine: str,
         aux_timeout_seconds: float,
         cancellation_event: Event | None,
     ) -> TexExtractionResult:
         received.append(payload)
         aux_modes.append(aux_compilation_enabled)
-        aux_settings.append((aux_engine, aux_timeout_seconds))
+        aux_timeouts.append(aux_timeout_seconds)
         return expected
 
     monkeypatch.setattr(
@@ -347,14 +355,13 @@ async def test_load_document_tex_result_uses_persisted_source_archive(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
-            aux_engine="xelatex",
             aux_timeout_seconds=8.0,
         )
         is expected
     )
     assert received == [b"archive-bytes", b"archive-bytes"]
     assert aux_modes == [True, False]
-    assert aux_settings == [("pdflatex", 45.0), ("xelatex", 8.0)]
+    assert aux_timeouts == [45.0, 8.0]
 
 
 async def test_load_document_tex_result_cancellation_reaches_worker(
@@ -374,7 +381,6 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
         payload: bytes,
         *,
         aux_compilation_enabled: bool,
-        aux_engine: str,
         aux_timeout_seconds: float,
         cancellation_event: Event | None,
     ) -> TexExtractionResult:
@@ -445,7 +451,6 @@ async def test_statement_service_keeps_tex_intermediates_transient(
 
     async def fake_load(*args, **kwargs):
         assert kwargs["aux_compilation_enabled"] is False
-        assert kwargs["aux_engine"] == "pdflatex"
         assert kwargs["aux_timeout_seconds"] == 45.0
         return tex_result
 
@@ -536,7 +541,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         persisted_payloads = " ".join(str(event.payload_json) for event in events)
         assert "raw-tex-secret" not in persisted_payloads
         assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
-        assert "pdflatex" not in persisted_payloads
+        assert "pdflatex" in persisted_payloads
 
 
 async def test_tex_extraction_failure_is_bounded_and_fatal(
