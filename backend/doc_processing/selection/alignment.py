@@ -17,7 +17,7 @@ from typing import TypeGuard, TypedDict
 import pymupdf
 
 from doc_processing.layout.bbox_index import (
-    OcrBlocksPayload,
+    OcrBlocksView,
     build_selection_page_geometry_bbox_index,
     retained_ocr_block_starts_by_page,
 )
@@ -666,7 +666,7 @@ def _raise_if_blank_pdf_page_has_ocr_blocks(
     document_id: str,
     page_index: int,
     pdf_line_index: PdfLineIndex,
-    ocr_blocks: OcrBlocksPayload,
+    ocr_blocks: OcrBlocksView,
 ) -> None:
     pdf_lines = pdf_line_index.lines
     if pdf_lines or ocr_blocks[page_index] == []:
@@ -682,7 +682,7 @@ def _build_alignment_shard_for_page(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
+    ocr_blocks: OcrBlocksView,
     page_index: int,
     global_block_start: int,
     source_hashes: AlignmentSourceHashes,
@@ -750,7 +750,7 @@ def iter_alignment_page_shards(
     5. attach fragment offsets to line records and emit shard JSON.
     """
     markdown_text = source.content.markdown
-    ocr_blocks = source.content.copy_blocks()
+    ocr_blocks = source.content.borrow_blocks()
     source_pdf = source.source_pdf
     source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)

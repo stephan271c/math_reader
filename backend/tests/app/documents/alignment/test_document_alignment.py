@@ -156,6 +156,30 @@ def test_build_artifact_source_digest_update_allows_partial_artifact_inputs() ->
     }
 
 
+def test_build_artifact_source_digest_update_reuses_trusted_pdf_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trusted_digest = "d" * 64
+
+    def fail_rehash(data: bytes | str) -> str:
+        del data
+        raise AssertionError("trusted source PDF must not be hashed again")
+
+    monkeypatch.setattr(
+        "doc_processing.selection.source_hashes.sha256_hex",
+        fail_rehash,
+    )
+
+    digests = build_artifact_source_digest_update(
+        markdown_text=None,
+        ocr_blocks=None,
+        source_pdf=b"%PDF-1.4",
+        trusted_source_pdf_sha256=trusted_digest,
+    )
+
+    assert digests.source_pdf_sha256 == trusted_digest
+
+
 def test_build_artifact_source_digest_update_rejects_malformed_markdown() -> None:
     with pytest.raises(TypeError, match="markdown_text"):
         build_artifact_source_digest_update(
@@ -533,19 +557,19 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
             title="Build Source",
             original_filename="build-source.pdf",
             file_size=3,
-            checksum_sha256="d" * 64,
+            checksum_sha256=hashlib.sha256(source_fixture.source_pdf).hexdigest(),
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
         await session.flush()
-        session.add(
-            DocumentArtifact(
-                document_id=document.id,
-                source_pdf=source_fixture.source_pdf,
-                ocr_markdown=source_fixture.markdown_text,
-                ocr_blocks_json=source_fixture.ocr_blocks,
-            )
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
         )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
         document_id = document.id
         await session.commit()
 
@@ -562,6 +586,7 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
                 blocks=source_fixture.ocr_blocks,
             ),
             source_pdf=source_fixture.source_pdf,
+            source_pdf_sha256=hashlib.sha256(source_fixture.source_pdf).hexdigest(),
         ),
     )
 

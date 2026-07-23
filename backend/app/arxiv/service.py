@@ -54,6 +54,7 @@ class ArxivImportService:
                 filename=f"{exact.requested_id.replace('/', '_')}.pdf",
                 title=title,
                 max_size_bytes=self.ingest.settings.pdf_upload_max_bytes,
+                trusted_sha256=acquired.pdf_sha256,
             )
         except Exception as exc:
             if observer is not None:
@@ -66,7 +67,10 @@ class ArxivImportService:
                         error_type=type(exc).__name__,
                         payload_json={
                             "canonical_arxiv_id": exact.requested_id,
-                            **pdf_download_payload(acquired.pdf_bytes),
+                            **pdf_download_payload(
+                                byte_count=acquired.pdf_byte_count,
+                                sha256=acquired.pdf_sha256,
+                            ),
                         },
                     )
                 except Exception:

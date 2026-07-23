@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard, TypedDict
 
@@ -51,6 +51,8 @@ class OcrImageBlock(TypedDict):
 OcrBlock: TypeAlias = OcrTextBlock | OcrImageBlock
 OcrPageBlocks: TypeAlias = list[OcrBlock]
 OcrBlocksPayload: TypeAlias = list[OcrPageBlocks]
+OcrPageBlocksView: TypeAlias = Sequence[OcrBlock]
+OcrBlocksView: TypeAlias = Sequence[OcrPageBlocksView]
 
 _OCR_BLOCK_KEYS = {
     "index",
@@ -241,7 +243,7 @@ def is_textual_ocr_block(block: OcrBlock) -> TypeGuard[OcrTextBlock]:
 
 
 def iter_ocr_page_blocks_for_page(
-    page: OcrPageBlocks,
+    page: OcrPageBlocksView,
     *,
     page_index: int,
 ) -> Iterator[OcrPageBlock]:
@@ -261,13 +263,13 @@ def iter_ocr_page_blocks_for_page(
         )
 
 
-def iter_ocr_page_blocks(payload: OcrBlocksPayload) -> Iterator[OcrPageBlock]:
+def iter_ocr_page_blocks(payload: OcrBlocksView) -> Iterator[OcrPageBlock]:
     """Yield usable OCR blocks from the canonical Math Reader OCR payload shape."""
     for page_index, page in enumerate(payload):
         yield from iter_ocr_page_blocks_for_page(page, page_index=page_index)
 
 
-def retained_ocr_block_starts_by_page(payload: OcrBlocksPayload) -> list[int]:
+def retained_ocr_block_starts_by_page(payload: OcrBlocksView) -> list[int]:
     counts = [0 for _page in payload]
     for page_block in iter_ocr_page_blocks(payload):
         counts[page_block.page_index] += 1
@@ -281,7 +283,7 @@ def retained_ocr_block_starts_by_page(payload: OcrBlocksPayload) -> list[int]:
 
 
 def _retained_ocr_block_start_for_page(
-    payload: OcrBlocksPayload,
+    payload: OcrBlocksView,
     *,
     page_index: int,
 ) -> int:
@@ -402,7 +404,7 @@ def build_document_statement_bbox_index(
 
 def build_selection_page_geometry_bbox_index(
     document_id: str,
-    payload: OcrBlocksPayload,
+    payload: OcrBlocksView,
     *,
     page_index: int,
     global_block_start: int | None = None,

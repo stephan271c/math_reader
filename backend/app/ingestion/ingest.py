@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import logging
 from dataclasses import dataclass
 from uuid import UUID
@@ -93,7 +92,6 @@ class DocumentIngestService:
         """Create the upload-equivalent core graph from validated PDF bytes."""
 
         payload = source_pdf.payload
-        checksum = hashlib.sha256(payload).hexdigest()
         initial_status = (
             DocumentStatus.ocr_pending
             if self.settings.ocr_auto_process_on_upload
@@ -104,12 +102,14 @@ class DocumentIngestService:
             title=source_pdf.title,
             original_filename=source_pdf.filename,
             file_size=len(payload),
-            checksum_sha256=checksum,
+            checksum_sha256=source_pdf.sha256,
             status=initial_status,
         )
         document_id = document.id
         await self.artifacts.create_artifact(
-            document_id=document_id, source_pdf=payload
+            document_id=document_id,
+            source_pdf=payload,
+            source_pdf_sha256=source_pdf.sha256,
         )
         await self.projects.add_documents(project_id, [document_id])
         return document

@@ -716,6 +716,66 @@ def test_unexpected_aux_adapter_failure_is_coarse_and_nonfatal(
     )
 
 
+def test_prepared_finalization_reuses_parsed_facts_and_matches_one_shot_enrichment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\documentclass{article}"
+        r"\begin{theorem}\label{owner}Owner.\end{theorem}"
+        r"\begin{equation}\label{eq:one}x=y\end{equation}"
+        r"\begin{proof}[Proof of Theorem 4.2]Use \eqref{eq:one}.\end{proof}"
+        r"\begin{thebibliography}{9}\bibitem{key}Reference\end{thebibliography}",
+        encoding="utf-8",
+    )
+    aux = AuxCompilationResult(
+        status="available",
+        attempt_count=1,
+        engine="fixture",
+        label_to_display_number={"owner": "4.2", "eq:one": "5.1"},
+        bibliography_key_to_marker={"key": "7"},
+    )
+    expected = extract_tex_directory(tmp_path, aux_compiler=lambda _root: aux)
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+    assert prepared is not None
+    assert prepared.coordinates is not None
+    assert all(
+        not Path(fact.source_file_path).is_absolute()
+        for fact in prepared.statement_facts
+    )
+
+    def reject_stable_reparse(*args, **kwargs):
+        pytest.fail("prepared finalization repeated stable TeX parsing")
+
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "extract_reference_mentions_from_text",
+        reject_stable_reparse,
+    )
+    monkeypatch.setattr(
+        tex_extraction_module, "_proof_contracts", reject_stable_reparse
+    )
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "_statement_reference_facts",
+        reject_stable_reparse,
+    )
+
+    result = tex_extraction_module.finalize_tex_analysis(prepared, aux)
+
+    assert result == expected
+    assert result.statements[0].display_number == "4.2"
+    assert result.proof_candidates[0].ownership.status == "resolved"
+    assert any(
+        target.latex_label == "eq:one" and target.display_number == "5.1"
+        for target in result.reference_targets
+    )
+    assert any(
+        target.bibliography_key == "key" and target.citation_marker == "7"
+        for target in result.reference_targets
+    )
+
+
 def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     tmp_path: Path,
 ) -> None:

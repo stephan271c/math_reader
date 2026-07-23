@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -32,6 +33,7 @@ from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr import (
     DocumentOcrService,
+    OcrSourcePdf,
     OcrSourcePdfMissingError,
 )
 from app.ingestion.ocr_providers.contracts import (
@@ -394,6 +396,17 @@ async def test_document_ocr_service_persists_results(
     provider = _FakeProvider()
     service = DocumentOcrService(session_factory, provider=provider)
 
+    from doc_processing.selection import source_hashes
+
+    original_sha256_hex = source_hashes.sha256_hex
+
+    def reject_source_pdf_rehash(data: bytes | str) -> str:
+        if isinstance(data, bytes):
+            raise AssertionError("OCR must reuse the canonical document digest")
+        return original_sha256_hex(data)
+
+    monkeypatch.setattr(source_hashes, "sha256_hex", reject_source_pdf_rehash)
+
     await service.process_document(document_id)
 
     async with session_factory() as session:
@@ -412,6 +425,7 @@ async def test_document_ocr_service_persists_results(
                 blocks=canonical_ocr_payload("Parsed OCR", index=1),
             ),
             source_pdf=b"%PDF-1.4 fake",
+            source_pdf_sha256=hashlib.sha256(b"%PDF-1.4 fake").hexdigest(),
         )
         assert (
             artifact.ocr_markdown_sha256
@@ -671,9 +685,12 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
         provider=provider,
     )
 
-    async def load_source_pdf(loaded_document_id: UUID) -> bytes:
+    async def load_source_pdf(loaded_document_id: UUID) -> OcrSourcePdf:
         assert loaded_document_id == document_id
-        return source_pdf
+        return OcrSourcePdf(
+            payload=source_pdf,
+            sha256=hashlib.sha256(source_pdf).hexdigest(),
+        )
 
     def stage_recorder(recorded_document_id: UUID, correlation: object) -> _Recorder:
         assert recorded_document_id == document_id
@@ -691,6 +708,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
             blocks=expected_blocks,
         ),
         source_pdf=source_pdf,
+        source_pdf_sha256=hashlib.sha256(source_pdf).hexdigest(),
     )
     expected_hashes = expected_source.source_hashes.as_alignment_json()
     assert outcome == PipelineTaskOutcome.COMPLETED
@@ -786,6 +804,7 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
 async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     session_factory,
     app_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     source_pdf = b"%PDF mutation-isolated source"
@@ -807,12 +826,28 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     caller_blocks[0][0]["content"] = "mutated caller copy"
     caller_blocks.clear()
 
-    async with session_factory() as session:
-        await DocumentPipelineStateService(session).store_ocr_success(
-            document_id=document_id,
-            source=source,
-        )
-        await session.commit()
+    persistence_exports: list[OcrBlocksPayload] = []
+    real_copy_blocks = CanonicalOcrContent.copy_blocks
+
+    def capture_persistence_export(
+        canonical_content: CanonicalOcrContent,
+    ) -> OcrBlocksPayload:
+        exported = real_copy_blocks(canonical_content)
+        persistence_exports.append(exported)
+        return exported
+
+    with monkeypatch.context() as context:
+        context.setattr(CanonicalOcrContent, "copy_blocks", capture_persistence_export)
+        async with session_factory() as session:
+            await DocumentPipelineStateService(session).store_ocr_success(
+                document_id=document_id,
+                source=source,
+            )
+            await session.commit()
+
+    assert len(persistence_exports) == 1
+    persistence_exports[0][0][0]["content"] = "mutated persistence export"
+    assert real_copy_blocks(content) == expected_blocks
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)

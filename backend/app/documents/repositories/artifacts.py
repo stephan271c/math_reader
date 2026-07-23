@@ -106,6 +106,7 @@ class DocumentArtifactRepository:
         *,
         document_id: UUID,
         source_pdf: bytes | None = None,
+        source_pdf_sha256: str | None = None,
         ocr_markdown: str | None = None,
         ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
@@ -119,7 +120,15 @@ class DocumentArtifactRepository:
             ocr_blocks_json=ocr_blocks_json,
             rag_manifest_json=rag_manifest_json,
         )
-        set_artifact_source_hashes(artifact)
+        digests = build_artifact_source_digest_update(
+            markdown_text=ocr_markdown,
+            ocr_blocks=ocr_blocks_json,
+            source_pdf=source_pdf,
+            trusted_source_pdf_sha256=source_pdf_sha256,
+        )
+        artifact.ocr_markdown_sha256 = digests.ocr_markdown_sha256
+        artifact.ocr_blocks_sha256 = digests.ocr_blocks_sha256
+        artifact.source_pdf_sha256 = digests.source_pdf_sha256
         self.session.add(artifact)
         await self.session.flush()
         await self.session.refresh(artifact)

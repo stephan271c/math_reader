@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import hashlib
 import logging
 from typing import Any, Protocol
 from uuid import UUID
@@ -94,10 +93,14 @@ def arxiv_import_stage_recorder(
     )
 
 
-def pdf_download_payload(payload: bytes) -> dict[str, object]:
+def pdf_download_payload(
+    *,
+    byte_count: int,
+    sha256: str,
+) -> dict[str, object]:
     return {
-        "remote_pdf_byte_count": len(payload),
-        "remote_pdf_sha256": hashlib.sha256(payload).hexdigest(),
+        "remote_pdf_byte_count": byte_count,
+        "remote_pdf_sha256": sha256,
     }
 
 

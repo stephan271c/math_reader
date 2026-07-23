@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
+    OcrBlocksView,
     iter_ocr_page_blocks,
     parse_external_ocr_blocks_payload,
 )
@@ -35,8 +36,8 @@ class CanonicalOcrContent:
 
         if _construction_token is not _CONSTRUCTION_TOKEN:
             raise TypeError(
-                "CanonicalOcrContent must be built through from_admitted() "
-                "or from_external()."
+                "CanonicalOcrContent must be built through from_admitted(), "
+                "from_owned_admitted(), or from_external()."
             )
 
         if not isinstance(markdown, str) or not markdown.strip():
@@ -58,12 +59,14 @@ class CanonicalOcrContent:
         )
 
     @classmethod
-    def _from_owned(
+    def from_owned_admitted(
         cls,
         *,
         markdown: str,
         blocks: OcrBlocksPayload,
     ) -> CanonicalOcrContent:
+        """Take sole ownership of a freshly admitted canonical block graph."""
+
         return cls(
             _construction_token=_CONSTRUCTION_TOKEN,
             markdown=markdown,
@@ -79,7 +82,7 @@ class CanonicalOcrContent:
     ) -> CanonicalOcrContent:
         """Own canonical blocks already admitted by a typed provider adapter."""
 
-        return cls._from_owned(markdown=markdown, blocks=deepcopy(blocks))
+        return cls.from_owned_admitted(markdown=markdown, blocks=deepcopy(blocks))
 
     @classmethod
     def from_external(
@@ -92,7 +95,7 @@ class CanonicalOcrContent:
 
         if not isinstance(markdown, str):
             raise ValueError("OCR markdown output was empty.")
-        return cls._from_owned(
+        return cls.from_owned_admitted(
             markdown=markdown,
             blocks=parse_external_ocr_blocks_payload(blocks),
         )
@@ -101,3 +104,8 @@ class CanonicalOcrContent:
         """Return a mutable JSON-safe copy for an explicit consumer boundary."""
 
         return deepcopy(self._blocks)
+
+    def borrow_blocks(self) -> OcrBlocksView:
+        """Borrow blocks for trusted process-local reads; do not mutate them."""
+
+        return self._blocks

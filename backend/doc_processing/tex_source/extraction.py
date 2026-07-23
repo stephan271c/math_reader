@@ -5,9 +5,10 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
+from types import MappingProxyType
 from typing import Literal, cast
 
 from doc_processing.latex_utils.references.normalization import (
@@ -65,6 +66,7 @@ from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
+from .reference_linking.mention_contracts import ReferenceMention
 from .reference_linking.target_index import (
     ReferenceTargetIndex,
     StatementReferenceFacts,
@@ -95,6 +97,53 @@ _RAW_ENVIRONMENT_TOKEN_RE = re.compile(
     r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
     re.IGNORECASE,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTexAnalysis:
+    """Path-independent structural facts awaiting volatile AUX enrichment."""
+
+    graph: SourceGraph
+    coordinates: SourceCoordinateIndex
+    source_texts: Mapping[str, str]
+    source_line_starts: Mapping[str, tuple[int, ...]]
+    statement_facts: tuple[ParsedStatementFact, ...]
+    proof_candidates: tuple[TexProofCandidate, ...]
+    statement_reference_facts: tuple[StatementReferenceFacts, ...]
+    statement_aux_labels: tuple[tuple[SourceLabelKey, ...], ...]
+    reference_facts: tuple[ParsedReferenceObjectFact, ...]
+    equation_explicit_numbers: Mapping[str, tuple[str, ...]]
+    owner_mentions: Mapping[
+        tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]
+    ]
+    bibliography_source_texts: Mapping[str, str]
+    bibliography_source_line_starts: Mapping[str, tuple[int, ...]]
+    bibliography_source_keys: frozenset[str]
+    bibliography_source_key_by_casefold: Mapping[str, str | None]
+    non_math_label_scopes: Mapping[str, str]
+    reference_policy: ReferencePolicy
+    diagnostics: tuple[TexSourceDiagnostic, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "source_texts",
+            "source_line_starts",
+            "owner_mentions",
+            "equation_explicit_numbers",
+            "bibliography_source_texts",
+            "bibliography_source_line_starts",
+            "bibliography_source_key_by_casefold",
+            "non_math_label_scopes",
+        ):
+            object.__setattr__(
+                self,
+                field_name,
+                MappingProxyType(dict(getattr(self, field_name))),
+            )
+        if any(
+            Path(fact.source_file_path).is_absolute() for fact in self.statement_facts
+        ):
+            raise ValueError("prepared TeX analysis cannot retain host-absolute paths")
 
 
 def _line_span(line_starts: tuple[int, ...], start: int, end: int) -> tuple[int, int]:
@@ -732,26 +781,20 @@ def _canonical_parser_targets(
     return tuple(targets)
 
 
-def _resolve_owner_mentions(
-    *,
+type _ReferenceOwner = tuple[
+    ReferenceOwnerKind,
+    str,
+    str,
+    TexSourceSpan,
+    TexDocumentPosition,
+]
+
+
+def _reference_owners(
     statements: tuple[TexStatement, ...],
     proofs: tuple[TexProofCandidate, ...],
-    target_index: ReferenceTargetIndex,
-    reference_policy: ReferencePolicy,
-    aux_compile_available: bool,
-    source_texts: Mapping[str, str],
-    source_line_starts: Mapping[str, tuple[int, ...]],
-    coordinates: SourceCoordinateIndex,
-) -> tuple[tuple[TexReferenceMention, ...], tuple[TexReferenceTarget, ...]]:
-    """Parse, resolve, and construct canonical mentions in one pass."""
-    resolution_policy = ReferenceResolutionPolicy(
-        reference_scope=reference_policy.reference_scope,
-        aux_compile_available=aux_compile_available,
-        allow_non_math_targets=reference_policy.reference_scope != "math",
-    )
-    owners: list[
-        tuple[ReferenceOwnerKind, str, str, TexSourceSpan, TexDocumentPosition]
-    ] = []
+) -> list[_ReferenceOwner]:
+    owners: list[_ReferenceOwner] = []
     owners.extend(
         (
             "statement",
@@ -775,13 +818,51 @@ def _resolve_owner_mentions(
         for proof in proofs
     )
     owners.sort(key=lambda item: (item[4], item[0], item[1]))
+    return owners
 
+
+def _parse_owner_mentions(
+    statements: tuple[TexStatement, ...],
+    proofs: tuple[TexProofCandidate, ...],
+    reference_policy: ReferencePolicy,
+) -> dict[tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]]:
+    return {
+        (owner_kind, owner_id): tuple(
+            replace(mention, metadata=MappingProxyType(dict(mention.metadata)))
+            for mention in extract_reference_mentions_from_text(
+                raw_tex,
+                reference_policy=reference_policy,
+            )
+        )
+        for owner_kind, owner_id, raw_tex, _, _ in _reference_owners(statements, proofs)
+    }
+
+
+def _resolve_owner_mentions(
+    *,
+    statements: tuple[TexStatement, ...],
+    proofs: tuple[TexProofCandidate, ...],
+    target_index: ReferenceTargetIndex,
+    reference_policy: ReferencePolicy,
+    aux_compile_available: bool,
+    source_texts: Mapping[str, str],
+    source_line_starts: Mapping[str, tuple[int, ...]],
+    coordinates: SourceCoordinateIndex,
+    owner_mentions: Mapping[
+        tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]
+    ],
+) -> tuple[tuple[TexReferenceMention, ...], tuple[TexReferenceTarget, ...]]:
+    """Parse, resolve, and construct canonical mentions in one pass."""
+    resolution_policy = ReferenceResolutionPolicy(
+        reference_scope=reference_policy.reference_scope,
+        aux_compile_available=aux_compile_available,
+        allow_non_math_targets=reference_policy.reference_scope != "math",
+    )
     resolved: list[TexReferenceMention] = []
-    for owner_kind, owner_id, raw_tex, owner_span, owner_position in owners:
-        for mention in extract_reference_mentions_from_text(
-            raw_tex,
-            reference_policy=reference_policy,
-        ):
+    for owner_kind, owner_id, raw_tex, owner_span, owner_position in _reference_owners(
+        statements, proofs
+    ):
+        for mention in owner_mentions[(owner_kind, owner_id)]:
             if mention.char_start is None or mention.char_end is None:
                 raise ValueError("reference parser did not provide a raw source span")
             if raw_tex[mention.char_start : mention.char_end] != mention.raw_text:
@@ -927,36 +1008,18 @@ def _unavailable_result(
     )
 
 
-def extract_tex_directory(
+def prepare_tex_directory(
     source_root: Path,
     *,
-    aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
-) -> TexExtractionResult:
-    """Extract typed statements and reference evidence from one explicit tree.
-
-    AUX enrichment, when configured, gets the full materialized source tree.
-    Its typed failure or partial result never prevents structural TeX
-    extraction; source-selection diagnostics are observability, not control
-    state for the compiler. The compiler owns detailed normal attempt failures;
-    this outer boundary intentionally contains an unexpected optional-adapter
-    exception as one coarse contract diagnostic so structural extraction remains
-    available without pretending the failed adapter returned attempt history.
-    """
+) -> PreparedTexAnalysis | None:
+    """Prepare deterministic source facts without retaining ``source_root``."""
 
     analysis = _analyze_source_tree(source_root)
     if analysis is None:
-        return _unavailable_result(
-            (
-                TexSourceDiagnostic(
-                    code="tex_source_missing",
-                    message="source tree contains no readable TeX files",
-                ),
-            )
-        )
+        return None
     graph = analysis.graph
     coordinates = SourceCoordinateIndex.from_graph(graph)
-    diagnostics = list(graph.diagnostics)
     source_texts = {
         relative: analysis.files[relative].text for relative in graph.reachable_files
     }
@@ -1006,7 +1069,7 @@ def extract_tex_directory(
         statement_facts.extend(
             parse_statement_facts(
                 raw_text,
-                source_root / relative,
+                Path(relative),
                 normalized_content=normalized_source.text,
                 normalized_to_raw=normalized_source.raw_boundaries,
                 source_file_rel=relative,
@@ -1020,30 +1083,17 @@ def extract_tex_directory(
         statement_facts,
         coordinates=coordinates,
     )
-
-    aux = AuxCompilationResult()
-    if aux_compiler is not None:
-        try:
-            aux = aux_compiler(source_root)
-        except Exception as exc:
-            # Optional adapter containment: there is no typed per-attempt state to
-            # recover when a custom compiler raises instead of returning a result.
-            aux = AuxCompilationResult(
-                status="failed",
-                had_errors=True,
-                diagnostics=(
-                    TexSourceDiagnostic(
-                        code="aux_compiler_contract_failure",
-                        message=f"AUX compiler adapter failed: {exc.__class__.__name__}",
-                    ),
-                ),
-            )
-    statements = _canonical_statements(
-        statement_facts, source_texts, source_line_starts, aux
+    effective_policy = reference_policy or ReferencePolicy()
+    structural_aux = AuxCompilationResult()
+    structural_statements = _canonical_statements(
+        statement_facts,
+        source_texts,
+        source_line_starts,
+        structural_aux,
     )
-    proofs = _proof_contracts(
+    proof_candidates = _proof_contracts(
         facts=statement_facts,
-        statements=statements,
+        statements=structural_statements,
         source_texts=source_texts,
         source_line_starts=source_line_starts,
         normalized_sources=normalized_sources,
@@ -1051,32 +1101,79 @@ def extract_tex_directory(
         graph=graph,
         coordinates=coordinates,
     )
-    blocked_spans = _collect_blocked_spans(statement_facts)
-    reference_facts: list[ParsedReferenceObjectFact] = []
-    for relative, content in normalized_texts.items():
-        reference_facts.extend(
-            extract_equation_candidates(
-                content,
-                source_file=Path(relative).name,
-                source_file_rel=relative,
-                blocked_spans=blocked_spans.get(relative, []),
-                aux_label_to_number=dict(aux.label_to_display_number),
-                raw_tex_content=source_texts[relative],
-                normalized_to_raw=normalized_sources[relative].raw_boundaries,
-                raw_lines=source_lines[relative],
-                raw_line_starts=source_line_starts[relative],
-                structural_scan=structural_scans[relative],
+    statement_reference_facts = _statement_reference_facts(
+        statement_facts,
+        structural_statements,
+        source_texts,
+        normalized_sources,
+        structural_scans,
+        structural_aux.label_to_display_number,
+    )
+    statement_aux_labels = tuple(
+        tuple(
+            dict.fromkeys(
+                label
+                for raw_label in LABEL_RE.findall(
+                    "\n".join(value for value in (fact.statement, fact.proof) if value)
+                )
+                if (label := normalize_source_label_key(raw_label)) is not None
             )
         )
+        for fact in statement_facts
+    )
+    owner_mentions = _parse_owner_mentions(
+        structural_statements,
+        proof_candidates,
+        effective_policy,
+    )
+    blocked_spans = _collect_blocked_spans(statement_facts)
+    reference_facts: list[ParsedReferenceObjectFact] = []
+    equation_explicit_numbers: dict[str, tuple[str, ...]] = {}
+    for relative, content in normalized_texts.items():
+        normalized_source = normalized_sources[relative]
+        structural_scan = structural_scans[relative]
+        equation_facts = extract_equation_candidates(
+            content,
+            source_file=Path(relative).name,
+            source_file_rel=relative,
+            blocked_spans=blocked_spans.get(relative, []),
+            aux_label_to_number={},
+            raw_tex_content=source_texts[relative],
+            normalized_to_raw=normalized_source.raw_boundaries,
+            raw_lines=source_lines[relative],
+            raw_line_starts=source_line_starts[relative],
+            structural_scan=structural_scan,
+        )
+        equation_environment_by_raw_span = {
+            normalized_source.raw_span(environment.start, environment.end): environment
+            for environment in structural_scan.environments
+            if environment.base_name in EQUATION_ENV_NAMES
+        }
+        for fact in equation_facts:
+            if fact.char_span is None:
+                raise ValueError("prepared equation fact has no source coordinates")
+            environment = equation_environment_by_raw_span.get(fact.char_span)
+            if environment is None:
+                raise ValueError("equation fact has no prepared structural environment")
+            body_start, body_end = normalized_source.raw_span(
+                environment.body_start,
+                environment.body_end,
+            )
+            explicit_numbers: list[str] = []
+            for raw_tag in TAG_RE.findall(source_texts[relative][body_start:body_end]):
+                normalized = normalize_reference_label_canonical(raw_tag)
+                if normalized and normalized not in explicit_numbers:
+                    explicit_numbers.append(normalized)
+            equation_explicit_numbers[fact.semantic_id] = tuple(explicit_numbers)
+        reference_facts.extend(equation_facts)
     bibliography_registry = extract_bibliography_registry(
         source_root,
         source_texts,
-        dict(aux.bibliography_key_to_marker),
+        {},
         source_graph=graph,
         source_comment_masks=source_comment_masks,
         source_line_starts=source_line_starts,
     )
-    effective_policy = reference_policy or ReferencePolicy()
     non_math_label_scopes = collect_non_math_label_scopes(source_texts)
     reference_facts.extend(
         collect_non_math_label_objects(
@@ -1097,28 +1194,176 @@ def extract_tex_directory(
         for facts in bibliography_registry.candidates_by_key.values()
         for fact in facts
     )
-    reference_facts.extend(
-        ParsedReferenceObjectFact(
-            target_kind="bibliography",
-            semantic_id=f"aux-bibliography:{key}",
-            source_file_rel="_aux",
-            raw_tex=f"@aux{{{key}}}",
-            bibliography_key=str(key),
-            citation_marker=str(marker),
-            bibliography_resolution_id=f"bibliography-key:{key}",
-            provenance="aux_bibcite",
-        )
-        for key, marker in aux.bibliography_key_to_marker.items()
-        if bibliography_registry.compatible_source_key(str(key)) is None
+
+    return PreparedTexAnalysis(
+        graph=graph,
+        coordinates=coordinates,
+        source_texts=source_texts,
+        source_line_starts=source_line_starts,
+        statement_facts=tuple(statement_facts),
+        proof_candidates=proof_candidates,
+        statement_reference_facts=statement_reference_facts,
+        statement_aux_labels=statement_aux_labels,
+        reference_facts=tuple(reference_facts),
+        equation_explicit_numbers=equation_explicit_numbers,
+        owner_mentions=owner_mentions,
+        bibliography_source_texts=bibliography_registry.source_texts,
+        bibliography_source_line_starts=bibliography_registry.source_line_starts,
+        bibliography_source_keys=frozenset(bibliography_registry.first_by_key),
+        bibliography_source_key_by_casefold=(
+            bibliography_registry.source_key_by_casefold
+        ),
+        non_math_label_scopes=non_math_label_scopes,
+        reference_policy=effective_policy,
+        diagnostics=graph.diagnostics,
     )
-    parser_source_texts = {**source_texts, **bibliography_registry.source_texts}
+
+
+def _aux_marker_by_casefold(aux: AuxCompilationResult) -> dict[str, str | None]:
+    markers: dict[str, str | None] = {}
+    for key, marker in aux.bibliography_key_to_marker.items():
+        folded = key.casefold()
+        markers[folded] = None if folded in markers else marker
+    return markers
+
+
+def _enriched_reference_facts(
+    prepared: PreparedTexAnalysis,
+    aux: AuxCompilationResult,
+) -> list[ParsedReferenceObjectFact]:
+    marker_by_casefold = _aux_marker_by_casefold(aux)
+    enriched: list[ParsedReferenceObjectFact] = []
+    for fact in prepared.reference_facts:
+        if fact.target_kind == "equation":
+            display_numbers = list(prepared.equation_explicit_numbers[fact.semantic_id])
+            for label in fact.latex_labels:
+                source_label = normalize_source_label_key(label)
+                if source_label is None:
+                    continue
+                mapped = normalize_reference_label_canonical(
+                    aux.label_to_display_number.get(source_label)
+                )
+                if mapped and mapped not in display_numbers:
+                    display_numbers.append(mapped)
+            enriched.append(
+                replace(fact, display_numbers=tuple(display_numbers))
+                if display_numbers
+                else fact
+            )
+            continue
+        if fact.target_kind == "bibliography":
+            key = cast(str, fact.bibliography_key)
+            marker = aux.bibliography_key_to_marker.get(key)
+            if marker is None:
+                marker = marker_by_casefold.get(key.casefold())
+            enriched.append(replace(fact, citation_marker=marker))
+            continue
+        enriched.append(fact)
+
+    for key, marker in aux.bibliography_key_to_marker.items():
+        compatible_key = (
+            key
+            if key in prepared.bibliography_source_keys
+            else prepared.bibliography_source_key_by_casefold.get(key.casefold())
+        )
+        if compatible_key is not None:
+            continue
+        enriched.append(
+            ParsedReferenceObjectFact(
+                target_kind="bibliography",
+                semantic_id=f"aux-bibliography:{key}",
+                source_file_rel="_aux",
+                raw_tex=f"@aux{{{key}}}",
+                bibliography_key=key,
+                citation_marker=marker,
+                bibliography_resolution_id=f"bibliography-key:{key}",
+                provenance="aux_bibcite",
+            )
+        )
+    return enriched
+
+
+def _finalized_proofs(
+    prepared: PreparedTexAnalysis,
+    statements: tuple[TexStatement, ...],
+) -> tuple[TexProofCandidate, ...]:
+    if not any(
+        proof.ownership.claim_kind == "visible" for proof in prepared.proof_candidates
+    ):
+        return prepared.proof_candidates
+    number_index = _owner_number_index(statements)
+    proofs: list[TexProofCandidate] = []
+    for proof in prepared.proof_candidates:
+        if proof.ownership.claim_kind != "visible":
+            proofs.append(proof)
+            continue
+        position = proof.document_position or TexDocumentPosition(
+            proof.source_order, proof.span.char_start
+        )
+        ownership = _ownership_from_title(
+            title=proof.title,
+            proof_position=position,
+            label_index={},
+            number_index=number_index,
+        )
+        proofs.append(replace(proof, ownership=ownership))
+    return tuple(proofs)
+
+
+def _finalized_statement_reference_facts(
+    prepared: PreparedTexAnalysis,
+    statements: tuple[TexStatement, ...],
+    aux: AuxCompilationResult,
+) -> tuple[StatementReferenceFacts, ...]:
+    result: list[StatementReferenceFacts] = []
+    for base, statement, aux_labels in zip(
+        prepared.statement_reference_facts,
+        statements,
+        prepared.statement_aux_labels,
+        strict=True,
+    ):
+        equation_numbers = list(base.equation_numbers)
+        for label in aux_labels:
+            mapped = aux.label_to_display_number.get(label)
+            if mapped and mapped not in equation_numbers:
+                equation_numbers.append(mapped)
+        result.append(
+            replace(
+                base,
+                locator=statement.display_number,
+                equation_numbers=tuple(equation_numbers),
+            )
+        )
+    return tuple(result)
+
+
+def finalize_tex_analysis(
+    prepared: PreparedTexAnalysis,
+    aux: AuxCompilationResult,
+) -> TexExtractionResult:
+    """Build one public result from stable facts and one typed AUX outcome."""
+
+    graph = prepared.graph
+    coordinates = prepared.coordinates
+    statement_facts = list(prepared.statement_facts)
+    statements = _canonical_statements(
+        statement_facts,
+        prepared.source_texts,
+        prepared.source_line_starts,
+        aux,
+    )
+    proofs = _finalized_proofs(prepared, statements)
+    parser_source_texts = {
+        **prepared.source_texts,
+        **prepared.bibliography_source_texts,
+    }
     parser_line_starts = {
-        **source_line_starts,
-        **bibliography_registry.source_line_starts,
+        **prepared.source_line_starts,
+        **prepared.bibliography_source_line_starts,
     }
     parser_targets = _canonical_parser_targets(
         statements=statements,
-        facts=reference_facts,
+        facts=_enriched_reference_facts(prepared, aux),
         aux_label_to_number=aux.label_to_display_number,
         source_texts=parser_source_texts,
         graph=graph,
@@ -1128,30 +1373,28 @@ def extract_tex_directory(
     target_index = build_tex_reference_target_index(
         statements,
         parser_targets=parser_targets,
-        non_math_label_scopes=non_math_label_scopes,
+        non_math_label_scopes=prepared.non_math_label_scopes,
         aux_label_to_number=aux.label_to_display_number,
-        statement_reference_facts=_statement_reference_facts(
-            statement_facts,
+        statement_reference_facts=_finalized_statement_reference_facts(
+            prepared,
             statements,
-            source_texts,
-            normalized_sources,
-            structural_scans,
-            aux.label_to_display_number,
+            aux,
         ),
     )
     mentions, targets = _resolve_owner_mentions(
         statements=statements,
         proofs=proofs,
         target_index=target_index,
-        reference_policy=effective_policy,
+        reference_policy=prepared.reference_policy,
         aux_compile_available=aux.mappings_available,
-        source_texts=source_texts,
-        source_line_starts=source_line_starts,
+        source_texts=prepared.source_texts,
+        source_line_starts=prepared.source_line_starts,
         coordinates=coordinates,
+        owner_mentions=prepared.owner_mentions,
     )
     status = (
         "partial"
-        if any(item.severity == "error" for item in diagnostics)
+        if any(item.severity == "error" for item in prepared.diagnostics)
         else "available"
     )
     return TexExtractionResult(
@@ -1166,19 +1409,80 @@ def extract_tex_directory(
         reference_mentions=mentions,
         reference_targets=targets,
         aux=aux,
-        diagnostics=_bounded_diagnostics([*diagnostics, *aux.diagnostics]),
+        diagnostics=_bounded_diagnostics([*prepared.diagnostics, *aux.diagnostics]),
     )
 
 
-def extract_tex_source(
+def _run_optional_aux_compiler(
+    source_root: Path,
+    aux_compiler: AuxCompiler | None,
+) -> AuxCompilationResult:
+    if aux_compiler is None:
+        return AuxCompilationResult()
+    try:
+        return aux_compiler(source_root)
+    except Exception as exc:
+        # A raised adapter has no typed per-attempt state to preserve.
+        return AuxCompilationResult(
+            status="failed",
+            had_errors=True,
+            diagnostics=(
+                TexSourceDiagnostic(
+                    code="aux_compiler_contract_failure",
+                    message=f"AUX compiler adapter failed: {exc.__class__.__name__}",
+                ),
+            ),
+        )
+
+
+def finalize_tex_directory(
+    prepared: PreparedTexAnalysis,
+    source_root: Path,
+    *,
+    aux_compiler: AuxCompiler | None = None,
+) -> TexExtractionResult:
+    """Finalize prepared facts through the owned optional AUX boundary."""
+
+    return finalize_tex_analysis(
+        prepared,
+        _run_optional_aux_compiler(source_root, aux_compiler),
+    )
+
+
+def extract_tex_directory(
+    source_root: Path,
+    *,
+    aux_compiler: AuxCompiler | None = None,
+    reference_policy: ReferencePolicy | None = None,
+) -> TexExtractionResult:
+    """Prepare and AUX-enrich one explicit source tree."""
+
+    prepared = prepare_tex_directory(source_root, reference_policy=reference_policy)
+    if prepared is None:
+        return _unavailable_result(
+            (
+                TexSourceDiagnostic(
+                    code="tex_source_missing",
+                    message="source tree contains no readable TeX files",
+                ),
+            )
+        )
+    return finalize_tex_directory(
+        prepared,
+        source_root,
+        aux_compiler=aux_compiler,
+    )
+
+
+def prepare_tex_source(
     archive_path: Path,
     workspace: Path,
     *,
     limits: ArchiveLimits | None = None,
-    aux_compiler: AuxCompiler | None = None,
     reference_policy: ReferencePolicy | None = None,
-) -> TexExtractionResult:
-    """Materialize one source payload and extract a typed result."""
+    cached_analysis: PreparedTexAnalysis | None = None,
+) -> PreparedTexAnalysis | TexExtractionResult:
+    """Materialize one payload and return matched cached or freshly prepared facts."""
 
     source_root = workspace / "source"
     materialized = materialize_source_archive(
@@ -1193,15 +1497,58 @@ def extract_tex_source(
         )
     source_root = materialized.source_root
     assert source_root is not None
-    return extract_tex_directory(
-        source_root,
-        aux_compiler=aux_compiler,
+    if cached_analysis is not None:
+        if (
+            reference_policy is not None
+            and cached_analysis.reference_policy != reference_policy
+        ):
+            raise ValueError("cached TeX analysis uses a different reference policy")
+        return cached_analysis
+    prepared = prepare_tex_directory(source_root, reference_policy=reference_policy)
+    if prepared is None:
+        return _unavailable_result(
+            (
+                TexSourceDiagnostic(
+                    code="tex_source_missing",
+                    message="source tree contains no readable TeX files",
+                ),
+            )
+        )
+    return prepared
+
+
+def extract_tex_source(
+    archive_path: Path,
+    workspace: Path,
+    *,
+    limits: ArchiveLimits | None = None,
+    aux_compiler: AuxCompiler | None = None,
+    reference_policy: ReferencePolicy | None = None,
+) -> TexExtractionResult:
+    """Materialize, prepare, and AUX-enrich one source payload."""
+
+    prepared = prepare_tex_source(
+        archive_path,
+        workspace,
+        limits=limits,
         reference_policy=reference_policy,
+    )
+    if isinstance(prepared, TexExtractionResult):
+        return prepared
+    return finalize_tex_directory(
+        prepared,
+        workspace / "source",
+        aux_compiler=aux_compiler,
     )
 
 
 __all__ = [
+    "PreparedTexAnalysis",
     "TEX_EXTRACTION_SCHEMA_VERSION",
     "extract_tex_directory",
     "extract_tex_source",
+    "finalize_tex_analysis",
+    "finalize_tex_directory",
+    "prepare_tex_directory",
+    "prepare_tex_source",
 ]

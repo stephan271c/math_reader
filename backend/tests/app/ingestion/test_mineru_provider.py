@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
@@ -321,6 +322,129 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
     assert "inline ![](images/inline.png) stays\r\n" in result.content.markdown
     assert result.content.copy_blocks()[0][0]["content"] == "before"
     assert raw_text_span["content"] == "before\x00"
+
+
+def test_nuls_are_removed_only_from_admitted_textual_members() -> None:
+    markdown = (
+        "pl\x00ain\n\n"
+        "$x\x00_y$\n\n"
+        "[lab\x00el](https://exa\x00mple.test)\n\n"
+        "$$\nz\x00 = 1\n$$\n\n"
+        "```py\x00thon\nprint\x00(1)\n```\n\n"
+        "<ta\x00ble><tr><td>A</td></tr></table>\n\n"
+        "recognized\x00 image"
+    )
+    payload = [
+        [
+            _block("paragraph", _spans("paragraph_content", _text("pl\x00ain"))),
+            _block(
+                "paragraph",
+                _spans(
+                    "paragraph_content",
+                    {"type": "equation_inline", "content": "x\x00_y"},
+                ),
+            ),
+            _block(
+                "paragraph",
+                _spans(
+                    "paragraph_content",
+                    {
+                        "type": "hyperlink",
+                        "content": "lab\x00el",
+                        "url": "https://exa\x00mple.test",
+                    },
+                ),
+            ),
+            _block(
+                "equation_interline",
+                {"math_content": "z\x00 = 1", "math_type": "latex"},
+            ),
+            _block(
+                "code",
+                {
+                    "code_content": [_text("print\x00(1)")],
+                    "code_language": "py\x00thon",
+                },
+            ),
+            _block(
+                "table",
+                {"html": "<ta\x00ble><tr><td>A</td></tr></table>"},
+            ),
+            _block("image", {"content": "recognized\x00 image"}),
+        ]
+    ]
+    original_payload = deepcopy(payload)
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=payload,
+        invocation=_invocation(),
+    )
+
+    assert "\x00" not in result.content.markdown
+    assert all(
+        "\x00" not in block["content"] for block in result.content.copy_blocks()[0]
+    )
+    assert payload == original_payload
+
+
+def test_normalization_does_not_traverse_ignored_subtrees() -> None:
+    class TraversalRejectingDict(dict[str, object]):
+        def items(self):
+            raise AssertionError("ignored provider subtree was traversed")
+
+    ignored = TraversalRejectingDict({"opaque": "ignored\x00value"})
+    result = normalize_mineru_output(
+        markdown="body",
+        content_list=[
+            [
+                _block("page_header", ignored),
+                {
+                    **_block(
+                        "paragraph",
+                        _spans("paragraph_content", _text("body")),
+                    ),
+                    "future": ignored,
+                },
+            ]
+        ],
+        invocation=_invocation(),
+    )
+
+    assert result.content.copy_blocks()[0][0]["content"] == "body"
+    assert ignored["opaque"] == "ignored\x00value"
+
+
+def test_mineru_ownership_transfer_avoids_canonical_pages_deepcopy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transferred: list[object] = []
+    owned_factory = ocr_content_module.CanonicalOcrContent.from_owned_admitted.__func__
+
+    def record_owned_factory(cls, *, markdown: str, blocks):
+        transferred.append(blocks)
+        return owned_factory(cls, markdown=markdown, blocks=blocks)
+
+    def unexpected_deepcopy(payload: object):
+        raise AssertionError(f"fresh MinerU blocks were deep-copied: {payload!r}")
+
+    monkeypatch.setattr(
+        ocr_content_module.CanonicalOcrContent,
+        "from_owned_admitted",
+        classmethod(record_owned_factory),
+    )
+    monkeypatch.setattr(ocr_content_module, "deepcopy", unexpected_deepcopy)
+
+    result = normalize_mineru_output(
+        markdown="body",
+        content_list=[
+            [_block("paragraph", _spans("paragraph_content", _text("body")))]
+        ],
+        invocation=_invocation(),
+    )
+
+    assert len(transferred) == 1
+    assert result.content.borrow_blocks() is transferred[0]
 
 
 @pytest.mark.parametrize(
@@ -816,7 +940,14 @@ def test_extra_provider_fields_and_unused_nested_values_are_ignored() -> None:
     ("payload", "message"),
     [
         ([], "at least one page"),
+        (([],), "must be a list"),
         ([[{"type": "paragraph"}]], "malformed shape"),
+        ([[{"ty\x00pe": "paragraph"}]], "malformed shape"),
+        ([[_block("para\x00graph", {})]], "unsupported value"),
+        (
+            [[_block("paragraph", {"paragraph_content": (_text("body"),)})]],
+            "must be a list",
+        ),
         (
             [
                 [

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 from http import HTTPStatus
 from io import BytesIO
+from types import SimpleNamespace
 
 from fastapi import UploadFile
 import pymupdf
@@ -9,6 +11,7 @@ import pytest
 from starlette.datastructures import Headers
 
 from app.documents.exceptions import InvalidPdfUploadError
+from app.documents import pdf_uploads
 from app.documents.pdf_uploads import (
     ValidatedAnnotatedPdfUpload,
     ValidatedSourcePdf,
@@ -73,6 +76,7 @@ async def test_source_pdf_upload_accepts_valid_pdf() -> None:
     assert upload.title == "Paper Title"
     assert upload.payload == payload
     assert upload.page_count == 1
+    assert upload.sha256 == hashlib.sha256(payload).hexdigest()
 
 
 def test_source_pdf_bytes_use_the_same_validation_contract() -> None:
@@ -89,6 +93,47 @@ def test_source_pdf_bytes_use_the_same_validation_contract() -> None:
     assert source.title == "Metadata title"
     assert source.payload == payload
     assert source.page_count == 1
+    assert source.sha256 == hashlib.sha256(payload).hexdigest()
+
+
+def test_source_pdf_bytes_reuse_a_trusted_acquisition_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _one_page_pdf()
+    trusted_sha256 = hashlib.sha256(payload).hexdigest()
+
+    def fail_rehash(payload: bytes) -> object:
+        del payload
+        raise AssertionError("trusted acquired PDF must not be hashed again")
+
+    monkeypatch.setattr(
+        pdf_uploads,
+        "hashlib",
+        SimpleNamespace(sha256=fail_rehash),
+    )
+
+    source = ValidatedSourcePdf.from_bytes(
+        payload,
+        filename="exact-version.pdf",
+        title="Metadata title",
+        max_size_bytes=len(payload),
+        trusted_sha256=trusted_sha256,
+    )
+
+    assert source.sha256 == trusted_sha256
+
+
+def test_source_pdf_bytes_reject_noncanonical_trusted_digest() -> None:
+    payload = _one_page_pdf()
+
+    with pytest.raises(ValueError, match="lowercase SHA-256"):
+        ValidatedSourcePdf.from_bytes(
+            payload,
+            filename="exact-version.pdf",
+            title="Metadata title",
+            max_size_bytes=len(payload),
+            trusted_sha256="A" * 64,
+        )
 
 
 async def test_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None:

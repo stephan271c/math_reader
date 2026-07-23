@@ -163,6 +163,63 @@ def test_alignment_source_hashes_allow_blank_page_with_retained_ocr_elsewhere() 
     assert snapshot.source_hashes == source_hashes
 
 
+def test_alignment_snapshot_reuses_canonical_source_pdf_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = CanonicalOcrContent.from_admitted(
+        markdown="Canonical OCR",
+        blocks=[[_ocr_block(index=0, content="Canonical OCR")]],
+    )
+    canonical_digest = "d" * 64
+
+    from doc_processing.selection import source_hashes
+
+    original_sha256_hex = source_hashes.sha256_hex
+
+    def reject_source_pdf_rehash(data: bytes | str) -> str:
+        if isinstance(data, bytes):
+            raise AssertionError("canonical source PDF must not be hashed again")
+        return original_sha256_hex(data)
+
+    monkeypatch.setattr(source_hashes, "sha256_hex", reject_source_pdf_rehash)
+
+    snapshot = AlignmentSourceSnapshot(
+        content=content,
+        source_pdf=b"%PDF-1.4 canonical",
+        source_pdf_sha256=canonical_digest,
+    )
+
+    assert snapshot.source_hashes.source_pdf_sha256 == canonical_digest
+
+
+def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    markdown_text = "Borrowed canonical OCR."
+    source_pdf = _build_pdf_bytes([markdown_text])
+    content = CanonicalOcrContent.from_admitted(
+        markdown=markdown_text,
+        blocks=_ocr_blocks_for_pdf_text(source_pdf, markdown_text),
+    )
+    real_copy_blocks = CanonicalOcrContent.copy_blocks
+    blocks_before = real_copy_blocks(content)
+
+    def unexpected_copy(_content: CanonicalOcrContent) -> OcrBlocksPayload:
+        raise AssertionError("read-only OCR consumer requested a mutable copy")
+
+    monkeypatch.setattr(CanonicalOcrContent, "copy_blocks", unexpected_copy)
+
+    source = AlignmentSourceSnapshot(content=content, source_pdf=source_pdf)
+    shards = list(iter_alignment_page_shards(document_id="test-doc", source=source))
+
+    assert len(shards) == 1
+    assert shards[0].source_hashes == source.source_hashes
+    assert [line["text"] for line in shards[0].alignment_json["lines"]] == [
+        markdown_text
+    ]
+    assert real_copy_blocks(content) == blocks_before
+
+
 def _pdf_line(
     *,
     text: str,

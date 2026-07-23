@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 import html
 import re
@@ -101,10 +100,15 @@ def _as_block(value: object, *, context: str) -> RawBlock:
     return cast(RawBlock, value)
 
 
-def _as_string(value: object, *, context: str) -> str:
+def _as_string(
+    value: object,
+    *,
+    context: str,
+    strip_nuls: bool = False,
+) -> str:
     if not isinstance(value, str):
         raise MineruRuntimeError(f"{context} must be a string.")
-    return value
+    return strip_nul_chars_from_string(value) if strip_nuls else value
 
 
 def _bbox(value: object, *, context: str) -> list[int]:
@@ -176,13 +180,21 @@ def _render_spans(
         span = _as_block(raw_span, context=span_context)
         span_type = _as_string(span["type"], context=f"{span_context}.type")
         if span_type == "text":
-            content = _as_string(span["content"], context=f"{span_context}.content")
+            content = _as_string(
+                span["content"],
+                context=f"{span_context}.content",
+                strip_nuls=True,
+            )
             append(
                 _markdown_text(content) if escape_markdown_text else content,
                 span_type=span_type,
             )
         elif span_type == "equation_inline":
-            content = _as_string(span["content"], context=f"{span_context}.content")
+            content = _as_string(
+                span["content"],
+                context=f"{span_context}.content",
+                strip_nuls=True,
+            )
             if content.strip():
                 equation = (
                     html.escape(content, quote=False)
@@ -191,7 +203,11 @@ def _render_spans(
                 )
                 append(f"${equation}$", span_type=span_type)
         elif span_type == "hyperlink":
-            content = _as_string(span["content"], context=f"{span_context}.content")
+            content = _as_string(
+                span["content"],
+                context=f"{span_context}.content",
+                strip_nuls=True,
+            )
             label = _markdown_text(content)
             if "children" in span:
                 label = _render_spans(
@@ -200,7 +216,11 @@ def _render_spans(
                 )
             if not label.strip():
                 continue
-            url = _as_string(span["url"], context=f"{span_context}.url")
+            url = _as_string(
+                span["url"],
+                context=f"{span_context}.url",
+                strip_nuls=True,
+            )
             append(f"[{label}]({url})", span_type=span_type)
         else:
             raise MineruRuntimeError(
@@ -264,7 +284,11 @@ def _render_simple_block(
         expected = _list_content(content, context=context)
         label = "text"
     elif native_label == "equation_interline":
-        math = _as_string(content["math_content"], context=f"{context}.math_content")
+        math = _as_string(
+            content["math_content"],
+            context=f"{context}.math_content",
+            strip_nuls=True,
+        )
         if not math.strip():
             return None
         math_type = _as_string(content["math_type"], context=f"{context}.math_type")
@@ -301,6 +325,7 @@ def _render_code_body(
         language = _as_string(
             content.get("code_language", ""),
             context=f"{context}.code_language",
+            strip_nuls=True,
         )
         rendered_body = f"```{language}\n{body}\n```"
     else:
@@ -318,7 +343,11 @@ def _render_visual_body(
     native_label: Literal["image", "chart"],
     context: str,
 ) -> _RenderedBody | None:
-    visual_text = _as_string(content.get("content", ""), context=f"{context}.content")
+    visual_text = _as_string(
+        content.get("content", ""),
+        context=f"{context}.content",
+        strip_nuls=True,
+    )
     if not visual_text.strip():
         return None
     return (
@@ -362,6 +391,7 @@ def _render_block(
         table_html = _as_string(
             content["html"],
             context=f"{content_context}.html",
+            strip_nuls=True,
         )
         if not table_html.strip():
             return None
@@ -499,19 +529,6 @@ def _normalize_markdown(markdown: str) -> str:
     )
 
 
-def _sanitize_content_list(value: object) -> object:
-    if isinstance(value, str):
-        return strip_nul_chars_from_string(value)
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_content_list(item) for item in value]
-    if isinstance(value, Mapping):
-        return {
-            _sanitize_content_list(key): _sanitize_content_list(item)
-            for key, item in value.items()
-        }
-    return value
-
-
 def normalize_mineru_output(
     *,
     markdown: str,
@@ -525,9 +542,8 @@ def normalize_mineru_output(
         raise MineruRuntimeError(
             "MinerU Markdown output was empty after normalization."
         )
-    sanitized_content_list = _sanitize_content_list(content_list)
     try:
-        candidate_pages = _convert_v2(sanitized_content_list)
+        candidate_pages = _convert_v2(content_list)
     except (KeyError, IndexError, TypeError) as exc:
         raise MineruRuntimeError(
             "MinerU v2 content list had a malformed shape."
@@ -539,7 +555,7 @@ def normalize_mineru_output(
     )
     try:
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent.from_owned_admitted(
                 markdown=normalized_markdown,
                 blocks=blocks,
             ),

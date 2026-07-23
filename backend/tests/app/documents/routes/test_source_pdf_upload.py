@@ -105,6 +105,42 @@ async def test_upload_persists_document_and_artifact(
         assert artifact.annotation_revision == 0
 
 
+async def test_upload_reuses_validated_digest_for_initial_artifact(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doc_processing.selection import source_hashes
+
+    original_sha256_hex = source_hashes.sha256_hex
+
+    def reject_artifact_pdf_rehash(data: bytes | str) -> str:
+        if isinstance(data, bytes):
+            raise AssertionError("initial artifact must reuse the upload digest")
+        return original_sha256_hex(data)
+
+    monkeypatch.setattr(source_hashes, "sha256_hex", reject_artifact_pdf_rehash)
+    project = (await client.post("/api/v1/projects", json={"name": "Project B"})).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "Paper Title"},
+    )
+
+    assert response.status_code == 201
+    document_id = UUID(response.json()["id"])
+    expected_digest = hashlib.sha256(pdf_bytes).hexdigest()
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        assert document.checksum_sha256 == expected_digest
+        assert artifact.source_pdf_sha256 == expected_digest
+
+
 @pytest.mark.parametrize(
     ("payload", "reason"),
     [

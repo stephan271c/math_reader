@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
+import doc_processing.tex_source.extraction as tex_extraction_module
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import Settings
@@ -49,8 +50,10 @@ from tests.ocr_fixtures import canonical_ocr_payload
 @pytest.fixture(autouse=True)
 def _reset_tex_result_cache():
     tex_source_module._TEX_RESULT_CACHE.clear()
+    tex_source_module._PREPARED_TEX_CACHE.clear()
     yield
     tex_source_module._TEX_RESULT_CACHE.clear()
+    tex_source_module._PREPARED_TEX_CACHE.clear()
 
 
 def _reconciliation_summary(
@@ -236,38 +239,28 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
 
-    def stub_compile_aux(*args, **kwargs):
-        raise AssertionError("fake extractor should not invoke the compiler")
-
-    expected = _tex_result()
-
-    def fake_extract(archive_path, workspace, *, aux_compiler):
-        assert archive_path.read_bytes() == source_payload
-        assert aux_compiler.func is stub_compile_aux
-        assert set(aux_compiler.keywords) == {
+    def stub_compile_aux(source_root, **kwargs):
+        assert any(
+            path.read_bytes() == source_payload for path in source_root.rglob("*.tex")
+        )
+        assert set(kwargs) == {
             "timeout_seconds",
             "cancellation_event",
         }
-        assert aux_compiler.keywords["timeout_seconds"] == 12.5
-        assert isinstance(aux_compiler.keywords["cancellation_event"], Event)
-        return expected
+        assert kwargs["timeout_seconds"] == 12.5
+        assert isinstance(kwargs["cancellation_event"], Event)
+        return _tex_result().aux
 
     monkeypatch.setattr(
         "app.ingestion.tex_source.compile_aux",
         stub_compile_aux,
     )
-    monkeypatch.setattr(
-        "app.ingestion.tex_source.extract_tex_source",
-        fake_extract,
-    )
-
     result = await load_document_tex_result(
         session_factory,
         document_id=document_id,
         aux_timeout_seconds=12.5,
     )
 
-    assert result is expected
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
 
 
@@ -304,7 +297,7 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
     await load_document_tex_result(session_factory, document_id=document_id)
 
     assert calls == 1
-    assert repository_reads == 1
+    assert repository_reads == 2
 
 
 @pytest.mark.parametrize(
@@ -357,24 +350,189 @@ async def test_retryable_aux_result_does_not_poison_process_cache(
     assert calls == 2
 
 
-def test_tex_result_cache_is_bounded_and_retains_only_typed_results() -> None:
+async def test_retryable_aux_reuses_prepared_analysis_but_invokes_aux_twice(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    source_payload = (
+        rb"\documentclass{article}\begin{document}"
+        rb"\begin{theorem}Stable theorem.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Stable theorem.",
+        ocr_blocks_json=canonical_ocr_payload("Stable theorem.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
+    analysis_calls = 0
+    aux_calls = 0
+    original_analyze = tex_extraction_module._analyze_source_tree
+
+    def counted_analyze(*args, **kwargs):
+        nonlocal analysis_calls
+        analysis_calls += 1
+        return original_analyze(*args, **kwargs)
+
+    def retryable_aux(*args, **kwargs):
+        nonlocal aux_calls
+        aux_calls += 1
+        return AuxCompilationResult(
+            status="failed",
+            attempt_count=6,
+            had_errors=True,
+        )
+
+    monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
+    monkeypatch.setattr(tex_source_module, "compile_aux", retryable_aux)
+
+    first = await load_document_tex_result(session_factory, document_id=document_id)
+    second = await load_document_tex_result(session_factory, document_id=document_id)
+
+    assert first is not None and second is not None
+    assert first.statements == second.statements
+    assert [statement.raw_tex for statement in first.statements] == ["Stable theorem."]
+    assert analysis_calls == 1
+    assert aux_calls == 2
+
+
+async def test_replaced_source_digest_does_not_reuse_prepared_facts(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    first_payload = (
+        rb"\documentclass{article}\begin{document}"
+        rb"\begin{theorem}First source.\end{theorem}\end{document}"
+    )
+    second_payload = (
+        rb"\documentclass{article}\begin{document}"
+        rb"\begin{theorem}Second source.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="First source.",
+        ocr_blocks_json=canonical_ocr_payload("First source.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=first_payload)
+    analysis_calls = 0
+    original_analyze = tex_extraction_module._analyze_source_tree
+
+    def counted_analyze(*args, **kwargs):
+        nonlocal analysis_calls
+        analysis_calls += 1
+        return original_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
+    monkeypatch.setattr(
+        tex_source_module,
+        "compile_aux",
+        lambda *args, **kwargs: AuxCompilationResult(status="failed"),
+    )
+
+    first = await load_document_tex_result(session_factory, document_id=document_id)
+    replacement = ArxivSourceFetch.downloaded(
+        second_payload,
+        magic_type=ArxivSourceMagicType.tex,
+    )
+    async with session_factory() as session:
+        source = await session.get(ArxivDocumentSource, document_id)
+        assert source is not None
+        source.source_archive = replacement.payload
+        source.source_size = replacement.size_bytes
+        source.source_sha256 = replacement.sha256
+        await session.commit()
+    second = await load_document_tex_result(session_factory, document_id=document_id)
+
+    assert first is not None and second is not None
+    assert [statement.raw_tex for statement in first.statements] == ["First source."]
+    assert [statement.raw_tex for statement in second.statements] == ["Second source."]
+    assert first.source_tree_hash != second.source_tree_hash
+    assert analysis_calls == 2
+
+
+async def test_aux_disabled_reuses_prepared_analysis_without_materializing_or_running(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    source_payload = (
+        rb"\documentclass{article}\begin{document}"
+        rb"\begin{theorem}Prepared source.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Prepared source.",
+        ocr_blocks_json=canonical_ocr_payload("Prepared source.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
+    aux_calls = 0
+
+    def retryable_aux(*args, **kwargs):
+        nonlocal aux_calls
+        aux_calls += 1
+        return AuxCompilationResult(status="failed", had_errors=True)
+
+    monkeypatch.setattr(tex_source_module, "compile_aux", retryable_aux)
+    first = await load_document_tex_result(session_factory, document_id=document_id)
+
+    def forbidden_work(*args, **kwargs):
+        raise AssertionError("AUX-disabled prepared finalization rematerialized source")
+
+    monkeypatch.setattr(tex_source_module, "compile_aux", forbidden_work)
+    monkeypatch.setattr(tex_source_module, "prepare_tex_source", forbidden_work)
+    second = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+        aux_compilation_enabled=False,
+        aux_timeout_seconds=3.0,
+    )
+    third = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+        aux_compilation_enabled=False,
+        aux_timeout_seconds=99.0,
+    )
+
+    assert first is not None and second is not None
+    assert third is second
+    assert first.statements == second.statements
+    assert second.aux == AuxCompilationResult()
+    assert aux_calls == 1
+
+
+def test_tex_result_cache_is_bounded_and_retains_only_typed_results(
+    tmp_path: Path,
+) -> None:
     expected = _tex_result()
+    (tmp_path / "main.tex").write_text(
+        r"\begin{theorem}Prepared.\end{theorem}", encoding="utf-8"
+    )
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+    assert prepared is not None
 
     for value in range(tex_source_module._TEX_RESULT_CACHE_MAX_ENTRIES + 1):
+        digest = f"{value:064x}"
         key = tex_source_module._cache_key(
             UUID(int=value),
+            digest,
             aux_compilation_enabled=True,
             aux_timeout_seconds=45.0,
         )
         tex_source_module._remember_tex_result(key, expected)
+        tex_source_module._remember_prepared_tex(
+            tex_source_module._prepared_cache_key(UUID(int=value), digest),
+            prepared,
+        )
 
     assert len(tex_source_module._TEX_RESULT_CACHE) == 32
+    assert len(tex_source_module._PREPARED_TEX_CACHE) == 32
     assert all(
         isinstance(value, TexExtractionResult)
         for value in tex_source_module._TEX_RESULT_CACHE.values()
     )
     assert all(
         key.document_id != UUID(int=0) for key in tex_source_module._TEX_RESULT_CACHE
+    )
+    assert all(
+        key.document_id != UUID(int=0) for key in tex_source_module._PREPARED_TEX_CACHE
     )
 
 
@@ -393,7 +551,7 @@ async def test_internal_tex_contract_value_error_remains_fatal(
         raise ValueError("statement text does not match its raw source span")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.extract_tex_source", fail_contract_validation
+        "app.ingestion.tex_source.prepare_tex_source", fail_contract_validation
     )
 
     with pytest.raises(ValueError, match="raw source span"):
@@ -426,27 +584,15 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
         "app.ingestion.tex_source.compile_aux",
         forbidden_compiler,
     )
-    expected = replace(_tex_result(), aux=AuxCompilationResult())
-
-    def fake_extract(archive_path, workspace, *, aux_compiler):
-        assert archive_path.read_bytes() == source_payload
-        assert aux_compiler is None
-        return expected
-
-    monkeypatch.setattr(
-        "app.ingestion.tex_source.extract_tex_source",
-        fake_extract,
-    )
-
     result = await load_document_tex_result(
         session_factory,
         document_id=document_id,
         aux_compilation_enabled=False,
     )
 
-    assert result is expected
     assert result.status == "available"
     assert result.aux.status == "unavailable"
+    assert [statement.raw_tex for statement in result.statements] == ["True."]
 
 
 def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
@@ -507,6 +653,7 @@ async def test_supported_persisted_source_hydration_uses_archive_without_rehashi
         aux_compilation_enabled: bool,
         aux_timeout_seconds: float,
         cancellation_event: Event | None,
+        **kwargs,
     ) -> TexExtractionResult:
         received.append(payload)
         aux_modes.append(aux_compilation_enabled)
@@ -593,6 +740,7 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
         aux_compilation_enabled: bool,
         aux_timeout_seconds: float,
         cancellation_event: Event | None,
+        **kwargs,
     ) -> TexExtractionResult:
         assert cancellation_event is not None
         started.set()

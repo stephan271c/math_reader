@@ -147,7 +147,12 @@ def alignment_page_build_source_from_document(
     )
     _require_loaded_fields(
         artifact,
-        ("ocr_markdown", "ocr_blocks_json", "source_pdf"),
+        (
+            "ocr_markdown",
+            "ocr_blocks_json",
+            "source_pdf",
+            "source_pdf_sha256",
+        ),
         context=context,
     )
     document_id = _document_id(document, context=context)
@@ -167,6 +172,11 @@ def alignment_page_build_source_from_document(
             source=AlignmentSourceSnapshot(
                 content=content,
                 source_pdf=artifact.source_pdf,
+                source_pdf_sha256=_required_source_hash(
+                    artifact.source_pdf_sha256,
+                    field_name="source_pdf_sha256",
+                    context=context,
+                ),
             ),
         )
     except TypeError as exc:

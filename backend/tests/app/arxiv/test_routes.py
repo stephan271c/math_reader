@@ -51,7 +51,10 @@ class _FakeArxivClient:
                 stage="arxiv_pdf",
                 status="downloaded",
                 message="arXiv PDF acquired.",
-                payload_json={"remote_pdf_byte_count": len(self.acquired.pdf_bytes)},
+                payload_json={
+                    "remote_pdf_byte_count": self.acquired.pdf_byte_count,
+                    "remote_pdf_sha256": self.acquired.pdf_sha256,
+                },
             )
             await observer.record(
                 stage="tex_source",
@@ -77,6 +80,8 @@ def _acquired(
             license_uri="https://creativecommons.org/licenses/by/4.0/",
         ),
         pdf_bytes=pdf_bytes,
+        pdf_byte_count=len(pdf_bytes),
+        pdf_sha256=hashlib.sha256(pdf_bytes).hexdigest(),
         source=source
         or ArxivSourceFetch.downloaded(
             source_payload,

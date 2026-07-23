@@ -150,6 +150,7 @@ class DocumentsRepository:
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
             DocumentArtifact.source_pdf,
+            DocumentArtifact.source_pdf_sha256,
         )
         if document is None:
             return None
@@ -182,6 +183,20 @@ class DocumentsRepository:
             document_id,
             DocumentArtifact.source_pdf,
             DocumentArtifact.annotated_pdf,
+        )
+
+    async def get_for_ocr_pdf_read(self, document_id: UUID) -> Document | None:
+        """Load source bytes with the canonical original-PDF document digest."""
+
+        return await self.session.scalar(
+            select(Document)
+            .options(
+                load_only(Document.id, Document.checksum_sha256),
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.source_pdf,
+                ),
+            )
+            .where(Document.id == document_id)
         )
 
     async def list(self) -> list[Document]:

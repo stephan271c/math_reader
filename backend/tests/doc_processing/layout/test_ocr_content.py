@@ -10,8 +10,12 @@ from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 @pytest.mark.parametrize(
     "factory",
-    [CanonicalOcrContent.from_admitted, CanonicalOcrContent.from_external],
-    ids=("admitted", "external"),
+    [
+        CanonicalOcrContent.from_admitted,
+        CanonicalOcrContent.from_owned_admitted,
+        CanonicalOcrContent.from_external,
+    ],
+    ids=("admitted", "owned_admitted", "external"),
 )
 def test_canonical_ocr_content_rejects_blank_markdown(factory) -> None:
     with pytest.raises(ValueError, match="OCR markdown output was empty"):
@@ -23,8 +27,12 @@ def test_canonical_ocr_content_rejects_blank_markdown(factory) -> None:
 
 @pytest.mark.parametrize(
     "factory",
-    [CanonicalOcrContent.from_admitted, CanonicalOcrContent.from_external],
-    ids=("admitted", "external"),
+    [
+        CanonicalOcrContent.from_admitted,
+        CanonicalOcrContent.from_owned_admitted,
+        CanonicalOcrContent.from_external,
+    ],
+    ids=("admitted", "owned_admitted", "external"),
 )
 def test_canonical_ocr_content_rejects_empty_outer_page_payload(factory) -> None:
     with pytest.raises(ValueError, match="at least one page"):
@@ -33,8 +41,12 @@ def test_canonical_ocr_content_rejects_empty_outer_page_payload(factory) -> None
 
 @pytest.mark.parametrize(
     "factory",
-    [CanonicalOcrContent.from_admitted, CanonicalOcrContent.from_external],
-    ids=("admitted", "external"),
+    [
+        CanonicalOcrContent.from_admitted,
+        CanonicalOcrContent.from_owned_admitted,
+        CanonicalOcrContent.from_external,
+    ],
+    ids=("admitted", "owned_admitted", "external"),
 )
 @pytest.mark.parametrize("blocks", [[[]], [[], []]])
 def test_canonical_ocr_content_rejects_pages_without_retained_text(
@@ -95,6 +107,26 @@ def test_admitted_content_copies_once_without_external_reparsing(
     assert content.block_count == 1
 
 
+def test_owned_admitted_content_transfers_without_deepcopy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owned: OcrBlocksPayload = [[canonical_ocr_block("Owned OCR")], []]
+
+    def unexpected_deepcopy(payload: object):
+        raise AssertionError(f"owned blocks were deep-copied: {payload!r}")
+
+    monkeypatch.setattr(ocr_content_module, "deepcopy", unexpected_deepcopy)
+
+    content = CanonicalOcrContent.from_owned_admitted(
+        markdown="Owned OCR",
+        blocks=owned,
+    )
+
+    assert content.borrow_blocks() is owned
+    assert content.page_count == 2
+    assert content.block_count == 1
+
+
 def test_external_construction_parses_blocks_exactly_once_without_recopying(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -127,6 +159,9 @@ def test_external_construction_parses_blocks_exactly_once_without_recopying(
     )
     assert deepcopy_calls == []
 
+    blocks[0][0]["content"] = "mutated external input"
+    blocks[0][0]["bbox_2d"][0] = 999
+    blocks.clear()
     copied = content.copy_blocks()
     copied[0][0]["content"] = "caller mutation"
 

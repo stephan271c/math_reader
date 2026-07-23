@@ -648,6 +648,7 @@ def compile_aux(
     had_errors = False
     error_kinds: list[str] = []
     diagnostics: list[TexSourceDiagnostic] = []
+    unavailable_engines: set[str] = set()
 
     def record(
         code: str, message: str, *, severity: DiagnosticSeverity = "warning"
@@ -692,6 +693,8 @@ def compile_aux(
                         "AUX compilation was cancelled",
                     )
                     return result("cancelled")
+                if engine in unavailable_engines:
+                    continue
                 attempt_count += 1
 
                 def attempt_message(message: str) -> str:
@@ -702,35 +705,24 @@ def compile_aux(
                         message=message,
                     )
 
-                try:
-                    outcome = selected_runner(
-                        args=(
-                            engine,
-                            "-interaction=nonstopmode",
-                            "-file-line-error",
-                            "-draftmode",
-                            "-no-shell-escape",
-                            target.name,
-                        ),
-                        cwd=target.parent,
-                        environment=environment,
-                        timeout_seconds=timeout_seconds,
-                        termination_grace_seconds=(
-                            selected_limits.termination_grace_seconds
-                        ),
-                        max_output_bytes=selected_limits.max_process_output_bytes,
-                        cancellation_event=cancellation_event,
-                    )
-                except Exception as exc:
-                    had_errors = True
-                    error_kinds.append("launch")
-                    record(
-                        "aux_compilation_failed",
-                        attempt_message(
-                            f"compiler launch failed: {exc.__class__.__name__}"
-                        ),
-                    )
-                    continue
+                outcome = selected_runner(
+                    args=(
+                        engine,
+                        "-interaction=nonstopmode",
+                        "-file-line-error",
+                        "-draftmode",
+                        "-no-shell-escape",
+                        target.name,
+                    ),
+                    cwd=target.parent,
+                    environment=environment,
+                    timeout_seconds=timeout_seconds,
+                    termination_grace_seconds=(
+                        selected_limits.termination_grace_seconds
+                    ),
+                    max_output_bytes=selected_limits.max_process_output_bytes,
+                    cancellation_event=cancellation_event,
+                )
 
                 diagnostic = _sanitize_diagnostic(
                     outcome.diagnostic,
@@ -747,6 +739,7 @@ def compile_aux(
                 if outcome.runtime_unavailable:
                     had_errors = True
                     error_kinds.append("unavailable")
+                    unavailable_engines.add(engine)
                     record(
                         "aux_compiler_unavailable",
                         attempt_message(diagnostic or "compiler is unavailable"),

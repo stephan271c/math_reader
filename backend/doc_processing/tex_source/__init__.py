@@ -37,7 +37,15 @@ from .aux_compiler import (
     TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
 )
-from .extraction import extract_tex_directory, extract_tex_source
+from .extraction import (
+    PreparedTexAnalysis,
+    extract_tex_directory,
+    extract_tex_source,
+    finalize_tex_analysis,
+    finalize_tex_directory,
+    prepare_tex_directory,
+    prepare_tex_source,
+)
 from .source_graph import select_source_graph
 
 __all__ = [
@@ -50,6 +58,7 @@ __all__ = [
     "AuxOutputError",
     "AuxProcessOutcome",
     "HISTORICAL_AUX_COMPILATION_PROFILE",
+    "PreparedTexAnalysis",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",
     "ProofOwnershipMethod",
@@ -70,6 +79,10 @@ __all__ = [
     "compile_aux",
     "extract_tex_directory",
     "extract_tex_source",
+    "finalize_tex_analysis",
+    "finalize_tex_directory",
     "materialize_source_archive",
+    "prepare_tex_directory",
+    "prepare_tex_source",
     "select_source_graph",
 ]

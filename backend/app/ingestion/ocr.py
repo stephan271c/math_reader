@@ -6,6 +6,7 @@ bundle reused to build selection alignment pages.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 from time import perf_counter
 from uuid import UUID
@@ -44,6 +45,14 @@ class OcrSourcePdfMissingError(ValueError):
     """Raised when OCR cannot start because the source PDF artifact is missing."""
 
 
+@dataclass(frozen=True, slots=True)
+class OcrSourcePdf:
+    """Original PDF bytes paired with their canonical document identity."""
+
+    payload: bytes
+    sha256: str
+
+
 class DocumentOcrService:
     def __init__(
         self,
@@ -66,7 +75,10 @@ class DocumentOcrService:
         try:
             source_pdf = await self._load_source_pdf_preflight(document_id, recorder)
             await self._ensure_runtime_observed(recorder)
-            parse_result = await self._parse_document_observed(source_pdf, recorder)
+            parse_result = await self._parse_document_observed(
+                source_pdf.payload,
+                recorder,
+            )
             await self._store_ocr_success_observed(
                 document_id=document_id,
                 parse_result=parse_result,
@@ -84,7 +96,7 @@ class DocumentOcrService:
         self,
         document_id: UUID,
         recorder: PipelineStageRecorder,
-    ) -> bytes:
+    ) -> OcrSourcePdf:
         # Loading the source PDF is a pipeline precondition, not an OCR stage.
         # Only failures are recorded here; successful loads should not appear in
         # the user-visible stage timeline.
@@ -169,7 +181,7 @@ class DocumentOcrService:
         *,
         document_id: UUID,
         parse_result: OcrParseResult,
-        source_pdf: bytes,
+        source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> None:
         stage = "storage"
@@ -203,10 +215,10 @@ class DocumentOcrService:
             ),
         )
 
-    async def _load_source_pdf(self, document_id: UUID) -> bytes:
+    async def _load_source_pdf(self, document_id: UUID) -> OcrSourcePdf:
         async with self.session_factory() as session:
             repository = DocumentsRepository(session)
-            document = await repository.get_for_pdf_read(document_id)
+            document = await repository.get_for_ocr_pdf_read(document_id)
             if document is None:
                 raise DocumentPipelineDocumentMissing(
                     f"Document {document_id} was not found."
@@ -215,13 +227,16 @@ class DocumentOcrService:
                 raise OcrSourcePdfMissingError(
                     f"Document {document_id} does not have source PDF bytes."
                 )
-            return document.artifact.source_pdf
+            return OcrSourcePdf(
+                payload=document.artifact.source_pdf,
+                sha256=document.checksum_sha256,
+            )
 
     async def _store_ocr_success_and_build_or_replace_alignment_pages(
         self,
         document_id: UUID,
         content: CanonicalOcrContent,
-        source_pdf: bytes,
+        source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> bool:
         async with self.session_factory() as session:
@@ -229,7 +244,8 @@ class DocumentOcrService:
             # alignment; downstream hashes refer to these exact inputs.
             source = AlignmentSourceSnapshot(
                 content=content,
-                source_pdf=source_pdf,
+                source_pdf=source_pdf.payload,
+                source_pdf_sha256=source_pdf.sha256,
             )
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,

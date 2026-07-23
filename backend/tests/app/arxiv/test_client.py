@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import asyncio
+import hashlib
 
 import httpx
 import pytest
@@ -100,6 +101,8 @@ async def test_acquire_pins_latest_and_requests_one_exact_sequence() -> None:
         "https://creativecommons.org/licenses/by/4.0/"
     )
     assert acquired.source.status is ArxivSourceStatus.downloaded
+    assert acquired.pdf_byte_count == len(b"%PDF-1.7 exact")
+    assert acquired.pdf_sha256 == hashlib.sha256(b"%PDF-1.7 exact").hexdigest()
     assert requested_urls == [
         "https://export.arxiv.org/api/query?id_list=2012.40013",
         "https://arxiv.org/pdf/2012.40013v2.pdf",
@@ -138,6 +141,7 @@ async def test_acquire_reports_safe_terminal_stage_order() -> None:
     payloads = [event.get("payload_json", {}) for event in recorder.events]
     assert payloads[0] == {"canonical_arxiv_id": "2012.40013v2"}
     assert payloads[1]["remote_pdf_byte_count"] == len(b"%PDF-1.7 exact")
+    assert payloads[1]["remote_pdf_sha256"] == acquired.pdf_sha256
     assert payloads[2]["tex_source_status"] == "downloaded"
 
 

@@ -121,7 +121,20 @@ class ArxivSourceFetch:
 class AcquiredArxivDocument:
     metadata: ResolvedArxivMetadata
     pdf_bytes: bytes
+    pdf_byte_count: int
+    pdf_sha256: str
     source: ArxivSourceFetch
+
+    def __post_init__(self) -> None:
+        if self.pdf_byte_count != len(self.pdf_bytes):
+            raise ValueError("acquired arXiv PDF byte count does not match its payload")
+        if (
+            not isinstance(self.pdf_sha256, str)
+            or len(self.pdf_sha256) != 64
+            or self.pdf_sha256 != self.pdf_sha256.lower()
+            or any(character not in "0123456789abcdef" for character in self.pdf_sha256)
+        ):
+            raise ValueError("acquired arXiv PDF digest must be lowercase SHA-256 hex")
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,9 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from doc_processing.tex_source import (
+    AuxCompilationResult,
+    PreparedTexAnalysis,
     TexExtractionResult,
     compile_aux,
-    extract_tex_source,
+    finalize_tex_analysis,
+    finalize_tex_directory,
+    prepare_tex_source,
 )
 from doc_processing.arxiv import normalize_arxiv_reference
 
@@ -40,21 +44,33 @@ _TEX_RESULT_CACHE_MAX_ENTRIES = 32
 @dataclass(frozen=True, slots=True)
 class _TexResultCacheKey:
     document_id: UUID
+    source_sha256: str
     aux_compilation_enabled: bool
     aux_timeout_seconds: float | None
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedTexCacheKey:
+    document_id: UUID
+    source_sha256: str
+
+
 _TEX_RESULT_CACHE: OrderedDict[_TexResultCacheKey, TexExtractionResult] = OrderedDict()
+_PREPARED_TEX_CACHE: OrderedDict[_PreparedTexCacheKey, PreparedTexAnalysis] = (
+    OrderedDict()
+)
 
 
 def _cache_key(
     document_id: UUID,
+    source_sha256: str,
     *,
     aux_compilation_enabled: bool,
     aux_timeout_seconds: float,
 ) -> _TexResultCacheKey:
     return _TexResultCacheKey(
         document_id=document_id,
+        source_sha256=source_sha256,
         aux_compilation_enabled=aux_compilation_enabled,
         aux_timeout_seconds=aux_timeout_seconds if aux_compilation_enabled else None,
     )
@@ -84,8 +100,33 @@ def _remember_tex_result(key: _TexResultCacheKey, result: TexExtractionResult) -
         _TEX_RESULT_CACHE.popitem(last=False)
 
 
-def _canonical_downloaded_source_archive(source: ArxivDocumentSource) -> bytes | None:
-    """Return bytes only for complete, exact-version canonical arXiv provenance."""
+def _prepared_cache_key(document_id: UUID, source_sha256: str) -> _PreparedTexCacheKey:
+    return _PreparedTexCacheKey(
+        document_id=document_id,
+        source_sha256=source_sha256,
+    )
+
+
+def _cached_prepared_tex(key: _PreparedTexCacheKey) -> PreparedTexAnalysis | None:
+    prepared = _PREPARED_TEX_CACHE.get(key)
+    if prepared is not None:
+        _PREPARED_TEX_CACHE.move_to_end(key)
+    return prepared
+
+
+def _remember_prepared_tex(
+    key: _PreparedTexCacheKey, prepared: PreparedTexAnalysis
+) -> None:
+    _PREPARED_TEX_CACHE[key] = prepared
+    _PREPARED_TEX_CACHE.move_to_end(key)
+    while len(_PREPARED_TEX_CACHE) > _TEX_RESULT_CACHE_MAX_ENTRIES:
+        _PREPARED_TEX_CACHE.popitem(last=False)
+
+
+def _canonical_downloaded_source_archive(
+    source: ArxivDocumentSource,
+) -> tuple[bytes, str] | None:
+    """Return canonical bytes and their persisted digest for complete provenance."""
 
     if source.source_fetch_status in {"unavailable", "transient_failure"}:
         return None
@@ -129,7 +170,7 @@ def _canonical_downloaded_source_archive(source: ArxivDocumentSource) -> bytes |
         raise PersistedTexSourceInvariantError(
             "Downloaded arXiv source provenance is incomplete or inconsistent."
         )
-    return payload
+    return payload, source.source_sha256
 
 
 def _extract_source_archive(
@@ -138,15 +179,26 @@ def _extract_source_archive(
     aux_compilation_enabled: bool,
     aux_timeout_seconds: float,
     cancellation_event: Event | None = None,
+    prepared: PreparedTexAnalysis | None = None,
+    prepared_capture: list[PreparedTexAnalysis] | None = None,
 ) -> TexExtractionResult:
     try:
         with tempfile.TemporaryDirectory(prefix="math-reader-tex-") as raw_workspace:
             workspace = Path(raw_workspace)
             archive_path = workspace / "source-artifact"
             archive_path.write_bytes(source_archive)
-            return extract_tex_source(
+            preparation = prepare_tex_source(
                 archive_path,
                 workspace,
+                cached_analysis=prepared,
+            )
+            if isinstance(preparation, TexExtractionResult):
+                return preparation
+            if prepared is None and prepared_capture is not None:
+                prepared_capture.append(preparation)
+            return finalize_tex_directory(
+                preparation,
+                workspace / "source",
                 aux_compiler=(
                     partial(
                         compile_aux,
@@ -172,8 +224,18 @@ async def load_document_tex_result(
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
+    async with session_factory() as session:
+        source = await ArxivDocumentSourceRepository(session).get(document_id)
+        if source is None:
+            return None
+        canonical_source = _canonical_downloaded_source_archive(source)
+        if canonical_source is None:
+            return None
+        source_archive, source_sha256 = canonical_source
+
     key = _cache_key(
         document_id,
+        source_sha256,
         aux_compilation_enabled=aux_compilation_enabled,
         aux_timeout_seconds=aux_timeout_seconds,
     )
@@ -181,18 +243,18 @@ async def load_document_tex_result(
     if cached is not None:
         return cached
 
-    async with session_factory() as session:
-        source = await ArxivDocumentSourceRepository(session).get(document_id)
-        if source is None:
-            return None
-        source_archive = _canonical_downloaded_source_archive(source)
-        if source_archive is None:
-            return None
+    prepared_key = _prepared_cache_key(document_id, source_sha256)
+    prepared = _cached_prepared_tex(prepared_key)
+    if prepared is not None and not aux_compilation_enabled:
+        result = finalize_tex_analysis(prepared, AuxCompilationResult())
+        _remember_tex_result(key, result)
+        return result
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
     # A shielded worker plus an explicit event lets task cancellation reach the
     # subprocess group before this coroutine propagates CancelledError.
     cancellation_event = Event()
+    prepared_capture: list[PreparedTexAnalysis] = []
     worker = asyncio.create_task(
         asyncio.to_thread(
             _extract_source_archive,
@@ -200,6 +262,8 @@ async def load_document_tex_result(
             aux_compilation_enabled=aux_compilation_enabled,
             aux_timeout_seconds=aux_timeout_seconds,
             cancellation_event=cancellation_event,
+            prepared=prepared,
+            prepared_capture=prepared_capture,
         )
     )
     try:
@@ -213,6 +277,8 @@ async def load_document_tex_result(
             with suppress(Exception):
                 worker.result()
         raise
+    if prepared_capture:
+        _remember_prepared_tex(prepared_key, prepared_capture[0])
     if _is_stable_cache_result(result, aux_compilation_enabled=aux_compilation_enabled):
         _remember_tex_result(key, result)
     return result

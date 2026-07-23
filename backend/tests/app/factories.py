@@ -76,7 +76,7 @@ class AppTestFactory:
             title=title,
             original_filename=original_filename,
             file_size=1,
-            checksum_sha256=uuid4().hex,
+            checksum_sha256="0" * 64,
             status=status,
         )
         return UUID(str(document.id))
@@ -96,7 +96,13 @@ class AppTestFactory:
             document_id
         )
         if source_pdf is not _UNSET:
-            artifact.source_pdf = cast(bytes | None, source_pdf)
+            source_pdf_value = cast(bytes | None, source_pdf)
+            artifact.source_pdf = source_pdf_value
+            document = await DocumentsRepository(session).get_basic(document_id)
+            assert document is not None
+            if source_pdf_value is not None:
+                document.file_size = len(source_pdf_value)
+                document.checksum_sha256 = hashlib.sha256(source_pdf_value).hexdigest()
         if annotated_pdf is not _UNSET:
             annotated_pdf_value = cast(bytes | None, annotated_pdf)
             artifact.annotated_pdf = annotated_pdf_value
@@ -540,7 +546,13 @@ class AppTestFactory:
                 document_id
             )
             if source_pdf is not _UNSET:
-                artifact.source_pdf = cast(bytes | None, source_pdf)
+                source_pdf_value = cast(bytes | None, source_pdf)
+                artifact.source_pdf = source_pdf_value
+                if source_pdf_value is not None:
+                    document.file_size = len(source_pdf_value)
+                    document.checksum_sha256 = hashlib.sha256(
+                        source_pdf_value
+                    ).hexdigest()
             artifact.ocr_markdown = ocr_markdown
             artifact.ocr_blocks_json = (
                 partial_non_alignment_ocr_blocks_json()

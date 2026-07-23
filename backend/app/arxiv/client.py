@@ -23,6 +23,7 @@ from app.arxiv.observability import (
 )
 from app.core.config import Settings
 from app.observability.timing import duration_ms_since
+from core.digests import sha256_hex
 from doc_processing.arxiv import (
     AcquiredArxivDocument,
     ArtifactKind,
@@ -121,6 +122,8 @@ class ArxivClient:
                 payload_json={"canonical_arxiv_id": exact.requested_id},
             )
             raise
+        pdf_byte_count = len(pdf_bytes)
+        pdf_sha256 = sha256_hex(pdf_bytes)
         await _observe_best_effort(
             observer,
             stage="arxiv_pdf",
@@ -129,7 +132,10 @@ class ArxivClient:
             duration_ms=duration_ms_since(pdf_started_at),
             payload_json={
                 "canonical_arxiv_id": exact.requested_id,
-                **pdf_download_payload(pdf_bytes),
+                **pdf_download_payload(
+                    byte_count=pdf_byte_count,
+                    sha256=pdf_sha256,
+                ),
             },
         )
 
@@ -146,7 +152,13 @@ class ArxivClient:
                 **source_fetch_payload(source),
             },
         )
-        return AcquiredArxivDocument(metadata, pdf_bytes, source)
+        return AcquiredArxivDocument(
+            metadata=metadata,
+            pdf_bytes=pdf_bytes,
+            pdf_byte_count=pdf_byte_count,
+            pdf_sha256=pdf_sha256,
+            source=source,
+        )
 
     async def resolve_metadata(
         self, requested: ArxivReference

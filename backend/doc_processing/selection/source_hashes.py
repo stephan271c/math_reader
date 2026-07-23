@@ -90,6 +90,7 @@ class AlignmentSourceSnapshot:
 
     content: CanonicalOcrContent
     source_pdf: bytes
+    source_pdf_sha256: str | None = None
     source_hashes: AlignmentSourceHashes = field(init=False)
 
     def __post_init__(self) -> None:
@@ -104,6 +105,7 @@ class AlignmentSourceSnapshot:
             _build_alignment_source_hashes_from_ready_material(
                 content=self.content,
                 source_pdf=self.source_pdf,
+                source_pdf_sha256=self.source_pdf_sha256,
             ),
         )
 
@@ -130,6 +132,8 @@ def _require_sha256_hex(value: object, context: str) -> None:
         raise ValueError(f"{context} must be a SHA-256 hex digest.")
     if len(value) != _SHA256_HEX_LENGTH:
         raise ValueError(f"{context} must be a SHA-256 hex digest.")
+    if value != value.lower():
+        raise ValueError(f"{context} must be a lowercase SHA-256 hex digest.")
     try:
         int(value, 16)
     except ValueError as exc:
@@ -154,11 +158,14 @@ def _build_alignment_source_hashes_from_ready_material(
     *,
     content: CanonicalOcrContent,
     source_pdf: bytes,
+    source_pdf_sha256: str | None = None,
 ) -> AlignmentSourceHashes:
     return AlignmentSourceHashes(
         ocr_markdown_sha256=sha256_hex(content.markdown),
-        ocr_blocks_sha256=canonical_json_sha256(content.copy_blocks()),
-        source_pdf_sha256=sha256_hex(source_pdf),
+        ocr_blocks_sha256=canonical_json_sha256(content.borrow_blocks()),
+        source_pdf_sha256=(
+            sha256_hex(source_pdf) if source_pdf_sha256 is None else source_pdf_sha256
+        ),
     )
 
 
@@ -167,6 +174,7 @@ def build_artifact_source_digest_update(
     markdown_text: str | None,
     ocr_blocks: OcrBlocksPayload | None,
     source_pdf: bytes | None,
+    trusted_source_pdf_sha256: str | None = None,
 ) -> ArtifactSourceDigests:
     if markdown_text is not None and not isinstance(markdown_text, str):
         raise TypeError("Artifact source digest markdown_text must be str or None.")
@@ -174,10 +182,16 @@ def build_artifact_source_digest_update(
         raise TypeError("Artifact source digest ocr_blocks must be a list or None.")
     if source_pdf is not None and not isinstance(source_pdf, bytes):
         raise TypeError("Artifact source digest source_pdf must be bytes or None.")
+    if trusted_source_pdf_sha256 is not None and source_pdf is None:
+        raise ValueError("Trusted source PDF digest requires source PDF bytes.")
     return ArtifactSourceDigests(
         ocr_markdown_sha256=_optional_sha256(markdown_text),
         ocr_blocks_sha256=(
             None if ocr_blocks is None else canonical_json_sha256(ocr_blocks)
         ),
-        source_pdf_sha256=_optional_sha256(source_pdf),
+        source_pdf_sha256=(
+            trusted_source_pdf_sha256
+            if trusted_source_pdf_sha256 is not None
+            else _optional_sha256(source_pdf)
+        ),
     )
