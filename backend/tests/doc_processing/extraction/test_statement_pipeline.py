@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import math
 from copy import deepcopy
@@ -127,6 +128,9 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
 
     payload = result.to_payload()
     summary_payload = summary.to_payload()
+    assert not isinstance(result, Mapping)
+    with pytest.raises(TypeError):
+        result["resolved_statements"]  # type: ignore[index]
     assert result.reconciliation_summary is summary
     assert payload["resolved_statements"]["summary"]["reconciliation"] == (
         summary_payload
@@ -148,6 +152,7 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         result.to_payload()["resolved_statements"]["summary"]["reconciliation"]
         == summary_payload
     )
+    assert result.reconciliation_summary.to_payload() == summary_payload
 
     with pytest.raises(TypeError, match="from_pipeline_data"):
         StatementPipelineResult(
@@ -874,7 +879,8 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         extraction_payloads=extraction_payloads,
     )
 
-    statements = result["resolved_statements"]["statements"]
+    payload = result.to_payload()
+    statements = payload["resolved_statements"]["statements"]
     lemma_one, theorem, duplicate_lemma_one, lemma_three = statements
 
     assert lemma_one["used_by"] == []
@@ -963,7 +969,8 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
         extraction_payloads=extraction_payloads,
     )
 
-    lemma, theorem = result["resolved_statements"]["statements"]
+    payload = result.to_payload()
+    lemma, theorem = payload["resolved_statements"]["statements"]
     ref = theorem["references"][0]
 
     assert ref["resolved_index"] == 0
@@ -1019,7 +1026,8 @@ def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> No
         ],
     )
 
-    statements = result["resolved_statements"]["statements"]
+    payload = result.to_payload()
+    statements = payload["resolved_statements"]["statements"]
     assert len(statements) == 1
 
     statement = statements[0]
@@ -1087,7 +1095,8 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     )
 
     assert extraction_payloads == original_payloads
-    resolved_theorem = result["resolved_statements"]["statements"][1]
+    payload = result.to_payload()
+    resolved_theorem = payload["resolved_statements"]["statements"][1]
     assert resolved_theorem["references"][0]["resolved_index"] == 0
     assert "pdf_regions" in resolved_theorem
     assert "programmatic_references" not in resolved_theorem
@@ -1125,7 +1134,8 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
     statement_start = markdown.index(statement_text)
     proof_start = markdown.rindex(proof_text)
 
@@ -1172,14 +1182,15 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
         tex_result=tex_result,
     )
 
-    statement = result["resolved_statements"]["statements"][0]
-    proof_counts = result["resolved_statements"]["summary"]["reconciliation"][
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
+    proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
         "proof_counts"
     ]
     assert isinstance(result, StatementPipelineResult)
     assert (
         result.reconciliation_summary.to_payload()
-        == result["resolved_statements"]["summary"]["reconciliation"]
+        == payload["resolved_statements"]["summary"]["reconciliation"]
     )
     assert statement["proof"] == first_proof.raw_tex
     assert statement["proof"] != second_proof.raw_tex
@@ -1232,9 +1243,10 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
         tex_result=tex_result,
     )
 
-    summary = result["resolved_statements"]["summary"]["reconciliation"]
+    payload = result.to_payload()
+    summary = payload["resolved_statements"]["summary"]["reconciliation"]
     assert summary["statement_counts"]["matched"] == 1
-    assert result["resolved_statements"]["statements"][0]["statement"] == rendered
+    assert payload["resolved_statements"]["statements"][0]["statement"] == rendered
     assert (
         tuple(statement.raw_tex for statement in tex_result.statements)
         == raw_statements
@@ -1272,8 +1284,9 @@ async def test_real_2101_fixture_enriches_accepted_proof_exactly_once() -> None:
         reconciliation_policy=ReconciliationPolicy(automatic_recovery_enabled=False),
     )
 
-    statements = result["resolved_statements"]["statements"]
-    proof_counts = result["resolved_statements"]["summary"]["reconciliation"][
+    payload = result.to_payload()
+    statements = payload["resolved_statements"]["statements"]
+    proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
         "proof_counts"
     ]
     assert len(statements) == 1
@@ -1402,11 +1415,12 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
 
@@ -1433,7 +1447,8 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
@@ -1473,7 +1488,8 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == markdown.index(statement_text)
     assert statement["proof_markdown_start_offset"] is None
@@ -1523,7 +1539,8 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
@@ -1630,7 +1647,8 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
     assert [
@@ -1690,11 +1708,12 @@ async def test_statement_pipeline_clears_offsets_for_partial_statement_match_wit
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
     assert statement["proof"] == proof_text
@@ -1750,11 +1769,12 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == len(markdown_line)
-    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["fuzzy"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1812,11 +1832,12 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
-    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["fuzzy"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
@@ -1885,11 +1906,12 @@ async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == markdown.index(decoy_suffix) - 1
-    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["fuzzy"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
@@ -1943,11 +1965,12 @@ async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift(
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
-    assert result["enrichment"]["statement_span_counts"]["compact_whitespace"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["compact_whitespace"] == 1
 
 
 async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_overlap() -> (
@@ -1992,7 +2015,8 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == len(statement_line)
@@ -2044,11 +2068,12 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
     assert statement["proof"] == proof_text
@@ -2115,11 +2140,12 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
 
@@ -2169,13 +2195,14 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert len(statement_text) > 1600
     assert len(prefix_line) < 80
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
 
@@ -2292,7 +2319,8 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
@@ -2349,7 +2377,8 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
@@ -2411,7 +2440,8 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
@@ -2470,7 +2500,8 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
@@ -2531,7 +2562,8 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == markdown.index(next_statement_text) - 1
@@ -2595,7 +2627,8 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
         ],
     )
 
-    statement = result["resolved_statements"]["statements"][0]
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None

@@ -433,10 +433,12 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
     assert stopped.is_set()
 
 
+@pytest.mark.parametrize("tex_status", ["available", "partial"])
 async def test_statement_service_keeps_tex_intermediates_transient(
     session_factory,
     app_factory,
     monkeypatch,
+    tex_status: str,
 ) -> None:
     markdown = "Statement text."
     document_id = await app_factory.create_ocr_ready_document(
@@ -444,7 +446,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
-    tex_result = _tex_result()
+    tex_result = replace(_tex_result(), status=tex_status)
     reconciliation = _reconciliation_summary()
     pipeline_results: list[StatementPipelineResult] = []
 

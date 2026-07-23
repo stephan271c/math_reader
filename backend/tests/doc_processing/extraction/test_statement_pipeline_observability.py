@@ -752,7 +752,8 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
         observer=observer,
     )
 
-    assert result["extraction"]["skipped"] == 0
+    payload = result.to_payload()
+    assert payload["extraction"]["skipped"] == 0
     assert all(event["status"] != "skipped" for event in observer.events)
 
 

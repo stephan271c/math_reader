@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from time import perf_counter
@@ -34,7 +34,7 @@ from .region_enrichment import run_enrichment
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class StatementPipelineResult(Mapping[str, Any]):
+class StatementPipelineResult:
     """Response-shaped pipeline payload with a typed observability side result."""
 
     _payload: dict[str, Any]
@@ -92,15 +92,6 @@ class StatementPipelineResult(Mapping[str, Any]):
         """Return a concrete mutable payload for JSON and app boundaries."""
 
         return deepcopy(self._payload)
-
-    def __getitem__(self, key: str) -> Any:
-        return self._payload[key]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._payload)
-
-    def __len__(self) -> int:
-        return len(self._payload)
 
 
 async def run_statement_pipeline_async(
