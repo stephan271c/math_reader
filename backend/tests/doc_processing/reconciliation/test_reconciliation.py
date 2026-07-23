@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
+from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
@@ -35,20 +35,22 @@ def _llm(
     statement_type: str = "Theorem",
     author_label: str | None = None,
     proof: str | None = None,
-) -> FlattenedStatementPayload:
-    return {
-        "type": statement_type,
-        "author_label": author_label,
-        "system_number": str(index + 1),
-        "inferred": False,
-        "statement": text,
-        "proof": proof,
-        "equations": [],
-        "references": [],
-        "index": index,
-        "part_file": "part.json",
-        "part_statement_index": index,
-    }
+) -> FlattenedStatement:
+    return FlattenedStatement.from_payload(
+        {
+            "type": statement_type,
+            "author_label": author_label,
+            "system_number": str(index + 1),
+            "inferred": False,
+            "statement": text,
+            "proof": proof,
+            "equations": [],
+            "references": [],
+            "index": index,
+            "part_file": "part.json",
+            "part_statement_index": index,
+        }
+    )
 
 
 def _span(index: int, *, source_file: str = "paper.tex") -> TexSourceSpan:
@@ -500,7 +502,7 @@ def test_synthetic_proof_source_resolves_fixed_pdf_proof_end_to_end(
     proof_span = tuple(fixture["proof_span"])
 
     result = reconcile_statements(
-        [fixture["llm_statement"]],
+        [FlattenedStatement.from_payload(fixture["llm_statement"])],
         markdown_text=markdown,
         tex_result=tex_result,
         llm_spans={0: llm_span},
@@ -568,7 +570,7 @@ def test_synthetic_proof_fixture_distinct_source_key_cannot_redirect_ownership(
     assert proof.ownership.claim_labels == (SourceLabelKey(distinct_key),)
 
     result = reconcile_statements(
-        [fixture["llm_statement"]],
+        [FlattenedStatement.from_payload(fixture["llm_statement"])],
         markdown_text=fixture["markdown"],
         tex_result=tex_result,
         llm_spans={0: tuple(fixture["llm_span"])},
@@ -1298,19 +1300,47 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
 
 def test_malformed_inputs_are_fatal_but_missing_tex_is_usable() -> None:
     text = "Every compact metric space has a finite epsilon net."
-    malformed = _llm(text, 0)
-    malformed["index"] = 2
+    malformed = replace(_llm(text, 0), index=2)
     with pytest.raises(ValueError, match="contiguous"):
         reconcile_statements([malformed], markdown_text=text, tex_result=None)
+    result = reconcile_statements([_llm(text, 0)], markdown_text=text, tex_result=None)
+    assert result.statements[0]["statement"] == text
+
+
+@pytest.mark.parametrize(
+    "span",
+    [
+        (-1, 4),
+        (4, 3),
+        (3, 3),
+        (0, 10_000),
+        (False, 4),
+        (0, True),
+        [0, 4],
+    ],
+)
+def test_reconciliation_rejects_invalid_span_transport(span: object) -> None:
+    text = "Every compact metric space has a finite epsilon net."
+
     with pytest.raises(ValueError, match="invalid LLM statement span"):
         reconcile_statements(
             [_llm(text, 0)],
             markdown_text=text,
             tex_result=None,
-            llm_spans={0: (-1, 4)},
+            llm_spans={0: span},  # type: ignore[dict-item]
         )
-    result = reconcile_statements([_llm(text, 0)], markdown_text=text, tex_result=None)
-    assert result.statements[0]["statement"] == text
+
+
+def test_reconciliation_rejects_unknown_span_identity() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+
+    with pytest.raises(ValueError, match="unknown indices"):
+        reconcile_statements(
+            [_llm(text, 0)],
+            markdown_text=text,
+            tex_result=None,
+            llm_spans={1: (0, len(text))},
+        )
 
 
 def test_invalid_result_mapping_is_rejected() -> None:

@@ -8,9 +8,13 @@ import pytest
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source import (
     AuxCompilationResult,
+    TEX_EXTRACTION_SCHEMA_VERSION,
+    TexExtractionResult,
+    TexSourceDiagnostic,
     extract_tex_directory,
     select_source_graph,
 )
+from doc_processing.tex_source.extraction import _unavailable_result
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
@@ -26,6 +30,129 @@ class FakeAuxCompiler:
         self.received = source_root
         self.calls.append(self.received)
         return self.result
+
+
+def _tex_result(**overrides: object) -> TexExtractionResult:
+    values: dict[str, object] = {
+        "schema_version": TEX_EXTRACTION_SCHEMA_VERSION,
+        "status": "available",
+        "selected_root": "main.tex",
+        "reachable_files": ("main.tex",),
+        "alternative_roots": (),
+        "source_tree_hash": "source-hash",
+        "statements": (),
+        "proof_candidates": (),
+        "reference_mentions": (),
+        "reference_targets": (),
+        "aux": AuxCompilationResult(),
+        "diagnostics": (),
+    }
+    values.update(overrides)
+    return TexExtractionResult(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("schema_version", [True, 0, 2, "1"])
+def test_extraction_result_rejects_unsupported_schema(schema_version: object) -> None:
+    with pytest.raises(ValueError, match="schema version"):
+        _tex_result(schema_version=schema_version)
+
+
+@pytest.mark.parametrize("status", ["unknown", "", 1])
+def test_extraction_result_rejects_unknown_status(status: object) -> None:
+    with pytest.raises(ValueError, match="unknown TeX extraction status"):
+        _tex_result(status=status)
+
+
+@pytest.mark.parametrize("status", ["available", "partial"])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"selected_root": None},
+        {"selected_root": "other.tex"},
+        {"source_tree_hash": None},
+        {"source_tree_hash": ""},
+    ],
+)
+def test_available_extraction_requires_source_graph_identity(
+    status: str, overrides: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match="selected root|source tree hash"):
+        _tex_result(status=status, **overrides)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", "/main.tex", "../main.tex", "./main.tex", "dir//main.tex", "dir\\main.tex"],
+)
+def test_extraction_result_rejects_noncanonical_graph_paths(path: str) -> None:
+    with pytest.raises(ValueError, match="canonical"):
+        _tex_result(reachable_files=(path,))
+
+
+@pytest.mark.parametrize("status", ["unavailable", "invalid"])
+@pytest.mark.parametrize(
+    "field",
+    ["statements", "proof_candidates", "reference_mentions", "reference_targets"],
+)
+def test_nonavailable_extraction_rejects_hidden_semantic_graph(
+    status: str, field: str
+) -> None:
+    with pytest.raises(ValueError, match="semantic graph"):
+        _tex_result(
+            status=status,
+            selected_root=None,
+            reachable_files=(),
+            source_tree_hash=None,
+            **{field: (object(),)},
+        )
+
+
+@pytest.mark.parametrize("status", ["unavailable", "invalid"])
+def test_nonavailable_extraction_rejects_source_identity_and_aux_mappings(
+    status: str,
+) -> None:
+    with pytest.raises(ValueError, match="source identity"):
+        _tex_result(status=status)
+
+    with pytest.raises(ValueError, match="AUX mappings"):
+        _tex_result(
+            status=status,
+            selected_root=None,
+            reachable_files=(),
+            source_tree_hash=None,
+            aux=AuxCompilationResult(
+                status="available",
+                attempt_count=1,
+                engine="fixture",
+                label_to_display_number={"main": "1"},
+            ),
+        )
+
+
+def test_valid_extraction_variants_allow_empty_statements() -> None:
+    assert _tex_result().status == "available"
+    partial = _tex_result(
+        status="partial",
+        diagnostics=(
+            TexSourceDiagnostic(
+                code="read_failed", message="bounded", severity="error"
+            ),
+        ),
+    )
+    assert partial.partial_failure is True
+    for status in ("unavailable", "invalid"):
+        result = _tex_result(
+            status=status,
+            selected_root=None,
+            reachable_files=(),
+            source_tree_hash=None,
+        )
+        assert result.status == status
+
+
+def test_unavailable_helper_rejects_malformed_status() -> None:
+    with pytest.raises(ValueError, match="unknown TeX extraction status"):
+        _unavailable_result((), status="typo")  # type: ignore[arg-type]
 
 
 def test_source_graph_follows_includes_and_excludes_unrelated_template(

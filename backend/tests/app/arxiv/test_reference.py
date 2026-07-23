@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from doc_processing.arxiv import (
+    ArxivReference,
     InvalidArxivReferenceError,
+    ResolvedArxivMetadata,
     normalize_arxiv_reference,
 )
 
@@ -128,3 +130,53 @@ def test_pin_requires_a_positive_integer(version: object) -> None:
 
     with pytest.raises(ValueError, match="positive integer"):
         reference.with_version(version)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "base_id",
+    [
+        "not-an-id",
+        "2012.40013v2",
+        " 2012.40013",
+        "../2012.40013",
+        "https://arxiv.org/abs/2012.40013",
+        "2012.40013?download=1",
+        "2012.40013#page=2",
+        "1612%2E09375",
+        "2012.40013,2012.40014",
+        "1613.09375",
+        "1412.00001",
+        "1501.0001",
+        "1612.00000",
+        "math/0313136",
+        "math/0309000",
+        "unknown/0309136",
+        161209375,
+    ],
+)
+def test_direct_construction_rejects_noncanonical_base_id(base_id: object) -> None:
+    with pytest.raises(InvalidArxivReferenceError):
+        ArxivReference(base_id, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
+def test_direct_construction_rejects_invalid_version(version: object) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        ArxivReference("2012.40013", version)  # type: ignore[arg-type]
+
+
+def test_canonical_references_retain_equality_hash_and_round_trip() -> None:
+    latest = ArxivReference("2012.40013", None)
+    exact = ArxivReference("2012.40013", 2)
+
+    assert latest == normalize_arxiv_reference(latest.requested_id)
+    assert exact == normalize_arxiv_reference(exact.requested_id)
+    assert {latest, exact, ArxivReference("2012.40013", 2)} == {latest, exact}
+    assert latest.with_version(2) == exact
+
+
+def test_resolved_metadata_requires_canonical_exact_reference() -> None:
+    with pytest.raises(ValueError, match="exact-versioned"):
+        ResolvedArxivMetadata(ArxivReference("2012.40013", None), None, None)
+    with pytest.raises(ValueError, match="canonical reference"):
+        ResolvedArxivMetadata("2012.40013v2", None, None)  # type: ignore[arg-type]

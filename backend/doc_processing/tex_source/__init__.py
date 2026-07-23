@@ -19,6 +19,7 @@ from .contracts import (
     ProofOwnershipStatus,
     SourceGraph,
     SourceSegment,
+    TEX_EXTRACTION_SCHEMA_VERSION,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -36,11 +37,7 @@ from .aux_compiler import (
     TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
 )
-from .extraction import (
-    TEX_EXTRACTION_SCHEMA_VERSION,
-    extract_tex_directory,
-    extract_tex_source,
-)
+from .extraction import extract_tex_directory, extract_tex_source
 from .source_graph import select_source_graph
 
 __all__ = [

@@ -13,6 +13,7 @@ from doc_processing.research_pipeline.s06_analysis import (
 from doc_processing.research_pipeline.s06_analysis.evaluate_reconciliation_corpus import (
     EVALUATION_POLICY_VERSION,
     _assert_output_outside_inputs,
+    _llm_statements,
     evaluate_corpus,
     reviewed_recovery_gate,
 )
@@ -267,3 +268,61 @@ def test_evaluation_outputs_cannot_be_written_into_corpus(tmp_path: Path) -> Non
     corpus.mkdir()
     with pytest.raises(ValueError, match="outside corpus input roots"):
         _assert_output_outside_inputs(corpus / "report.json", (corpus,))
+
+
+def test_historical_llm_adapter_applies_supported_legacy_defaults(
+    tmp_path: Path,
+) -> None:
+    artifact = tmp_path / "resolved_statements.json"
+    rows = _llm_statements(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "theorem",
+                    "statement": "Every compact metric space is complete.",
+                    "part_file": "part-0.json",
+                    "part_statement_index": 0,
+                }
+            ]
+        },
+        artifact=artifact,
+    )
+
+    assert rows[0].to_payload() == {
+        "type": "Theorem",
+        "author_label": None,
+        "system_number": None,
+        "inferred": False,
+        "statement": "Every compact metric space is complete.",
+        "proof": None,
+        "equations": [],
+        "references": [],
+        "index": 0,
+        "part_file": "part-0.json",
+        "part_statement_index": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "not-an-object",
+        {"index": 0, "type": "theorem", "statement": "Missing origin."},
+        {
+            "index": 0,
+            "type": "theorem",
+            "statement": "Bad inferred value.",
+            "inferred": "false",
+            "part_file": "part-0.json",
+            "part_statement_index": 0,
+        },
+    ],
+)
+def test_historical_llm_adapter_rejects_malformed_rows_explicitly(
+    tmp_path: Path, row: object
+) -> None:
+    artifact = tmp_path / "resolved_statements.json"
+
+    with pytest.raises(ValueError, match="resolved_statements.json"):
+        _llm_statements({"statements": [row]}, artifact=artifact)

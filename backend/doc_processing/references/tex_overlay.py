@@ -111,6 +111,26 @@ class TexReferenceProjectionTotals:
     non_statement_targets_dropped: int
     missing_or_excluded_targets: int
 
+    def __post_init__(self) -> None:
+        for field_name, value in self.to_payload().items():
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(
+                    f"reference projection total {field_name} "
+                    "must be a non-negative integer"
+                )
+
+    def to_payload(self) -> dict[str, int]:
+        return {
+            "mentions_considered": self.mentions_considered,
+            "eligible_statement_edges": self.eligible_statement_edges,
+            "corroborated_existing_edges": self.corroborated_existing_edges,
+            "newly_projected_edges": self.newly_projected_edges,
+            "conflicts": self.conflicts,
+            "self_targets_dropped": self.self_targets_dropped,
+            "non_statement_targets_dropped": self.non_statement_targets_dropped,
+            "missing_or_excluded_targets": self.missing_or_excluded_targets,
+        }
+
     @classmethod
     def from_decisions(
         cls, decisions: Sequence[TexEdgeDecision]
@@ -707,32 +727,6 @@ def _locator_matches(
     return matches
 
 
-def _apply_target(
-    entry: _ReferenceEntry,
-    *,
-    edge: TexReferenceEdge,
-    target_fact: _CanonicalStatementTarget,
-    method: str,
-) -> None:
-    entry._resolve_to_canonical_statement(
-        edge=edge,
-        target_fact=target_fact,
-        method=method,
-    )
-
-
-def _appended_entry(
-    *,
-    edge: TexReferenceEdge,
-    target_fact: _CanonicalStatementTarget,
-) -> _ReferenceEntry:
-    return _ReferenceEntry._for_canonical_statement_target(
-        edge=edge,
-        target_fact=target_fact,
-        method="tex_source_graph",
-    )
-
-
 def _edge_decision(
     edge: TexReferenceEdge,
     decision: TexEdgeDecisionKind,
@@ -836,8 +830,7 @@ def merge_reference_edges(
                     )
             if len(matches) == 1:
                 match = matches[0]
-                _apply_target(
-                    match,
+                match._resolve_to_canonical_statement(
                     edge=edge,
                     target_fact=target_fact,
                     method="tex_source_graph_override",
@@ -847,7 +840,11 @@ def merge_reference_edges(
                 )
                 continue
 
-            appended_entry = _appended_entry(edge=edge, target_fact=target_fact)
+            appended_entry = _ReferenceEntry._for_canonical_statement_target(
+                edge=edge,
+                target_fact=target_fact,
+                method="tex_source_graph",
+            )
             entries.append(appended_entry)
             merge_entries.append(appended_entry)
             if len(matches) > 1:

@@ -8,37 +8,9 @@ single-file payloads are written as TeX inputs for later filtering.
 
 from __future__ import annotations
 
-import gzip
 from pathlib import Path
 
 from doc_processing.tex_source import materialize_source_archive
-
-
-def detect_file_type(file_path: Path) -> str:
-    """Detect the actual type of a file by reading its magic bytes."""
-    with open(file_path, "rb") as f:
-        header = f.read(16)
-
-    if header.startswith(b"%PDF"):
-        return "pdf"
-
-    if header[:2] == b"\x1f\x8b":
-        try:
-            with gzip.open(file_path, "rb") as gz:
-                inner_header = gz.read(512)
-                if len(inner_header) >= 262 and inner_header[257:262] == b"ustar":
-                    return "tar.gz"
-                if (
-                    b"\\document" in inner_header
-                    or b"\\begin" in inner_header
-                    or b"\\section" in inner_header
-                ):
-                    return "gzipped_tex"
-                return "gzipped_file"
-        except Exception:
-            return "unknown"
-
-    return "unknown"
 
 
 def get_paper_directory(paper_id: str, data_dir: Path) -> Path | None:

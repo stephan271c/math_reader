@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 from typing import Literal, Protocol
 
 from doc_processing.latex_utils.references.normalization import (
@@ -20,6 +21,9 @@ from doc_processing.latex_utils.references.normalization import (
 
 
 ArchiveStatus = Literal["available", "unavailable", "invalid"]
+TEX_EXTRACTION_SCHEMA_VERSION = 1
+_ARCHIVE_FORMAT_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_MAX_ARCHIVE_DIAGNOSTICS = 1
 AuxStatus = Literal[
     "available",
     "unavailable",
@@ -105,9 +109,30 @@ class ArchiveMaterializationResult:
     file_count: int = 0
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
 
+    def __post_init__(self) -> None:
+        if self.status not in {"available", "unavailable", "invalid"}:
+            raise ValueError(f"unknown archive materialization status: {self.status!r}")
+        for field_name, value in (
+            ("compressed_bytes", self.compressed_bytes),
+            ("expanded_bytes", self.expanded_bytes),
+            ("file_count", self.file_count),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"archive {field_name} must be a non-negative integer")
+        if not isinstance(self.format, str) or not _ARCHIVE_FORMAT_RE.fullmatch(
+            self.format
+        ):
+            raise ValueError("archive format must be a non-empty token")
+        if (self.status == "available") != (self.source_root is not None):
+            raise ValueError(
+                "available archive status requires exactly one source root"
+            )
+        if len(self.diagnostics) > _MAX_ARCHIVE_DIAGNOSTICS:
+            raise ValueError("archive diagnostics exceed the bounded producer policy")
+
     @property
     def available(self) -> bool:
-        return self.status == "available" and self.source_root is not None
+        return self.status == "available"
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,6 +579,59 @@ class TexExtractionResult:
     def __post_init__(self) -> None:
         """Validate the canonical semantic graph at its construction boundary."""
 
+        if (
+            not isinstance(self.schema_version, int)
+            or isinstance(self.schema_version, bool)
+            or self.schema_version != TEX_EXTRACTION_SCHEMA_VERSION
+        ):
+            raise ValueError("unsupported TeX extraction schema version")
+        if self.status not in {"available", "partial", "unavailable", "invalid"}:
+            raise ValueError(f"unknown TeX extraction status: {self.status!r}")
+        for field_name, paths in (
+            ("reachable file", self.reachable_files),
+            ("alternative root", self.alternative_roots),
+        ):
+            for path in paths:
+                if not _is_canonical_relative_posix_path(path):
+                    raise ValueError(
+                        f"TeX {field_name} path must be canonical and relative"
+                    )
+
+        if self.status in {"available", "partial"}:
+            if not _is_canonical_relative_posix_path(self.selected_root):
+                raise ValueError(
+                    "available TeX extraction requires a canonical selected root"
+                )
+            if self.selected_root not in self.reachable_files:
+                raise ValueError(
+                    "TeX extraction selected root must belong to reachable files"
+                )
+            if (
+                not isinstance(self.source_tree_hash, str)
+                or not self.source_tree_hash.strip()
+            ):
+                raise ValueError("available TeX extraction requires a source tree hash")
+        else:
+            if self.selected_root is not None or self.source_tree_hash is not None:
+                raise ValueError(
+                    "unavailable TeX extraction cannot carry source identity"
+                )
+            if self.reachable_files or self.alternative_roots:
+                raise ValueError(
+                    "unavailable TeX extraction cannot carry source graph paths"
+                )
+            if (
+                self.statements
+                or self.proof_candidates
+                or self.reference_mentions
+                or self.reference_targets
+            ):
+                raise ValueError(
+                    "unavailable TeX extraction cannot carry a semantic graph"
+                )
+            if self.aux.mappings_available:
+                raise ValueError("unavailable TeX extraction cannot carry AUX mappings")
+
         statement_ids = [statement.tex_id for statement in self.statements]
         proof_ids = [proof.proof_id for proof in self.proof_candidates]
         mention_ids = [mention.mention_id for mention in self.reference_mentions]
@@ -673,6 +751,18 @@ class TexExtractionResult:
         )
 
 
+def _is_canonical_relative_posix_path(value: object) -> bool:
+    if not isinstance(value, str) or not value or "\\" in value:
+        return False
+    path = PurePosixPath(value)
+    return (
+        not path.is_absolute()
+        and value == path.as_posix()
+        and path != PurePosixPath(".")
+        and all(part not in {"", ".", ".."} for part in path.parts)
+    )
+
+
 __all__ = [
     "ArchiveLimits",
     "ArchiveMaterializationResult",
@@ -686,6 +776,7 @@ __all__ = [
     "ProofOwnershipStatus",
     "SourceGraph",
     "SourceSegment",
+    "TEX_EXTRACTION_SCHEMA_VERSION",
     "TexExtractionResult",
     "TexDocumentPosition",
     "TexProofCandidate",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import re
 
 from app.observability.stage_recorder import PipelineStageRecorder
@@ -10,8 +9,9 @@ from doc_processing.tex_source import (
     HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
 )
-from doc_processing.reconciliation.contracts import ReconciliationResult
-from doc_processing.references.tex_overlay import TexReferenceProjectionResult
+from doc_processing.reconciliation.observability import (
+    ReconciliationObservabilitySummary,
+)
 from doc_processing.tex_source.contracts import TexExtractionResult
 
 
@@ -69,58 +69,6 @@ def tex_aux_payload(result: TexExtractionResult | None) -> dict[str, object]:
     return payload
 
 
-def reconciliation_payload(result: ReconciliationResult) -> dict[str, object]:
-    proofs = result.proof_decisions
-    decisions = result.statement_decisions
-    return {
-        "matcher_version": result.policy_version,
-        "matched_statement_count": sum(row.decision == "matched" for row in decisions),
-        "recovered_statement_count": sum(
-            row.decision == "recovered" and row.final_index is not None
-            for row in decisions
-        ),
-        "ambiguous_statement_count": sum(
-            row.decision == "ambiguous" for row in decisions
-        ),
-        "unmatched_statement_count": sum(
-            row.decision == "unmatched" for row in decisions
-        ),
-        "invalid_statement_count": sum(row.decision == "invalid" for row in decisions),
-        "proof_owned_count": sum(proof.owner_tex_id is not None for proof in proofs),
-        "proof_located_count": sum(
-            proof.markdown_start_offset is not None
-            and proof.markdown_end_offset is not None
-            for proof in proofs
-        ),
-        "proof_attached_count": sum(proof.decision == "attached" for proof in proofs),
-        "proof_already_complete_count": sum(
-            proof.decision == "already_complete" for proof in proofs
-        ),
-        "proof_abstained_count": sum(not proof.accepted for proof in proofs),
-        "proof_ambiguous_count": sum(proof.decision == "ambiguous" for proof in proofs),
-        "proof_unowned_count": sum(proof.owner_tex_id is None for proof in proofs),
-        "proof_before_owner_rejection_count": sum(
-            proof.decision == "before_owner" for proof in proofs
-        ),
-    }
-
-
-def reference_projection_payload(
-    result: TexReferenceProjectionResult,
-) -> dict[str, object]:
-    totals = result.totals
-    return {
-        "reference_mention_count": totals.mentions_considered,
-        "reference_eligible_count": totals.eligible_statement_edges,
-        "reference_corroborated_count": totals.corroborated_existing_edges,
-        "reference_projected_count": totals.newly_projected_edges,
-        "reference_conflict_count": totals.conflicts,
-        "reference_self_target_count": totals.self_targets_dropped,
-        "non_statement_target_count": totals.non_statement_targets_dropped,
-        "missing_or_excluded_target_count": totals.missing_or_excluded_targets,
-    }
-
-
 async def record_tex_source_outcomes(
     recorder: PipelineStageRecorder,
     *,
@@ -172,9 +120,9 @@ async def record_tex_resolution_outcomes(
     recorder: PipelineStageRecorder,
     *,
     tex_result: TexExtractionResult | None,
-    reconciliation: Mapping[str, object] | None,
+    reconciliation: ReconciliationObservabilitySummary,
 ) -> None:
-    """Record reconciliation/projection terminal outcomes from the safe sidecar."""
+    """Record reconciliation/projection terminal outcomes from typed counts."""
 
     if tex_result is None or tex_result.status not in {"available", "partial"}:
         await recorder.record(
@@ -190,71 +138,25 @@ async def record_tex_resolution_outcomes(
             level="warning",
         )
         return
-    if reconciliation is None:
-        raise ValueError("TeX pipeline result is missing reconciliation provenance")
-
-    statement_counts = reconciliation.get("statement_counts")
-    proof_counts = reconciliation.get("proof_counts")
-    if not isinstance(statement_counts, Mapping) or not isinstance(
-        proof_counts, Mapping
-    ):
+    if not isinstance(reconciliation, ReconciliationObservabilitySummary):
         raise ValueError(
-            "TeX pipeline result has invalid bounded reconciliation counts"
+            "TeX pipeline result is missing typed reconciliation provenance"
         )
+    reconciliation_payload = reconciliation.reconciliation_event_payload()
+    projection_payload = reconciliation.reference_projection_event_payload()
 
     await recorder.record(
         stage="tex_reconcile",
         status="completed",
         message="TeX/OCR statement reconciliation completed.",
-        payload_json={
-            "matcher_version": reconciliation.get("policy_version"),
-            "matched_statement_count": statement_counts.get("matched", 0),
-            "recovered_statement_count": statement_counts.get("recovered", 0),
-            "ambiguous_statement_count": statement_counts.get("ambiguous", 0),
-            "unmatched_statement_count": statement_counts.get("unmatched", 0),
-            "invalid_statement_count": statement_counts.get("invalid", 0),
-            "proof_owned_count": proof_counts.get("owned", 0),
-            "proof_located_count": proof_counts.get("located", 0),
-            "proof_attached_count": proof_counts.get("attached", 0),
-            "proof_already_complete_count": proof_counts.get("already_complete", 0),
-            "proof_abstained_count": proof_counts.get("abstained", 0),
-            "proof_ambiguous_count": proof_counts.get("ambiguous", 0),
-            "proof_unowned_count": proof_counts.get("unowned", 0),
-            "proof_before_owner_rejection_count": proof_counts.get("before_owner", 0),
-        },
+        payload_json=reconciliation_payload,
     )
 
-    projection_totals = reconciliation.get("reference_projection_totals")
-    if not isinstance(projection_totals, Mapping):
-        raise ValueError(
-            "TeX pipeline result is missing reference projection provenance"
-        )
     await recorder.record(
         stage="tex_reference_projection",
         status="completed",
         message="TeX statement reference projection completed.",
-        payload_json={
-            "reference_mention_count": projection_totals.get("mentions_considered", 0),
-            "reference_eligible_count": projection_totals.get(
-                "eligible_statement_edges", 0
-            ),
-            "reference_corroborated_count": projection_totals.get(
-                "corroborated_existing_edges", 0
-            ),
-            "reference_projected_count": projection_totals.get(
-                "newly_projected_edges", 0
-            ),
-            "reference_conflict_count": projection_totals.get("conflicts", 0),
-            "reference_self_target_count": projection_totals.get(
-                "self_targets_dropped", 0
-            ),
-            "non_statement_target_count": projection_totals.get(
-                "non_statement_targets_dropped", 0
-            ),
-            "missing_or_excluded_target_count": projection_totals.get(
-                "missing_or_excluded_targets", 0
-            ),
-        },
+        payload_json=projection_payload,
     )
 
 
@@ -277,11 +179,9 @@ async def record_tex_pipeline_failure(
 
 
 __all__ = [
-    "reconciliation_payload",
     "record_tex_pipeline_failure",
     "record_tex_resolution_outcomes",
     "record_tex_source_outcomes",
-    "reference_projection_payload",
     "tex_aux_payload",
     "tex_extraction_payload",
 ]

@@ -48,6 +48,8 @@ class ResolvedArxivMetadata:
     license_uri: str | None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.reference, ArxivReference):
+            raise ValueError("resolved arXiv metadata requires a canonical reference")
         if self.reference.requested_version is None:
             raise ValueError("resolved arXiv metadata must be exact-versioned")
 

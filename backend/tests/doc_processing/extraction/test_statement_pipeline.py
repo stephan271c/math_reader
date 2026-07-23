@@ -20,12 +20,16 @@ from doc_processing.extraction.extraction_runner import (
     _run_extraction_async,
     build_extraction_run_key,
 )
-from doc_processing.extraction.parts import ExtractionPartPayloadError
+from doc_processing.extraction.parts import (
+    ExtractionPartPayloadError,
+    FlattenedStatement,
+)
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
     _pre_reconciliation_spans,
 )
 from doc_processing.extraction.statement_pipeline import (
+    StatementPipelineResult,
     run_statement_pipeline,
     run_statement_pipeline_async,
 )
@@ -48,6 +52,12 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
+from doc_processing.reconciliation.observability import (
+    ProofDecisionCounts,
+    ReconciliationObservabilitySummary,
+    StatementDecisionCounts,
+)
 from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
 
@@ -82,6 +92,14 @@ def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
     }
 
 
+def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
+    return ReconciliationObservabilitySummary(
+        policy_version=RECONCILIATION_POLICY_VERSION,
+        statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
+        proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
+    )
+
+
 def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
     monkeypatch,
 ) -> None:
@@ -99,12 +117,14 @@ def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
             is_prefix_fallback=True,
         ),
     )
-    statement = {
-        **_statement_payload(statement=statement_text),
-        "index": 0,
-        "part_file": "part.json",
-        "part_statement_index": 0,
-    }
+    statement = FlattenedStatement.from_payload(
+        {
+            **_statement_payload(statement=statement_text),
+            "index": 0,
+            "part_file": "part.json",
+            "part_statement_index": 0,
+        }
+    )
 
     spans = _pre_reconciliation_spans(
         [statement],
@@ -566,6 +586,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
         return (
             {"statements": [], "summary": {}},
             {"automatic_recovery_enabled": policy.automatic_recovery_enabled},
+            _empty_reconciliation_summary(),
         )
 
     monkeypatch.setattr(
@@ -1099,6 +1120,11 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     proof_counts = result["resolved_statements"]["summary"]["reconciliation"][
         "proof_counts"
     ]
+    assert isinstance(result, StatementPipelineResult)
+    assert (
+        result.reconciliation_summary.to_payload()
+        == result["resolved_statements"]["summary"]["reconciliation"]
+    )
     assert statement["proof"] == first_proof.raw_tex
     assert statement["proof"] != second_proof.raw_tex
     assert proof_counts["attached"] == 1

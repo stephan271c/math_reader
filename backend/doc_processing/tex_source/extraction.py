@@ -7,8 +7,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 import re
-import shutil
-from typing import cast
+from typing import Literal, cast
 
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
@@ -27,6 +26,7 @@ from .contracts import (
     ReferenceOwnerKind,
     ReferenceResolutionStatus,
     SourceGraph,
+    TEX_EXTRACTION_SCHEMA_VERSION,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -66,7 +66,6 @@ from .reference_linking.target_index import ReferenceTargetIndex
 from .source_graph import select_source_graph
 
 
-TEX_EXTRACTION_SCHEMA_VERSION = 1
 _MAX_DIAGNOSTICS = 100
 _OWNER_REF_RE = re.compile(
     r"\\(?:ref|autoref|cref|Cref|eqref)\*?\s*\{([^{}]+)\}",
@@ -852,11 +851,11 @@ def _mention_document_position(
 def _unavailable_result(
     diagnostics: tuple[TexSourceDiagnostic, ...],
     *,
-    status: str = "unavailable",
+    status: Literal["unavailable", "invalid"] = "unavailable",
 ) -> TexExtractionResult:
     return TexExtractionResult(
         schema_version=TEX_EXTRACTION_SCHEMA_VERSION,
-        status=status,  # type: ignore[arg-type]
+        status=status,
         selected_root=None,
         reachable_files=(),
         alternative_roots=(),
@@ -1075,28 +1074,22 @@ def extract_tex_source(
         source_root,
         limits=limits,
     )
-    if not materialized.available or materialized.source_root is None:
+    if not materialized.available:
         return _unavailable_result(
             materialized.diagnostics,
             status="invalid" if materialized.status == "invalid" else "unavailable",
         )
+    source_root = materialized.source_root
+    assert source_root is not None
     return extract_tex_directory(
-        materialized.source_root,
+        source_root,
         aux_compiler=aux_compiler,
         reference_policy=reference_policy,
     )
 
 
-def cleanup_materialized_source(workspace: Path) -> None:
-    """Remove an adapter-owned materialization workspace."""
-
-    if workspace.exists():
-        shutil.rmtree(workspace)
-
-
 __all__ = [
     "TEX_EXTRACTION_SCHEMA_VERSION",
-    "cleanup_materialized_source",
     "extract_tex_directory",
     "extract_tex_source",
 ]

@@ -4,9 +4,12 @@ import hashlib
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 
+from app.arxiv import schemas as arxiv_schemas
 from app.arxiv.client import ArxivClient
+from app.arxiv.schemas import ArxivDocumentImportRequest
 from doc_processing.arxiv import (
     AcquiredArxivDocument,
     ArxivReference,
@@ -16,6 +19,7 @@ from doc_processing.arxiv import (
     ResolvedArxivMetadata,
 )
 from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent
@@ -99,10 +103,19 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     session_factory,
     captured_document_tasks,
     pdf_bytes: bytes,
+    monkeypatch,
 ) -> None:
     project_id = await _create_project(client)
     fake = _FakeArxivClient(_acquired(pdf_bytes))
     app.state.arxiv_client = fake
+    parsed_reference = ArxivReference("2012.40013", None)
+    normalized_values: list[str] = []
+
+    def normalize_once(value: str) -> ArxivReference:
+        normalized_values.append(value)
+        return parsed_reference
+
+    monkeypatch.setattr(arxiv_schemas, "normalize_arxiv_reference", normalize_once)
 
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
@@ -121,7 +134,9 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert body["original_filename"] == "2012.40013v2.pdf"
     assert body["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
     assert body["project_ids"] == [project_id]
-    assert fake.requests == [ArxivReference("2012.40013", None)]
+    assert normalized_values == ["https://www.arxiv.org/pdf/2012.40013?download=1"]
+    assert fake.requests == [parsed_reference]
+    assert fake.requests[0] is parsed_reference
     assert len(captured_document_tasks.ocr_calls) == 1
     task_call = captured_document_tasks.ocr_calls[0]
     assert task_call.document_id == str(document_id)
@@ -173,6 +188,51 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert all(event.request_id == "req_arxiv_import" for event in events)
         assert all(event.project_id == UUID(project_id) for event in events)
         assert all(event.pipeline_phase == "arxiv_import" for event in events)
+
+
+def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
+    request = ArxivDocumentImportRequest.model_validate(
+        {"arxiv_reference": "https://arxiv.org/abs/2012.40013v2"}
+    )
+
+    assert request.arxiv_reference == ArxivReference("2012.40013", 2)
+    assert request.model_dump() == {
+        "arxiv_reference": "2012.40013v2",
+        "title": None,
+        "extraction_config": None,
+    }
+    assert request.model_dump(mode="json")["arxiv_reference"] == "2012.40013v2"
+    property_schema = ArxivDocumentImportRequest.model_json_schema(mode="validation")[
+        "properties"
+    ]["arxiv_reference"]
+    assert property_schema == {
+        "maxLength": 2048,
+        "minLength": 1,
+        "title": "Arxiv Reference",
+        "type": "string",
+    }
+
+
+@pytest.mark.parametrize(
+    ("requested", "resolved"),
+    [
+        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1)),
+        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3)),
+    ],
+)
+async def test_repository_rejects_resolved_identity_mismatch(
+    session_factory,
+    requested: ArxivReference,
+    resolved: ArxivReference,
+) -> None:
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="disagrees with the request"):
+            await ArxivDocumentSourceRepository(session).create(
+                document_id=uuid4(),
+                requested=requested,
+                metadata=ResolvedArxivMetadata(resolved, None, None),
+                source=ArxivSourceFetch.unavailable("fixture"),
+            )
 
 
 async def test_arxiv_import_network_retries_persist_and_dispatch_once(

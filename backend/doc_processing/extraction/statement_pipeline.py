@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.reconciliation.observability import (
+    ReconciliationObservabilitySummary,
+)
 from doc_processing.tex_source.contracts import TexExtractionResult
 from app.observability.contracts import LlmUsageObserver
 
@@ -27,6 +32,29 @@ from .progress import ProgressCallback, report_required_progress
 from .region_enrichment import run_enrichment
 
 
+@dataclass(frozen=True, slots=True)
+class StatementPipelineResult(Mapping[str, Any]):
+    """Response-shaped pipeline payload with a typed observability side result."""
+
+    _payload: Mapping[str, Any]
+    reconciliation_summary: ReconciliationObservabilitySummary
+
+    def __post_init__(self) -> None:
+        if not isinstance(
+            self.reconciliation_summary, ReconciliationObservabilitySummary
+        ):
+            raise ValueError("pipeline reconciliation summary is not typed")
+
+    def __getitem__(self, key: str) -> Any:
+        return self._payload[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._payload)
+
+    def __len__(self) -> int:
+        return len(self._payload)
+
+
 async def run_statement_pipeline_async(
     *,
     document_id: str,
@@ -41,7 +69,7 @@ async def run_statement_pipeline_async(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-) -> dict[str, Any]:
+) -> StatementPipelineResult:
     chunk_planning_start = perf_counter()
     try:
         chunks = build_markdown_chunks(
@@ -94,7 +122,12 @@ async def run_statement_pipeline_async(
             total=len(chunks),
         )
 
-    async def extract_and_enrich() -> tuple[dict[str, Any], dict[str, Any], Any]:
+    async def extract_and_enrich() -> tuple[
+        dict[str, Any],
+        dict[str, Any],
+        dict[str, Any],
+        ReconciliationObservabilitySummary,
+    ]:
         extraction, parts = await _run_extraction_async(
             chunks,
             config.extraction,
@@ -107,7 +140,7 @@ async def run_statement_pipeline_async(
             observer=observer,
             usage_observer=usage_observer,
         )
-        resolved_statements, enrichment = run_enrichment(
+        resolved_statements, enrichment, reconciliation_summary = run_enrichment(
             document_id=document_id,
             markdown_text=markdown_text,
             layout_context=layout_context,
@@ -116,9 +149,14 @@ async def run_statement_pipeline_async(
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
         )
-        return extraction, enrichment, resolved_statements
+        return extraction, enrichment, resolved_statements, reconciliation_summary
 
-    extraction, enrichment, resolved_statements = await observe_statement_stage(
+    (
+        extraction,
+        enrichment,
+        resolved_statements,
+        reconciliation_summary,
+    ) = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
         payload_json={"chunk_count": len(chunks)},
@@ -126,12 +164,15 @@ async def run_statement_pipeline_async(
         emit_started=False,
         emit_completed=False,
     )
-    return {
-        "chunking": chunking,
-        "extraction": extraction,
-        "enrichment": enrichment,
-        "resolved_statements": resolved_statements,
-    }
+    return StatementPipelineResult(
+        _payload={
+            "chunking": chunking,
+            "extraction": extraction,
+            "enrichment": enrichment,
+            "resolved_statements": resolved_statements,
+        },
+        reconciliation_summary=reconciliation_summary,
+    )
 
 
 def run_statement_pipeline(
@@ -148,7 +189,7 @@ def run_statement_pipeline(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-) -> dict[str, Any]:
+) -> StatementPipelineResult:
     return asyncio.run(
         run_statement_pipeline_async(
             document_id=document_id,

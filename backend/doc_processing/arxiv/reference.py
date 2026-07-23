@@ -74,6 +74,19 @@ class ArxivReference:
     base_id: str
     requested_version: int | None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.base_id, str):
+            raise InvalidArxivReferenceError()
+        if self.requested_version is not None and (
+            not isinstance(self.requested_version, int)
+            or isinstance(self.requested_version, bool)
+            or self.requested_version < 1
+        ):
+            raise ValueError("arXiv version must be a positive integer.")
+        parsed = _parse_identifier_parts(self.requested_id)
+        if parsed != (self.base_id, self.requested_version):
+            raise InvalidArxivReferenceError()
+
     @property
     def requested_id(self) -> str:
         suffix = "" if self.requested_version is None else f"v{self.requested_version}"
@@ -96,8 +109,6 @@ class ArxivReference:
         return f"https://arxiv.org/e-print/{self.requested_id}"
 
     def with_version(self, version: int) -> ArxivReference:
-        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-            raise ValueError("arXiv version must be a positive integer.")
         return ArxivReference(self.base_id, version)
 
 
@@ -112,7 +123,8 @@ def normalize_arxiv_reference(value: str) -> ArxivReference:
         if "://" in reference or reference.startswith("//")
         else _identifier_from_bare_reference(reference)
     )
-    return _parse_identifier(identifier)
+    base_id, version = _parse_identifier_parts(identifier)
+    return ArxivReference(base_id, version)
 
 
 def _identifier_from_bare_reference(reference: str) -> str:
@@ -163,7 +175,7 @@ def _contains_secondary_identifier(component: str) -> bool:
     )
 
 
-def _parse_identifier(identifier: str) -> ArxivReference:
+def _parse_identifier_parts(identifier: str) -> tuple[str, int | None]:
     match = _MODERN_ID_RE.fullmatch(identifier)
     if match is not None:
         year_month = int(match["year"]), int(match["month"])
@@ -173,21 +185,21 @@ def _parse_identifier(identifier: str) -> ArxivReference:
         expected_length = 4 if year_month < (15, 1) else 5
         if len(sequence) != expected_length or int(sequence) == 0:
             raise InvalidArxivReferenceError()
-        return _build_reference(identifier, match)
+        return _identifier_parts(identifier, match)
     match = _LEGACY_ID_RE.fullmatch(identifier)
     if match is None or match["archive"] not in _LEGACY_ARCHIVES:
         raise InvalidArxivReferenceError()
     if not 1 <= int(match["month"]) <= 12 or int(match["sequence"]) == 0:
         raise InvalidArxivReferenceError()
-    return _build_reference(identifier, match)
+    return _identifier_parts(identifier, match)
 
 
-def _build_reference(identifier: str, match: re.Match[str]) -> ArxivReference:
+def _identifier_parts(identifier: str, match: re.Match[str]) -> tuple[str, int | None]:
     version_text = match["version"]
     suffix = "" if version_text is None else f"v{version_text}"
-    return ArxivReference(
-        base_id=identifier.removesuffix(suffix),
-        requested_version=None if version_text is None else int(version_text),
+    return (
+        identifier.removesuffix(suffix),
+        None if version_text is None else int(version_text),
     )
 
 

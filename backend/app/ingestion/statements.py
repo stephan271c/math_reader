@@ -40,7 +40,10 @@ from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    StatementPipelineResult,
+    run_statement_pipeline_async,
+)
 from doc_processing.reconciliation import ReconciliationPolicy
 
 
@@ -234,16 +237,10 @@ class StatementExtractionService:
                     exc=exc,
                 )
             raise
-        summary = result["resolved_statements"].get("summary")
-        reconciliation = (
-            summary.get("reconciliation") if isinstance(summary, Mapping) else None
-        )
         await record_tex_resolution_outcomes(
             stage_recorder,
             tex_result=tex_result,
-            reconciliation=(
-                reconciliation if isinstance(reconciliation, Mapping) else None
-            ),
+            reconciliation=result.reconciliation_summary,
         )
         stored = await run_observed_stage(
             recorder=stage_recorder,
@@ -265,7 +262,7 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
-        result: dict[str, Any],
+        result: StatementPipelineResult,
         ocr_markdown: str,
     ) -> StoredStatementExtractionResult:
         async with self.session_factory() as session:

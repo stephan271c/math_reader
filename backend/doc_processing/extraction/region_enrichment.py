@@ -8,8 +8,7 @@ accepted.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -31,12 +30,16 @@ from doc_processing.reconciliation import (
     ReconciliationResult,
     reconcile_statements,
 )
+from doc_processing.reconciliation.observability import (
+    ReconciliationObservabilitySummary,
+)
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexExtractionResult
 
 from .contracts import EnrichmentConfig, FlattenedStatementPayload
 from .extraction_runner import ExtractionPart
-from .parts import flatten_statement_payloads_strict
+from .parts import FlattenedStatement, flatten_statement_payloads_strict
 from .statement_spans import (
     LocatedSpan,
     locate_proof_span,
@@ -88,7 +91,7 @@ def _required_str_field(
 
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
-) -> tuple[list[FlattenedStatementPayload], dict[int, ExtractionPart], int]:
+) -> tuple[tuple[FlattenedStatement, ...], dict[int, ExtractionPart], int]:
     flattened = flatten_statement_payloads_strict(
         (part.part_name, part.payload) for part in parts
     )
@@ -100,24 +103,8 @@ def _flatten_extraction_parts(
     }
     statement_part_contexts: dict[int, ExtractionPart] = {}
     for position, statement in enumerate(flattened.statements):
-        statement_index = _required_int_field(
-            statement,
-            position=position,
-            field_name="index",
-            context="flattened statement",
-        )
-        part_name = _required_str_field(
-            statement,
-            position=position,
-            field_name="part_file",
-            context="flattened statement",
-        )
-        _required_int_field(
-            statement,
-            position=position,
-            field_name="part_statement_index",
-            context="flattened statement",
-        )
+        statement_index = statement.index
+        part_name = statement.part_file
         if part_name not in part_sources:
             raise ValueError(
                 f"flattened statement at position {position} field 'part_file' "
@@ -129,7 +116,7 @@ def _flatten_extraction_parts(
 
 
 def _pre_reconciliation_spans(
-    statements: list[FlattenedStatementPayload],
+    statements: Sequence[FlattenedStatement],
     *,
     statement_part_contexts: dict[int, ExtractionPart],
     document_markdown: str,
@@ -137,19 +124,9 @@ def _pre_reconciliation_spans(
     """Resolve chunk-confined LLM spans before the union changes identities."""
 
     spans: dict[int, tuple[int, int] | None] = {}
-    for position, statement in enumerate(statements):
-        source_index = _required_int_field(
-            statement,
-            position=position,
-            field_name="index",
-            context="pre-reconciliation statement",
-        )
-        statement_text = _required_str_field(
-            statement,
-            position=position,
-            field_name="statement",
-            context="pre-reconciliation statement",
-        )
+    for statement in statements:
+        source_index = statement.index
+        statement_text = statement.statement
         located = locate_statement_span(
             extraction_part=statement_part_contexts.get(source_index),
             document_markdown=document_markdown,
@@ -202,56 +179,6 @@ def _reconciled_part_contexts(
             if source is not None:
                 contexts[source_index] = source
     return contexts
-
-
-def _reconciliation_sidecar(
-    result: ReconciliationResult,
-    *,
-    projection: TexReferenceProjectionResult | None = None,
-) -> dict[str, Any]:
-    statement_counts = {
-        kind: sum(
-            decision.decision == kind
-            and (kind != "recovered" or decision.final_index is not None)
-            for decision in result.statement_decisions
-        )
-        for kind in ("matched", "recovered", "ambiguous", "unmatched", "invalid")
-    }
-    proof_counts = {
-        "owned": sum(
-            decision.owner_tex_id is not None for decision in result.proof_decisions
-        ),
-        "located": sum(
-            decision.markdown_start_offset is not None
-            and decision.markdown_end_offset is not None
-            for decision in result.proof_decisions
-        ),
-        "attached": sum(
-            decision.decision == "attached" for decision in result.proof_decisions
-        ),
-        "already_complete": sum(
-            decision.decision == "already_complete"
-            for decision in result.proof_decisions
-        ),
-        "abstained": sum(not decision.accepted for decision in result.proof_decisions),
-        "ambiguous": sum(
-            decision.decision == "ambiguous" for decision in result.proof_decisions
-        ),
-        "unowned": sum(
-            decision.owner_tex_id is None for decision in result.proof_decisions
-        ),
-        "before_owner": sum(
-            decision.decision == "before_owner" for decision in result.proof_decisions
-        ),
-    }
-    payload: dict[str, Any] = {
-        "policy_version": result.policy_version,
-        "statement_counts": statement_counts,
-        "proof_counts": proof_counts,
-    }
-    if projection is not None:
-        payload["reference_projection_totals"] = asdict(projection.totals)
-    return payload
 
 
 def attach_statement_location(
@@ -321,8 +248,8 @@ def _attach_statement_regions(
     statement_part_contexts: dict[int, ExtractionPart],
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
-    trusted_statement_spans: Mapping[int, tuple[int, int]] | None = None,
-    trusted_proof_spans: Mapping[int, tuple[int, int]] | None = None,
+    trusted_statement_spans: Mapping[int, TextSpan] | None = None,
+    trusted_proof_spans: Mapping[int, TextSpan] | None = None,
 ) -> tuple[int, StatementSpanCounts]:
     highlighted_count = 0
     span_counts = _empty_span_counts()
@@ -344,7 +271,13 @@ def _attach_statement_regions(
 
         trusted_statement_span = (trusted_statement_spans or {}).get(source_index)
         statement_span = (
-            LocatedSpan(source_span=None, document_span=trusted_statement_span)
+            LocatedSpan(
+                source_span=None,
+                document_span=(
+                    trusted_statement_span.start,
+                    trusted_statement_span.end,
+                ),
+            )
             if trusted_statement_span is not None
             else locate_statement_span(
                 extraction_part=extraction_part,
@@ -366,7 +299,10 @@ def _attach_statement_regions(
         proof_text = statement.get("proof")
         trusted_proof_span = (trusted_proof_spans or {}).get(source_index)
         recovery_proof_span = (
-            LocatedSpan(source_span=None, document_span=trusted_proof_span)
+            LocatedSpan(
+                source_span=None,
+                document_span=(trusted_proof_span.start, trusted_proof_span.end),
+            )
             if trusted_proof_span is not None
             else locate_proof_span(
                 extraction_part=extraction_part,
@@ -415,7 +351,10 @@ def _attach_statement_regions(
             and proof_text.strip()
         ):
             proof_span = (
-                LocatedSpan(source_span=None, document_span=trusted_proof_span)
+                LocatedSpan(
+                    source_span=None,
+                    document_span=(trusted_proof_span.start, trusted_proof_span.end),
+                )
                 if trusted_proof_span is not None
                 else locate_proof_span(
                     extraction_part=extraction_part,
@@ -482,7 +421,11 @@ def run_enrichment(
     config: EnrichmentConfig,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[
+    dict[str, Any],
+    dict[str, Any],
+    ReconciliationObservabilitySummary,
+]:
     """Resolve references, canonical offsets, and regions for extraction parts."""
 
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
@@ -525,7 +468,7 @@ def run_enrichment(
         )
         resolved_statements = list(projection_result.statements)
     trusted_statement_spans = {
-        decision.final_index: (
+        decision.final_index: TextSpan(
             decision.markdown_start_offset,
             decision.markdown_end_offset,
         )
@@ -536,7 +479,7 @@ def run_enrichment(
         and decision.markdown_end_offset is not None
     }
     trusted_proof_spans = {
-        proof.owner_final_index: (
+        proof.owner_final_index: TextSpan(
             proof.markdown_start_offset,
             proof.markdown_end_offset,
         )
@@ -555,6 +498,11 @@ def run_enrichment(
         trusted_statement_spans=trusted_statement_spans,
         trusted_proof_spans=trusted_proof_spans,
     )
+    reconciliation_summary = ReconciliationObservabilitySummary.from_results(
+        reconciliation_result,
+        projection=projection_result,
+    )
+    reconciliation_payload = reconciliation_summary.to_payload()
     result = {
         "statements": resolved_statements,
         "summary": build_reference_resolution_summary(
@@ -566,10 +514,7 @@ def run_enrichment(
                 "parts_processed": len(parts) - parts_skipped,
                 "parts_skipped": parts_skipped,
                 "statement_span_counts": statement_span_counts,
-                "reconciliation": _reconciliation_sidecar(
-                    reconciliation_result,
-                    projection=projection_result,
-                ),
+                "reconciliation": reconciliation_payload,
             },
         ),
     }
@@ -577,16 +522,9 @@ def run_enrichment(
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": highlighted_statements,
         "statement_span_counts": statement_span_counts,
-        "reconciliation_totals": {
-            kind: sum(
-                decision.decision == kind
-                and (kind != "recovered" or decision.final_index is not None)
-                for decision in reconciliation_result.statement_decisions
-            )
-            for kind in ("matched", "recovered", "ambiguous", "unmatched", "invalid")
-        },
-        "reference_projection_totals": (
-            asdict(projection_result.totals) if projection_result is not None else None
+        "reconciliation_totals": reconciliation_payload["statement_counts"],
+        "reference_projection_totals": reconciliation_payload.get(
+            "reference_projection_totals"
         ),
     }
-    return result, details
+    return result, details, reconciliation_summary

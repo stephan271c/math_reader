@@ -16,7 +16,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from core.digests import canonical_json_sha256, sha256_hex
-from doc_processing.extraction.contracts import FlattenedStatementPayload
+from doc_processing.extraction.parts import (
+    FlattenedStatement,
+    admit_flattened_statements,
+)
+from doc_processing.extraction.normalization import (
+    EXTRACTION_STATEMENT_TYPES,
+    REFERENCE_KINDS,
+)
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
@@ -198,11 +205,13 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> HistoricalTexExtraction:
 
     source_files = payload.get("source_files_rel") or payload.get("source_files") or []
     source_files = [str(item) for item in source_files if isinstance(item, str)]
+    if not source_files:
+        raise ValueError("historical TeX artifact requires a non-empty source graph")
     return HistoricalTexExtraction(
         result=TexExtractionResult(
             schema_version=1,
             status="available",
-            selected_root=source_files[0] if source_files else None,
+            selected_root=source_files[0],
             reachable_files=tuple(source_files),
             # Historical artifacts record the source graph, not rejected roots.
             alternative_roots=(),
@@ -219,15 +228,108 @@ def _legacy_tex_result(payload: Mapping[str, Any]) -> HistoricalTexExtraction:
     )
 
 
-def _llm_statements(payload: Mapping[str, Any]) -> list[FlattenedStatementPayload]:
+def _historical_reference(
+    value: object,
+    *,
+    artifact: Path,
+    statement_index: int,
+    reference_index: int,
+) -> dict[str, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError(
+            f"{artifact} statement {statement_index} reference {reference_index} "
+            "must be an object"
+        )
+    raw = value.get("raw")
+    kind = value.get("kind")
+    citation = value.get("citation")
+    target = value.get("target")
+    if not isinstance(raw, str):
+        raise ValueError(
+            f"{artifact} statement {statement_index} reference {reference_index} "
+            "field 'raw' must be a string"
+        )
+    if kind not in REFERENCE_KINDS:
+        raise ValueError(
+            f"{artifact} statement {statement_index} reference {reference_index} "
+            "field 'kind' is invalid"
+        )
+    if citation is not None and not isinstance(citation, str):
+        raise ValueError(
+            f"{artifact} statement {statement_index} reference {reference_index} "
+            "field 'citation' must be string|null"
+        )
+    if target is not None and not isinstance(target, str):
+        raise ValueError(
+            f"{artifact} statement {statement_index} reference {reference_index} "
+            "field 'target' must be string|null"
+        )
+    return {"raw": raw, "kind": kind, "citation": citation, "target": target}
+
+
+def _llm_statements(
+    payload: Mapping[str, Any], *, artifact: Path
+) -> tuple[FlattenedStatement, ...]:
+    """Adapt legacy resolved-statement JSON at its historical file boundary."""
+
     rows = payload.get("statements")
     if not isinstance(rows, list):
-        raise ValueError("resolved LLM artifact requires a statements array")
-    return [
-        cast(FlattenedStatementPayload, dict(row))
-        for row in rows
-        if isinstance(row, Mapping)
-    ]
+        raise ValueError(f"{artifact} requires a statements array")
+    adapted: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"{artifact} statement {index} must be an object")
+        raw_type = row.get("type")
+        if not isinstance(raw_type, str):
+            raise ValueError(
+                f"{artifact} statement {index} field 'type' must be a string"
+            )
+        statement_type = raw_type.title()
+        if statement_type not in EXTRACTION_STATEMENT_TYPES:
+            raise ValueError(
+                f"{artifact} statement {index} field 'type' is not canonicalizable"
+            )
+        equations = row.get("equations", [])
+        if not isinstance(equations, list) or not all(
+            isinstance(equation, str) for equation in equations
+        ):
+            raise ValueError(
+                f"{artifact} statement {index} field 'equations' must be a string list"
+            )
+        references = row.get("references", [])
+        if not isinstance(references, list):
+            raise ValueError(
+                f"{artifact} statement {index} field 'references' must be a list"
+            )
+        adapted.append(
+            {
+                "type": statement_type,
+                "author_label": row.get("author_label"),
+                "system_number": row.get("system_number"),
+                "inferred": row.get("inferred", False),
+                "statement": row.get("statement"),
+                "proof": row.get("proof"),
+                "equations": equations,
+                "references": [
+                    _historical_reference(
+                        reference,
+                        artifact=artifact,
+                        statement_index=index,
+                        reference_index=reference_index,
+                    )
+                    for reference_index, reference in enumerate(references)
+                ],
+                "index": row.get("index"),
+                "part_file": row.get("part_file"),
+                "part_statement_index": row.get("part_statement_index"),
+            }
+        )
+    try:
+        return admit_flattened_statements(adapted)
+    except ValueError as exc:
+        raise ValueError(
+            f"{artifact} violates the flattened statement contract: {exc}"
+        ) from exc
 
 
 def _llm_spans(
@@ -283,7 +385,7 @@ def _evaluate_paper(
     historical = _legacy_tex_result(tex_payload)
     tex_result = historical.result
     aux_summary = historical.aux_summary
-    llm = _llm_statements(llm_payload)
+    llm = _llm_statements(llm_payload, artifact=resolved_path)
     reconciliation = reconcile_statements(
         llm,
         markdown_text=markdown,

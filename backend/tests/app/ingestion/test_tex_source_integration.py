@@ -16,7 +16,16 @@ from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex
 from app.ingestion.tex_observability import tex_aux_payload
 from app.observability.models import ObservabilityEvent
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.parts import FlattenedStatement
+from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.reconciliation import reconcile_statements
+from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
+from doc_processing.reconciliation.observability import (
+    ProofDecisionCounts,
+    ReconciliationObservabilitySummary,
+    StatementDecisionCounts,
+)
+from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
 from doc_processing.tex_source import (
     AuxCompilationResult,
     HISTORICAL_AUX_COMPILATION_PROFILE,
@@ -25,6 +34,19 @@ from doc_processing.tex_source import (
     extract_tex_directory,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+def _reconciliation_summary(
+    *, projection: bool = True
+) -> ReconciliationObservabilitySummary:
+    return ReconciliationObservabilitySummary(
+        policy_version=RECONCILIATION_POLICY_VERSION,
+        statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
+        proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
+        reference_projection_totals=(
+            TexReferenceProjectionTotals(0, 0, 0, 0, 0, 0, 0, 0) if projection else None
+        ),
+    )
 
 
 def _tex_result() -> TexExtractionResult:
@@ -422,36 +444,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
     tex_result = _tex_result()
-    reconciliation = {
-        "policy_version": "policy-v1",
-        "statement_counts": {
-            "matched": 0,
-            "recovered": 0,
-            "ambiguous": 0,
-            "unmatched": 0,
-            "invalid": 0,
-        },
-        "proof_counts": {
-            "owned": 0,
-            "located": 0,
-            "attached": 0,
-            "already_complete": 0,
-            "abstained": 0,
-            "ambiguous": 0,
-            "unowned": 0,
-            "before_owner": 0,
-        },
-        "reference_projection_totals": {
-            "mentions_considered": 0,
-            "eligible_statement_edges": 0,
-            "corroborated_existing_edges": 0,
-            "newly_projected_edges": 0,
-            "conflicts": 0,
-            "self_targets_dropped": 0,
-            "non_statement_targets_dropped": 0,
-            "missing_or_excluded_targets": 0,
-        },
-    }
+    reconciliation = _reconciliation_summary()
 
     async def fake_load(*args, **kwargs):
         assert kwargs["aux_compilation_enabled"] is False
@@ -461,22 +454,25 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is tex_result
         assert not kwargs["reconciliation_policy"].automatic_recovery_enabled
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": markdown,
-                    }
-                ],
-                "summary": {"reconciliation": reconciliation},
+        return StatementPipelineResult(
+            _payload={
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": markdown,
+                        }
+                    ],
+                    "summary": {"reconciliation": reconciliation.to_payload()},
+                },
             },
-        }
+            reconciliation_summary=reconciliation,
+        )
 
     monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
     monkeypatch.setattr(
@@ -585,19 +581,21 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     fallback = extract_tex_directory(tmp_path)
     fallback_reconciliation = reconcile_statements(
         [
-            {
-                "type": "Theorem",
-                "author_label": "4.3",
-                "system_number": "1",
-                "inferred": False,
-                "statement": rendered,
-                "proof": proof,
-                "references": [],
-                "equations": [],
-                "index": 0,
-                "part_file": "chunk_001.md",
-                "part_statement_index": 0,
-            }
+            FlattenedStatement.from_payload(
+                {
+                    "type": "Theorem",
+                    "author_label": "4.3",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": rendered,
+                    "proof": proof,
+                    "references": [],
+                    "equations": [],
+                    "index": 0,
+                    "part_file": "chunk_001.md",
+                    "part_statement_index": 0,
+                }
+            )
         ],
         markdown_text=markdown,
         tex_result=fallback,
@@ -666,6 +664,64 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     assert reconciliation_event.payload_json["matched_statement_count"] == 1
 
 
+async def test_missing_projection_summary_records_no_completed_resolution_event(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    markdown = "Statement text."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    tex_result = _tex_result()
+    summary = _reconciliation_summary(projection=False)
+
+    async def fake_load(*args, **kwargs):
+        return tex_result
+
+    async def fake_pipeline(**kwargs):
+        return StatementPipelineResult(
+            _payload={
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 0},
+                "resolved_statements": {
+                    "statements": [],
+                    "summary": {"reconciliation": summary.to_payload()},
+                },
+            },
+            reconciliation_summary=summary,
+        )
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
+    )
+
+    with pytest.raises(ValueError, match="no reference projection totals"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    async with session_factory() as session:
+        completed = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_reconcile.completed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                        ]
+                    ),
+                )
+            )
+        )
+    assert completed == []
+
+
 async def test_tex_extraction_failure_is_bounded_and_fatal(
     session_factory,
     app_factory,
@@ -724,23 +780,27 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
 
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is None
-        return {
-            "chunking": {"chunk_count": 1},
-            "extraction": {"processed": 1},
-            "enrichment": {"statements_total": 1},
-            "resolved_statements": {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": None,
-                        "system_number": "1",
-                        "statement": markdown,
-                    }
-                ],
-                "summary": {},
+        reconciliation = _reconciliation_summary(projection=False)
+        return StatementPipelineResult(
+            _payload={
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": None,
+                            "system_number": "1",
+                            "statement": markdown,
+                        }
+                    ],
+                    "summary": {},
+                },
             },
-        }
+            reconciliation_summary=reconciliation,
+        )
 
     monkeypatch.setattr(
         "app.ingestion.statements.load_document_tex_result", fail_optional_load

@@ -107,7 +107,7 @@ def load_flattened_statements(
 
     flattened = flatten_statement_payloads_strict(payloads)
     return (
-        flattened.statements,
+        [statement.to_payload() for statement in flattened.statements],
         flattened.processed,
         skipped,
         flattened.source_files,

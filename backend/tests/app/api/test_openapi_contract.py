@@ -212,6 +212,12 @@ def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(
         "title",
         "extraction_config",
     }
+    assert arxiv_request["properties"]["arxiv_reference"] == {
+        "maxLength": 2048,
+        "minLength": 1,
+        "title": "Arxiv Reference",
+        "type": "string",
+    }
     assert any(
         candidate.get("$ref") == "#/components/schemas/ExtractionPipelineConfig"
         for candidate in arxiv_request["properties"]["extraction_config"]["anyOf"]

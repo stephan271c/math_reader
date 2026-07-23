@@ -25,6 +25,11 @@ class ArxivDocumentSourceRepository:
         exact = metadata.reference
         if exact.requested_version is None:
             raise ValueError("Persisted arXiv provenance requires an exact version.")
+        if exact.base_id != requested.base_id or (
+            requested.requested_version is not None
+            and exact.requested_version != requested.requested_version
+        ):
+            raise ValueError("Resolved arXiv identity disagrees with the request.")
         record = ArxivDocumentSource(
             document_id=document_id,
             base_id=exact.base_id,

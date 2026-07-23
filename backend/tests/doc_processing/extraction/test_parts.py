@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pytest
+
 from doc_processing.extraction.contracts import (
     ExtractedStatementPayload,
     NormalizedExtractionPayload,
 )
 from doc_processing.extraction.parts import (
+    FlattenedStatement,
+    admit_flattened_statements,
     attach_part_metadata,
     flatten_statement_payloads_strict,
 )
@@ -107,7 +111,7 @@ def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
         "part_statement_index",
     }
     assert required_flattened_keys <= set(flattened.statements[0])
-    assert flattened.statements == [
+    assert [statement.to_payload() for statement in flattened.statements] == [
         {
             **statement_a,
             "index": 0,
@@ -141,9 +145,86 @@ def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:
 
     assert {
         key: value
-        for key, value in flattened.items()
+        for key, value in flattened.to_payload().items()
         if key not in {"index", "part_file", "part_statement_index"}
     } == statement
     assert flattened["index"] == 4
     assert flattened["part_file"] == "part_003.json"
     assert flattened["part_statement_index"] == 2
+
+
+def _flattened_payload(**overrides: Any) -> dict[str, Any]:
+    payload = {
+        **_statement(),
+        "index": 0,
+        "part_file": "part_001.json",
+        "part_statement_index": 0,
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("type", "theorem", "invalid type"),
+        ("type", 1, "invalid type"),
+        ("statement", 1, "not a string"),
+        ("inferred", "false", "not boolean"),
+        ("inferred", 0, "not boolean"),
+        ("inferred", 1, "not boolean"),
+        ("author_label", 1, "string.null"),
+        ("proof", False, "string.null"),
+        ("equations", "1.1", "string list"),
+        ("equations", [1], "string list"),
+        ("references", {}, "not a list"),
+        ("references", ["Lemma 1"], "not an object"),
+        ("index", True, "non-negative integer"),
+        ("index", -1, "non-negative integer"),
+        ("part_file", "", "non-empty string"),
+        ("part_file", 1, "non-empty string"),
+        ("part_statement_index", True, "non-negative integer"),
+        ("part_statement_index", -1, "non-negative integer"),
+    ],
+)
+def test_flattened_statement_admission_rejects_malformed_fields(
+    field: str, value: object, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        FlattenedStatement.from_payload(_flattened_payload(**{field: value}))
+
+
+@pytest.mark.parametrize("missing", ["type", "index", "part_file"])
+def test_flattened_statement_admission_rejects_missing_fields(missing: str) -> None:
+    payload = _flattened_payload()
+    payload.pop(missing)
+
+    with pytest.raises(ValueError, match="keys mismatch"):
+        FlattenedStatement.from_payload(payload)
+
+
+def test_flattened_statement_admission_rejects_unknown_fields() -> None:
+    with pytest.raises(ValueError, match="keys mismatch"):
+        FlattenedStatement.from_payload(_flattened_payload(unknown=True))
+
+
+@pytest.mark.parametrize("indices", [(0, 0), (0, 2), (1, 2)])
+def test_flattened_statement_collection_requires_contiguous_indices(
+    indices: tuple[int, int],
+) -> None:
+    payloads = [
+        _flattened_payload(index=index, part_statement_index=position)
+        for position, index in enumerate(indices)
+    ]
+
+    with pytest.raises(ValueError, match="contiguous and zero-based"):
+        admit_flattened_statements(payloads)
+
+
+def test_flattened_statement_is_immutable_and_round_trips_exactly() -> None:
+    payload = _flattened_payload()
+    admitted = admit_flattened_statements([payload])[0]
+
+    assert admitted.to_payload() == payload
+    with pytest.raises(AttributeError):
+        admitted.part_file = "replacement.json"  # type: ignore[misc]

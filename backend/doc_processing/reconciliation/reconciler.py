@@ -7,14 +7,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
-from typing import Any
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
+from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
 from doc_processing.statement_span_validation import classify_statement_span_offsets
+from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
     TexExtractionResult,
@@ -40,10 +41,10 @@ from .scoring import NormalizedContent, passes_completeness_gate, score_content
 @dataclass(slots=True)
 class _LlmRow:
     position: int
-    payload: FlattenedStatementPayload
+    payload: FlattenedStatement
     normalized: NormalizedContent
     canonical_type: str | None
-    span: tuple[int, int] | None
+    span: TextSpan | None
     tex_index: int | None = None
 
 
@@ -54,49 +55,41 @@ class _TexRow:
     matching_text: str
     normalized: NormalizedContent
     decision: StatementDecision
-    recovery_span: tuple[int, int] | None = None
+    recovery_span: TextSpan | None = None
     insertion_slot: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _RecoveryEvidence:
-    span: tuple[int, int]
+    span: TextSpan
     method: str
     scores: ReconciliationScores
     runner_up_score: float | None
 
 
-def _strict_index(value: object, fallback: int) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else fallback
-
-
 def _canonical_llm_span(
     markdown_text: str,
     statement_text: str,
-    proposed: tuple[int, int] | None,
-) -> tuple[int, int] | None:
+    proposed: TextSpan | None,
+) -> TextSpan | None:
     """Accept only complete spans; prefix-only locations are order hints, not facts."""
 
     if proposed is None:
         return None
-    start, end = proposed
-    if start < 0 or end <= start or end > len(markdown_text):
-        return None
     validation = classify_statement_span_offsets(
         document_markdown=markdown_text,
         statement_text=statement_text,
-        start=start,
-        end=end,
+        start=proposed.start,
+        end=proposed.end,
     )
     return proposed if validation.accepted else None
 
 
 def _validated_llm_rows(
-    statements: Sequence[Mapping[str, Any]],
+    statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
     llm_spans: Mapping[int, tuple[int, int] | None],
-    policy: ReconciliationPolicy,
 ) -> tuple[list[_LlmRow], list[str]]:
     rows: list[_LlmRow] = []
     diagnostics: list[str] = []
@@ -107,63 +100,33 @@ def _validated_llm_rows(
             f"LLM spans name unknown indices: {sorted(unknown_span_indices)}"
         )
     for position, source in enumerate(statements):
-        source_index = source.get("index")
-        if (
-            not isinstance(source_index, int)
-            or isinstance(source_index, bool)
-            or source_index != position
-        ):
+        source_index = source.index
+        if source_index != position:
             raise ValueError("LLM statement indices must be contiguous and zero-based")
-        text = source.get("statement")
-        if not isinstance(text, str) or not text.strip():
+        text = source.statement
+        if not text.strip():
             raise ValueError(f"invalid LLM statement text at position {position}")
-        payload = FlattenedStatementPayload(
-            type=str(source.get("type") or "Statement"),
-            author_label=(
-                source.get("author_label")
-                if isinstance(source.get("author_label"), str)
-                else None
-            ),
-            system_number=(
-                source.get("system_number")
-                if isinstance(source.get("system_number"), str)
-                else None
-            ),
-            inferred=bool(source.get("inferred", False)),
-            statement=text,
-            proof=source.get("proof") if isinstance(source.get("proof"), str) else None,
-            equations=list(source.get("equations", [])),
-            references=list(source.get("references", [])),
-            index=len(rows),
-            part_file=str(source.get("part_file") or "__unknown__.json"),
-            part_statement_index=_strict_index(
-                source.get("part_statement_index"), position
-            ),
-        )
         proposed_span = llm_spans.get(source_index)
-        if proposed_span is not None and (
-            not isinstance(proposed_span, tuple)
-            or len(proposed_span) != 2
-            or any(
-                not isinstance(value, int) or isinstance(value, bool)
-                for value in proposed_span
+        accepted_span: TextSpan | None = None
+        if proposed_span is not None:
+            if not isinstance(proposed_span, tuple) or len(proposed_span) != 2:
+                raise ValueError(f"invalid LLM statement span at index {source_index}")
+            accepted_span = TextSpan.try_from_offsets(
+                proposed_span[0], proposed_span[1], text_length=len(markdown_text)
             )
-            or proposed_span[0] < 0
-            or proposed_span[1] <= proposed_span[0]
-            or proposed_span[1] > len(markdown_text)
-        ):
-            raise ValueError(f"invalid LLM statement span at index {source_index}")
-        span = _canonical_llm_span(markdown_text, text, proposed_span)
-        if proposed_span is not None and span is None:
+            if accepted_span is None:
+                raise ValueError(f"invalid LLM statement span at index {source_index}")
+        span = _canonical_llm_span(markdown_text, text, accepted_span)
+        if accepted_span is not None and span is None:
             diagnostics.append(
                 f"LLM statement {source_index} span was not complete enough for safety"
             )
         rows.append(
             _LlmRow(
                 position=len(rows),
-                payload=payload,
+                payload=source,
                 normalized=NormalizedContent.from_text(text),
-                canonical_type=normalize_type(source.get("type")),
+                canonical_type=normalize_type(source.type),
                 span=span,
             )
         )
@@ -245,8 +208,8 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
                 method="exact",
                 scores=scores,
                 score=1.0,
-                markdown_start_offset=llm.span[0] if llm.span else None,
-                markdown_end_offset=llm.span[1] if llm.span else None,
+                markdown_start_offset=llm.span.start if llm.span else None,
+                markdown_end_offset=llm.span.end if llm.span else None,
             )
         if remaining_tex and remaining_llm:
             any_compatible = any(
@@ -359,20 +322,20 @@ def _claim_fuzzy_matches(
             scores=scores,
             score=score,
             runner_up_score=runner[1][0] if len(runner) > 1 else None,
-            markdown_start_offset=llm.span[0] if llm.span else None,
-            markdown_end_offset=llm.span[1] if llm.span else None,
+            markdown_start_offset=llm.span.start if llm.span else None,
+            markdown_end_offset=llm.span.end if llm.span else None,
         )
 
 
-def _overlaps(span: tuple[int, int], other: tuple[int, int]) -> bool:
-    return span[0] < other[1] and other[0] < span[1]
-
-
 def _insertion_slot(
-    llm_rows: Sequence[_LlmRow], span: tuple[int, int]
+    llm_rows: Sequence[_LlmRow], span: TextSpan
 ) -> tuple[int | None, str | None]:
-    before = [row.position for row in llm_rows if row.span and row.span[1] <= span[0]]
-    after = [row.position for row in llm_rows if row.span and row.span[0] >= span[1]]
+    before = [
+        row.position for row in llm_rows if row.span and row.span.end <= span.start
+    ]
+    after = [
+        row.position for row in llm_rows if row.span and row.span.start >= span.end
+    ]
     lower = max(before, default=-1) + 1
     upper = min(after, default=len(llm_rows))
     if lower != upper:
@@ -394,12 +357,12 @@ def _template_source(statement: TexStatement) -> bool:
 
 def _incompatible_recovery_heading(
     *,
-    span: tuple[int, int],
+    span: TextSpan,
     canonical_type: str,
     location_index: OcrLocationIndex,
 ) -> bool:
     preceding = [
-        heading for heading in location_index.headings if heading.start <= span[0]
+        heading for heading in location_index.headings if heading.start <= span.start
     ]
     if not preceding:
         return False
@@ -468,7 +431,7 @@ def _plan_recoveries(
             )
             continue
         candidate = decision.accepted.candidate
-        span = (candidate.start, candidate.end)
+        span = TextSpan(candidate.start, candidate.end)
         if _incompatible_recovery_heading(
             span=span,
             canonical_type=row.statement.canonical_type,
@@ -482,7 +445,7 @@ def _plan_recoveries(
                 reason="OCR recovery is under an incompatible statement heading",
             )
             continue
-        if any(_overlaps(span, other) for other in occupied):
+        if any(spans_overlap(span, other) for other in occupied):
             row.decision = replace(
                 row.decision,
                 decision="ambiguous",
@@ -503,7 +466,7 @@ def _plan_recoveries(
         tex_index
         for tex_index, evidence in proposed.items()
         if any(
-            other_index != tex_index and _overlaps(evidence.span, other.span)
+            other_index != tex_index and spans_overlap(evidence.span, other.span)
             for other_index, other in proposed.items()
         )
     }
@@ -538,8 +501,8 @@ def _plan_recoveries(
             scores=evidence.scores,
             score=evidence.scores.composite,
             runner_up_score=evidence.runner_up_score,
-            markdown_start_offset=evidence.span[0],
-            markdown_end_offset=evidence.span[1],
+            markdown_start_offset=evidence.span.start,
+            markdown_end_offset=evidence.span.end,
             reason=None,
         )
 
@@ -551,7 +514,7 @@ def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPay
         author_label=row.statement.display_number,
         system_number=None,
         inferred=False,
-        statement=markdown_text[row.recovery_span[0] : row.recovery_span[1]],
+        statement=markdown_text[row.recovery_span.start : row.recovery_span.end],
         proof=None,
         equations=[],
         references=[],
@@ -577,7 +540,11 @@ def _build_union(
     for slot in range(len(llm_rows) + 1):
         for row in sorted(
             by_slot[slot],
-            key=lambda item: (item.recovery_span or (0, 0), item.position),
+            key=lambda item: (
+                item.recovery_span.start if item.recovery_span else 0,
+                item.recovery_span.end if item.recovery_span else 0,
+                item.position,
+            ),
         ):
             payload = _recovery_payload(row, markdown_text)
             payload["index"] = len(statements)
@@ -585,7 +552,7 @@ def _build_union(
             statements.append(payload)
         if slot < len(llm_rows):
             llm = llm_rows[slot]
-            payload = FlattenedStatementPayload(**llm.payload)
+            payload = llm.payload.to_payload()
             payload["index"] = len(statements)
             if llm.tex_index is not None:
                 mapping[llm.tex_index] = len(statements)
@@ -633,7 +600,7 @@ def _proof_owner(
 
         if row.decision.llm_index is not None:
             llm = llm_by_index[row.decision.llm_index]
-            llm_number = normalize_label_canonical(llm.payload.get("author_label"))
+            llm_number = normalize_label_canonical(llm.payload.author_label)
             if llm_number == claim_number:
                 if display_number is not None and display_number != claim_number:
                     conflicting_evidence = True
@@ -727,7 +694,7 @@ def _proof_decisions(
         final_index = mapping.get(owner_index)
         owner_row = tex_rows[owner_index]
         owner_span = (
-            (
+            TextSpan(
                 owner_row.decision.markdown_start_offset,
                 owner_row.decision.markdown_end_offset,
             )
@@ -823,7 +790,7 @@ def _proof_decisions(
         location = locate_ocr_content(
             markdown_text,
             proof_matching_text,
-            start=owner_span[1],
+            start=owner_span.end,
             kind="proof",
             display_number=owner.display_number,
             policy=policy,
@@ -850,11 +817,11 @@ def _proof_decisions(
             )
             continue
         candidate = location.accepted.candidate
-        span = (candidate.start, candidate.end)
-        if span[0] < owner_span[1]:
+        span = TextSpan(candidate.start, candidate.end)
+        if span.start < owner_span.end:
             decision_kind = "before_owner"
             reason = "proof OCR span is not strictly after its owner"
-        elif any(_overlaps(span, other) for other in finalized_spans):
+        elif any(spans_overlap(span, other) for other in finalized_spans):
             decision_kind = "statement_overlap"
             reason = "proof OCR span overlaps finalized statement content"
         elif final_index is None:
@@ -863,7 +830,7 @@ def _proof_decisions(
         else:
             decision_kind = "attached"
             reason = None
-            statements[final_index]["proof"] = markdown_text[span[0] : span[1]]
+            statements[final_index]["proof"] = markdown_text[span.start : span.end]
             occupied_proof_owners.add(owner_index)
         decisions.append(
             ProofDecision(
@@ -873,8 +840,8 @@ def _proof_decisions(
                 decision=decision_kind,
                 owner_final_index=final_index,
                 location_method=candidate.method,
-                markdown_start_offset=span[0],
-                markdown_end_offset=span[1],
+                markdown_start_offset=span.start,
+                markdown_end_offset=span.end,
                 score=location.accepted.scores.composite,
                 runner_up_score=(
                     location.runner_up.scores.composite if location.runner_up else None
@@ -886,7 +853,7 @@ def _proof_decisions(
 
 
 def reconcile_statements(
-    statements: Sequence[Mapping[str, Any]],
+    statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
@@ -900,7 +867,6 @@ def reconcile_statements(
         statements,
         markdown_text=markdown_text,
         llm_spans=llm_spans or {},
-        policy=selected_policy,
     )
     if tex_result is None or tex_result.status not in {"available", "partial"}:
         union, _ = _build_union([], llm_rows, markdown_text, False)

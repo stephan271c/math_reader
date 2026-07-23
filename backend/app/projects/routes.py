@@ -39,7 +39,6 @@ from app.projects.schemas import (
     ProjectRead,
     ProjectUpdate,
 )
-from doc_processing.arxiv import normalize_arxiv_reference
 
 router = APIRouter()
 
@@ -259,7 +258,7 @@ async def import_arxiv_project_document(
         payload.extraction_config,
         settings=request.app.state.settings,
     )
-    requested = normalize_arxiv_reference(payload.arxiv_reference)
+    requested = payload.arxiv_reference
     document_id = uuid4()
     observability = require_observability_service(request)
     acquisition_observer = ArxivAcquisitionTelemetryAdapter(

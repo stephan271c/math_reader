@@ -7,7 +7,12 @@ import tarfile
 
 import pytest
 
-from doc_processing.tex_source import ArchiveLimits, materialize_source_archive
+from doc_processing.tex_source import (
+    ArchiveLimits,
+    ArchiveMaterializationResult,
+    TexSourceDiagnostic,
+    materialize_source_archive,
+)
 
 
 def _tar_payload(tmp_path: Path, files: dict[str, bytes]) -> Path:
@@ -22,6 +27,66 @@ def _tar_payload(tmp_path: Path, files: dict[str, bytes]) -> Path:
         for relative in files:
             output.add(inputs / relative, arcname=relative)
     return archive
+
+
+def _materialization_result(**overrides: object) -> ArchiveMaterializationResult:
+    values: dict[str, object] = {
+        "status": "available",
+        "source_root": Path("source"),
+        "format": "tar.gz",
+        "compressed_bytes": 0,
+        "expanded_bytes": 0,
+        "file_count": 0,
+        "diagnostics": (),
+    }
+    values.update(overrides)
+    return ArchiveMaterializationResult(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("status", ["unknown", "", 1])
+def test_materialization_result_rejects_unknown_status(status: object) -> None:
+    with pytest.raises(ValueError, match="unknown archive materialization status"):
+        _materialization_result(status=status)
+
+
+@pytest.mark.parametrize("field", ["compressed_bytes", "expanded_bytes", "file_count"])
+@pytest.mark.parametrize("value", [True, -1, 1.5, "1"])
+def test_materialization_result_rejects_invalid_counts(
+    field: str, value: object
+) -> None:
+    with pytest.raises(ValueError, match="non-negative integer"):
+        _materialization_result(**{field: value})
+
+
+@pytest.mark.parametrize(
+    ("status", "source_root"),
+    [("available", None), ("unavailable", Path("source")), ("invalid", Path("source"))],
+)
+def test_materialization_result_rejects_root_status_contradictions(
+    status: str, source_root: Path | None
+) -> None:
+    with pytest.raises(ValueError, match="exactly one source root"):
+        _materialization_result(status=status, source_root=source_root)
+
+
+@pytest.mark.parametrize("archive_format", ["", " ", "tar gzip", 1])
+def test_materialization_result_requires_format_token(archive_format: object) -> None:
+    with pytest.raises(ValueError, match="format"):
+        _materialization_result(format=archive_format)
+
+
+def test_materialization_result_bounds_diagnostics() -> None:
+    diagnostic = TexSourceDiagnostic(code="fixture", message="bounded")
+    with pytest.raises(ValueError, match="diagnostics"):
+        _materialization_result(diagnostics=(diagnostic, diagnostic))
+
+
+def test_materialization_result_accepts_zero_sized_available_archive() -> None:
+    result = _materialization_result()
+
+    assert result.available is True
+    assert result.expanded_bytes == 0
+    assert result.file_count == 0
 
 
 def test_materializes_magic_detected_tar_and_single_gzip(tmp_path: Path) -> None:
@@ -43,7 +108,40 @@ def test_materializes_magic_detected_tar_and_single_gzip(tmp_path: Path) -> None
     assert next((tmp_path / "gzip-output").iterdir()).suffix == ".tex"
 
 
+def test_materializes_plain_tex_uncompressed_tar_and_empty_tar(tmp_path: Path) -> None:
+    plain = tmp_path / "plain-source"
+    plain.write_bytes(rb"\documentclass{article}\begin{document}x\end{document}")
+    plain_result = materialize_source_archive(plain, tmp_path / "plain-output")
+    assert plain_result.status == "available"
+    assert plain_result.format == "tex"
+
+    tar_path = tmp_path / "source.tar"
+    with tarfile.open(tar_path, "w") as archive:
+        member = tarfile.TarInfo("main.tex")
+        member.size = 0
+        archive.addfile(member, io.BytesIO())
+    tar_result = materialize_source_archive(tar_path, tmp_path / "tar-output")
+    assert tar_result.status == "available"
+    assert tar_result.format == "tar"
+    assert tar_result.expanded_bytes == 0
+    assert tar_result.file_count == 1
+
+    empty_tar = tmp_path / "empty.tar"
+    with tarfile.open(empty_tar, "w"):
+        pass
+    empty_result = materialize_source_archive(empty_tar, tmp_path / "empty-output")
+    assert empty_result.status == "available"
+    assert empty_result.expanded_bytes == 0
+    assert empty_result.file_count == 0
+
+
 def test_pdf_only_and_unknown_payloads_are_typed_outcomes(tmp_path: Path) -> None:
+    missing = materialize_source_archive(
+        tmp_path / "missing", tmp_path / "missing-output"
+    )
+    assert missing.status == "unavailable"
+    assert missing.source_root is None
+
     pdf = tmp_path / "source"
     pdf.write_bytes(b"%PDF-1.7 source-only")
     assert materialize_source_archive(pdf, tmp_path / "pdf-output").status == (
