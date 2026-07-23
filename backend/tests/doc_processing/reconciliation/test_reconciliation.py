@@ -152,6 +152,43 @@ def _extract_with_aux(
     return extract_tex_directory(source_root, aux_compiler=compile_aux)
 
 
+def _exact_group_rows(
+    tex_types: tuple[str, ...],
+    llm_types: tuple[str | None, ...],
+) -> tuple[list[reconciler_module._TexRow], list[reconciler_module._LlmRow]]:
+    text = "A repeated statement body used to exercise exact matching buckets."
+    normalized = reconciler_module.NormalizedContent.from_text(text)
+    tex_rows = []
+    for index, statement_type in enumerate(tex_types):
+        statement = _statement(index, text, statement_type=statement_type)
+        tex_rows.append(
+            reconciler_module._TexRow(
+                position=index,
+                statement=statement,
+                matching_text=text,
+                normalized=normalized,
+                decision=reconciler_module._base_statement_decision(
+                    index,
+                    statement,
+                    normalized,
+                ),
+            )
+        )
+    llm_sources = [
+        _llm(text, index, statement_type=statement_type or "Theorem")
+        for index, statement_type in enumerate(llm_types)
+    ]
+    llm_rows = reconciler_module._llm_rows(
+        llm_sources,
+        markdown_text=text,
+        locations={index: None for index in range(len(llm_sources))},
+    )
+    for row, statement_type in zip(llm_rows, llm_types, strict=True):
+        if statement_type is None:
+            row.canonical_type = None
+    return tex_rows, llm_rows
+
+
 def test_ocr_location_index_queries_match_range_edge_semantics() -> None:
     markdown = "# Theorem 1\nAlpha body.\n# Proof\nProof body.\n# Section\nTail"
     index = build_ocr_location_index(markdown)
@@ -238,6 +275,49 @@ def test_ocr_location_token_range_matches_reference_scan(start: int, end: int) -
     )
 
 
+def test_span_index_queries_many_non_overlapping_intervals_logarithmically() -> None:
+    spans = [(TextSpan(index * 10, index * 10 + 5), index) for index in range(1024)]
+    span_index = reconciler_module._SpanIndex.build(spans)
+
+    class _CountingStarts(tuple):
+        reads = 0
+
+        def __getitem__(self, key):  # type: ignore[no-untyped-def]
+            if isinstance(key, int):
+                type(self).reads += 1
+            return super().__getitem__(key)
+
+    counting_starts = _CountingStarts(span_index.starts)
+    bounded_index = replace(span_index, starts=counting_starts)
+
+    assert bounded_index.overlaps(TextSpan(10_235, 10_239)) is False
+    assert counting_starts.reads <= 11
+
+
+def test_recovery_conflict_sweep_marks_chains_but_not_adjacency() -> None:
+    assert reconciler_module._conflicting_span_indices(
+        {
+            0: TextSpan(0, 10),
+            1: TextSpan(8, 20),
+            2: TextSpan(19, 25),
+            3: TextSpan(25, 30),
+            4: TextSpan(40, 50),
+        }
+    ) == {0, 1, 2}
+
+
+def test_span_index_preserves_missing_location_insertion_ambiguity() -> None:
+    span_index = reconciler_module._SpanIndex.build(
+        [(TextSpan(0, 10), 0), (TextSpan(30, 40), 2)]
+    )
+
+    assert span_index.insertion_slot(TextSpan(15, 20), row_count=3) == (
+        None,
+        "canonical spans do not prove a unique insertion point",
+    )
+    assert span_index.insertion_slot(TextSpan(40, 50), row_count=3) == (3, None)
+
+
 def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     text = "Every compact metric space has a finite epsilon net."
     result = reconcile_statements(
@@ -252,6 +332,91 @@ def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     assert result.statement_decisions[0].method == "exact"
     assert result.statements[0]["statement"] == text
     assert dict(result.statement_locations)[0].span == TextSpan(0, len(text))
+
+
+@pytest.mark.parametrize(
+    ("tex_types", "llm_types", "decisions", "llm_assignments"),
+    [
+        (("theorem",), ("Theorem",), ("matched",), (0,)),
+        (
+            ("theorem", "lemma"),
+            ("Theorem", "Lemma"),
+            ("matched", "matched"),
+            (0, 1),
+        ),
+        (
+            ("lemma", "theorem"),
+            ("Theorem", "Lemma"),
+            ("matched", "matched"),
+            (1, 0),
+        ),
+        (("theorem",), (None,), ("matched",), (0,)),
+        (
+            ("theorem", "theorem"),
+            ("Theorem",),
+            ("ambiguous", "ambiguous"),
+            (None,),
+        ),
+        (
+            ("theorem",),
+            ("Theorem", "Theorem"),
+            ("ambiguous",),
+            (None, None),
+        ),
+        (
+            ("theorem", "lemma"),
+            ("Theorem",),
+            ("matched", "unmatched"),
+            (0,),
+        ),
+        (("theorem",), ("Lemma",), ("unmatched",), (None,)),
+        (
+            ("theorem", "lemma"),
+            (None,),
+            ("ambiguous", "ambiguous"),
+            (None,),
+        ),
+    ],
+)
+def test_exact_group_bucket_resolution(
+    tex_types: tuple[str, ...],
+    llm_types: tuple[str | None, ...],
+    decisions: tuple[str, ...],
+    llm_assignments: tuple[int | None, ...],
+) -> None:
+    tex_rows, llm_rows = _exact_group_rows(tex_types, llm_types)
+
+    reconciler_module._claim_exact_matches(tex_rows, llm_rows)
+
+    assert tuple(row.decision.decision for row in tex_rows) == decisions
+    assert tuple(row.tex_index for row in llm_rows) == llm_assignments
+
+
+def test_exact_duplicate_group_uses_bucket_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tex_rows, llm_rows = _exact_group_rows(
+        ("theorem",) * 500,
+        ("Theorem",) * 500,
+    )
+    compatibility_calls = 0
+    original = reconciler_module._types_compatible
+
+    def counting_compatibility(tex_type: str, llm_type: str | None) -> bool:
+        nonlocal compatibility_calls
+        compatibility_calls += 1
+        return original(tex_type, llm_type)
+
+    monkeypatch.setattr(
+        reconciler_module,
+        "_types_compatible",
+        counting_compatibility,
+    )
+
+    reconciler_module._claim_exact_matches(tex_rows, llm_rows)
+
+    assert compatibility_calls == 0
+    assert all(row.decision.decision == "ambiguous" for row in tex_rows)
 
 
 def test_public_reconciliation_classifies_raw_locations_once(

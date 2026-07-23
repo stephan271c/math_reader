@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict, deque
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
@@ -15,7 +16,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_type,
 )
 from doc_processing.statement_span_validation import classify_statement_span_offsets
-from doc_processing.text_spans import TextSpan, spans_overlap
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
     TexExtractionResult,
@@ -71,6 +72,86 @@ class _RecoveryEvidence:
     method: str
     scores: ReconciliationScores
     runner_up_score: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _SpanIndex:
+    """Immutable overlap and document-order facts for positioned spans."""
+
+    starts: tuple[int, ...]
+    prefix_max_ends: tuple[int, ...]
+    suffix_min_positions: tuple[int, ...]
+    ends: tuple[int, ...]
+    prefix_max_positions: tuple[int, ...]
+
+    @classmethod
+    def build(cls, spans: Iterable[tuple[TextSpan, int]]) -> _SpanIndex:
+        positioned = tuple(spans)
+        by_start = sorted(
+            positioned,
+            key=lambda item: (item[0].start, item[0].end, item[1]),
+        )
+        starts = tuple(span.start for span, _ in by_start)
+        prefix_max_ends: list[int] = []
+        current_max_end = -1
+        for span, _ in by_start:
+            current_max_end = max(current_max_end, span.end)
+            prefix_max_ends.append(current_max_end)
+
+        suffix_min_positions = [0] * len(by_start)
+        current_min_position = 0
+        for index in range(len(by_start) - 1, -1, -1):
+            position = by_start[index][1]
+            current_min_position = (
+                position
+                if index == len(by_start) - 1
+                else min(current_min_position, position)
+            )
+            suffix_min_positions[index] = current_min_position
+
+        by_end = sorted(
+            positioned,
+            key=lambda item: (item[0].end, item[0].start, item[1]),
+        )
+        ends = tuple(span.end for span, _ in by_end)
+        prefix_max_positions: list[int] = []
+        current_max_position = -1
+        for _, position in by_end:
+            current_max_position = max(current_max_position, position)
+            prefix_max_positions.append(current_max_position)
+
+        return cls(
+            starts=starts,
+            prefix_max_ends=tuple(prefix_max_ends),
+            suffix_min_positions=tuple(suffix_min_positions),
+            ends=ends,
+            prefix_max_positions=tuple(prefix_max_positions),
+        )
+
+    def overlaps(self, span: TextSpan) -> bool:
+        candidate_count = bisect_left(self.starts, span.end)
+        return (
+            candidate_count > 0
+            and self.prefix_max_ends[candidate_count - 1] > span.start
+        )
+
+    def insertion_slot(
+        self,
+        span: TextSpan,
+        *,
+        row_count: int,
+    ) -> tuple[int | None, str | None]:
+        before_count = bisect_right(self.ends, span.start)
+        lower = self.prefix_max_positions[before_count - 1] + 1 if before_count else 0
+        after_index = bisect_left(self.starts, span.end)
+        upper = (
+            self.suffix_min_positions[after_index]
+            if after_index < len(self.starts)
+            else row_count
+        )
+        if lower != upper:
+            return None, "canonical spans do not prove a unique insertion point"
+        return lower, None
 
 
 def _canonical_llm_location(
@@ -204,39 +285,59 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
         llm_groups[row.normalized.text].append(row)
     for text, candidates in tex_groups.items():
         llm_candidates = llm_groups.get(text, [])
-        remaining_tex = list(candidates)
-        remaining_llm = list(llm_candidates)
+        tex_by_type: dict[str | None, list[_TexRow]] = defaultdict(list)
+        llm_by_type: dict[str | None, list[_LlmRow]] = defaultdict(list)
+        for tex in candidates:
+            tex_by_type[normalize_type(tex.statement.canonical_type)].append(tex)
+        for llm in llm_candidates:
+            llm_by_type[llm.canonical_type].append(llm)
+
+        remaining_tex_positions = {row.position for row in candidates}
+        remaining_llm_positions = {row.position for row in llm_candidates}
         claimed: list[tuple[_TexRow, _LlmRow]] = []
-        while True:
-            unique_pairs: list[tuple[_TexRow, _LlmRow]] = []
-            for tex in remaining_tex:
-                compatible_llm = [
-                    llm
-                    for llm in remaining_llm
-                    if _types_compatible(
-                        tex.statement.canonical_type, llm.canonical_type
-                    )
-                ]
-                if len(compatible_llm) != 1:
-                    continue
-                llm = compatible_llm[0]
-                compatible_tex = [
-                    other
-                    for other in remaining_tex
-                    if _types_compatible(
-                        other.statement.canonical_type, llm.canonical_type
-                    )
-                ]
-                if len(compatible_tex) == 1:
-                    unique_pairs.append((tex, llm))
-            if not unique_pairs:
-                break
-            for tex, llm in unique_pairs:
-                if tex not in remaining_tex or llm not in remaining_llm:
-                    continue
-                claimed.append((tex, llm))
-                remaining_tex.remove(tex)
-                remaining_llm.remove(llm)
+        total_tex = len(candidates)
+        pending_types = deque(tex_by_type)
+        while pending_types:
+            tex_type = pending_types.popleft()
+            tex_bucket = tex_by_type.get(tex_type)
+            if tex_bucket is None or len(tex_bucket) != 1:
+                continue
+
+            typed_llm = llm_by_type.get(tex_type, []) if tex_type is not None else []
+            wildcard_llm = llm_by_type.get(None, [])
+            compatible_llm_count = len(typed_llm) + len(wildcard_llm)
+            if compatible_llm_count != 1:
+                continue
+            llm = typed_llm[0] if typed_llm else wildcard_llm[0]
+            compatible_tex_count = (
+                total_tex
+                if llm.canonical_type is None
+                else len(tex_by_type.get(llm.canonical_type, []))
+            )
+            if compatible_tex_count != 1:
+                continue
+
+            # Typed buckets are disjoint; the wildcard bucket touches every TeX
+            # type. Removing a mutual singleton only requeues the bucket whose
+            # count can change, preserving the old iterative uniqueness peeling.
+            tex = tex_bucket[0]
+            claimed.append((tex, llm))
+            remaining_tex_positions.remove(tex.position)
+            remaining_llm_positions.remove(llm.position)
+            del tex_by_type[tex_type]
+            del llm_by_type[llm.canonical_type]
+            total_tex -= 1
+            if llm.canonical_type is None:
+                pending_types.extend(tex_by_type)
+            elif total_tex == 1 and None in llm_by_type:
+                pending_types.extend(tex_by_type)
+
+        remaining_tex = [
+            row for row in candidates if row.position in remaining_tex_positions
+        ]
+        remaining_llm = [
+            row for row in llm_candidates if row.position in remaining_llm_positions
+        ]
 
         for tex, llm in claimed:
             scores = score_content(tex.normalized, llm.normalized)
@@ -253,10 +354,12 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
                 markdown_end_offset=llm.span.end if llm.span else None,
             )
         if remaining_tex and remaining_llm:
-            any_compatible = any(
-                _types_compatible(tex.statement.canonical_type, llm.canonical_type)
-                for tex in remaining_tex
-                for llm in remaining_llm
+            remaining_tex_types = {
+                normalize_type(tex.statement.canonical_type) for tex in remaining_tex
+            }
+            remaining_llm_types = {llm.canonical_type for llm in remaining_llm}
+            any_compatible = None in remaining_llm_types or bool(
+                remaining_tex_types & remaining_llm_types
             )
             reason = (
                 "exact content has an incompatible statement type"
@@ -369,20 +472,26 @@ def _claim_fuzzy_matches(
         )
 
 
-def _insertion_slot(
-    llm_rows: Sequence[_LlmRow], span: TextSpan
-) -> tuple[int | None, str | None]:
-    before = [
-        row.position for row in llm_rows if row.span and row.span.end <= span.start
-    ]
-    after = [
-        row.position for row in llm_rows if row.span and row.span.start >= span.end
-    ]
-    lower = max(before, default=-1) + 1
-    upper = min(after, default=len(llm_rows))
-    if lower != upper:
-        return None, "canonical spans do not prove a unique insertion point"
-    return lower, None
+def _conflicting_span_indices(spans: Mapping[int, TextSpan]) -> set[int]:
+    """Return every member of each overlapping interval component."""
+
+    ordered = sorted(
+        spans.items(),
+        key=lambda item: (item[1].start, item[1].end, item[0]),
+    )
+    conflicting: set[int] = set()
+    component: list[int] = []
+    component_end = -1
+    for identity, span in ordered:
+        if component and span.start >= component_end:
+            if len(component) > 1:
+                conflicting.update(component)
+            component = []
+        component.append(identity)
+        component_end = max(component_end, span.end) if len(component) > 1 else span.end
+    if len(component) > 1:
+        conflicting.update(component)
+    return conflicting
 
 
 def _template_source(statement: TexStatement) -> bool:
@@ -420,7 +529,9 @@ def _plan_recoveries(
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
 ) -> None:
-    occupied = [row.span for row in llm_rows if row.span is not None]
+    llm_span_index = _SpanIndex.build(
+        (row.span, row.position) for row in llm_rows if row.span is not None
+    )
     normalized_counts = Counter(
         row.normalized.text
         for row in tex_rows
@@ -484,7 +595,7 @@ def _plan_recoveries(
                 reason="OCR recovery is under an incompatible statement heading",
             )
             continue
-        if any(spans_overlap(span, other) for other in occupied):
+        if llm_span_index.overlaps(span):
             row.decision = replace(
                 row.decision,
                 decision="ambiguous",
@@ -501,14 +612,9 @@ def _plan_recoveries(
             decision.runner_up.scores.composite if decision.runner_up else None,
         )
 
-    conflicting = {
-        tex_index
-        for tex_index, evidence in proposed.items()
-        if any(
-            other_index != tex_index and spans_overlap(evidence.span, other.span)
-            for other_index, other in proposed.items()
-        )
-    }
+    conflicting = _conflicting_span_indices(
+        {tex_index: evidence.span for tex_index, evidence in proposed.items()}
+    )
     for tex_index, evidence in proposed.items():
         row = tex_rows[tex_index]
         if tex_index in conflicting:
@@ -521,7 +627,10 @@ def _plan_recoveries(
                 reason="recovery claims overlap; every claimant abstained",
             )
             continue
-        slot, reason = _insertion_slot(llm_rows, evidence.span)
+        slot, reason = llm_span_index.insertion_slot(
+            evidence.span,
+            row_count=len(llm_rows),
+        )
         if slot is None:
             row.decision = replace(
                 row.decision,
@@ -715,9 +824,12 @@ def _proof_decisions(
     matching_projection: RenderedTexMatchingProjection,
 ) -> tuple[list[ProofDecision], list[FlattenedStatementPayload]]:
     decisions: list[ProofDecision] = []
-    finalized_spans = [row.span for row in llm_rows if row.span is not None]
-    finalized_spans.extend(
-        row.recovery_span for row in tex_rows if row.recovery_span is not None
+    finalized_span_index = _SpanIndex.build(
+        (span, position)
+        for position, span in enumerate(
+            [row.span for row in llm_rows if row.span is not None]
+            + [row.recovery_span for row in tex_rows if row.recovery_span is not None]
+        )
     )
     occupied_proof_owners: set[int] = set()
     owner_index_by_id = {row.statement.tex_id: row.position for row in tex_rows}
@@ -878,7 +990,7 @@ def _proof_decisions(
         if span.start < owner_span.end:
             decision_kind = "before_owner"
             reason = "proof OCR span is not strictly after its owner"
-        elif any(spans_overlap(span, other) for other in finalized_spans):
+        elif finalized_span_index.overlaps(span):
             decision_kind = "statement_overlap"
             reason = "proof OCR span overlaps finalized statement content"
         elif final_index is None:
