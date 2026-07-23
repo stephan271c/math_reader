@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -30,7 +31,7 @@ async def persist_assistant_message(
     assistant_message_id: UUID,
     turn_id: UUID,
     emitted_text: str,
-    persisted_ui_parts: list[PersistedUiPart],
+    persisted_ui_parts: Sequence[PersistedUiPart],
     citation_context: CitationContextMetadata | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
@@ -71,7 +72,7 @@ async def persist_assistant_message(
 def _assistant_metadata(
     *,
     emitted_text: str,
-    persisted_ui_parts: list[PersistedUiPart],
+    persisted_ui_parts: Sequence[PersistedUiPart],
     citation_context: CitationContextMetadata | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
 ) -> ChatMessageMetadata | None:
@@ -79,7 +80,7 @@ def _assistant_metadata(
 
     metadata: ChatMessageMetadata = {}
     if persisted_ui_parts:
-        metadata["ui_parts"] = persisted_ui_parts
+        metadata["ui_parts"] = list(persisted_ui_parts)
     if citation_context is not None:
         metadata["citation_context"] = citation_context
     metadata["canonical_checkpoint"] = canonical_checkpoint.to_metadata()

@@ -47,18 +47,15 @@ export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestruc
   }
 
   detachThreadReader = (target: SessionChatRuntimeTarget): void => {
-    const matches = [...this.#runtimes.values()].filter(
-      (entry) => runtimeKey(entry.target) === runtimeKey(target),
-    );
-    for (const registered of matches) {
-      try {
-        registered.detach();
-      } catch (error) {
-        logApiError("Failed to detach the deleted chat thread reader", error);
-      } finally {
-        const key = runtimeKey(registered.target);
-        if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);
-      }
+    const key = runtimeKey(target);
+    const registered = this.#runtimes.get(key);
+    if (!registered) return;
+    try {
+      registered.detach();
+    } catch (error) {
+      logApiError("Failed to detach the deleted chat thread reader", error);
+    } finally {
+      if (this.#runtimes.get(key) === registered) this.#runtimes.delete(key);
     }
   };
 

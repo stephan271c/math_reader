@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
@@ -29,6 +30,14 @@ class ChatSelectionsMetadataInvalidError(RuntimeError):
     """Raised when persisted human-message metadata cannot hydrate selections."""
 
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedEditSelections:
+    """One admitted edit collection and its durable metadata projection."""
+
+    selections: tuple[ChatSelectionSnapshot, ...]
+    message_metadata: ChatMessageMetadata | None
 
 
 def message_metadata_from_selections(
@@ -70,38 +79,38 @@ def log_selection_debug_metrics(
         )
 
 
-def edited_message_metadata(
+def resolve_edit_selections(
     *,
     selection_intent: EditSelectionIntent[ChatSelectionSnapshot],
     human_message: ChatMessage,
-) -> ChatMessageMetadata | None:
-    """Apply collection intent while preserving unrelated message metadata."""
+) -> ResolvedEditSelections:
+    """Resolve stored selections once and project the admitted edit metadata."""
 
-    if isinstance(selection_intent, OmittedEditSelections):
-        return coerce_chat_message_metadata(human_message)
     stored_metadata = _stored_message_metadata(human_message)
     metadata = (
         {key: value for key, value in stored_metadata.items() if key != "selections"}
         if stored_metadata is not None
         else {}
     )
-    if selection_intent.selections:
-        metadata["selections"] = chat_selection_snapshots_to_metadata(
-            selection_intent.selections
-        )
-    return cast(ChatMessageMetadata, metadata) if metadata else None
-
-
-def edit_selections_or_message_selections(
-    *,
-    selection_intent: EditSelectionIntent[ChatSelectionSnapshot],
-    human_message: ChatMessage,
-) -> tuple[ChatSelectionSnapshot, ...]:
-    """Choose the collection used to rebuild edited turn context."""
-
     if isinstance(selection_intent, OmittedEditSelections):
-        return tuple(stored_message_selections(human_message))
-    return selection_intent.selections
+        selections = (
+            tuple(
+                _required_stored_selections(
+                    stored_metadata.get("selections"),
+                    message_id=human_message.id,
+                )
+            )
+            if stored_metadata is not None and "selections" in stored_metadata
+            else ()
+        )
+    else:
+        selections = selection_intent.selections
+    if selections:
+        metadata["selections"] = chat_selection_snapshots_to_metadata(selections)
+    return ResolvedEditSelections(
+        selections=selections,
+        message_metadata=cast(ChatMessageMetadata, metadata) if metadata else None,
+    )
 
 
 def stored_message_selections(message: ChatMessage) -> list[ChatSelectionSnapshot]:

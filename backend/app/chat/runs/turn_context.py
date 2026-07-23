@@ -102,10 +102,6 @@ async def resolve_new_turn_context(
     """Build context for a new human turn from current thread/project state."""
 
     thread_id = thread.id
-    thread = await repository.reload_thread_for_metadata_mutation(
-        thread_id,
-        project_id=project_id,
-    )
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
@@ -183,10 +179,6 @@ async def resolve_replay_turn_context(
             human_message_id=human_message_id,
             turn_id=source_turn_id,
         )
-    )
-    thread = await repository.reload_thread_for_metadata_mutation(
-        thread.id,
-        project_id=project_id,
     )
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,

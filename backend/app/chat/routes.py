@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
@@ -271,18 +270,16 @@ async def get_chat_thread(
 )
 async def list_chat_thread_messages(
     thread_id: UUID,
+    from_message_id: UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatMessageRead]:
     repository = ChatRepository(session)
     await require_thread(repository, thread_id)
-    messages = await repository.list_messages(thread_id)
-    # Generated context is persisted beside visible messages for replay, but it
-    # is an internal prompt input rather than public chat history.
-    return [
-        _serialize_public_message(message)
-        for message in messages
-        if message.role != ChatMessageRole.context
-    ]
+    messages = await repository.list_visible_messages(
+        thread_id,
+        from_message_id=from_message_id,
+    )
+    return [_serialize_public_message(message) for message in messages]
 
 
 @router.patch(

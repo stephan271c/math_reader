@@ -32,3 +32,8 @@ class CachedProjectDocumentLoader:
                 self.session
             ).list_document_snapshots(self.project_id)
         return self._documents
+
+    async def document_ids(self) -> frozenset[UUID]:
+        """Return membership derived from this transaction's cached catalog."""
+
+        return frozenset(UUID(document.id) for document in await self.list())

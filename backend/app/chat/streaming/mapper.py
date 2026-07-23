@@ -55,14 +55,11 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class CompletedAssistant:
-    """Canonical value assembled once from a completed assistant stream."""
+    """Canonical owner of the value assembled from a completed stream."""
 
     assistant_message_id: UUID
     emitted_text: str
     persisted_ui_parts: tuple[PersistedUiPart, ...]
-
-    def detached_ui_parts(self) -> list[PersistedUiPart]:
-        return deepcopy(list(self.persisted_ui_parts))
 
 
 @dataclass(slots=True)
@@ -87,6 +84,7 @@ class AssistantStreamState:
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         """Append user-visible assistant text and emit matching text-part events."""
 
+        self._require_in_progress()
         events: list[StreamChunk] = []
         text_part_id = self.text_part_id
         if text_part_id is None:
@@ -100,6 +98,7 @@ class AssistantStreamState:
     def append_reasoning_delta(self, text: str) -> list[StreamChunk]:
         """Emit live reasoning deltas without adding them to persisted text."""
 
+        self._require_in_progress()
         events: list[StreamChunk] = []
         reasoning_part_id = self.reasoning_part_id
         if reasoning_part_id is None:
@@ -120,6 +119,7 @@ class AssistantStreamState:
     ) -> bool:
         """Register one tool step for transport and final semantic persistence."""
 
+        self._require_in_progress()
         started = self.tool_steps.start_tool_call(
             tool_call_id=tool_call_id,
             tool_name=tool_name,
@@ -151,6 +151,7 @@ class AssistantStreamState:
     ) -> bool:
         """Finalize one tool part and append durable structured data parts."""
 
+        self._require_in_progress()
         completed = self.tool_steps.complete_tool_call(tool_call_id, output_result)
         if not completed:
             return False
@@ -169,7 +170,7 @@ class AssistantStreamState:
                 if output_result.status == "error"
                 else "output-available"
             ),
-            input=deepcopy(current_tool["input"]),
+            input=current_tool["input"],
             title=current_tool["title"],
         )
         if output_result.status == "error":
@@ -183,7 +184,7 @@ class AssistantStreamState:
                 continue
             persisted = PersistedDataPart(
                 type=chunk.type,
-                data=deepcopy(chunk.data.model_dump(by_alias=True)),
+                data=chunk.data.model_dump(by_alias=True),
             )
             if chunk.id is not None:
                 persisted["id"] = chunk.id
@@ -191,19 +192,22 @@ class AssistantStreamState:
         return True
 
     def completed(self) -> CompletedAssistant:
-        """Join append-only fragments once at the durable completion boundary."""
+        """Transfer the assembled value into its durable completion owner."""
 
         if self._completed is None:
             self._completed = CompletedAssistant(
                 assistant_message_id=self.assistant_message_id,
                 emitted_text="".join(self._text_fragments),
-                persisted_ui_parts=tuple(deepcopy(self._persisted_ui_parts)),
+                persisted_ui_parts=tuple(self._persisted_ui_parts),
             )
+            self._persisted_ui_parts.clear()
+            self._tool_part_indexes.clear()
         return self._completed
 
     def finish_active_content_parts(self) -> list[StreamChunk]:
         """Close open content parts before step boundaries or final persistence."""
 
+        self._require_in_progress()
         events: list[StreamChunk] = []
         if self.reasoning_part_id is not None:
             events.append(ReasoningEndChunk(id=self.reasoning_part_id))
@@ -226,6 +230,10 @@ class AssistantStreamState:
         )
         self.reasoning_part_id = f"reasoning-{self.assistant_message_id}{suffix}"
         return self.reasoning_part_id
+
+    def _require_in_progress(self) -> None:
+        if self._completed is not None:
+            raise RuntimeError("Completed assistant stream state is immutable.")
 
 
 @dataclass(slots=True)

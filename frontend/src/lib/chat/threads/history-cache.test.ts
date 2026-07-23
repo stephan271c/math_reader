@@ -9,8 +9,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import {
+  reconcileCleanChatHistory,
   SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
@@ -47,6 +48,25 @@ function threadFixture(id: string, projectId: string): ChatThread {
       pageByDocumentId: {},
       schemaVersion: 1,
     },
+  };
+}
+
+function messageFixture(
+  id: string,
+  role: "assistant" | "user",
+  text: string,
+): PdfChatMessage {
+  return {
+    id,
+    role,
+    metadata: { backend_message_id: id },
+    parts: [
+      {
+        type: "text",
+        text,
+        ...(role === "assistant" ? { state: "done" as const } : {}),
+      },
+    ],
   };
 }
 
@@ -238,4 +258,113 @@ test("selected history raw query-key construction stays behind the helper bounda
   });
 
   assert.deepEqual(violations, []);
+});
+
+test("clean settlement appends only the bounded canonical tail", async () => {
+  const queryClient = createTestQueryClient();
+  const threadId = canonicalThreadId("11111111-1111-4111-8111-111111111111");
+  const existing = [
+    messageFixture("human-1", "user", "Question"),
+    messageFixture("assistant-1", "assistant", "Answer"),
+  ];
+  const tail = [
+    messageFixture("human-2", "user", "Follow-up"),
+    messageFixture("assistant-2", "assistant", "Follow-up answer"),
+  ];
+  queryClient.setQueryData(
+    queryKeys.threadMessages(apiUrl, threadId),
+    existing,
+  );
+  const requests: unknown[][] = [];
+
+  const reconciled = await reconcileCleanChatHistory(
+    queryClient,
+    apiUrl,
+    threadId,
+    {
+      completedAssistantMessageId: "assistant-2",
+      fromMessageId: "human-2",
+      requireExistingMessage: false,
+    },
+    async (...args) => {
+      requests.push(args);
+      return tail;
+    },
+  );
+
+  assert.deepEqual(requests, [[apiUrl, threadId, "human-2"]]);
+  assert.deepEqual(reconciled, [...existing, ...tail]);
+  assert.deepEqual(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, threadId)),
+    [...existing, ...tail],
+  );
+});
+
+test("clean edit or regeneration replaces the cached canonical tail", async () => {
+  const queryClient = createTestQueryClient();
+  const threadId = canonicalThreadId("22222222-2222-4222-8222-222222222222");
+  const retainedPrefix = [
+    messageFixture("human-1", "user", "Question"),
+    messageFixture("assistant-1", "assistant", "Answer"),
+  ];
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, threadId), [
+    ...retainedPrefix,
+    messageFixture("human-2", "user", "Old follow-up"),
+    messageFixture("assistant-old", "assistant", "Old answer"),
+  ]);
+  const canonicalTail = [
+    messageFixture("human-2", "user", "Edited follow-up"),
+    messageFixture("assistant-new", "assistant", "Replacement answer"),
+  ];
+
+  const reconciled = await reconcileCleanChatHistory(
+    queryClient,
+    apiUrl,
+    threadId,
+    {
+      completedAssistantMessageId: "assistant-new",
+      fromMessageId: "human-2",
+      requireExistingMessage: true,
+    },
+    async () => canonicalTail,
+  );
+
+  assert.deepEqual(reconciled, [...retainedPrefix, ...canonicalTail]);
+  assert.equal(
+    reconciled.filter((message) => message.id === "assistant-new").length,
+    1,
+  );
+  assert.equal(
+    reconciled.some((message) => message.id === "assistant-old"),
+    false,
+  );
+});
+
+test("an invalid clean-settlement tail leaves canonical cache untouched", async () => {
+  const queryClient = createTestQueryClient();
+  const threadId = canonicalThreadId("33333333-3333-4333-8333-333333333333");
+  const existing = [messageFixture("human-1", "user", "Question")];
+  queryClient.setQueryData(
+    queryKeys.threadMessages(apiUrl, threadId),
+    existing,
+  );
+
+  await assert.rejects(
+    reconcileCleanChatHistory(
+      queryClient,
+      apiUrl,
+      threadId,
+      {
+        completedAssistantMessageId: "assistant-2",
+        fromMessageId: "human-1",
+        requireExistingMessage: true,
+      },
+      async () => [messageFixture("wrong-start", "user", "Wrong")],
+    ),
+    /did not match the completed stream/,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, threadId)),
+    existing,
+  );
 });

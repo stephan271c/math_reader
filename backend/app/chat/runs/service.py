@@ -28,10 +28,9 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
-    edit_selections_or_message_selections as _edit_selections_or_message_selections,
-    edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selections as _message_metadata_from_selections,
+    resolve_edit_selections as _resolve_edit_selections,
     stored_message_selections as _stored_message_selections,
 )
 from app.chat.runs.commands import (
@@ -282,11 +281,16 @@ class ChatRunService:
         """Prepare a new human turn in the caller-owned transaction."""
 
         thread = await require_thread(self.repository, thread_id)
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=thread.project_id,
+        )
         workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=await document_loader.document_ids(),
         )
         latest_visible = await self.repository.get_latest_visible_message(thread_id)
         canonical_base = await self._base_after_visible_message(
@@ -298,10 +302,6 @@ class ChatRunService:
         )
         human_message_id = payload.message_id
         turn_id = uuid4()
-        document_loader = CachedProjectDocumentLoader(
-            session=self.session,
-            project_id=thread.project_id,
-        )
         selections = await admit_chat_selections(
             requests=payload.selections,
             document_loader=document_loader,
@@ -452,22 +452,23 @@ class ChatRunService:
             latest_human_message,
             human_message_id,
         )
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=thread.project_id,
+        )
         workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=await document_loader.document_ids(),
         )
 
-        document_loader = CachedProjectDocumentLoader(
-            session=self.session,
-            project_id=thread.project_id,
-        )
         selection_intent = await _admit_edit_selection_intent(
             payload.selection_intent,
             document_loader=document_loader,
         )
-        selections = _edit_selections_or_message_selections(
+        resolved_selections = _resolve_edit_selections(
             selection_intent=selection_intent,
             human_message=human_message,
         )
@@ -480,10 +481,6 @@ class ChatRunService:
                 thread_id=thread_id,
                 human_message_id=human_message_id,
             )
-        next_metadata = _edited_message_metadata(
-            selection_intent=selection_intent,
-            human_message=human_message,
-        )
         following_messages = await self.repository.list_visible_messages_after(
             thread_id=thread_id,
             message=human_message,
@@ -493,7 +490,7 @@ class ChatRunService:
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selections=selections,
+            selections=resolved_selections.selections,
             document_loader=document_loader,
             workspace_state=workspace_state,
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
@@ -529,7 +526,7 @@ class ChatRunService:
                 selection_intent=selection_intent,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
-                    metadata_json=next_metadata,
+                    metadata_json=resolved_selections.message_metadata,
                 ),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),

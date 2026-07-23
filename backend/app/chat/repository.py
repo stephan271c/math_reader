@@ -293,6 +293,9 @@ class ChatRepository:
             open_document_ids=open_document_ids,
             active_document_id=active_document_id,
             page_by_document_id=page_by_document_id,
+            valid_document_ids=await ProjectsRepository(
+                self.session
+            ).list_project_document_ids(forked_thread.project_id),
         )
         await self.session.refresh(forked_thread)
         return ChatThreadForkClone(
@@ -515,6 +518,9 @@ class ChatRepository:
             open_document_ids=open_document_ids,
             active_document_id=active_document_id,
             page_by_document_id=page_by_document_id,
+            valid_document_ids=await ProjectsRepository(
+                self.session
+            ).list_project_document_ids(thread.project_id),
         )
         await self.session.refresh(thread)
         return workspace_state
@@ -526,18 +532,15 @@ class ChatRepository:
         open_document_ids: Sequence[UUID],
         active_document_id: UUID | None,
         page_by_document_id: Mapping[UUID, int],
+        valid_document_ids: Collection[UUID],
     ) -> ThreadWorkspaceState:
         """Validate and replace workspace metadata in the caller's transaction."""
 
-        project_id = thread.project_id
-        valid_document_ids = set(
-            await ProjectsRepository(self.session).list_project_document_ids(project_id)
-        )
         workspace_state = workspace_state_from_input(
             open_document_ids=open_document_ids,
             active_document_id=active_document_id,
             page_by_document_id=page_by_document_id,
-            valid_document_ids=valid_document_ids,
+            valid_document_ids=set(valid_document_ids),
         )
         self._merge_thread_metadata(
             thread,
@@ -612,6 +615,30 @@ class ChatRepository:
             .order_by(ChatMessage.created_at.asc())
         )
         return sort_persisted_chat_messages_with_generated_context(list(result.all()))
+
+    async def list_visible_messages(
+        self,
+        thread_id: UUID,
+        *,
+        from_message_id: UUID | None = None,
+    ) -> list[ChatMessage]:
+        """Return public conversation rows without hydrating generated context."""
+
+        statement = _visible_messages_select(thread_id)
+        if from_message_id is not None:
+            first_message = await self.get_message(thread_id, from_message_id)
+            if first_message is None or first_message.role not in VISIBLE_CHAT_ROLES:
+                return []
+            statement = statement.where(
+                or_(
+                    ChatMessage.id == first_message.id,
+                    _visible_after_message_filter(first_message),
+                )
+            )
+        result = await self.session.scalars(
+            statement.order_by(ChatMessage.created_at.asc())
+        )
+        return list(result.all())
 
     async def get_message(
         self, thread_id: UUID, message_id: UUID
@@ -1191,7 +1218,7 @@ def _normalize_thread_title(text: str) -> str:
 def _metadata_json_to_dict(
     metadata_json: ChatMetadataJson | None,
 ) -> dict[str, Any] | None:
-    """Validate and detach known persisted chat metadata before storing it."""
+    """Validate metadata and detach its graph at the sole ORM ownership boundary."""
 
     if metadata_json is None:
         return None

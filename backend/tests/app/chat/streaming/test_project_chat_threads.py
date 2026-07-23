@@ -13,7 +13,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.routes as chat_routes
+import app.chat.repository as chat_repository_module
 from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunQuiescenceError
 from app.chat.models import ChatMessage, ChatThread
@@ -55,6 +57,102 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     assert threads[0]["id"] == created["id"]
     assert threads[0]["title"] == "A thread"
     assert threads[0]["preview"] == "A thread"
+
+
+async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Visible history"})
+    ).json()
+    thread = await _create_chat_thread(
+        client,
+        project["id"],
+        title="Visible history",
+    )
+    thread_id = UUID(thread["id"])
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+    human_id = uuid4()
+    assistant_id = uuid4()
+    later_human_id = uuid4()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ChatMessage(
+                    id=human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="first human",
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+                ChatMessage(
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="hidden one",
+                    created_at=base_time + timedelta(milliseconds=100),
+                    updated_at=base_time + timedelta(milliseconds=100),
+                ),
+                ChatMessage(
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="hidden two",
+                    created_at=base_time + timedelta(milliseconds=200),
+                    updated_at=base_time + timedelta(milliseconds=200),
+                ),
+                ChatMessage(
+                    id=assistant_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.ai,
+                    content="assistant",
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=later_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="second human",
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
+                ),
+            ]
+        )
+        await session.commit()
+
+    def fail_context_hydration(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("public history must not hydrate generated context")
+
+    monkeypatch.setattr(
+        GeneratedContextRecord,
+        "from_message",
+        fail_context_hydration,
+    )
+    monkeypatch.setattr(
+        chat_repository_module,
+        "sort_persisted_chat_messages_with_generated_context",
+        fail_context_hydration,
+    )
+
+    history_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    tail_response = await client.get(
+        f"/api/v1/chat/threads/{thread_id}/messages",
+        params={"from_message_id": str(assistant_id)},
+    )
+
+    assert history_response.status_code == 200
+    assert [message["id"] for message in history_response.json()] == [
+        str(human_id),
+        str(assistant_id),
+        str(later_human_id),
+    ]
+    assert tail_response.status_code == 200
+    assert [message["id"] for message in tail_response.json()] == [
+        str(assistant_id),
+        str(later_human_id),
+    ]
 
 
 async def test_create_chat_thread_rejects_unknown_fields(client) -> None:

@@ -494,6 +494,11 @@ async def test_visible_message_queries_ignore_context_and_preserve_order(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
+        visible_messages = await repository.list_visible_messages(thread_id)
+        visible_tail = await repository.list_visible_messages(
+            thread_id,
+            from_message_id=assistant_id,
+        )
         latest_visible = await repository.get_latest_visible_message(thread_id)
         latest_human = await repository.get_latest_human_message(thread_id)
         assert latest_visible is not None
@@ -512,6 +517,15 @@ async def test_visible_message_queries_ignore_context_and_preserve_order(
     assert UUID(str(latest_visible.id)) == human_2_id
     assert UUID(str(latest_human.id)) == human_2_id
     assert UUID(str(previous_human.id)) == human_1_id
+    assert [UUID(str(message.id)) for message in visible_messages] == [
+        human_1_id,
+        assistant_id,
+        human_2_id,
+    ]
+    assert [UUID(str(message.id)) for message in visible_tail] == [
+        assistant_id,
+        human_2_id,
+    ]
     assert [UUID(str(message.id)) for message in following_visible] == [
         assistant_id,
         human_2_id,

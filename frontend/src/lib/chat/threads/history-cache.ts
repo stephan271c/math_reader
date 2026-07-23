@@ -1,4 +1,8 @@
-import type { ChatThread } from "@/lib/chat/types";
+import type { QueryClient } from "@tanstack/react-query";
+
+import { listChatThreadMessageTailForApi } from "@/lib/api/chat";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import {
   projectThreadInfiniteData,
   type ProjectThreadInfiniteData,
@@ -42,4 +46,52 @@ export function selectedProjectThreadHistoryInfiniteData(
     SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
     threads,
   );
+}
+
+export type CleanChatHistorySettlement = Readonly<{
+  completedAssistantMessageId: string;
+  fromMessageId: string;
+  requireExistingMessage: boolean;
+}>;
+
+type ChatMessageTailFetcher = (
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  fromMessageId: string,
+) => Promise<PdfChatMessage[]>;
+
+export async function reconcileCleanChatHistory(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  settlement: CleanChatHistorySettlement,
+  fetchTail: ChatMessageTailFetcher = listChatThreadMessageTailForApi,
+): Promise<PdfChatMessage[]> {
+  const tail = await fetchTail(apiUrl, threadId, settlement.fromMessageId);
+  if (
+    tail.at(0)?.id !== settlement.fromMessageId ||
+    !tail.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.id === settlement.completedAssistantMessageId,
+    ) ||
+    new Set(tail.map((message) => message.id)).size !== tail.length
+  ) {
+    throw new Error("Canonical chat tail did not match the completed stream.");
+  }
+
+  const key = queryKeys.threadMessages(apiUrl, threadId);
+  const current = queryClient.getQueryData<PdfChatMessage[]>(key) ?? [];
+  const startIndex = current.findIndex(
+    (message) => message.id === settlement.fromMessageId,
+  );
+  if (startIndex < 0 && settlement.requireExistingMessage) {
+    throw new Error("Canonical chat tail start is missing from the cache.");
+  }
+  const reconciled = [
+    ...current.slice(0, startIndex < 0 ? current.length : startIndex),
+    ...tail,
+  ];
+  queryClient.setQueryData(key, reconciled);
+  return reconciled;
 }

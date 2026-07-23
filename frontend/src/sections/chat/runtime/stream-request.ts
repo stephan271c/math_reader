@@ -49,6 +49,11 @@ export type MathReaderStreamAction =
       targetMessageId: string;
     }>;
 
+export type CanonicalHistoryTailCursor = Readonly<{
+  fromMessageId: string;
+  requireExistingMessage: boolean;
+}>;
+
 type StreamRequestPreparation = Readonly<{
   action: MathReaderStreamAction;
   apiUrl: string;
@@ -199,6 +204,32 @@ export function buildMathReaderStreamAction({
     settings: runContext.settings,
     workspaceState: runContext.workspaceState,
   };
+}
+
+export function canonicalHistoryTailCursor(
+  action: MathReaderStreamAction,
+  messages: readonly PdfChatMessage[],
+): CanonicalHistoryTailCursor {
+  if (action.kind === "submit") {
+    return {
+      fromMessageId: action.message.id,
+      requireExistingMessage: false,
+    };
+  }
+  if (action.kind === "edit") {
+    return {
+      fromMessageId: action.targetMessageId,
+      requireExistingMessage: true,
+    };
+  }
+
+  const parent = messages.findLast((message) => message.role === "user");
+  const parentId =
+    parent?.metadata?.backend_message_id?.trim() || parent?.id.trim();
+  if (!parentId) {
+    throw new Error("Chat regeneration parent is missing.");
+  }
+  return { fromMessageId: parentId, requireExistingMessage: true };
 }
 
 export function regenerationRunConfig(targetMessageId: string) {

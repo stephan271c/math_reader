@@ -1,20 +1,24 @@
 from __future__ import annotations
 
+from typing import cast
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.context.message_metadata_types import PersistedToolPart
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
+from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.persistence import (
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
 )
+from app.chat.streaming.tool_parts import ToolOutputResult
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.factories import AppTestFactory
 
@@ -143,6 +147,66 @@ def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> 
         "backend_message_id": str(assistant_message_id),
         "citation_context": {"current_pdf_document_id": "doc-active"},
     }
+
+
+async def test_repository_json_is_detached_from_completed_stream_state(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None
+        assert human.turn_id is not None
+        turn_id = human.turn_id
+
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-1",
+        tool_name="list_project_documents",
+        tool_input={},
+        title="Listing documents",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-1",
+        output_result=ToolOutputResult(
+            status="success",
+            output=[{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
+            tool_name="list_project_documents",
+        ),
+        data_chunks=(),
+    )
+    completed = state.completed()
+
+    await persist_assistant_message(
+        thread_id=thread_id,
+        assistant_message_id=completed.assistant_message_id,
+        turn_id=turn_id,
+        emitted_text=completed.emitted_text,
+        persisted_ui_parts=completed.persisted_ui_parts,
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="checkpoint-1",
+            turn_id=turn_id,
+            producer_assistant_run_id=completed.assistant_message_id,
+        ),
+    )
+
+    async with session_factory() as session:
+        stored = await ChatRepository(session).get_message(
+            thread_id,
+            completed.assistant_message_id,
+        )
+        assert stored is not None
+        assert stored.metadata_json is not None
+        stored_tool = cast(PersistedToolPart, stored.metadata_json["ui_parts"][1])
+        stored_tool["output"][0]["title"] = "ORM mutation"
+
+    completed_tool = cast(PersistedToolPart, completed.persisted_ui_parts[1])
+    assert completed_tool["output"][0]["title"] == "Notes"
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(

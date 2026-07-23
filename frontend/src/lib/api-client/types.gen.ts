@@ -3350,7 +3350,12 @@ export type ListChatThreadMessagesData = {
          */
         thread_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * From Message Id
+         */
+        from_message_id?: string | null;
+    };
     url: '/api/v1/chat/threads/{thread_id}/messages';
 };
 

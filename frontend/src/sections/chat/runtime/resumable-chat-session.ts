@@ -4,7 +4,7 @@ import {
   AssistantChatTransport,
   RESUMABLE_STREAM_ID_HEADER,
 } from "@assistant-ui/react-ai-sdk";
-import type { PrepareSendMessagesRequest } from "ai";
+import type { ChatOnFinishCallback, PrepareSendMessagesRequest } from "ai";
 import { useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -12,6 +12,7 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { sanitizeChatTransportResponse } from "./stream-request";
+import type { CanonicalHistoryTailCursor } from "./stream-request";
 import {
   createCanonicalHydrationBarrier,
   createThreadResumableStorage,
@@ -29,14 +30,31 @@ type PreparedSendRequest = ReturnType<
 
 export type ChatStopOutcome = "stopped" | "unconfirmed";
 
+export type CanonicalHistorySettlement =
+  | Readonly<{
+      completedAssistantMessageId: string;
+      fromMessageId: string;
+      kind: "clean";
+      requireExistingMessage: boolean;
+    }>
+  | Readonly<{ kind: "reconcile" }>;
+
+type PreparedChatSubmission = Readonly<{
+  request: PreparedSendRequest;
+  tailCursor: CanonicalHistoryTailCursor;
+}>;
+
 export type ResumableChatSessionPorts = Readonly<{
   onSubmissionStarted: (scope: ResumableChatScope) => void;
   prepareSendMessagesRequest: (
     options: SendRequestOptions,
     scope: ResumableChatScope,
-  ) => PreparedSendRequest;
+  ) => PreparedChatSubmission;
   resolveSubmissionScope: () => ResumableChatScope;
-  settleCanonicalHistory: (threadId: CanonicalThreadId) => void;
+  settleCanonicalHistory: (
+    threadId: CanonicalThreadId,
+    settlement: CanonicalHistorySettlement,
+  ) => void;
 }>;
 
 type ResumableChatSessionOptions = Readonly<{
@@ -55,6 +73,8 @@ export class ResumableChatSession {
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
   #settlementScope: ResumableChatScope | null = null;
+  #settlementTailCursor: CanonicalHistoryTailCursor | null = null;
+  #settlementRequiresCanonicalReload = false;
   // Stream persistence follows the backend's canonical identity. An
   // assistant-ui local draft ID is temporary and must never address storage.
   readonly #storage = createThreadResumableStorage(() => this.#scope);
@@ -75,13 +95,17 @@ export class ResumableChatSession {
         try {
           this.assignScope(scope);
           this.#settlementScope = scope;
-          return await this.#ports.prepareSendMessagesRequest(
+          const prepared = this.#ports.prepareSendMessagesRequest(
             requestOptions,
             scope,
           );
+          this.#settlementTailCursor = prepared.tailCursor;
+          this.#settlementRequiresCanonicalReload = false;
+          return prepared.request;
         } catch (error) {
           this.#storage.clear();
           this.#settlementScope = null;
+          this.#settlementTailCursor = null;
           throw error;
         }
       },
@@ -95,6 +119,7 @@ export class ResumableChatSession {
             );
           }
           this.#settlementScope = active.scope;
+          this.#settlementRequiresCanonicalReload = true;
           return this.#streamUrl(active.scope, streamId);
         },
         storage: this.#storage,
@@ -124,10 +149,36 @@ export class ResumableChatSession {
     this.#hydration.release(outcome);
   }
 
-  handleSettlement = (): void => {
+  handleSettlement: ChatOnFinishCallback<PdfChatMessage> = (outcome): void => {
     const scope = this.#settlementScope;
-    if (scope) this.#ports.settleCanonicalHistory(scope.threadId);
+    const tailCursor = this.#settlementTailCursor;
+    const completedAssistantMessageId =
+      outcome.message.role === "assistant"
+        ? outcome.message.metadata?.backend_message_id?.trim()
+        : undefined;
+    if (
+      scope &&
+      tailCursor &&
+      completedAssistantMessageId &&
+      !this.#settlementRequiresCanonicalReload &&
+      !outcome.isAbort &&
+      !outcome.isDisconnect &&
+      !outcome.isError &&
+      outcome.finishReason !== "error"
+    ) {
+      this.#ports.settleCanonicalHistory(scope.threadId, {
+        ...tailCursor,
+        completedAssistantMessageId,
+        kind: "clean",
+      });
+    } else if (scope) {
+      this.#ports.settleCanonicalHistory(scope.threadId, {
+        kind: "reconcile",
+      });
+    }
     this.#settlementScope = null;
+    this.#settlementTailCursor = null;
+    this.#settlementRequiresCanonicalReload = false;
   };
 
   async stop(detachLocalReader: () => void): Promise<ChatStopOutcome> {
@@ -191,6 +242,8 @@ export class ResumableChatSession {
       this.#storage.getActiveStream();
       this.#storage.clear();
       this.#settlementScope = null;
+      this.#settlementTailCursor = null;
+      this.#settlementRequiresCanonicalReload = false;
     }
   }
 
@@ -220,7 +273,7 @@ export class ResumableChatSession {
       }
       return response;
     } catch (error) {
-      this.#storage.clear();
+      this.#settleScope(scope);
       throw error;
     }
   }
@@ -289,8 +342,14 @@ export class ResumableChatSession {
     // Reader abort reaches onFinish too, so handleSettlement must not clear the
     // active identity that refresh recovery still needs.
     this.#storage.clear();
-    if (scope) this.#ports.settleCanonicalHistory(scope.threadId);
+    if (scope) {
+      this.#ports.settleCanonicalHistory(scope.threadId, {
+        kind: "reconcile",
+      });
+    }
     this.#settlementScope = null;
+    this.#settlementTailCursor = null;
+    this.#settlementRequiresCanonicalReload = false;
   }
 
   #streamUrl(scope: ResumableChatScope, streamId: string): string {

@@ -30,7 +30,7 @@ import type {
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
@@ -224,7 +224,11 @@ function createControlledStream(
   const stream = new ReadableStream<Uint8Array>({
     start(nextController) {
       controller = nextController;
-      enqueue({ type: "start", messageId });
+      enqueue({
+        type: "start",
+        messageId,
+        messageMetadata: { backend_message_id: messageId },
+      });
       enqueue({ type: "text-start", id: "text-1" });
     },
     cancel() {
@@ -492,8 +496,12 @@ export type RuntimeHarness = Readonly<{
   container: HTMLElement;
   forkRequests: string[];
   getCachedThread: (threadId: string) => ChatThread | undefined;
+  getCachedMessages: (threadId: string) => PdfChatMessage[] | undefined;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
+  messageRequests: Array<
+    Readonly<{ fromMessageId: string | null; threadId: string }>
+  >;
   pendingQueryCount: () => number;
   postThreadIds: string[];
   resumeRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
@@ -608,6 +616,9 @@ export function renderRuntimeHarness(
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   > = [];
   const streamBodies: ChatStreamRequest[] = [];
+  const messageRequests: Array<
+    Readonly<{ fromMessageId: string | null; threadId: string }>
+  > = [];
   const putRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
@@ -817,13 +828,43 @@ export function renderRuntimeHarness(
       return new Response(null, { status: 204 });
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
-      events.push(`messages:${url.pathname.split("/")[5]}`);
+      const threadId = url.pathname.split("/")[5];
+      const fromMessageId = url.searchParams.get("from_message_id");
+      events.push(`messages:${threadId}`);
+      messageRequests.push({ fromMessageId, threadId });
       await messagesGate;
       if (options.messagesResponse) {
         return new Response(options.messagesResponse.body ?? null, {
           headers: options.messagesResponse.headers,
           status: options.messagesResponse.status,
         });
+      }
+      if (fromMessageId) {
+        const requestBody = streamBodies.findLast(
+          (body) => body.id === threadId,
+        );
+        if (!requestBody) return Response.json([]);
+        const storedHuman = (options.initialMessages ?? []).find(
+          (message) => message.id === fromMessageId && message.role === "human",
+        );
+        const submittedText =
+          requestBody.trigger === "submit-message"
+            ? requestBody.message.parts
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("")
+            : (storedHuman?.content ?? "");
+        const human = {
+          ...(storedHuman ??
+            historyMessage(threadId, fromMessageId, "human", submittedText)),
+          content: submittedText,
+          id: fromMessageId,
+          thread_id: threadId,
+        } satisfies ChatMessageRead;
+        return Response.json([
+          human,
+          historyMessage(threadId, threadId, "ai", ""),
+        ]);
       }
       return Response.json(options.initialMessages ?? []);
     }
@@ -1144,7 +1185,12 @@ export function renderRuntimeHarness(
       queryClient.getQueryData<ChatThread>(
         queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
       ),
+    getCachedMessages: (threadId) =>
+      queryClient.getQueryData<PdfChatMessage[]>(
+        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+      ),
     invalidatedQueryKeys,
+    messageRequests,
     pendingQueryCount: () => queryClient.isFetching(),
     navigationAttempts,
     postThreadIds,

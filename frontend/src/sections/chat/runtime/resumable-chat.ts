@@ -208,31 +208,75 @@ export function createThreadResumableStorage(
 }
 
 export function isTerminalUiMessageStreamEvent(
-  _chunk: Uint8Array,
+  chunk: Uint8Array,
   accumulator: string,
 ): boolean {
-  const records = accumulator.split(/\r?\n\r?\n/);
-  records.pop();
-  return records.some((record) => {
-    const data = record
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n");
-    if (!data) return false;
-    try {
-      const event: unknown = JSON.parse(data);
-      return (
-        typeof event === "object" &&
-        event !== null &&
-        "type" in event &&
-        typeof event.type === "string" &&
-        TERMINAL_UI_MESSAGE_TYPES.has(event.type)
-      );
-    } catch {
-      return false;
+  if (!chunk.includes(10)) return false;
+  if (!accumulator.includes("finish") && !accumulator.includes("error")) {
+    return false;
+  }
+  const candidate = newestCompletedTerminalCandidateRecord(accumulator);
+  if (
+    candidate === null ||
+    candidate.completedAt <= accumulator.length - chunk.byteLength
+  ) {
+    return false;
+  }
+
+  const dataLines: string[] = [];
+  for (const line of candidate.record.split(/\r?\n/)) {
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart());
     }
-  });
+  }
+  if (dataLines.length === 0) return false;
+
+  try {
+    const event: unknown = JSON.parse(dataLines.join("\n"));
+    return (
+      typeof event === "object" &&
+      event !== null &&
+      "type" in event &&
+      typeof event.type === "string" &&
+      TERMINAL_UI_MESSAGE_TYPES.has(event.type)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function newestCompletedTerminalCandidateRecord(
+  accumulator: string,
+): Readonly<{ completedAt: number; record: string }> | null {
+  const lastCompletedSeparator = Math.max(
+    accumulator.lastIndexOf("\n\n"),
+    accumulator.lastIndexOf("\r\n\r\n"),
+  );
+  if (lastCompletedSeparator < 0) return null;
+  const discriminator = Math.max(
+    accumulator.lastIndexOf("finish", lastCompletedSeparator),
+    accumulator.lastIndexOf("error", lastCompletedSeparator),
+  );
+  if (discriminator < 0) return null;
+
+  const nextLf = accumulator.indexOf("\n\n", discriminator);
+  const nextCrlf = accumulator.indexOf("\r\n\r\n", discriminator);
+  const recordEnd =
+    nextLf < 0 ? nextCrlf : nextCrlf < 0 ? nextLf : Math.min(nextLf, nextCrlf);
+  if (recordEnd < 0) return null;
+  const separatorLength = recordEnd === nextCrlf ? "\r\n\r\n".length : 2;
+  const previousLf = accumulator.lastIndexOf("\n\n", discriminator);
+  const previousCrlf = accumulator.lastIndexOf("\r\n\r\n", discriminator);
+  const previousSeparator = Math.max(previousLf, previousCrlf);
+  const recordStart =
+    previousSeparator < 0
+      ? 0
+      : previousSeparator +
+        (previousSeparator === previousCrlf ? "\r\n\r\n".length : 2);
+  return {
+    completedAt: recordEnd + separatorLength,
+    record: accumulator.slice(recordStart, recordEnd),
+  };
 }
 
 export function createCanonicalHydrationBarrier(): CanonicalHydrationBarrier {

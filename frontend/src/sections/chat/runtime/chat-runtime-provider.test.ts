@@ -9,6 +9,7 @@ import {
 import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   buildMathReaderStreamAction,
+  canonicalHistoryTailCursor,
   canonicalMessageRepository,
   prepareMathReaderStreamRequest,
   sanitizeChatTransportResponse,
@@ -275,6 +276,48 @@ test("answered regenerate and unanswered retry carry stable canonical targets", 
       }),
     /regeneration target is missing/,
   );
+});
+
+test("clean settlement cursors address the canonical replacement boundary", () => {
+  const historicalHuman = userMessage("local-history-id", "Question");
+  historicalHuman.metadata = {
+    backend_message_id: "canonical-human-id",
+  };
+  const submitted = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("new-human-id", "Follow-up")],
+    requestMetadata: { custom: { mathReader: runContext } },
+    trigger: "submit-message",
+  });
+  const edited = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("local-edit-id", "Edited", "canonical-human-id")],
+    requestMetadata: { custom: { mathReader: runContext } },
+    trigger: "submit-message",
+  });
+  const regenerated = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [historicalHuman],
+    requestMetadata: {
+      custom: {
+        mathReaderRegeneration: { targetMessageId: "old-assistant-id" },
+      },
+    },
+    trigger: "regenerate-message",
+  });
+
+  assert.deepEqual(canonicalHistoryTailCursor(submitted, []), {
+    fromMessageId: "new-human-id",
+    requireExistingMessage: false,
+  });
+  assert.deepEqual(canonicalHistoryTailCursor(edited, []), {
+    fromMessageId: "canonical-human-id",
+    requireExistingMessage: true,
+  });
+  assert.deepEqual(canonicalHistoryTailCursor(regenerated, [historicalHuman]), {
+    fromMessageId: "canonical-human-id",
+    requireExistingMessage: true,
+  });
 });
 
 test("canonical hydration keeps stable message ancestry", () => {

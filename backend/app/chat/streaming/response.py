@@ -284,7 +284,7 @@ async def stream_chat_run(
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
                 emitted_text=completed_assistant.emitted_text,
-                persisted_ui_parts=completed_assistant.detached_ui_parts(),
+                persisted_ui_parts=completed_assistant.persisted_ui_parts,
                 citation_context=citation_context,
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,

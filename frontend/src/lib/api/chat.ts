@@ -28,9 +28,9 @@ import {
 } from "@/lib/chat/canonical-thread-id";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import {
-  decodeCitationContext,
-  decodeMessageSelections,
-  decodePersistedUiParts,
+  citationContext,
+  messageSelections,
+  persistedUiParts,
 } from "@/lib/chat/metadata";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
@@ -68,7 +68,7 @@ function projectThreadListQuery(
 }
 
 function toMessage(message: ChatMessageRead): PdfChatMessage {
-  const selections = decodeMessageSelections(message);
+  const selections = messageSelections(message);
   if (message.role === "human") {
     return {
       id: message.id,
@@ -80,7 +80,7 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
       parts: [{ type: "text", text: message.content }],
     };
   }
-  const assistantCitationContext = decodeCitationContext(message);
+  const assistantCitationContext = citationContext(message);
   return {
     id: message.id,
     role: "assistant",
@@ -91,7 +91,7 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
         : {}),
     },
     parts: [
-      ...decodePersistedUiParts(message),
+      ...persistedUiParts(message),
       ...(message.content
         ? ([{ type: "text", text: message.content, state: "done" }] as const)
         : []),
@@ -269,6 +269,26 @@ export async function listChatThreadMessagesForApi(
     return messages.map(toMessage);
   } catch (error) {
     throw toApiError(error, "Failed to load messages");
+  }
+}
+
+export async function listChatThreadMessageTailForApi(
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  fromMessageId: string,
+  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
+): Promise<PdfChatMessage[]> {
+  try {
+    const messages = await listChatThreadMessages({
+      baseUrl: apiUrl,
+      path: { thread_id: threadId },
+      query: { from_message_id: fromMessageId },
+      throwOnError: true,
+      ...requestOptions,
+    });
+    return messages.map(toMessage);
+  } catch (error) {
+    throw toApiError(error, "Failed to load the canonical message tail");
   }
 }
 

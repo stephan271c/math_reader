@@ -1,4 +1,3 @@
-import { decodeStatementSearchSourceDataPart } from "@/sections/chat/citations/contracts";
 import {
   CitationIndex,
   mergeCitationTargets,
@@ -102,8 +101,9 @@ function statementSearchSourcePartsByToolCallId(
 ): Record<string, StatementSearchSourceData> {
   const output: Record<string, StatementSearchSourceData> = {};
   for (const part of parts) {
-    const data = decodeStatementSearchSourceDataPart(part);
-    if (data) output[data.toolCallId] = data;
+    if (part.type === "data-statement-search-source") {
+      output[part.data.toolCallId] = part.data;
+    }
   }
   return output;
 }

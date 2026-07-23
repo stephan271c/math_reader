@@ -3,8 +3,6 @@ import {
   decodeLineRegions,
   decodePageIndices,
   decodePdfRegions,
-  decodeRagSourcesData,
-  decodeStatementSearchSourceDataPart,
 } from "@/sections/chat/citations/contracts";
 import type {
   RagSourceData,
@@ -340,7 +338,7 @@ export function citationTargetsFromMessageParts(
       continue;
     }
 
-    const statementData = decodeStatementSearchSourceDataPart(part);
+    const statementData = statementSearchDataFromPart(part);
     if (statementData) {
       const source =
         statementCitationSourceFromStatementSearchSource(statementData);
@@ -359,7 +357,20 @@ function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
   ) {
     return null;
   }
-  return decodeRagSourcesData(part.data);
+  return part.data as RagSourcesData;
+}
+
+function statementSearchDataFromPart(
+  part: unknown,
+): StatementSearchSourceData | null {
+  if (
+    !isObject(part) ||
+    part.type !== "data-statement-search-source" ||
+    !("data" in part)
+  ) {
+    return null;
+  }
+  return part.data as StatementSearchSourceData;
 }
 
 function uniquePageIndicesFromRegions(

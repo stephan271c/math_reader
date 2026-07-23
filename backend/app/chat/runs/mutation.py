@@ -23,7 +23,12 @@ type RunPreparer = Callable[[AsyncSession], Awaitable[PreparedChatRun]]
 
 
 class ChatMutationAuthority:
-    """Serialize short chat mutations in the supported single-process topology."""
+    """Serialize short chat mutations in the supported single-process topology.
+
+    Each preparation gets a new session and transaction, so its initially loaded
+    thread remains the authoritative ORM instance through the local mutation.
+    The process-local mutex does not coordinate independent database writers.
+    """
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory

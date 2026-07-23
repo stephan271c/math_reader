@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.message_metadata as message_metadata_module
 import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
@@ -18,22 +20,25 @@ from app.chat.exceptions import (
     InvalidChatEditError,
 )
 from app.documents.models import DocumentChatAnchor
-from app.chat.models import ChatMessage
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
     ChatSelectionsMetadataInvalidError,
     coerce_chat_message_metadata,
-    edited_message_metadata,
+    resolve_edit_selections,
     stored_message_selections,
 )
 from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
     MAX_SELECTION_TEXT_CHARS,
+    ChatSelectionSnapshot,
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.chat.schemas import ActiveSelectionRequest, ChatStreamRequest
 from app.projects.models import ProjectDocument
+from app.projects.repository import ProjectsRepository
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -134,7 +139,9 @@ def test_explicit_edit_selection_intent_is_immutable_and_distinct_from_omission(
     assert ExplicitEditSelections([]).selections == ()
 
 
-def test_edit_selection_intent_controls_next_metadata() -> None:
+def test_edit_selection_intent_controls_resolved_collection_and_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     selection_metadata = {
         "document_id": str(uuid4()),
         "text": "selected text",
@@ -163,19 +170,60 @@ def test_edit_selection_intent_controls_next_metadata() -> None:
         content="old question",
         metadata_json={"selections": [selection.to_metadata()], "other": "metadata"},
     )
+    hydration_payloads: list[object] = []
+    serialized_collections: list[object] = []
+    hydrate = message_metadata_module.hydrate_chat_selection_snapshots
+    serialize = message_metadata_module.chat_selection_snapshots_to_metadata
 
-    assert edited_message_metadata(
+    def count_hydration(value: object, **kwargs: Any):
+        hydration_payloads.append(value)
+        return hydrate(value, **kwargs)
+
+    def record_serialized_collection(
+        selections: Sequence[ChatSelectionSnapshot],
+    ):
+        serialized_collections.append(selections)
+        return serialize(selections)
+
+    monkeypatch.setattr(
+        message_metadata_module,
+        "hydrate_chat_selection_snapshots",
+        count_hydration,
+    )
+    monkeypatch.setattr(
+        message_metadata_module,
+        "chat_selection_snapshots_to_metadata",
+        record_serialized_collection,
+    )
+
+    omitted = resolve_edit_selections(
         selection_intent=OmittedEditSelections(),
         human_message=human_message,
-    ) == {"other": "metadata", "selections": [selection.to_metadata()]}
-    assert edited_message_metadata(
+    )
+    explicit_empty = resolve_edit_selections(
         selection_intent=ExplicitEditSelections([]),
         human_message=human_message,
-    ) == {"other": "metadata"}
-    assert edited_message_metadata(
+    )
+    explicit = resolve_edit_selections(
         selection_intent=ExplicitEditSelections([explicit_selection]),
         human_message=human_message,
-    ) == {"other": "metadata", "selections": [explicit_selection.to_metadata()]}
+    )
+
+    assert omitted.selections == (selection,)
+    assert omitted.message_metadata == {
+        "other": "metadata",
+        "selections": [selection.to_metadata()],
+    }
+    assert explicit_empty.selections == ()
+    assert explicit_empty.message_metadata == {"other": "metadata"}
+    assert explicit.selections == (explicit_selection,)
+    assert explicit.message_metadata == {
+        "other": "metadata",
+        "selections": [explicit_selection.to_metadata()],
+    }
+    assert hydration_payloads == [[selection.to_metadata()]]
+    assert serialized_collections[0] is omitted.selections
+    assert serialized_collections[1] is explicit.selections
 
 
 @pytest.mark.parametrize(
@@ -214,15 +262,15 @@ def test_selection_metadata_helpers_reject_present_non_object_with_identity() ->
     operations = (
         lambda: stored_message_selections(message),
         lambda: coerce_chat_message_metadata(message),
-        lambda: edited_message_metadata(
+        lambda: resolve_edit_selections(
             selection_intent=OmittedEditSelections(),
             human_message=message,
         ),
-        lambda: edited_message_metadata(
+        lambda: resolve_edit_selections(
             selection_intent=ExplicitEditSelections([]),
             human_message=message,
         ),
-        lambda: edited_message_metadata(
+        lambda: resolve_edit_selections(
             selection_intent=ExplicitEditSelections([selection]),
             human_message=message,
         ),
@@ -539,6 +587,7 @@ async def test_prepare_edit_admits_each_explicit_selection_intent_once(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
+        metadata_by_index={0: {"selections": [_selection(document_id)]}},
     )
     ordered_requests = selection_requests(
         {**_selection(document_id), "text": "first request"},
@@ -552,16 +601,89 @@ async def test_prepare_edit_admits_each_explicit_selection_intent_once(
         )
     )
     admission_calls: list[tuple[ActiveSelectionRequest, ...]] = []
+    hydration_payloads: list[object] = []
+    catalog_calls: list[UUID] = []
+    membership_calls: list[UUID] = []
+    initial_thread_loads: list[UUID] = []
+    thread_reloads: list[UUID] = []
     admit_chat_selections = chat_run_service_module.admit_chat_selections
+    hydrate_chat_selection_snapshots = (
+        message_metadata_module.hydrate_chat_selection_snapshots
+    )
+    list_document_snapshots = ProjectsRepository.list_document_snapshots
+    list_project_document_ids = ProjectsRepository.list_project_document_ids
+    get_thread_basic = ChatRepository.get_thread_basic
+    reload_thread_for_metadata_mutation = (
+        ChatRepository.reload_thread_for_metadata_mutation
+    )
 
     async def record_admission(**kwargs: Any):
         admission_calls.append(tuple(kwargs["requests"]))
         return await admit_chat_selections(**kwargs)
 
+    def record_hydration(value: object, **kwargs: Any):
+        hydration_payloads.append(value)
+        return hydrate_chat_selection_snapshots(value, **kwargs)
+
+    async def count_catalog_query(
+        self: ProjectsRepository,
+        queried_project_id: UUID,
+    ) -> list[ProjectDocumentSnapshot]:
+        catalog_calls.append(queried_project_id)
+        return await list_document_snapshots(self, queried_project_id)
+
+    async def count_membership_query(
+        self: ProjectsRepository,
+        queried_project_id: UUID,
+    ) -> list[UUID]:
+        membership_calls.append(queried_project_id)
+        return await list_project_document_ids(self, queried_project_id)
+
+    async def count_initial_thread_load(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+    ) -> ChatThread | None:
+        initial_thread_loads.append(loaded_thread_id)
+        return await get_thread_basic(self, loaded_thread_id)
+
+    async def count_thread_reload(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+        *,
+        project_id: UUID | None = None,
+    ) -> ChatThread:
+        thread_reloads.append(loaded_thread_id)
+        return await reload_thread_for_metadata_mutation(
+            self,
+            loaded_thread_id,
+            project_id=project_id,
+        )
+
     monkeypatch.setattr(
         chat_run_service_module,
         "admit_chat_selections",
         record_admission,
+    )
+    monkeypatch.setattr(
+        message_metadata_module,
+        "hydrate_chat_selection_snapshots",
+        record_hydration,
+    )
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_document_snapshots",
+        count_catalog_query,
+    )
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_project_document_ids",
+        count_membership_query,
+    )
+    monkeypatch.setattr(ChatRepository, "get_thread_basic", count_initial_thread_load)
+    monkeypatch.setattr(
+        ChatRepository,
+        "reload_thread_for_metadata_mutation",
+        count_thread_reload,
     )
 
     async with session_factory() as session:
@@ -583,6 +705,13 @@ async def test_prepare_edit_admits_each_explicit_selection_intent_once(
         if intent_kind == "omitted"
         else [() if intent_kind == "explicit-empty" else ordered_requests]
     )
+    assert hydration_payloads == (
+        [[_selection(document_id)]] if intent_kind == "omitted" else []
+    )
+    assert catalog_calls == [project_id]
+    assert membership_calls == []
+    assert initial_thread_loads == [thread_id]
+    assert thread_reloads == []
 
 
 @pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])

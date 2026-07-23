@@ -44,12 +44,14 @@ import {
 } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
+import { reconcileCleanChatHistory } from "@/lib/chat/threads/history-cache";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   buildMathReaderStreamAction,
+  canonicalHistoryTailCursor,
   canonicalMessageRepository,
   mathReaderRunContext,
   prepareMathReaderStreamRequest,
@@ -75,6 +77,7 @@ import {
 import type { ResumableChatScope } from "./resumable-chat";
 import {
   useResumableChatSession,
+  type CanonicalHistorySettlement,
   type ChatStopOutcome,
 } from "./resumable-chat-session";
 import {
@@ -718,8 +721,10 @@ function useMathReaderThreadRuntime(
     ownership?.projectId ?? metadataProjectId ?? initialProjectId;
   const messagesQuery = useThreadMessages(ownedApiUrl, remoteCanonicalId, {
     enabled: remoteCanonicalId !== null,
-    staleTime: 0,
+    staleTime: Infinity,
   });
+  const hydratedAtRef = useRef(0);
+  const initialHydrationImportedRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -741,14 +746,10 @@ function useMathReaderThreadRuntime(
   }, [readOwnership, remoteCanonicalId]);
 
   const settleCanonicalHistory = useCallback(
-    (threadId: CanonicalThreadId) => {
+    (threadId: CanonicalThreadId, settlement: CanonicalHistorySettlement) => {
       const owner = ownershipForCanonical(threadId);
       const targetApiUrl = owner?.apiUrl ?? ownedApiUrl;
       const targetProjectId = owner?.projectId ?? ownedProjectId;
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.threadMessages(targetApiUrl, threadId),
-        exact: true,
-      });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.documentChatAnchorsRoot(targetApiUrl),
       });
@@ -757,6 +758,31 @@ function useMathReaderThreadRuntime(
           queryKey: queryKeys.projectThreadsRoot(targetApiUrl, targetProjectId),
         });
       }
+      const messagesKey = queryKeys.threadMessages(targetApiUrl, threadId);
+      if (settlement.kind === "reconcile") {
+        void queryClient.invalidateQueries({
+          queryKey: messagesKey,
+          exact: true,
+        });
+        return;
+      }
+      void reconcileCleanChatHistory(
+        queryClient,
+        targetApiUrl,
+        threadId,
+        settlement,
+      )
+        .then(() => {
+          hydratedAtRef.current =
+            queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
+        })
+        .catch((error: unknown) => {
+          logApiError("Failed to reconcile completed chat history", error);
+          void queryClient.invalidateQueries({
+            queryKey: messagesKey,
+            exact: true,
+          });
+        });
     },
     [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
   );
@@ -771,16 +797,20 @@ function useMathReaderThreadRuntime(
       };
     },
     prepareSendMessagesRequest(options, scope) {
-      return prepareMathReaderStreamRequest({
-        action: buildMathReaderStreamAction({
-          fallbackSettings: settingsRef.current,
-          messages: options.messages,
-          requestMetadata: options.requestMetadata,
-          trigger: options.trigger,
-        }),
-        apiUrl: scope.apiUrl,
-        canonicalThreadId: scope.threadId,
+      const action = buildMathReaderStreamAction({
+        fallbackSettings: settingsRef.current,
+        messages: options.messages,
+        requestMetadata: options.requestMetadata,
+        trigger: options.trigger,
       });
+      return {
+        request: prepareMathReaderStreamRequest({
+          action,
+          apiUrl: scope.apiUrl,
+          canonicalThreadId: scope.threadId,
+        }),
+        tailCursor: canonicalHistoryTailCursor(action, options.messages),
+      };
     },
     onSubmissionStarted(scope) {
       consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
@@ -794,8 +824,6 @@ function useMathReaderThreadRuntime(
     toCreateMessage: createPdfChatMessage,
     onFinish: resumableSession.handleSettlement,
   });
-  const hydratedAtRef = useRef(0);
-  const initialHydrationImportedRef = useRef(false);
 
   const stopActiveRun = useCallback(
     () => resumableSession.stop(() => runtime.thread.cancelRun()),

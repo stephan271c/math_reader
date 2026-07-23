@@ -114,6 +114,46 @@ def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None
     assert state.completed() is completed
 
 
+def test_completed_assistant_owns_detached_tool_values_and_seals_state() -> None:
+    tool_input: dict[str, Any] = {
+        "query": "theorem",
+        "filters": {"documents": ["doc-1"]},
+    }
+    tool_output: list[dict[str, Any]] = [{"chunk_id": "chunk-1", "scores": [0.9]}]
+    state = AssistantStreamState()
+
+    assert state.start_tool_call(
+        tool_call_id="call-1",
+        tool_name="retrieve_project_context",
+        tool_input=tool_input,
+        title="Retrieving context",
+    )
+    tool_input["filters"]["documents"].append("mutated")
+    assert state.complete_tool_call(
+        tool_call_id="call-1",
+        output_result=ToolOutputResult(
+            status="success",
+            output=tool_output,
+            tool_name="retrieve_project_context",
+        ),
+        data_chunks=(),
+    )
+    tool_output[0]["scores"].append(0.1)
+
+    completed = state.completed()
+
+    assert completed.persisted_ui_parts[1] == {
+        "type": "tool-retrieve_project_context",
+        "toolCallId": "call-1",
+        "state": "output-available",
+        "input": {"query": "theorem", "filters": {"documents": ["doc-1"]}},
+        "title": "Retrieving context",
+        "output": [{"chunk_id": "chunk-1", "scores": [0.9]}],
+    }
+    with pytest.raises(RuntimeError, match="immutable"):
+        state.append_text_delta("too late")
+
+
 def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:
     chunks = _message_events_from_content(
         [

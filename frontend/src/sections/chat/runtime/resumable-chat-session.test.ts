@@ -11,6 +11,7 @@ import {
   type ResumableChatScope,
 } from "./resumable-chat";
 import { ResumableChatSession } from "./resumable-chat-session";
+import type { CanonicalHistorySettlement } from "./resumable-chat-session";
 
 const fixtureRoot = new URL(
   "../../../../../backend/tests/fixtures/chat_ui_stream/",
@@ -36,6 +37,7 @@ function createSession(
   submissions: ResumableChatScope[] = [],
   stopTimeoutMs = 50,
   resolveScope: () => ResumableChatScope = () => scope,
+  settlements: CanonicalHistorySettlement[] = [],
 ): ResumableChatSession {
   const session = new ResumableChatSession(
     {
@@ -44,19 +46,52 @@ function createSession(
       },
       prepareSendMessagesRequest(_options, submissionScope) {
         return {
-          api: `${submissionScope.apiUrl}/api/v1/chat/threads/${submissionScope.threadId}/stream`,
-          body: { id: submissionScope.threadId },
+          request: {
+            api: `${submissionScope.apiUrl}/api/v1/chat/threads/${submissionScope.threadId}/stream`,
+            body: { id: submissionScope.threadId },
+          },
+          tailCursor: {
+            fromMessageId: "human-1",
+            requireExistingMessage: false,
+          },
         };
       },
       resolveSubmissionScope: resolveScope,
-      settleCanonicalHistory(canonicalId) {
+      settleCanonicalHistory(canonicalId, settlement) {
         settled.push(canonicalId);
+        settlements.push(settlement);
       },
     },
     { fetch, stopTimeoutMs },
   );
   session.assignScope(scope);
   return session;
+}
+
+function completedAssistant(id = "assistant-1"): PdfChatMessage {
+  return {
+    id,
+    role: "assistant",
+    metadata: { backend_message_id: id },
+    parts: [{ type: "text", text: "Answer", state: "done" }],
+  };
+}
+
+function finishOutcome(
+  message: PdfChatMessage,
+  overrides: Partial<
+    Parameters<ResumableChatSession["handleSettlement"]>[0]
+  > = {},
+): Parameters<ResumableChatSession["handleSettlement"]>[0] {
+  return {
+    finishReason: "stop",
+    isAbort: false,
+    isDisconnect: false,
+    isError: false,
+    message,
+    messages: [message],
+    ...overrides,
+  };
 }
 
 function sendMessage(session: ResumableChatSession) {
@@ -131,6 +166,100 @@ test("successful active resume clears its identity on terminal bytes", async () 
   await drain(replay);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
   assert.deepEqual(settled, []);
+});
+
+test("clean completion publishes a bounded-tail settlement", async () => {
+  window.sessionStorage.clear();
+  const settled: string[] = [];
+  const settlements: CanonicalHistorySettlement[] = [];
+  const session = createSession(
+    async () =>
+      new Response('data: {"type":"finish","finishReason":"stop"}\n\n', {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    settled,
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  await sendMessage(session);
+
+  session.handleSettlement(finishOutcome(completedAssistant()));
+
+  assert.deepEqual(settled, [threadId]);
+  assert.deepEqual(settlements, [
+    {
+      completedAssistantMessageId: "assistant-1",
+      fromMessageId: "human-1",
+      kind: "clean",
+      requireExistingMessage: false,
+    },
+  ]);
+});
+
+test("abort and stream errors require canonical reconciliation", async () => {
+  window.sessionStorage.clear();
+  const settlements: CanonicalHistorySettlement[] = [];
+  const session = createSession(
+    async () =>
+      new Response('data: {"type":"text-start","id":"text-1"}\n\n', {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+
+  await sendMessage(session);
+  session.handleSettlement(
+    finishOutcome(completedAssistant(), { isAbort: true }),
+  );
+  session.detachAfterDeletion(() => undefined);
+  await sendMessage(session);
+  session.handleSettlement(
+    finishOutcome(completedAssistant("assistant-2"), {
+      finishReason: "error",
+      isError: true,
+    }),
+  );
+
+  assert.deepEqual(settlements, [{ kind: "reconcile" }, { kind: "reconcile" }]);
+});
+
+test("successful resume remains a canonical reconciliation boundary", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "resumed-stream");
+  const settlements: CanonicalHistorySettlement[] = [];
+  const session = createSession(
+    async () =>
+      new Response('data: {"type":"finish","finishReason":"stop"}\n\n', {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    [],
+    [],
+    50,
+    () => scope,
+    settlements,
+  );
+  session.armRefreshRecovery();
+  session.releaseHydration("ready");
+
+  assert.ok(await session.transport.reconnectToStream({ chatId: threadId }));
+  session.handleSettlement(finishOutcome(completedAssistant()));
+
+  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
 });
 
 test("resume and ordinary POST failures expose only sanitized errors", async (t) => {

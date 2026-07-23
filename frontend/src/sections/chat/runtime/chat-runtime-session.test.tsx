@@ -58,6 +58,16 @@ function expectedSettlementInvalidations(
   ];
 }
 
+function expectedCleanSettlementInvalidations(
+  targetApiUrl: string,
+  projectId: string,
+): unknown[][] {
+  return [
+    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
+    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+  ];
+}
+
 function assertCanonicalHistoryEventuallyRefreshed(
   actual: unknown[][],
   expected: unknown[][],
@@ -305,6 +315,74 @@ test(
 
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "clean completion patches one canonical tail without a full-history refetch",
+  { timeout: 5_000 },
+  async (t) => {
+    const initialMessages = [
+      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(threadA, "assistant-1", "ai", "Answer"),
+    ];
+    const harness = renderRuntimeHarness(t, {
+      initialMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+      ]);
+    }, boundedWait);
+
+    await appendRun(runtime, "Follow-up");
+    await waitForStream(harness, threadA);
+    const request = harness.streamBodies.at(-1);
+    assert.ok(request && request.trigger === "submit-message");
+    const submittedMessageId = request.message.id;
+    const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: submittedMessageId, threadId: threadA },
+      ]);
+      const cached = harness.getCachedMessages(threadA);
+      assert.ok(cached);
+      assert.deepEqual(
+        cached.map((message) => message.id),
+        ["human-1", "assistant-1", submittedMessageId, threadA],
+      );
+      assert.equal(
+        cached.filter((message) => message.id === threadA).length,
+        1,
+      );
+      assert.deepEqual(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
+        expectedCleanSettlementInvalidations(apiUrl, projectA),
+      );
+    }, boundedWait);
+
+    await selectHarnessRoute(harness, projectA, threadB);
+    await waitForRemoteThread(harness, threadB);
+    await selectHarnessRoute(harness, projectA, threadA);
+    await waitForRemoteThread(harness, threadA);
+    assert.deepEqual(harness.messageRequests, [
+      { fromMessageId: null, threadId: threadA },
+      { fromMessageId: submittedMessageId, threadId: threadA },
+      { fromMessageId: null, threadId: threadB },
+    ]);
+    assert.equal(
+      runtime.observation
+        .getThread(threadA)
+        .messages.filter((message) => message.id === threadA).length,
+      1,
+    );
   },
 );
 
@@ -1332,7 +1410,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedSettlementInvalidations(apiUrl, projectB, canonicalThreadId),
+        expectedCleanSettlementInvalidations(apiUrl, projectB),
       );
     }, boundedWait);
   },

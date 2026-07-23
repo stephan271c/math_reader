@@ -398,7 +398,11 @@ def project_public_chat_message_metadata(
     role: ChatMessageRole,
     metadata: object,
 ) -> PublicChatMessageMetadata | None:
-    """Project stored metadata without changing its canonical representation."""
+    """Project the public allowlist and omit malformed members from legacy rows.
+
+    This is the sole compatibility boundary for pre-contract stored metadata.
+    Canonical application-written rows are validated before persistence instead.
+    """
 
     if not isinstance(metadata, Mapping):
         return None

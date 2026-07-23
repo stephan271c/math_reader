@@ -34,6 +34,31 @@ async function drain(stream: ReadableStream<unknown>): Promise<void> {
   }
 }
 
+function terminalResults(chunks: readonly Uint8Array[]): boolean[] {
+  const decoder = new TextDecoder();
+  let accumulator = "";
+  return chunks.map((chunk) => {
+    accumulator += decoder.decode(chunk, { stream: true });
+    const terminal = isTerminalUiMessageStreamEvent(chunk, accumulator);
+    if (terminal) accumulator = "";
+    return terminal;
+  });
+}
+
+function splitEncodedText(text: string, offsets: readonly number[]) {
+  const bytes = new TextEncoder().encode(text);
+  let start = 0;
+  return [...offsets, bytes.length].map((end) => {
+    const chunk = bytes.slice(start, end);
+    start = end;
+    return chunk;
+  });
+}
+
+function isTerminalText(text: string): boolean {
+  return isTerminalUiMessageStreamEvent(new TextEncoder().encode(text), text);
+}
+
 test("thread storage scopes IDs by API origin and canonical thread", () => {
   window.sessionStorage.clear();
   const scopeA = { apiUrl, threadId: threadA } satisfies ResumableChatScope;
@@ -109,27 +134,188 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
   }
 });
 
-test("terminal detector recognizes finish and sanitized stream error only", () => {
-  const bytes = new Uint8Array();
-  assert.equal(
-    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"text-delta"}\n\n'),
-    false,
+test("ordinary token chunks bypass structural JSON parsing", (t) => {
+  const originalParse = JSON.parse;
+  const parsed: string[] = [];
+  t.mock.method(JSON, "parse", (source: string) => {
+    parsed.push(source);
+    return originalParse(source) as unknown;
+  });
+
+  assert.deepEqual(
+    terminalResults(
+      splitEncodedText(
+        'data: {"type":"text-delta","delta":"ordinary token"}\n\n',
+        [8, 24, 41],
+      ),
+    ),
+    [false, false, false, false],
   );
+  assert.deepEqual(parsed, []);
+});
+
+for (const terminalType of ["finish", "error"] as const) {
+  test(`${terminalType} is detected when its discriminator and delimiter are fragmented`, () => {
+    const event = `data: {"type":"${terminalType}"}\n\n`;
+    const discriminator = new TextEncoder().encode(terminalType);
+    const encoded = new TextEncoder().encode(event);
+    const discriminatorStart = encoded.findIndex((byte, index) =>
+      discriminator.every((part, offset) => encoded[index + offset] === part),
+    );
+
+    assert.deepEqual(
+      terminalResults(
+        splitEncodedText(event, [
+          discriminatorStart + 2,
+          discriminatorStart + discriminator.length - 1,
+          encoded.length - 1,
+        ]),
+      ),
+      [false, false, false, true],
+    );
+  });
+}
+
+test("only the newest completed record is parsed", (t) => {
+  const originalParse = JSON.parse;
+  const parsed: string[] = [];
+  t.mock.method(JSON, "parse", (source: string) => {
+    parsed.push(source);
+    return originalParse(source) as unknown;
+  });
+  const accumulator = [
+    'data: {"type":"text-delta","delta":"error is only text"}',
+    'data: {"type":"finish"}',
+    "",
+  ].join("\n\n");
+
   assert.equal(
     isTerminalUiMessageStreamEvent(
-      bytes,
+      new TextEncoder().encode(accumulator),
+      accumulator,
+    ),
+    true,
+  );
+  assert.deepEqual(parsed, ['{"type":"finish"}']);
+});
+
+test("a prior nested error record is not reparsed by later token records", (t) => {
+  const originalParse = JSON.parse;
+  const parsed: string[] = [];
+  t.mock.method(JSON, "parse", (source: string) => {
+    parsed.push(source);
+    return originalParse(source) as unknown;
+  });
+  const prior = 'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n';
+  const current = 'data: {"type":"text-delta","delta":"next"}\n\n';
+
+  assert.equal(
+    isTerminalUiMessageStreamEvent(
+      new TextEncoder().encode(current),
+      prior + current,
+    ),
+    false,
+  );
+  assert.deepEqual(parsed, []);
+});
+
+test("terminal records support LF, CRLF, and multiline data fields", () => {
+  assert.equal(isTerminalText('data: {"type":"finish"}\n\n'), true);
+  assert.equal(isTerminalText('data: {"type":"error"}\r\n\r\n'), true);
+  assert.equal(
+    isTerminalText('data: {"type":\r\ndata: "finish"}\r\n\r\n'),
+    true,
+  );
+});
+
+test("malformed and nested terminal-looking records remain nonterminal", () => {
+  assert.equal(isTerminalText('data: {"type":"finish"\n\n'), false);
+  assert.equal(
+    isTerminalText(
       'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n',
     ),
     false,
   );
   assert.equal(
-    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"finish"}\n\n'),
+    isTerminalText('data: {"type":"finish"\n\ndata: {"type":"finish"}\n\n'),
     true,
   );
-  assert.equal(
-    isTerminalUiMessageStreamEvent(bytes, 'data: {"type":"error"}\n\n'),
-    true,
+});
+
+test("installed transport decodes split UTF-8 and clears only on the real terminal event", async () => {
+  let streamId: string | null = null;
+  let clearCount = 0;
+  const streamText = [
+    'data: {"type":"start","messageId":"assistant-1"}',
+    'data: {"type":"text-start","id":"text-1"}',
+    'data: {"type":"text-delta","id":"text-1","delta":"π","tool":{"type":"error"}}',
+    'data: {"type":"text-end","id":"text-1"}',
+    'data: {"type":"finish","finishReason":"stop"}',
+    "",
+  ].join("\n\n");
+  const bytes = new TextEncoder().encode(streamText);
+  const pi = new TextEncoder().encode("π");
+  const piStart = bytes.findIndex((byte, index) =>
+    pi.every((part, offset) => bytes[index + offset] === part),
   );
+  const finishStart = streamText.indexOf('"finish"');
+  const chunks = splitEncodedText(streamText, [
+    piStart + 1,
+    piStart + pi.length,
+    finishStart + 3,
+    bytes.length - 1,
+  ]);
+  const transport = new AssistantChatTransport<PdfChatMessage>({
+    api: `${apiUrl}/unused`,
+    fetch: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "split-utf8-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      ),
+    resumable: {
+      isFinishEvent: isTerminalUiMessageStreamEvent,
+      resumeApi: `${apiUrl}/unused-resume`,
+      storage: {
+        clear() {
+          clearCount += 1;
+          streamId = null;
+        },
+        getStreamId: () => streamId,
+        setStreamId(nextStreamId) {
+          streamId = nextStreamId;
+        },
+      },
+    },
+  });
+
+  const stream = await transport.sendMessages({
+    abortSignal: new AbortController().signal,
+    chatId: threadA,
+    messageId: undefined,
+    messages: [
+      {
+        id: "human-1",
+        parts: [{ type: "text", text: "Question" }],
+        role: "user",
+      },
+    ],
+    trigger: "submit-message",
+  });
+  assert.equal(streamId, "split-utf8-stream");
+  await drain(stream);
+  assert.equal(streamId, null);
+  assert.equal(clearCount, 1);
 });
 
 test("Stop can wait for the current POST to publish its stream ID", async () => {

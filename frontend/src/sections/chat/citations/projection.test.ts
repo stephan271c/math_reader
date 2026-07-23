@@ -104,6 +104,33 @@ test("assistant citation projection exposes render-ready citation and highlight 
   );
 });
 
+test("assistant citation projection consumes typed source parts without decoding again", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-typed-source",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-statement-search-source",
+        data: {
+          toolCallId: " call-with-significant-spacing ",
+          document_id: "doc-1",
+          document_title: "Notes",
+          statement_index: 1,
+          name: "Lemma 1",
+          targets: [],
+        },
+      },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.deepEqual(projection.statementSearchHighlightTargetsByToolCallId, {
+    " call-with-significant-spacing ": [],
+  });
+});
+
 test("assistant citation projection prefers loaded statement targets over message duplicates", () => {
   const message: AssistantChatMessage = {
     id: "assistant-1",

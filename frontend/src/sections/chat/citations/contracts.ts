@@ -1,10 +1,6 @@
 import { z } from "zod";
 
 import type {
-  RagSourcesData,
-  StatementSearchSourceData,
-} from "@/lib/chat/types";
-import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
@@ -18,13 +14,6 @@ const nonNegativeIntegerSchema = z
 const finiteNumberSchema = z
   .number()
   .refine((value) => Number.isFinite(value), "Expected a finite number");
-
-const nonBlankStringSchema = z
-  .string()
-  .transform((value) => value.trim())
-  .refine((value) => value.length > 0, "Expected a non-empty string");
-
-const nullableStringSchema = z.string().nullable();
 
 const bbox2dSchema = z
   .tuple([
@@ -80,82 +69,6 @@ export const lineRegionSchema = z
 export const pageIndicesSchema = z.array(nonNegativeIntegerSchema);
 export const lineRegionsSchema = z.array(lineRegionSchema);
 export const pdfRegionsSchema = z.array(pdfRegionSchema);
-
-export const statementSearchSourceTargetSchema = z
-  .object({
-    kind: z.enum(["statement", "proof"]),
-    label: nonBlankStringSchema,
-    page_indices: pageIndicesSchema,
-    line_regions: lineRegionsSchema,
-    pdf_regions: pdfRegionsSchema,
-  })
-  .strict();
-
-export const statementSearchSourceDataSchema = z
-  .object({
-    toolCallId: nonBlankStringSchema,
-    document_id: nonBlankStringSchema,
-    document_title: z.string(),
-    statement_index: nonNegativeIntegerSchema,
-    name: z.string(),
-    targets: z.array(statementSearchSourceTargetSchema),
-  })
-  .strict() satisfies z.ZodType<StatementSearchSourceData>;
-
-export const ragSourceDataSchema = z
-  .object({
-    sourceId: nonBlankStringSchema,
-    sourceRef: nonBlankStringSchema,
-    documentId: nonBlankStringSchema,
-    documentRef: nonBlankStringSchema,
-    documentTitle: z.string(),
-    chunkId: nonBlankStringSchema,
-    citationId: nonBlankStringSchema,
-    title: z.string(),
-    pageIndices: pageIndicesSchema,
-    markdownStartLine: nonNegativeIntegerSchema.nullable().default(null),
-    markdownEndLine: nonNegativeIntegerSchema.nullable().default(null),
-    line_regions: lineRegionsSchema,
-    pdf_regions: pdfRegionsSchema,
-    snippet: nullableStringSchema.default(null),
-  })
-  .strict();
-
-export const ragSourcesDataSchema = z
-  .object({
-    toolCallId: nonBlankStringSchema,
-    sources: z.array(ragSourceDataSchema),
-  })
-  .strict() satisfies z.ZodType<RagSourcesData>;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-export function decodeStatementSearchSourceData(
-  value: unknown,
-): StatementSearchSourceData | null {
-  const parsed = statementSearchSourceDataSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-export function decodeStatementSearchSourceDataPart(
-  part: unknown,
-): StatementSearchSourceData | null {
-  if (
-    !isObject(part) ||
-    part.type !== "data-statement-search-source" ||
-    !("data" in part)
-  ) {
-    return null;
-  }
-  return decodeStatementSearchSourceData(part.data);
-}
-
-export function decodeRagSourcesData(value: unknown): RagSourcesData | null {
-  const parsed = ragSourcesDataSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
 
 export function decodePageIndices(value: unknown): number[] | null {
   const parsed = pageIndicesSchema.safeParse(value);

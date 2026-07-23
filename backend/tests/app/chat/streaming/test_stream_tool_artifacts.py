@@ -125,7 +125,7 @@ def test_statement_search_data_part_persistence() -> None:
     assert len(chunks) == 1
     assert chunks[0].type == "data-statement-search-source"
     assert chunks[0].id == "call-statement"
-    assert committed.detached_ui_parts() == [
+    assert list(committed.persisted_ui_parts) == [
         {"type": "step-start"},
         {
             "type": "tool-statement_search",
@@ -200,7 +200,7 @@ def test_rag_sources_data_part_persistence() -> None:
     assert len(chunks) == 1
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
-    assert committed.detached_ui_parts() == [
+    assert list(committed.persisted_ui_parts) == [
         {"type": "step-start"},
         {
             "type": "tool-retrieve_project_context",

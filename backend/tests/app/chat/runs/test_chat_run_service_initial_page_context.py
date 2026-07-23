@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.page_context import resolve_current_page_context
+from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.documents.alignment.service import AlignmentIndexService
@@ -77,7 +78,13 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     list_document_calls = 0
+    membership_calls = 0
+    initial_thread_loads: list[UUID] = []
+    thread_reloads: list[UUID] = []
     original_list_document_snapshots = ProjectsRepository.list_document_snapshots
+    original_list_project_document_ids = ProjectsRepository.list_project_document_ids
+    original_get_thread_basic = ChatRepository.get_thread_basic
+    original_reload_thread = ChatRepository.reload_thread_for_metadata_mutation
 
     async def counted_list_document_snapshots(
         self: ProjectsRepository,
@@ -87,10 +94,53 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
         list_document_calls += 1
         return await original_list_document_snapshots(self, project_id)
 
+    async def counted_list_project_document_ids(
+        self: ProjectsRepository,
+        project_id: UUID,
+    ) -> list[UUID]:
+        nonlocal membership_calls
+        membership_calls += 1
+        return await original_list_project_document_ids(self, project_id)
+
+    async def counted_get_thread_basic(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+    ) -> ChatThread | None:
+        initial_thread_loads.append(loaded_thread_id)
+        return await original_get_thread_basic(self, loaded_thread_id)
+
+    async def counted_reload_thread(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+        *,
+        project_id: UUID | None = None,
+    ) -> ChatThread:
+        thread_reloads.append(loaded_thread_id)
+        return await original_reload_thread(
+            self,
+            loaded_thread_id,
+            project_id=project_id,
+        )
+
     monkeypatch.setattr(
         ProjectsRepository,
         "list_document_snapshots",
         counted_list_document_snapshots,
+    )
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_project_document_ids",
+        counted_list_project_document_ids,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_thread_basic",
+        counted_get_thread_basic,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "reload_thread_for_metadata_mutation",
+        counted_reload_thread,
     )
 
     async with session_factory() as session:
@@ -109,6 +159,9 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
         )
 
     assert list_document_calls == 1
+    assert membership_calls == 0
+    assert initial_thread_loads == [thread_id]
+    assert thread_reloads == []
     baseline_metadata = prepared.context.baseline.to_metadata()
     assert "projectDocumentIds" not in baseline_metadata
     snapshots = baseline_metadata["projectDocumentSnapshots"]

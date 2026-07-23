@@ -156,29 +156,8 @@ function RuntimeAssistantMessage() {
   const message = usePdfChatMessage();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
-  const retryTargetId = useAuiState((state) => {
-    return canonicalAssistantRetryTarget(
-      state.message.parentId,
-      state.thread.messages,
-    );
-  });
   if (!message || message.role !== "assistant") {
-    return (
-      <AssistantMessageErrorFallback
-        onRetry={
-          typeof retryTargetId === "string"
-            ? () => {
-                runThreadActionIfIdle(aui.thread(), () => {
-                  aui.thread().startRun({
-                    parentId: retryTargetId,
-                    runConfig: regenerationRunConfig(retryTargetId),
-                  });
-                });
-              }
-            : undefined
-        }
-      />
-    );
+    return <RuntimeAssistantMessageErrorFallback />;
   }
   return (
     <AssistantMessage
@@ -200,6 +179,32 @@ function RuntimeAssistantMessage() {
         context.assistantRendering.statementCitationTargetsByDocument
       }
       hydrateCitationTarget={context.assistantRendering.hydrateCitationTarget}
+    />
+  );
+}
+
+function RuntimeAssistantMessageErrorFallback() {
+  const aui = useAui();
+  const retryTargetId = useAuiState((state) =>
+    canonicalAssistantRetryTarget(
+      state.message.parentId,
+      state.thread.messages,
+    ),
+  );
+  return (
+    <AssistantMessageErrorFallback
+      onRetry={
+        retryTargetId
+          ? () => {
+              runThreadActionIfIdle(aui.thread(), () => {
+                aui.thread().startRun({
+                  parentId: retryTargetId,
+                  runConfig: regenerationRunConfig(retryTargetId),
+                });
+              });
+            }
+          : undefined
+      }
     />
   );
 }
