@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.db.models  # noqa: F401
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfMarkdownLineWindow,

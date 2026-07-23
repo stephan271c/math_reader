@@ -28,6 +28,7 @@ export type ChatRuntimeTestController = Readonly<{
     ) => Promise<void>;
     reloadSelectedMessageIfIdle: (messageId: string) => boolean;
     loadMoreThreadItems: () => Promise<void>;
+    renameThreadItem: (threadId: string, title: string) => Promise<void>;
     sendComposer: (threadId: string) => void;
     setComposerText: (threadId: string, text: string) => void;
     switchToThread: (threadId: string) => Promise<void>;
@@ -85,6 +86,9 @@ export function createChatRuntimeTestController(
       },
       loadMoreThreadItems() {
         return runtime.threads.loadMore();
+      },
+      renameThreadItem(threadId, title) {
+        return runtime.threads.getItemById(threadId).rename(title);
       },
       sendComposer(threadId) {
         runtime.threads.getById(threadId).composer.send();

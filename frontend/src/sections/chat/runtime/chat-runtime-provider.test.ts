@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PdfChatMessage } from "@/lib/chat/types";
-import {
-  deleteCanonicalThread,
-  renameCanonicalThread,
-} from "./canonical-thread-actions";
 import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   buildMathReaderStreamAction,
@@ -29,68 +25,6 @@ const runContext: MathReaderRunContext = {
   selections: [],
   workspaceState,
 };
-
-test("canonical thread rename and delete reject missing ownership before API calls", async () => {
-  const calls: string[] = [];
-  const missingOwner = () => null;
-
-  await assert.rejects(
-    renameCanonicalThread(
-      canonicalThreadId,
-      "Renamed",
-      missingOwner,
-      async () => {
-        calls.push("rename");
-      },
-    ),
-    /canonical owner is registered/,
-  );
-  await assert.rejects(
-    deleteCanonicalThread(
-      canonicalThreadId,
-      missingOwner,
-      async () => {
-        calls.push("delete");
-      },
-      () => calls.push("forget"),
-    ),
-    /canonical owner is registered/,
-  );
-
-  assert.deepEqual(calls, []);
-});
-
-test("canonical thread rename and delete use their captured owner", async () => {
-  const calls: unknown[][] = [];
-  const owner = () => ({
-    apiUrl: "http://owner-b.test",
-    localThreadId: "offscreen-local-b",
-    projectId: "project-b",
-  });
-
-  await renameCanonicalThread(
-    canonicalThreadId,
-    "Renamed",
-    owner,
-    async (...args) => {
-      calls.push(["rename", ...args]);
-    },
-  );
-  await deleteCanonicalThread(
-    canonicalThreadId,
-    owner,
-    async (...args) => {
-      calls.push(["delete", ...args]);
-    },
-    (localThreadId) => calls.push(["forget", localThreadId]),
-  );
-
-  assert.deepEqual(calls, [
-    ["rename", "http://owner-b.test", canonicalThreadId, "Renamed"],
-    ["delete", "http://owner-b.test", "project-b", canonicalThreadId],
-    ["forget", "offscreen-local-b"],
-  ]);
-});
 
 function userMessage(
   id: string,

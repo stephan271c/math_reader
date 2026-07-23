@@ -228,6 +228,35 @@ test(
 );
 
 test(
+  "missing assistant-ui thread items do not reach rename or delete mutations",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const sessionRuntime = (await waitForRemoteThread(harness, threadA))
+      .controller;
+    const missingThreadId = refineCanonicalThreadId(
+      "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    );
+
+    await assert.rejects(async () =>
+      sessionRuntime.actions.renameThreadItem(missingThreadId, "Missing"),
+    );
+    await assert.rejects(async () =>
+      sessionRuntime.actions.deleteThreadItem(missingThreadId),
+    );
+
+    assert.deepEqual(harness.renameRequests, []);
+    assert.equal(
+      harness.events.some((event) => event === `delete:${missingThreadId}`),
+      false,
+    );
+  },
+);
+
+test(
   "hard refresh hydrates canonical history before replaying the retained stream",
   { timeout: 5_000 },
   async (t) => {
@@ -1129,6 +1158,20 @@ test(
       harness.stream(threadC).finish();
     });
     await waitForStopped(sessionRuntime, [threadA, threadC]);
+    await act(async () => {
+      await sessionRuntime.actions.renameThreadItem(
+        threadA,
+        "Renamed offscreen A",
+      );
+    });
+    assert.deepEqual(harness.renameRequests, [
+      { threadId: threadA, title: "Renamed offscreen A" },
+    ]);
+    assert.equal(
+      harness.getCachedThread(threadA)?.title,
+      "Renamed offscreen A",
+    );
+    assert.equal(harness.getCachedThread(threadA)?.project_id, projectA);
     const invalidationsBeforeDelete = harness.invalidatedQueryKeys.length;
     const harnessFetch = globalThis.fetch;
     const deleteUrls: string[] = [];
@@ -1172,6 +1215,68 @@ test(
       harness.runtimeIdentities.every(
         (identity) => identity === sessionRuntime.observation.sessionIdentity,
       ),
+    );
+  },
+);
+
+test(
+  "failed adapter deletion retains ownership for one successful retry",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const sessionRuntime = (await waitForRemoteThread(harness, threadA))
+      .controller;
+    const harnessFetch = globalThis.fetch;
+    let deleteAttempts = 0;
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        request.method === "DELETE" &&
+        request.url.endsWith(
+          `/api/v1/projects/${projectA}/chat/threads/${threadA}`,
+        )
+      ) {
+        deleteAttempts += 1;
+        if (deleteAttempts === 1) {
+          return Response.json(
+            {
+              error: {
+                code: "delete_failed",
+                message: "Synthetic delete failure.",
+              },
+            },
+            { status: 500 },
+          );
+        }
+      }
+      return harnessFetch(input, init);
+    };
+    try {
+      let firstFailure: unknown;
+      await act(async () => {
+        try {
+          await sessionRuntime.actions.deleteThreadItem(threadA);
+        } catch (error) {
+          firstFailure = error;
+        }
+      });
+      assert.ok(firstFailure instanceof Error);
+
+      await act(async () => {
+        await sessionRuntime.actions.deleteThreadItem(threadA);
+      });
+    } finally {
+      globalThis.fetch = harnessFetch;
+    }
+
+    assert.equal(deleteAttempts, 2);
+    assert.deepEqual(
+      harness.events.filter((event) => event === `delete:${threadA}`),
+      [`delete:${threadA}`],
     );
   },
 );

@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
+from app.chat.streaming import mapper as stream_mapper_module
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.mapper import (
     AssistantStreamState,
@@ -286,11 +287,14 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     assert second_events == []
 
 
-def test_stream_event_mapper_validates_duplicate_tool_input_before_skip() -> None:
+@pytest.mark.parametrize("complete_first", [False, True])
+def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
+    complete_first: bool,
+) -> None:
     state = AssistantStreamState()
     mapper = StreamEventMapper(state)
 
-    mapper.events_from_agent_chunk(
+    first_events = mapper.events_from_agent_chunk(
         {
             "type": "updates",
             "data": {
@@ -312,11 +316,32 @@ def test_stream_event_mapper_validates_duplicate_tool_input_before_skip() -> Non
             },
         }
     )
+    if complete_first:
+        completion_events = mapper.events_from_agent_chunk(
+            {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content="[]",
+                                name="list_project_documents",
+                                tool_call_id="call-list",
+                            )
+                        ]
+                    }
+                },
+            }
+        )
+        assert [event.type for event in completion_events] == [
+            "tool-output-available",
+            "finish-step",
+        ]
     duplicate_with_bad_args = AIMessage.model_construct(
         content="",
         tool_calls=[
             {
-                "name": "list_project_documents",
+                "name": None,
                 "args": "{}",
                 "id": "call-list",
                 "type": "tool_call",
@@ -324,13 +349,96 @@ def test_stream_event_mapper_validates_duplicate_tool_input_before_skip() -> Non
         ],
     )
 
-    with pytest.raises(ChatStreamArtifactContractError, match="args"):
+    duplicate_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "agent": {"messages": [duplicate_with_bad_args]},
+            },
+        }
+    )
+
+    assert [event.type for event in first_events] == [
+        "start-step",
+        "tool-input-available",
+    ]
+    assert duplicate_events == []
+    assert state.completed().persisted_ui_parts[1]["input"] == {}
+
+
+def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canonicalization_calls: list[tuple[str, dict[str, object]]] = []
+    title_calls: list[str] = []
+    canonicalize = stream_mapper_module.canonicalize_pdf_chat_tool_input
+    title = stream_mapper_module.tool_step_title
+
+    def count_canonicalization(*, tool_name: str, tool_input: dict[str, object]):
+        canonicalization_calls.append((tool_name, tool_input))
+        return canonicalize(tool_name=tool_name, tool_input=tool_input)
+
+    def count_title(tool_name: str) -> str:
+        title_calls.append(tool_name)
+        return title(tool_name)
+
+    monkeypatch.setattr(
+        stream_mapper_module,
+        "canonicalize_pdf_chat_tool_input",
+        count_canonicalization,
+    )
+    monkeypatch.setattr(stream_mapper_module, "tool_step_title", count_title)
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+    repeated_call = {
+        "name": "list_project_documents",
+        "args": {},
+        "id": "call-list",
+        "type": "tool_call",
+    }
+    message = AIMessage(
+        content="",
+        tool_calls=[repeated_call, repeated_call, repeated_call],
+    )
+
+    events = mapper.events_from_agent_chunk(
+        {"type": "updates", "data": {"agent": {"messages": [message]}}}
+    )
+
+    assert [event.type for event in events] == [
+        "start-step",
+        "tool-input-available",
+    ]
+    assert canonicalization_calls == [("list_project_documents", {})]
+    assert title_calls == ["list_project_documents"]
+    assert len(state.completed().persisted_ui_parts) == 2
+
+
+def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> None:
+    state = _state_with_started_tool_call(
+        tool_call_id="call-list",
+        tool_name="list_project_documents",
+        tool_input={},
+    )
+    state.completed()
+    mapper = StreamEventMapper(state)
+    duplicate = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "list_project_documents",
+                "args": {},
+                "id": "call-list",
+                "type": "tool_call",
+            }
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match="immutable"):
         mapper.events_from_agent_chunk(
             {
                 "type": "updates",
-                "data": {
-                    "agent": {"messages": [duplicate_with_bad_args]},
-                },
+                "data": {"agent": {"messages": [duplicate]}},
             }
         )
 

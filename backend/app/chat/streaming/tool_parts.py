@@ -240,6 +240,11 @@ class ToolStepLedger:
         self._steps[tool_call_id] = _ToolStep(tool_name=tool_name)
         return True
 
+    def owns_tool_call(self, tool_call_id: str) -> bool:
+        """Return whether first-ID-wins lifecycle state owns this call."""
+
+        return tool_call_id in self._steps
+
     def is_completed(self, tool_call_id: str) -> bool:
         return tool_call_id in self._completed_call_ids
 

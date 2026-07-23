@@ -19,12 +19,12 @@ async def admit_chat_selections(
 ) -> tuple[ChatSelectionSnapshot, ...]:
     """Resolve ordered requests against one cached project-document snapshot set."""
 
-    documents_by_id = {
-        snapshot.id: snapshot for snapshot in await document_loader.list()
-    }
+    if not requests:
+        return ()
+    documents_by_id = await document_loader.documents_by_id()
     admitted: list[ChatSelectionSnapshot] = []
     for request in requests:
-        document = documents_by_id.get(str(request.document_id))
+        document = documents_by_id.get(request.document_id)
         if document is None:
             raise ChatSelectionContextInvalidError()
         admitted.append(

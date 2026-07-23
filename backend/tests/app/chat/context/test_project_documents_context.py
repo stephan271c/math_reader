@@ -2,11 +2,19 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
+from app.chat.context import project_documents as project_documents_module
+from app.chat.context import rendering as rendering_module
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.context.project_documents import project_document_context_diff
+from app.chat.context.project_documents import (
+    project_document_context_diff,
+    project_documents_context_from_snapshots,
+)
+from app.chat.context.rendering import render_project_documents_context
 from app.chat.context.types import PdfChatContextBaseline
 from app.projects.snapshots import ProjectDocumentSnapshot
 
@@ -51,6 +59,114 @@ def _baseline(
         project_document_snapshots=tuple(snapshots or []),
         initial_current_pdf=CurrentPdfContext(),
     )
+
+
+def test_project_document_context_sizing_formats_each_candidate_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents = [
+        _snapshot(f"doc-{index}", title=f"Document {index}.pdf") for index in range(750)
+    ]
+    formatted_indices: list[int] = []
+    render_item = rendering_module.render_project_document_item_line
+
+    def count_item_format(index, item):
+        formatted_indices.append(index)
+        return render_item(index, item)
+
+    monkeypatch.setattr(
+        rendering_module,
+        "render_project_document_item_line",
+        count_item_format,
+    )
+    monkeypatch.setattr(
+        project_documents_module,
+        "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
+        1_000_000,
+    )
+
+    context = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id=None,
+    )
+
+    assert formatted_indices == list(range(1, 501))
+    assert context["rendered_count"] == 500
+    assert context["truncated"] is True
+
+
+def test_project_document_context_preserves_exact_fit_and_one_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents = [
+        _snapshot("doc-1", title="First.pdf"),
+        _snapshot("doc-2", title="Second.pdf"),
+    ]
+    monkeypatch.setattr(
+        project_documents_module,
+        "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
+        1_000_000,
+    )
+    full_context = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id=None,
+    )
+    rendered = render_project_documents_context(full_context)
+    assert rendered is not None
+
+    monkeypatch.setattr(
+        project_documents_module,
+        "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
+        len(rendered),
+    )
+    exact_fit = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id=None,
+    )
+    monkeypatch.setattr(
+        project_documents_module,
+        "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
+        len(rendered) - 1,
+    )
+    one_over = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id=None,
+    )
+
+    assert exact_fit["rendered_count"] == 2
+    assert exact_fit["truncated"] is False
+    assert one_over["rendered_count"] == 1
+    assert one_over["truncated"] is True
+
+
+def test_project_document_context_keeps_oversized_first_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents = [
+        _snapshot("doc-1", title="First.pdf"),
+        _snapshot("doc-2", title="Second.pdf"),
+    ]
+    monkeypatch.setattr(
+        project_documents_module,
+        "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
+        1,
+    )
+
+    context = project_documents_context_from_snapshots(
+        documents=documents,
+        current_document_id=None,
+    )
+
+    assert context["items"] == [
+        {
+            "id": "doc-1",
+            "title": "First.pdf",
+            "status": "no_ocr_markdown",
+            "is_current": False,
+        }
+    ]
+    assert context["rendered_count"] == 1
+    assert context["truncated"] is True
 
 
 async def test_project_document_context_diff_loads_once_and_classifies_documents() -> (

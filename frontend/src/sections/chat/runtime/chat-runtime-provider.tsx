@@ -79,10 +79,6 @@ import {
   SessionChatRuntimeDestructiveActionsProvider,
   SessionChatRuntimeCleanupIndex,
 } from "./session-chat-runtime";
-import {
-  deleteCanonicalThread,
-  renameCanonicalThread,
-} from "./canonical-thread-actions";
 import type { ResumableChatScope } from "./resumable-chat";
 import {
   useResumableChatSession,
@@ -472,17 +468,17 @@ function ChatRuntimeProviderImplementation<TController>({
       },
       async rename(remoteId, title) {
         const targetThreadId = canonicalThreadId(remoteId);
-        const scope = { apiUrl, projectId };
-        const renamed = await renameCanonicalThread(
+        const owner = threadOwnerships.findCanonical(targetThreadId);
+        if (!owner) {
+          throw new Error(
+            "Cannot rename a chat thread before its canonical owner is registered.",
+          );
+        }
+        const renamed = await updateChatThreadTitleForApi(
+          owner.apiUrl,
           targetThreadId,
           title,
-          (threadId) => ownershipForCanonical(scope, threadId),
-          updateChatThreadTitleForApi,
         );
-        const owner = ownershipForCanonical(scope, targetThreadId);
-        if (!owner) {
-          throw new Error("Renamed chat thread ownership was lost.");
-        }
         setChatThreadDetailCache(queryClient, owner.apiUrl, renamed);
         upsertProjectThread(queryClient, owner, renamed);
       },
@@ -494,12 +490,12 @@ function ChatRuntimeProviderImplementation<TController>({
             "Cannot delete a chat thread before its canonical owner is registered.",
           );
         }
-        await deleteCanonicalThread(
+        await deleteProjectChatThreadForApi(
+          owner.apiUrl,
+          owner.projectId,
           targetThreadId,
-          () => owner,
-          deleteProjectChatThreadForApi,
-          (localThreadId) => threadOwnerships.delete(localThreadId),
         );
+        threadOwnerships.delete(owner.localThreadId);
         try {
           removeDeletedThreadFromCache(queryClient, {
             apiUrl: owner.apiUrl,
@@ -535,7 +531,6 @@ function ChatRuntimeProviderImplementation<TController>({
       apiUrl,
       captureWorkspaceRef,
       claimOwnership,
-      ownershipForCanonical,
       projectId,
       projectThreadDirectory,
       queryClient,

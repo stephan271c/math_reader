@@ -539,6 +539,7 @@ export type RuntimeHarness = Readonly<{
       threadId: string;
     }>
   >;
+  renameRequests: Array<Readonly<{ threadId: string; title: string }>>;
   navigationAttempts: string[];
   rejectNavigation: () => void;
   replaceWorkspaceCapture: () => void;
@@ -659,6 +660,8 @@ export function renderRuntimeHarness(
     }>
   > = [];
   const routeUpdates: URLSearchParams[] = [];
+  const renameRequests: Array<Readonly<{ threadId: string; title: string }>> =
+    [];
   const runtimeIdentities: object[] = [];
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -797,6 +800,9 @@ export function renderRuntimeHarness(
     const retainedStreamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/,
     );
+    const threadMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)$/,
+    );
     const forkMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/fork$/,
     );
@@ -884,6 +890,18 @@ export function renderRuntimeHarness(
       events.push(`delete:${threadId}`);
       deletedThreads.add(threadId);
       return new Response(null, { status: 204 });
+    }
+    if (request.method === "PATCH" && threadMatch) {
+      const threadId = threadMatch[1];
+      const body: unknown = await request.clone().json();
+      assert.ok(body && typeof body === "object");
+      assert.ok("title" in body && typeof body.title === "string");
+      renameRequests.push({ threadId, title: body.title });
+      const thread = [...ensuredThreads, ...availableThreads].find(
+        (candidate) => candidate.id === threadId,
+      );
+      assert.ok(thread);
+      return Response.json({ ...thread, title: body.title });
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       const threadId = url.pathname.split("/")[5];
@@ -1276,6 +1294,7 @@ export function renderRuntimeHarness(
     resumeSnapshots,
     streamRequests,
     putRequests,
+    renameRequests,
     rejectNavigation: () => {
       assert.ok(rejectPendingNavigation);
       const rejectNavigation = rejectPendingNavigation;

@@ -66,15 +66,7 @@ async def resolve_current_pdf_for_workspace(
     if active_document_id is None:
         return ResolvedCurrentPdf.empty()
 
-    active_document_id_text = str(active_document_id)
-    document = next(
-        (
-            snapshot
-            for snapshot in await document_loader.list()
-            if snapshot.id == active_document_id_text
-        ),
-        None,
-    )
+    document = (await document_loader.documents_by_id()).get(active_document_id)
     if document is None:
         raise ChatCurrentPageInvalidError(
             details={
@@ -95,7 +87,7 @@ async def resolve_current_pdf_for_workspace(
     return ResolvedCurrentPdf(
         context=CurrentPdfContext(
             name=document.title,
-            document_id=active_document_id_text,
+            document_id=str(active_document_id),
             page=page,
         ),
         active_document_id=active_document_id,

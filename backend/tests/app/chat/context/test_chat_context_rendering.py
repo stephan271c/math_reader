@@ -825,6 +825,43 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert "has_ocr" not in rendered
 
 
+def test_project_document_manifest_exact_format() -> None:
+    rendered = render_project_documents_context(
+        {
+            "total_count": 3,
+            "rendered_count": 2,
+            "truncated": True,
+            "items": [
+                {
+                    "id": 'doc-1&"',
+                    "title": "Current <Paper>.pdf",
+                    "status": "fully_indexed",
+                    "is_current": True,
+                },
+                {
+                    "id": "doc-2",
+                    "title": "Pending.pdf",
+                    "status": "no_ocr_markdown",
+                    "is_current": False,
+                },
+            ],
+        }
+    )
+
+    assert rendered == (
+        '<project_documents count="3" rendered="2" truncated="true">\n'
+        "Each entry is a project PDF available to the tools. Use document_id "
+        "with retrieve_project_context(scope='document') or "
+        "read_file(document_id=...).\n"
+        '1. title="Current &lt;Paper&gt;.pdf" '
+        'document_id="doc-1&amp;&quot;" status="fully_indexed" current="true"\n'
+        '2. title="Pending.pdf" document_id="doc-2" status="no_ocr_markdown"\n'
+        "... 1 more documents omitted. Use list_project_documents for the "
+        "complete list.\n"
+        "</project_documents>"
+    )
+
+
 def test_project_document_projection_derives_order_counts_status_and_current(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

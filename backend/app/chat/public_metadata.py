@@ -364,7 +364,7 @@ class PublicRagSourcesPart(_PublicMetadataModel):
     data: PublicRagSourcesData
 
 
-PublicUiPart = (
+PublicUiPart = Annotated[
     PublicStepStartPart
     | PublicTextPart
     | PublicReasoningPart
@@ -373,8 +373,9 @@ PublicUiPart = (
     | PublicReadFilePart
     | PublicStatementSearchPart
     | PublicStatementSearchSourcePart
-    | PublicRagSourcesPart
-)
+    | PublicRagSourcesPart,
+    Field(discriminator="type"),
+]
 
 _public_ui_part_adapter = TypeAdapter(PublicUiPart)
 

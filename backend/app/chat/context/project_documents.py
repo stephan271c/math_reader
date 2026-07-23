@@ -50,7 +50,10 @@ def project_documents_context_from_snapshots(
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
     """Project immutable snapshots into one prompt-sized document list."""
-    from app.chat.context.rendering import render_project_documents_context
+    from app.chat.context.rendering import (
+        project_documents_context_rendered_length,
+        render_project_document_item_line,
+    )
 
     items = [
         ProjectDocumentContextItem(
@@ -66,25 +69,26 @@ def project_documents_context_from_snapshots(
     ]
 
     rendered_items: list[ProjectDocumentContextItem] = []
+    rendered_item_lines_length = 0
     truncated = len(items) > MAX_PROJECT_DOCUMENT_ENTRIES
-    for item in items[:MAX_PROJECT_DOCUMENT_ENTRIES]:
-        candidate: ProjectDocumentsContext = {
-            "total_count": len(items),
-            "rendered_count": len(rendered_items) + 1,
-            "truncated": truncated or len(rendered_items) + 1 < len(items),
-            "items": [*rendered_items, item],
-        }
-        # Measure the rendered block; item count alone does not bound prompt
-        # size because document titles can be long.
-        rendered = render_project_documents_context(candidate)
-        if (
-            rendered is not None
-            and len(rendered) > MAX_PROJECT_DOCUMENT_CONTEXT_CHARS
-            and rendered_items
-        ):
+    for index, item in enumerate(
+        items[:MAX_PROJECT_DOCUMENT_ENTRIES],
+        start=1,
+    ):
+        item_line_length = len(render_project_document_item_line(index, item))
+        candidate_item_lines_length = rendered_item_lines_length + item_line_length
+        candidate_truncated = truncated or index < len(items)
+        rendered_length = project_documents_context_rendered_length(
+            total_count=len(items),
+            rendered_count=index,
+            truncated=candidate_truncated,
+            item_lines_length=candidate_item_lines_length,
+        )
+        if rendered_length > MAX_PROJECT_DOCUMENT_CONTEXT_CHARS and rendered_items:
             truncated = True
             break
         rendered_items.append(item)
+        rendered_item_lines_length = candidate_item_lines_length
 
     return {
         "total_count": len(items),

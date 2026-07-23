@@ -141,6 +141,12 @@ class AssistantStreamState:
         )
         return True
 
+    def owns_tool_call(self, tool_call_id: str) -> bool:
+        """Check lifecycle ownership while preserving the in-progress guard."""
+
+        self._require_in_progress()
+        return self.tool_steps.owns_tool_call(tool_call_id)
+
     def complete_tool_call(
         self,
         *,
@@ -279,7 +285,13 @@ class StreamEventMapper:
     def _events_from_ai_update_message(self, message: AIMessage) -> list[StreamChunk]:
         events: list[StreamChunk] = []
         for tool_call in message.tool_calls:
-            tool_call_id, tool_name, tool_input = _required_tool_call_input(tool_call)
+            tool_call_id = _required_tool_call_id(tool_call)
+            if self.state.owns_tool_call(tool_call_id):
+                continue
+            tool_name, tool_input = _required_tool_call_input(
+                tool_call,
+                tool_call_id=tool_call_id,
+            )
             title = tool_step_title(tool_name)
 
             started = self.state.start_tool_call(
@@ -336,14 +348,20 @@ class StreamEventMapper:
         return events
 
 
-def _required_tool_call_input(
-    tool_call: ToolCall,
-) -> tuple[str, str, dict[str, Any]]:
+def _required_tool_call_id(tool_call: ToolCall) -> str:
     tool_call_id = tool_call.get("id")
     if not isinstance(tool_call_id, str) or not tool_call_id.strip():
         raise ChatStreamArtifactContractError(
             "Tool input id must be a non-empty string."
         )
+    return tool_call_id
+
+
+def _required_tool_call_input(
+    tool_call: ToolCall,
+    *,
+    tool_call_id: str,
+) -> tuple[str, dict[str, Any]]:
     tool_name = required_tool_name(
         tool_call.get("name"),
         context=f"Tool input for {tool_call_id!r}",
@@ -362,4 +380,4 @@ def _required_tool_call_input(
         raise ChatStreamArtifactContractError(
             f"Tool input for {tool_call_id!r} is malformed: {exc}"
         ) from exc
-    return tool_call_id, tool_name, canonical_input
+    return tool_name, canonical_input

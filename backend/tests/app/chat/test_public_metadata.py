@@ -3,11 +3,12 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import (
     PublicChatMessageMetadata,
+    PublicUiPart,
     project_public_chat_message_metadata,
 )
 
@@ -246,6 +247,12 @@ def test_all_supported_public_ui_parts_keep_exact_renderer_payloads() -> None:
     dumped = _public_dump({"ui_parts": parts})
 
     assert dumped == {"ui_parts": parts}
+
+
+def test_public_ui_part_schema_dispatches_by_type() -> None:
+    schema = TypeAdapter(PublicUiPart).json_schema()
+
+    assert schema["discriminator"]["propertyName"] == "type"
 
 
 def test_public_ui_parts_fail_closed_without_echoing_private_nested_values() -> None:

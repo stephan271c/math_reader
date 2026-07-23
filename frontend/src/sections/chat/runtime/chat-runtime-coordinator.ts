@@ -154,12 +154,13 @@ export function createChatRuntimeCoordinator(
     ) {
       return false;
     }
-    if (runtime.getMainItemState().id !== localThreadId) return false;
+    const mainItemState = runtime.getMainItemState();
+    if (mainItemState.id !== localThreadId) return false;
     const ownership =
       existing ??
       dependencies.claimOwnership(localThreadId, scope, canonicalId);
     if (ownership.lifecycle.state === "ready") return true;
-    if (runtime.getMainItemState().status !== "new") return false;
+    if (mainItemState.status !== "new") return false;
     const navigationIntent = dependencies.readNavigationIntent();
     dependencies.threadOwnerships.set(
       localThreadId,
@@ -211,24 +212,30 @@ export function createChatRuntimeCoordinator(
         return { type: "blocked", reason: "opening" };
       }
 
+      let submittingThread = initialThread;
+      let submittingComposer = initialThread.composer;
+      let composerState = initialComposerState;
+      let submittedText = title;
+      let pending = initialPending;
       if (!remoteThreadId) {
         await runtime.getThreadItem(localThreadId).initialize();
-      }
 
-      // Initialization can finish after another thread becomes selected. The
-      // initiating local ID remains stable, so reacquire that exact thread.
-      const submittingThread = runtime.getThread(localThreadId);
-      const submittingComposer = submittingThread.composer;
-      const composerState = submittingComposer.getState();
-      const submittedText = composerState.text.trim();
-      const pending = readPendingSelections();
-      if (
-        submittingThread.getState().isRunning ||
-        !composerState.canSend ||
-        pending.some((entry) => entry.status === "resolving") ||
-        !submittedText
-      ) {
-        return { type: "ignored" };
+        // Initialization can finish after another thread becomes selected. The
+        // initiating local ID remains stable, so reacquire that exact thread
+        // and every state-sensitive input after the asynchronous boundary.
+        submittingThread = runtime.getThread(localThreadId);
+        submittingComposer = submittingThread.composer;
+        composerState = submittingComposer.getState();
+        submittedText = composerState.text.trim();
+        pending = readPendingSelections();
+        if (
+          submittingThread.getState().isRunning ||
+          !composerState.canSend ||
+          pending.some((entry) => entry.status === "resolving") ||
+          !submittedText
+        ) {
+          return { type: "ignored" };
+        }
       }
 
       const liveWorkspaceCapture = dependencies.readWorkspaceCapture();

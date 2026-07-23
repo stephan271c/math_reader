@@ -540,7 +540,7 @@ class ChatRepository:
             open_document_ids=open_document_ids,
             active_document_id=active_document_id,
             page_by_document_id=page_by_document_id,
-            valid_document_ids=set(valid_document_ids),
+            valid_document_ids=valid_document_ids,
         )
         self._merge_thread_metadata(
             thread,

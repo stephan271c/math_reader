@@ -203,7 +203,7 @@ function coordinatorFixture(
   return { coordinator, errors, ownerships, runtime, thread };
 }
 
-test("submission captures final state and clears only after append", async () => {
+test("existing-thread submission uses its admitted state and clears only after append", async () => {
   const fixture = coordinatorFixture({ remoteThreadId });
   const initialPending = [pendingSelection("initial")];
   const finalPending = [pendingSelection("final")];
@@ -217,9 +217,9 @@ test("submission captures final state and clears only after append", async () =>
 
   assert.deepEqual(result, {
     type: "submitted",
-    pendingEntryIds: ["final"],
+    pendingEntryIds: ["initial"],
   });
-  assert.equal(pendingReads, 2);
+  assert.equal(pendingReads, 1);
   assert.equal(fixture.thread.readText(), "");
   assert.equal(fixture.thread.appended.length, 1);
   assert.equal(fixture.thread.appended[0]?.content[0].text, "Question");
@@ -229,7 +229,7 @@ test("submission captures final state and clears only after append", async () =>
   );
   assert.equal(
     fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[0]?.text,
-    "Selection final",
+    "Selection initial",
   );
 });
 
@@ -357,6 +357,10 @@ test("submission revalidates admission after initialization", async (t) => {
   ) {
     const initialThread = threadFixture("Initial question");
     let initialized = false;
+    let releaseInitialization!: () => void;
+    const initializationGate = new Promise<void>((resolve) => {
+      releaseInitialization = resolve;
+    });
     let mainItem: { id: string; remoteId?: string; status: string } = {
       id: localThreadId,
       remoteId: undefined,
@@ -369,6 +373,7 @@ test("submission revalidates admission after initialization", async (t) => {
       getThreadItem: () => ({
         getState: () => mainItem,
         async initialize() {
+          await initializationGate;
           initialized = true;
           mainItem = { ...mainItem, remoteId: candidateThreadId };
         },
@@ -377,10 +382,13 @@ test("submission revalidates admission after initialization", async (t) => {
       switchToThread: async () => undefined,
     } satisfies ChatRuntimeCoordinatorRuntimePort;
     const fixture = coordinatorFixture({ runtime });
-    const result = await fixture.coordinator.submitToLocalThread({
+    const pendingResult = fixture.coordinator.submitToLocalThread({
       localThreadId,
       readPendingSelections,
     });
+    await Promise.resolve();
+    releaseInitialization();
+    const result = await pendingResult;
     assert.deepEqual(result, { type: "ignored" });
     assert.equal(initialThread.appended.length, 0);
     assert.equal(finalThread.appended.length, 0);

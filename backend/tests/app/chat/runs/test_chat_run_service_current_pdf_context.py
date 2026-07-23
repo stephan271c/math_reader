@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -37,10 +37,15 @@ class _DocumentLoader:
     def __init__(self, documents: list[ProjectDocumentSnapshot]) -> None:
         self.documents = documents
         self.list_calls = 0
+        self.lookup_calls = 0
 
     async def list(self) -> list[ProjectDocumentSnapshot]:
         self.list_calls += 1
         return list(self.documents)
+
+    async def documents_by_id(self) -> dict[UUID, ProjectDocumentSnapshot]:
+        self.lookup_calls += 1
+        return {UUID(document.id): document for document in self.documents}
 
 
 async def test_workspace_without_active_document_produces_empty_current_pdf() -> None:
@@ -62,6 +67,7 @@ async def test_workspace_without_active_document_produces_empty_current_pdf() ->
     assert resolved_current_pdf.active_document_id is None
     assert resolved_current_pdf.document is None
     assert loader.list_calls == 0
+    assert loader.lookup_calls == 0
 
 
 async def test_active_document_without_page_uses_trusted_backend_title() -> None:
@@ -96,7 +102,8 @@ async def test_active_document_without_page_uses_trusted_backend_title() -> None
     )
     assert resolved_current_pdf.active_document_id == document_id
     assert resolved_current_pdf.document is document
-    assert loader.list_calls == 1
+    assert loader.list_calls == 0
+    assert loader.lookup_calls == 1
 
 
 async def test_admitted_current_pdf_reaches_mentions_without_second_loader_scan(
@@ -150,7 +157,8 @@ async def test_admitted_current_pdf_reaches_mentions_without_second_loader_scan(
         human_content="Lemma 1",
     )
 
-    assert loader.list_calls == 1
+    assert loader.list_calls == 0
+    assert loader.lookup_calls == 1
     assert query["document_id"] == document_id
     assert mentioned is not None
     assert mentioned.document_id == document.id
@@ -191,6 +199,7 @@ async def test_no_current_pdf_skips_loader_and_mention_query(
         is None
     )
     assert loader.list_calls == 0
+    assert loader.lookup_calls == 0
 
 
 async def test_foreign_active_document_is_rejected_at_workspace_admission() -> None:
@@ -210,7 +219,8 @@ async def test_foreign_active_document_is_rejected_at_workspace_admission() -> N
             document_loader=cast(Any, loader),
         )
 
-    assert loader.list_calls == 1
+    assert loader.list_calls == 0
+    assert loader.lookup_calls == 1
 
 
 def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
