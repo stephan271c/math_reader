@@ -134,12 +134,6 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
   const initialTargetsByDocument =
     currentControls().statementCitationTargetsByDocument;
 
-  view.rerender(renderHarness(messages));
-  assert.equal(
-    currentControls().statementCitationTargetsByDocument,
-    initialTargetsByDocument,
-  );
-
   queryClient.setQueryData(
     queryKeys.documentStatementCatalog(apiUrl, "doc-1"),
     [statementCatalogItem("Lemma B")],

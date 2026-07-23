@@ -28,10 +28,12 @@ export function useStatementCitationTargets(
   const { apiUrl, messages } = options;
   const queryClient = useQueryClient();
 
-  const documentIds = useMemo(
-    () => citationDocumentIdsFromMessages(messages),
-    [messages],
-  );
+  const nextDocumentIds = citationDocumentIdsFromMessages(messages);
+  const documentIdsKey = JSON.stringify(nextDocumentIds);
+  // The primitive key represents the sorted array's value, so retaining the
+  // previous array when the key is unchanged is intentional.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const documentIds = useMemo(() => nextDocumentIds, [documentIdsKey]);
 
   const combineCatalogQueries = useCallback(
     (results: Array<{ data: unknown }>) => {

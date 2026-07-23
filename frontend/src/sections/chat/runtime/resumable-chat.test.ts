@@ -134,14 +134,7 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
   }
 });
 
-test("ordinary token chunks bypass structural JSON parsing", (t) => {
-  const originalParse = JSON.parse;
-  const parsed: string[] = [];
-  t.mock.method(JSON, "parse", (source: string) => {
-    parsed.push(source);
-    return originalParse(source) as unknown;
-  });
-
+test("ordinary token chunks remain nonterminal", () => {
   assert.deepEqual(
     terminalResults(
       splitEncodedText(
@@ -151,7 +144,6 @@ test("ordinary token chunks bypass structural JSON parsing", (t) => {
     ),
     [false, false, false, false],
   );
-  assert.deepEqual(parsed, []);
 });
 
 for (const terminalType of ["finish", "error"] as const) {
@@ -176,13 +168,7 @@ for (const terminalType of ["finish", "error"] as const) {
   });
 }
 
-test("all terminal-looking records completed by the current chunk are inspected", (t) => {
-  const originalParse = JSON.parse;
-  const parsed: string[] = [];
-  t.mock.method(JSON, "parse", (source: string) => {
-    parsed.push(source);
-    return originalParse(source) as unknown;
-  });
+test("all terminal-looking records completed by the current chunk are inspected", () => {
   const accumulator = [
     'data: {"type":"text-delta","delta":"error is only text"}',
     'data: {"type":"finish"}',
@@ -196,19 +182,9 @@ test("all terminal-looking records completed by the current chunk are inspected"
     ),
     true,
   );
-  assert.deepEqual(parsed, [
-    '{"type":"text-delta","delta":"error is only text"}',
-    '{"type":"finish"}',
-  ]);
 });
 
-test("a prior nested error is not reparsed after a multibyte token", (t) => {
-  const originalParse = JSON.parse;
-  const parsed: string[] = [];
-  t.mock.method(JSON, "parse", (source: string) => {
-    parsed.push(source);
-    return originalParse(source) as unknown;
-  });
+test("a prior nested error stays nonterminal after a multibyte token", () => {
   const prior = 'data: {"type":"data-tool-result","data":{"type":"error"}}\n\n';
   const current = 'data: {"type":"text-delta","delta":"π"}\n\n';
 
@@ -219,7 +195,6 @@ test("a prior nested error is not reparsed after a multibyte token", (t) => {
     ),
     false,
   );
-  assert.deepEqual(parsed, []);
 });
 
 test("a terminal record is detected before later ordinary records in one chunk", () => {

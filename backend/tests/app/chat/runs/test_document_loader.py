@@ -38,7 +38,7 @@ async def test_empty_selections_skip_document_lookup() -> None:
     )
 
 
-async def test_cached_loader_reuses_membership_lookup_and_ordered_catalog(
+async def test_cached_loader_supports_membership_only_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = uuid4()
@@ -65,11 +65,53 @@ async def test_cached_loader_reuses_membership_lookup_and_ordered_catalog(
     )
 
     document_ids = await loader.document_ids()
-    documents_by_id = await loader.documents_by_id()
 
-    assert await loader.document_ids() is document_ids
-    assert await loader.documents_by_id() is documents_by_id
-    assert document_ids == frozenset((first_id, second_id))
-    assert documents_by_id == {first_id: documents[0], second_id: documents[1]}
-    assert await loader.list() == documents
+    assert set(document_ids) == {first_id, second_id}
+    assert first_id in document_ids
+    assert uuid4() not in document_ids
     assert catalog_calls == [project_id]
+
+
+async def test_cached_loader_reuses_one_index_for_membership_and_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = uuid4()
+    first_id = uuid4()
+    second_id = uuid4()
+    documents = [_document(first_id, "First"), _document(second_id, "Second")]
+    catalog_calls: list[UUID] = []
+
+    async def list_document_snapshots(
+        self: ProjectsRepository,
+        queried_project_id: UUID,
+    ) -> list[ProjectDocumentSnapshot]:
+        catalog_calls.append(queried_project_id)
+        return documents
+
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_document_snapshots",
+        list_document_snapshots,
+    )
+    membership_first_loader = CachedProjectDocumentLoader(
+        session=cast(Any, None),
+        project_id=project_id,
+    )
+    lookup_first_loader = CachedProjectDocumentLoader(
+        session=cast(Any, None),
+        project_id=project_id,
+    )
+
+    membership = await membership_first_loader.document_ids()
+    lookup_after_membership = await membership_first_loader.documents_by_id()
+    lookup = await lookup_first_loader.documents_by_id()
+    membership_after_lookup = await lookup_first_loader.document_ids()
+
+    expected_lookup = {first_id: documents[0], second_id: documents[1]}
+    assert set(membership) == {first_id, second_id}
+    assert lookup_after_membership == expected_lookup
+    assert lookup == expected_lookup
+    assert set(membership_after_lookup) == {first_id, second_id}
+    assert await membership_first_loader.list() == documents
+    assert await lookup_first_loader.list() == documents
+    assert catalog_calls == [project_id, project_id]

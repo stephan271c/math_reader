@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -18,7 +18,7 @@ class ProjectDocumentLoader(Protocol):
 
     async def list(self) -> list[ProjectDocumentSnapshot]: ...
 
-    async def document_ids(self) -> frozenset[UUID]: ...
+    async def document_ids(self) -> Collection[UUID]: ...
 
     async def documents_by_id(
         self,
@@ -32,8 +32,7 @@ class CachedProjectDocumentLoader:
     session: AsyncSession
     project_id: UUID
     _documents: list[ProjectDocumentSnapshot] | None = None
-    _document_ids: frozenset[UUID] | None = None
-    _documents_by_id: dict[UUID, ProjectDocumentSnapshot] | None = None
+    _document_index: dict[UUID, ProjectDocumentSnapshot] | None = None
 
     async def list(self) -> list[ProjectDocumentSnapshot]:
         if self._documents is None:
@@ -42,25 +41,19 @@ class CachedProjectDocumentLoader:
             ).list_document_snapshots(self.project_id)
         return self._documents
 
-    async def document_ids(self) -> frozenset[UUID]:
+    async def document_ids(self) -> Collection[UUID]:
         """Return membership derived from this transaction's cached catalog."""
 
-        await self._ensure_index()
-        assert self._document_ids is not None
-        return self._document_ids
+        return await self._index()
 
     async def documents_by_id(self) -> Mapping[UUID, ProjectDocumentSnapshot]:
         """Return direct lookup derived from this transaction's cached catalog."""
 
-        await self._ensure_index()
-        assert self._documents_by_id is not None
-        return self._documents_by_id
+        return await self._index()
 
-    async def _ensure_index(self) -> None:
-        if self._documents_by_id is not None:
-            return
-        documents_by_id: dict[UUID, ProjectDocumentSnapshot] = {}
-        for document in await self.list():
-            documents_by_id[UUID(document.id)] = document
-        self._documents_by_id = documents_by_id
-        self._document_ids = frozenset(documents_by_id)
+    async def _index(self) -> dict[UUID, ProjectDocumentSnapshot]:
+        if self._document_index is None:
+            self._document_index = {
+                UUID(document.id): document for document in await self.list()
+            }
+        return self._document_index
