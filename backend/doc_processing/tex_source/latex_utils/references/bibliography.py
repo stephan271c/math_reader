@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Literal
 
 from doc_processing.latex_utils.references.commands import BIBITEM_RE
+from doc_processing.latex_utils.syntax.text import mask_latex_comments
+from ...contracts import SourceGraph
 from ...latex_parser.reference_object_facts import ParsedReferenceObjectFact
 
 BIB_ENTRY_HEADER_RE = re.compile(
@@ -38,10 +40,18 @@ class _BibliographyEntry:
     source_kind: Literal["inline", "bbl", "bib"]
     char_span: tuple[int, int] | None = None
     line_span: tuple[int, int] | None = None
-    # Admitted TeX paths supply a bounded compilation/resource relation. An
-    # inline entry belongs to its TeX unit, a same-stem BBL is compiled output
-    # for that unit, and an explicitly named BIB is a resource of that unit.
-    compilation_units: frozenset[str] = frozenset()
+    # This is present only when the selected root graph proves that the
+    # occurrence belongs to its compilation. Concrete source identity remains
+    # coordinate-derived regardless of this compatibility evidence.
+    compilation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalBibliographyPath:
+    """One contained source-tree identity and its resolved filesystem path."""
+
+    source_file_rel: str
+    filesystem_path: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +92,7 @@ def _parse_bibitems_from_text(
     source_file_rel: str,
     *,
     source_kind: Literal["inline", "bbl"],
-    compilation_units: frozenset[str] = frozenset(),
+    compilation_id: str | None = None,
 ) -> list[_BibliographyEntry]:
     items: list[_BibliographyEntry] = []
     matches = list(BIBITEM_RE.finditer(text))
@@ -106,7 +116,7 @@ def _parse_bibitems_from_text(
                 source_kind=source_kind,
                 char_span=(char_start, char_end),
                 line_span=_line_span(text, char_start, char_end),
-                compilation_units=compilation_units,
+                compilation_id=compilation_id,
             )
         )
     return items
@@ -116,7 +126,7 @@ def _parse_biblatex_entries_from_text(
     text: str,
     source_file_rel: str,
     *,
-    compilation_units: frozenset[str] = frozenset(),
+    compilation_id: str | None = None,
 ) -> list[_BibliographyEntry]:
     items: list[_BibliographyEntry] = []
     for match in BBL_ENTRY_RE.finditer(text):
@@ -131,7 +141,7 @@ def _parse_biblatex_entries_from_text(
                 source_kind="bbl",
                 char_span=(match.start(), match.end()),
                 line_span=_line_span(text, match.start(), match.end()),
-                compilation_units=compilation_units,
+                compilation_id=compilation_id,
             )
         )
     return items
@@ -170,12 +180,7 @@ def _build_registry_facts(
     dict[str, ParsedReferenceObjectFact],
     dict[str, tuple[ParsedReferenceObjectFact, ...]],
 ]:
-    """Group equal keys only across a bounded, explicit compatibility edge.
-
-    A BBL must bridge compatibility: it may connect to its same-unit inline
-    declaration and to BIB resources explicitly referenced by that unit. Thus
-    an inline declaration and a referenced BIB alone never imply compatibility.
-    """
+    """Group only unique, graph-proven representations of one compiled key."""
 
     entries_by_key: dict[str, list[_BibliographyEntry]] = defaultdict(list)
     for item in entries:
@@ -184,47 +189,41 @@ def _build_registry_facts(
     first_by_key: dict[str, ParsedReferenceObjectFact] = {}
     candidates_by_key: dict[str, tuple[ParsedReferenceObjectFact, ...]] = {}
     for key, key_entries in entries_by_key.items():
-        parents = list(range(len(key_entries)))
+        resolution_ids = {
+            index: _entry_semantic_id(item) for index, item in enumerate(key_entries)
+        }
+        compiled_by_id: dict[str, list[int]] = defaultdict(list)
+        for index, item in enumerate(key_entries):
+            if item.compilation_id is not None:
+                compiled_by_id[item.compilation_id].append(index)
 
-        def find(index: int) -> int:
-            while parents[index] != index:
-                parents[index] = parents[parents[index]]
-                index = parents[index]
-            return index
+        for compilation_indices in compiled_by_id.values():
+            indices_by_kind: dict[str, list[int]] = defaultdict(list)
+            for index in compilation_indices:
+                indices_by_kind[key_entries[index].source_kind].append(index)
 
-        def union(left: int, right: int) -> None:
-            left_root = find(left)
-            right_root = find(right)
-            if left_root != right_root:
-                parents[right_root] = left_root
-
-        for left_index, left in enumerate(key_entries):
-            for right_index in range(left_index + 1, len(key_entries)):
-                right = key_entries[right_index]
-                if left.source_kind == right.source_kind:
-                    continue
-                compilation_edge = "bbl" in {
-                    left.source_kind,
-                    right.source_kind,
-                } and bool(left.compilation_units & right.compilation_units)
-                if compilation_edge:
-                    union(left_index, right_index)
-
-        components: dict[int, list[int]] = defaultdict(list)
-        for index in range(len(key_entries)):
-            components[find(index)].append(index)
-        resolution_ids: dict[int, str] = {}
-        for component in components.values():
-            if len(component) == 1:
-                resolution_id = _entry_semantic_id(key_entries[component[0]])
-            elif len(components) == 1:
+            # A compiled occurrence is the bounded bridge between source
+            # representations. Any duplicate participating layer makes the
+            # correspondence uncertain, so every occurrence stays distinct.
+            if len(indices_by_kind.get("bbl", [])) != 1 or any(
+                len(indices) > 1 for indices in indices_by_kind.values()
+            ):
+                continue
+            compatible = [
+                index
+                for kind in ("inline", "bbl", "bib")
+                for index in indices_by_kind.get(kind, [])
+            ]
+            if len(compatible) < 2:
+                continue
+            if len(compatible) == len(key_entries):
                 resolution_id = f"bibliography-key:{key}"
             else:
                 anchor = min(
-                    _entry_semantic_id(key_entries[index]) for index in component
+                    _entry_semantic_id(key_entries[index]) for index in compatible
                 )
                 resolution_id = f"bibliography-compatible:{key}:{anchor}"
-            for index in component:
+            for index in compatible:
                 resolution_ids[index] = resolution_id
 
         facts: list[ParsedReferenceObjectFact] = []
@@ -249,12 +248,33 @@ def _build_registry_facts(
     return first_by_key, candidates_by_key
 
 
+def _canonical_bibliography_path(
+    source_root: Path,
+    candidate: Path,
+) -> _CanonicalBibliographyPath | None:
+    resolved_root = source_root.resolve()
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+        return None
+    return _CanonicalBibliographyPath(
+        source_file_rel=resolved.relative_to(resolved_root).as_posix(),
+        filesystem_path=resolved,
+    )
+
+
 def _extract_referenced_bib_paths(
-    source_dir: Path, tex_contents: dict[str, str]
-) -> tuple[list[Path], dict[Path, frozenset[str]]]:
-    candidates: list[Path] = []
+    source_dir: Path,
+    tex_contents: dict[str, str],
+    *,
+    source_graph: SourceGraph | None,
+) -> tuple[list[_CanonicalBibliographyPath], set[Path]]:
+    candidates: list[_CanonicalBibliographyPath] = []
     seen: set[Path] = set()
-    source_files_by_path: dict[Path, set[str]] = defaultdict(set)
+    compilation_resources: set[Path] = set()
+    reachable = set(source_graph.reachable_files) if source_graph is not None else set()
 
     def add_candidate(raw_path: str, *, source_file_rel: str) -> None:
         token = raw_path.strip().strip("{}").strip()
@@ -271,23 +291,36 @@ def _extract_referenced_bib_paths(
             lookup_candidates.append(source_dir / normalized)
 
         for path in lookup_candidates:
-            if path.exists() and path.is_file():
-                resolved = path.resolve()
-                source_files_by_path[resolved].add(source_file_rel)
-                if resolved not in seen:
-                    seen.add(resolved)
-                    candidates.append(path)
-                break
+            canonical = _canonical_bibliography_path(source_dir, path)
+            if canonical is None:
+                continue
+            resolved = canonical.filesystem_path
+            if source_graph is not None and source_file_rel in reachable:
+                compilation_resources.add(resolved)
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(canonical)
+            break
 
-    for source_file_rel, content in tex_contents.items():
+    admitted_tex_contents = (
+        (
+            (source_file_rel, tex_contents[source_file_rel])
+            for source_file_rel in source_graph.reachable_files
+            if source_file_rel in tex_contents
+        )
+        if source_graph is not None
+        else tex_contents.items()
+    )
+    for source_file_rel, content in admitted_tex_contents:
+        active_content = mask_latex_comments(content)
         command_matches = [
             *(
                 (match.start(), "bibliography", match)
-                for match in BIBLIOGRAPHY_CMD_RE.finditer(content)
+                for match in BIBLIOGRAPHY_CMD_RE.finditer(active_content)
             ),
             *(
                 (match.start(), "addbibresource", match)
-                for match in ADDBIBRESOURCE_CMD_RE.finditer(content)
+                for match in ADDBIBRESOURCE_CMD_RE.finditer(active_content)
             ),
         ]
         for _, command, match in sorted(command_matches, key=lambda item: item[0]):
@@ -299,34 +332,35 @@ def _extract_referenced_bib_paths(
             for token in tokens:
                 add_candidate(token, source_file_rel=source_file_rel)
 
-    return candidates, {
-        path: frozenset(source_files)
-        for path, source_files in source_files_by_path.items()
-    }
+    return candidates, compilation_resources
 
 
 def _iter_fallback_bib_files(
-    source_dir: Path, tex_contents: dict[str, str]
-) -> list[tuple[Path, frozenset[str]]]:
+    source_dir: Path,
+    tex_contents: dict[str, str],
+    *,
+    source_graph: SourceGraph | None,
+) -> list[tuple[_CanonicalBibliographyPath, bool]]:
     """Prefer explicitly referenced ``.bib`` files, then scan extras."""
-    explicit, source_files_by_path = _extract_referenced_bib_paths(
-        source_dir, tex_contents
+    explicit, compilation_resources = _extract_referenced_bib_paths(
+        source_dir, tex_contents, source_graph=source_graph
     )
-    all_bib = sorted(
-        source_dir.rglob("*.bib"),
-        key=lambda path: path.relative_to(source_dir).as_posix(),
-    )
+    all_bib_by_identity: dict[str, _CanonicalBibliographyPath] = {}
+    for path in source_dir.rglob("*.bib"):
+        canonical = _canonical_bibliography_path(source_dir, path)
+        if canonical is not None:
+            all_bib_by_identity.setdefault(canonical.source_file_rel, canonical)
+    all_bib = [
+        all_bib_by_identity[relative] for relative in sorted(all_bib_by_identity)
+    ]
     if not explicit:
-        return [(path, frozenset()) for path in all_bib]
+        return [(path, False) for path in all_bib]
 
-    seen = {path.resolve() for path in explicit}
-    extras = [path for path in all_bib if path.resolve() not in seen]
+    seen = {path.filesystem_path for path in explicit}
+    extras = [path for path in all_bib if path.filesystem_path not in seen]
     return [
-        *(
-            (path, source_files_by_path.get(path.resolve(), frozenset()))
-            for path in explicit
-        ),
-        *((path, frozenset()) for path in extras),
+        *((path, path.filesystem_path in compilation_resources) for path in explicit),
+        *((path, False) for path in extras),
     ]
 
 
@@ -334,7 +368,7 @@ def _parse_bib_entries_from_text(
     text: str,
     source_file_rel: str,
     *,
-    compilation_units: frozenset[str] = frozenset(),
+    compilation_id: str | None = None,
 ) -> list[_BibliographyEntry]:
     """Scan complete BibTeX entries without interpreting their field values."""
 
@@ -402,7 +436,7 @@ def _parse_bib_entries_from_text(
                         source_kind="bib",
                         char_span=(header.start(), entry_end),
                         line_span=_line_span(text, header.start(), entry_end),
-                        compilation_units=compilation_units,
+                        compilation_id=compilation_id,
                     )
                 )
         cursor = entry_end
@@ -413,70 +447,93 @@ def extract_bibliography_registry(
     source_dir: Path,
     tex_contents: dict[str, str],
     aux_bib_key_to_marker: dict[str, str],
+    *,
+    source_graph: SourceGraph | None = None,
 ) -> BibliographyRegistry:
     """Return first-precedence records plus all concrete key occurrences."""
     entries: list[_BibliographyEntry] = []
     bibliography_source_texts: dict[str, str] = {}
+
+    reachable = set(source_graph.reachable_files) if source_graph is not None else set()
+    compilation_id = (
+        f"tex-compilation:{source_graph.source_tree_hash}:{source_graph.selected_root}"
+        if source_graph is not None
+        else None
+    )
 
     for source_file_rel, content in tex_contents.items():
         for item in _parse_bibitems_from_text(
             content,
             source_file_rel,
             source_kind="inline",
-            compilation_units=frozenset({source_file_rel}),
+            compilation_id=(compilation_id if source_file_rel in reachable else None),
         ):
             entries.append(item)
 
-    bbl_files = sorted(
-        source_dir.rglob("*.bbl"),
-        key=lambda path: path.relative_to(source_dir).as_posix(),
+    selected_bbl = (
+        Path(source_graph.selected_root).with_suffix(".bbl").as_posix()
+        if source_graph is not None
+        else None
     )
-    for bbl_file in bbl_files:
+    bbl_files_by_identity: dict[str, tuple[_CanonicalBibliographyPath, bool]] = {}
+    for path in source_dir.rglob("*.bbl"):
+        canonical = _canonical_bibliography_path(source_dir, path)
+        if canonical is None:
+            continue
         try:
-            text = bbl_file.read_text(encoding="utf-8", errors="replace")
+            lexical_relative = path.relative_to(source_dir).as_posix()
+        except ValueError:
+            lexical_relative = None
+        selected_compilation_alias = lexical_relative == selected_bbl
+        existing = bbl_files_by_identity.get(canonical.source_file_rel)
+        bbl_files_by_identity[canonical.source_file_rel] = (
+            canonical,
+            selected_compilation_alias or (existing is not None and existing[1]),
+        )
+    bbl_files = [
+        bbl_files_by_identity[relative] for relative in sorted(bbl_files_by_identity)
+    ]
+    for bbl_file, belongs_to_selected_compilation in bbl_files:
+        try:
+            text = bbl_file.filesystem_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
         except OSError:
             continue
 
-        try:
-            source_file_rel = bbl_file.relative_to(source_dir).as_posix()
-        except ValueError:
-            source_file_rel = bbl_file.name
+        source_file_rel = bbl_file.source_file_rel
         bibliography_source_texts[source_file_rel] = text
-        matching_tex = str(Path(source_file_rel).with_suffix(".tex").as_posix())
-        compilation_units = (
-            frozenset({matching_tex}) if matching_tex in tex_contents else frozenset()
-        )
+        bbl_compilation_id = compilation_id if belongs_to_selected_compilation else None
 
         for item in _parse_bibitems_from_text(
             text,
             source_file_rel,
             source_kind="bbl",
-            compilation_units=compilation_units,
+            compilation_id=bbl_compilation_id,
         ):
             entries.append(item)
         for item in _parse_biblatex_entries_from_text(
-            text, source_file_rel, compilation_units=compilation_units
+            text, source_file_rel, compilation_id=bbl_compilation_id
         ):
             entries.append(item)
 
-    for bib_file, referring_tex_files in _iter_fallback_bib_files(
-        source_dir, tex_contents
+    for bib_file, belongs_to_compilation in _iter_fallback_bib_files(
+        source_dir, tex_contents, source_graph=source_graph
     ):
         try:
-            text = bib_file.read_text(encoding="utf-8", errors="replace")
+            text = bib_file.filesystem_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
         except OSError:
             continue
 
-        try:
-            source_file_rel = bib_file.relative_to(source_dir).as_posix()
-        except ValueError:
-            source_file_rel = bib_file.name
+        source_file_rel = bib_file.source_file_rel
         bibliography_source_texts[source_file_rel] = text
         entries.extend(
             _parse_bib_entries_from_text(
                 text,
                 source_file_rel,
-                compilation_units=referring_tex_files,
+                compilation_id=(compilation_id if belongs_to_compilation else None),
             )
         )
 

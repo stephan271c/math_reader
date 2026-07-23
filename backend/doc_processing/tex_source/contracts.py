@@ -198,6 +198,16 @@ class AuxCompilationSummary:
                 "a historical successful AUX engine requires available attempted work"
             )
 
+    @property
+    def historical_status(self) -> Literal["available", "failed", "unavailable"]:
+        """Project the legacy four-field posture to its reporting cohort."""
+
+        if self.available:
+            return "available"
+        if self.attempts > 0:
+            return "failed"
+        return "unavailable"
+
     @classmethod
     def from_result(cls, result: AuxCompilationResult) -> AuxCompilationSummary:
         """Project a mapping-bearing live result to its compact posture."""

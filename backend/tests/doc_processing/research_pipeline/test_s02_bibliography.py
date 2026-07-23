@@ -8,6 +8,7 @@ from unittest.mock import patch
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
+from doc_processing.tex_source.source_graph import select_source_graph
 
 
 class BibliographyRegistryTests(unittest.TestCase):
@@ -113,6 +114,38 @@ class BibliographyRegistryTests(unittest.TestCase):
                 [fact.source_file_rel for fact in registry.candidates_by_key["same"]],
                 ["a.bbl", "z.bbl"],
             )
+
+    def test_bib_fallback_discovery_is_sorted_by_canonical_relative_path(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "z.bib").write_text(
+                "@article{z, title={Z}}\n", encoding="utf-8"
+            )
+            (source_dir / "a.bib").write_text(
+                "@article{a, title={A}}\n", encoding="utf-8"
+            )
+            real_rglob = Path.rglob
+
+            def reversed_bib_discovery(path: Path, pattern: str):
+                discovered = list(real_rglob(path, pattern))
+                return (
+                    iter(reversed(discovered))
+                    if pattern == "*.bib"
+                    else iter(discovered)
+                )
+
+            with patch.object(Path, "rglob", reversed_bib_discovery):
+                registry = extract_bibliography_registry(
+                    source_dir,
+                    tex_contents={"main.tex": ""},
+                    aux_bib_key_to_marker={},
+                )
+
+            self.assertEqual(list(registry), ["a", "z"])
+            self.assertEqual(registry["a"].source_file_rel, "a.bib")
+            self.assertEqual(registry["z"].source_file_rel, "z.bib")
 
     def test_bib_key_registry_fallback_without_bibitem(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -281,6 +314,33 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertEqual(list(forward), ["first", "second", "third", "fallback"])
             self.assertEqual(list(inverse), ["second", "third", "first", "fallback"])
 
+    def test_commented_resource_does_not_affect_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            main_source = (
+                "\\documentclass{article}\n"
+                "% \\bibliography{a-ignored}\n"
+                "\\% \\addbibresource{z-active.bib}\n"
+            )
+            (source_dir / "main.tex").write_text(main_source, encoding="utf-8")
+            (source_dir / "a-ignored.bib").write_text(
+                "@article{ignored, title={Ignored}}\n", encoding="utf-8"
+            )
+            (source_dir / "z-active.bib").write_text(
+                "@article{active, title={Active}}\n", encoding="utf-8"
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": main_source},
+                aux_bib_key_to_marker={},
+                source_graph=source_graph,
+            )
+
+            self.assertEqual(list(registry), ["active", "ignored"])
+
     def test_bbl_and_bib_require_a_proven_compilation_resource_edge(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)
@@ -299,10 +359,16 @@ class BibliographyRegistryTests(unittest.TestCase):
             (source_dir / "main.bbl").write_text(
                 r"\bibitem{same}Compiled", encoding="utf-8"
             )
+            (source_dir / "main.tex").write_text(
+                r"\documentclass{article}\bibliography{refs}", encoding="utf-8"
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
             linked = extract_bibliography_registry(
                 source_dir,
                 tex_contents={"main.tex": r"\bibliography{refs}"},
                 aux_bib_key_to_marker={},
+                source_graph=source_graph,
             )
 
             unrelated_facts = unrelated.candidates_by_key["same"]
@@ -321,6 +387,43 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertEqual(
                 main_bbl.bibliography_resolution_id,
                 bib.bibliography_resolution_id,
+            )
+
+    def test_excluded_alternative_root_cannot_prove_bib_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            main_source = r"\documentclass{article}\begin{document}\end{document}"
+            alternative_source = r"\documentclass{book}\bibliography{refs}"
+            (source_dir / "main.tex").write_text(main_source, encoding="utf-8")
+            (source_dir / "alternative.tex").write_text(
+                alternative_source, encoding="utf-8"
+            )
+            (source_dir / "main.bbl").write_text(
+                r"\bibitem{same}Compiled", encoding="utf-8"
+            )
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={Alternative resource}}\n", encoding="utf-8"
+            )
+            source_graph = select_source_graph(source_dir)
+            assert source_graph is not None
+            self.assertEqual(source_graph.selected_root, "main.tex")
+            self.assertNotIn("alternative.tex", source_graph.reachable_files)
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={
+                    "main.tex": main_source,
+                    "alternative.tex": alternative_source,
+                },
+                aux_bib_key_to_marker={},
+                source_graph=source_graph,
+            )
+
+            facts = registry.candidates_by_key["same"]
+            self.assertEqual(len(facts), 2)
+            self.assertEqual(
+                [fact.bibliography_resolution_id for fact in facts],
+                [fact.semantic_id for fact in facts],
             )
 
     def test_duplicate_bib_keys_keep_first_registered_entry(self) -> None:

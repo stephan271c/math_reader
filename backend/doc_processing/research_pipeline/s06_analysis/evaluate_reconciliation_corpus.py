@@ -280,7 +280,9 @@ def _evaluate_paper(
     tex_payload = _load_object(tex_path)
     llm_payload = _load_object(resolved_path)
     markdown = markdown_path.read_text(encoding="utf-8")
-    tex_result = _legacy_tex_result(tex_payload).result
+    historical = _legacy_tex_result(tex_payload)
+    tex_result = historical.result
+    aux_summary = historical.aux_summary
     llm = _llm_statements(llm_payload)
     reconciliation = reconcile_statements(
         llm,
@@ -391,7 +393,7 @@ def _evaluate_paper(
             if projection is not None
             else None
         ),
-        "aux_status": tex_result.aux.status,
+        "aux_status": aux_summary.historical_status,
         "matcher_policy": asdict(policy),
         "input_hashes": {
             "tex": sha256_hex(tex_path.read_bytes()),
@@ -435,7 +437,9 @@ def _evaluate_paper(
         ):
             categories.append("truncated_or_repeated_candidate")
         if decision.tex_index == 0 and decision.decision == "matched":
-            categories.extend(("exact_match_baseline", f"aux_{tex_result.aux.status}"))
+            categories.extend(
+                ("exact_match_baseline", f"aux_{aux_summary.historical_status}")
+            )
         if not categories:
             continue
         review.append(

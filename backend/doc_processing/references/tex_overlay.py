@@ -59,6 +59,26 @@ class TexReferenceEdge:
     target_label: str | None
     target_display_number: str | None
 
+    def __post_init__(self) -> None:
+        canonical_type = normalize_type(self.target_type)
+        if canonical_type is None:
+            raise ValueError("TeX reference edge has unknown target statement type")
+        if self.target_type != canonical_type:
+            raise ValueError("TeX reference edge target type must be canonical")
+        for field_name, value in (
+            ("target_label", self.target_label),
+            ("target_display_number", self.target_display_number),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f"TeX reference edge {field_name} must be a string or null"
+                )
+        if not (
+            normalize_reference_label_canonical(self.target_label)
+            or normalize_reference_label_canonical(self.target_display_number)
+        ):
+            raise ValueError("TeX reference edge target requires a usable locator")
+
 
 @dataclass(frozen=True, slots=True)
 class TexEdgeDecision:
@@ -133,6 +153,105 @@ class _ReferenceSnapshot:
     identity: AbsoluteReferenceIdentity | None
 
 
+@dataclass(frozen=True, slots=True)
+class _CanonicalStatementTarget:
+    """Validated canonical facts shared by target payload, state, and identity."""
+
+    index: int
+    statement_type: str
+    parsed_label: str
+    source_label: str | None
+    display_locator: str | None
+    target_text: str
+    target_label: str
+    author_label: str | None
+    system_number: str | None
+    author_locator: str | None
+    system_locator: str | None
+
+    @classmethod
+    def from_edge_and_statement(
+        cls,
+        edge: TexReferenceEdge,
+        statement: InternalReferenceResolverStatementPayload,
+    ) -> "_CanonicalStatementTarget":
+        statement_type = normalize_type(edge.target_type)
+        if statement_type is None:
+            raise ValueError("TeX reference edge has unknown target statement type")
+        if edge.target_type != statement_type:
+            raise ValueError("TeX reference edge target type must be canonical")
+
+        normalized_statement_type = normalize_type(statement.get("type"))
+        if normalized_statement_type != statement_type:
+            raise ValueError(
+                "TeX reference edge target type disagrees with target statement"
+            )
+
+        index = _require_index(
+            edge.target_final_index,
+            field="TeX edge target final index",
+        )
+        statement_index = _require_index(
+            statement.get("index"),
+            field="target statement index",
+        )
+        if statement_index != index:
+            raise ValueError(
+                "TeX reference edge target index disagrees with target statement"
+            )
+
+        label_locator = normalize_reference_label_canonical(edge.target_label)
+        display_locator = normalize_reference_label_canonical(
+            edge.target_display_number
+        )
+        parsed_label = label_locator or display_locator
+        if parsed_label is None:
+            raise ValueError("TeX reference edge target requires a usable locator")
+
+        if display_locator is not None:
+            target_text = cast(str, edge.target_display_number)
+            target_label = display_locator
+        else:
+            target_text = cast(str, edge.target_label)
+            target_label = cast(str, label_locator)
+
+        author_label = statement.get("author_label")
+        system_number = statement.get("system_number")
+        return cls(
+            index=index,
+            statement_type=statement_type,
+            parsed_label=parsed_label,
+            source_label=label_locator,
+            display_locator=display_locator,
+            target_text=target_text,
+            target_label=target_label,
+            author_label=author_label if isinstance(author_label, str) else None,
+            system_number=system_number if isinstance(system_number, str) else None,
+            author_locator=normalize_reference_label_canonical(author_label),
+            system_locator=normalize_reference_label_canonical(system_number),
+        )
+
+    def resolution_state(self, *, method: str) -> ReferenceResolutionState:
+        return ReferenceResolutionState.for_statement_target(
+            index=self.index,
+            statement={
+                "type": self.statement_type,
+                "author_label": self.author_label,
+                "system_number": self.system_number,
+            },
+            method=method,
+            confidence="high",
+        )
+
+    @property
+    def identity(self) -> AbsoluteReferenceIdentity:
+        return AbsoluteReferenceIdentity(
+            self.statement_type,
+            self.parsed_label,
+            self.target_label,
+        )
+
+
 class _ReferenceEntry:
     """One encapsulated overlay payload and its coherent parsed lifecycle facts."""
 
@@ -164,6 +283,24 @@ class _ReferenceEntry:
         target_statement: InternalReferenceResolverStatementPayload,
         method: str,
     ) -> "_ReferenceEntry":
+        target_fact = _CanonicalStatementTarget.from_edge_and_statement(
+            edge,
+            target_statement,
+        )
+        return cls._for_canonical_statement_target(
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+
+    @classmethod
+    def _for_canonical_statement_target(
+        cls,
+        *,
+        edge: TexReferenceEdge,
+        target_fact: _CanonicalStatementTarget,
+        method: str,
+    ) -> "_ReferenceEntry":
         payload: ResolverReferencePayload = {
             "raw": edge.raw_tex,
             "kind": "absolute",
@@ -172,7 +309,7 @@ class _ReferenceEntry:
         snapshot = cls._statement_target_snapshot(
             payload,
             edge=edge,
-            target_statement=target_statement,
+            target_fact=target_fact,
             method=method,
         )
         entry = cls.__new__(cls)
@@ -187,6 +324,12 @@ class _ReferenceEntry:
 
     @property
     def state(self) -> ReferenceResolutionState | None:
+        return deepcopy(self.__snapshot.state)
+
+    @property
+    def _owned_state(self) -> ReferenceResolutionState | None:
+        """Return lifecycle state only to trusted module-local orchestration."""
+
         return self.__snapshot.state
 
     @property
@@ -195,9 +338,9 @@ class _ReferenceEntry:
 
     @property
     def classification(self) -> _ReferenceClassification:
-        if self.state is None:
+        if self.__snapshot.state is None:
             return "citation"
-        if self.identity is None:
+        if self.__snapshot.identity is None:
             return "equation"
         return "merge_eligible"
 
@@ -206,38 +349,35 @@ class _ReferenceEntry:
         payload: ResolverReferencePayload,
         *,
         edge: TexReferenceEdge,
-        target_statement: InternalReferenceResolverStatementPayload,
+        target_fact: _CanonicalStatementTarget,
         method: str,
     ) -> _ReferenceSnapshot:
         if is_citation_reference(payload) or payload.get("equation_reference") is True:
             raise ValueError("only merge-eligible entries can target a statement")
 
         updated_payload = deepcopy(payload)
-        target = edge.target_display_number or edge.target_label
-        locator = normalize_reference_label_canonical(
-            edge.target_label
-        ) or normalize_reference_label_canonical(edge.target_display_number)
-        normalized_target = normalize_reference_label_canonical(target)
-        state = ReferenceResolutionState.for_statement_target(
-            index=edge.target_final_index,
-            statement=target_statement,
-            method=method,
-            confidence="high",
-        )
-        identity = AbsoluteReferenceIdentity(
-            edge.target_type,
-            locator,
-            normalized_target,
-        )
+        state = target_fact.resolution_state(method=method)
+        identity = target_fact.identity
         state.apply_to_payload(updated_payload)
-        updated_payload["target"] = target
-        updated_payload["_parsed_type"] = edge.target_type
-        if locator is None:
-            updated_payload.pop("_parsed_label", None)
-        else:
-            updated_payload["_parsed_label"] = locator
+        updated_payload["target"] = target_fact.target_text
+        updated_payload["_parsed_type"] = target_fact.statement_type
+        updated_payload["_parsed_label"] = target_fact.parsed_label
         updated_payload["tex_mention_id"] = edge.mention_id
         updated_payload["analysis_status"] = "success"
+        reparsed_identity = AbsoluteReferenceIdentity.from_parsed_payload(
+            updated_payload
+        )
+        if (
+            state.indices != (target_fact.index,)
+            or state.primary_index != target_fact.index
+            or state.resolved_type != target_fact.statement_type
+            or updated_payload.get("resolved_index") != target_fact.index
+            or updated_payload.get("resolved_type") != target_fact.statement_type
+            or reparsed_identity != identity
+        ):
+            raise ValueError(
+                "canonical statement target snapshot is internally inconsistent"
+            )
         return _ReferenceSnapshot(updated_payload, state, identity)
 
     def resolve_to_statement(
@@ -249,16 +389,35 @@ class _ReferenceEntry:
     ) -> None:
         if self.classification != "merge_eligible":
             raise ValueError("only merge-eligible entries can target a statement")
+        target_fact = _CanonicalStatementTarget.from_edge_and_statement(
+            edge,
+            target_statement,
+        )
+        self._resolve_to_canonical_statement(
+            edge=edge,
+            target_fact=target_fact,
+            method=method,
+        )
+
+    def _resolve_to_canonical_statement(
+        self,
+        *,
+        edge: TexReferenceEdge,
+        target_fact: _CanonicalStatementTarget,
+        method: str,
+    ) -> None:
+        if self.classification != "merge_eligible":
+            raise ValueError("only merge-eligible entries can target a statement")
         snapshot = self._statement_target_snapshot(
             self.__snapshot.payload,
             edge=edge,
-            target_statement=target_statement,
+            target_fact=target_fact,
             method=method,
         )
         self.__snapshot = snapshot
 
     def retain_indices(self, indices: tuple[int, ...]) -> None:
-        state = self.state
+        state = self.__snapshot.state
         if state is None:
             raise ValueError("citation entries have no resolution state")
         retained = state.retaining_indices(indices)
@@ -268,7 +427,7 @@ class _ReferenceEntry:
         self.__snapshot = _ReferenceSnapshot(
             updated_payload,
             retained,
-            self.identity,
+            self.__snapshot.identity,
         )
 
 
@@ -295,6 +454,65 @@ def _require_index(
     if value < 0 or (upper_bound is not None and value >= upper_bound):
         raise ValueError(f"{field} is outside its valid range")
     return value
+
+
+def _authoritative_edge_locators(
+    *,
+    target_label: object,
+    target_display_number: object,
+    statement_label: object,
+    statement_display_number: object,
+) -> tuple[str | None, str | None]:
+    """Project one deliberate locator pair from target and statement facts."""
+
+    typed_locators: dict[str, str | None] = {}
+    for field_name, value in (
+        ("target label", target_label),
+        ("target display number", target_display_number),
+        ("linked statement label", statement_label),
+        ("linked statement display number", statement_display_number),
+    ):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"TeX reference {field_name} must be a string or null")
+        typed_locators[field_name] = value
+
+    target_label = typed_locators["target label"]
+    target_display_number = typed_locators["target display number"]
+    statement_label = typed_locators["linked statement label"]
+    statement_display_number = typed_locators["linked statement display number"]
+    projected_label = normalize_reference_label_canonical(target_label)
+    authoritative_label = normalize_reference_label_canonical(statement_label)
+    if (
+        projected_label is not None
+        and authoritative_label is not None
+        and projected_label != authoritative_label
+    ):
+        raise ValueError(
+            "TeX reference target label disagrees with linked statement label"
+        )
+
+    projected_display = normalize_reference_label_canonical(target_display_number)
+    authoritative_display = normalize_reference_label_canonical(
+        statement_display_number
+    )
+    if (
+        projected_display is not None
+        and authoritative_display is not None
+        and projected_display != authoritative_display
+    ):
+        raise ValueError(
+            "TeX reference target display number disagrees with linked statement "
+            "display number"
+        )
+
+    return (
+        target_label if projected_label is not None else statement_label,
+        (
+            target_display_number
+            if projected_display is not None
+            else statement_display_number
+        ),
+    )
 
 
 def build_tex_edges(
@@ -425,6 +643,12 @@ def build_tex_edges(
         target_type = normalize_type(target_statement.canonical_type)
         if target_type is None:
             raise ValueError("TeX statement target has no canonical statement type")
+        target_label, target_display_number = _authoritative_edge_locators(
+            target_label=target.latex_label,
+            target_display_number=target.display_number,
+            statement_label=target_statement.latex_label,
+            statement_display_number=target_statement.display_number,
+        )
         items.append(
             TexReferenceEdge(
                 mention_id=mention.mention_id,
@@ -435,8 +659,8 @@ def build_tex_edges(
                 target_final_index=target_final_index,
                 raw_tex=mention.raw_tex,
                 target_type=target_type,
-                target_label=target.latex_label,
-                target_display_number=target.display_number,
+                target_label=target_label,
+                target_display_number=target_display_number,
             )
         )
     return tuple(items)
@@ -448,11 +672,7 @@ def _locator_matches(
     target_type: str,
     locator_values: Sequence[str | None],
 ) -> list[_ReferenceEntry]:
-    locators = frozenset(
-        locator
-        for value in locator_values
-        if (locator := normalize_reference_label_canonical(value)) is not None
-    )
+    locators = frozenset(value for value in locator_values if value)
     if not locators:
         return []
     matches: list[_ReferenceEntry] = []
@@ -470,12 +690,12 @@ def _apply_target(
     entry: _ReferenceEntry,
     *,
     edge: TexReferenceEdge,
-    target_statement: InternalReferenceResolverStatementPayload,
+    target_fact: _CanonicalStatementTarget,
     method: str,
 ) -> None:
-    entry.resolve_to_statement(
+    entry._resolve_to_canonical_statement(
         edge=edge,
-        target_statement=target_statement,
+        target_fact=target_fact,
         method=method,
     )
 
@@ -483,11 +703,11 @@ def _apply_target(
 def _appended_entry(
     *,
     edge: TexReferenceEdge,
-    target_statement: InternalReferenceResolverStatementPayload,
+    target_fact: _CanonicalStatementTarget,
 ) -> _ReferenceEntry:
-    return _ReferenceEntry.for_statement_target(
+    return _ReferenceEntry._for_canonical_statement_target(
         edge=edge,
-        target_statement=target_statement,
+        target_fact=target_fact,
         method="tex_source_graph",
     )
 
@@ -553,10 +773,14 @@ def merge_reference_edges(
         ]
         for edge in edges_by_source.get(position, ()):
             target = projected[edge.target_final_index]
+            target_fact = _CanonicalStatementTarget.from_edge_and_statement(
+                edge,
+                target,
+            )
             if any(
-                entry.state is not None
-                and edge.target_final_index in entry.state.indices
+                edge.target_final_index in state.indices
                 for entry in merge_entries
+                if (state := entry._owned_state) is not None
             ):
                 decisions_by_mention[edge.mention_id] = _edge_decision(
                     edge, "corroborated"
@@ -573,17 +797,17 @@ def merge_reference_edges(
             else:
                 matches = _locator_matches(
                     merge_entries,
-                    target_type=edge.target_type,
-                    locator_values=(edge.target_label,),
+                    target_type=target_fact.statement_type,
+                    locator_values=(target_fact.source_label,),
                 )
                 if not matches:
                     matches = _locator_matches(
                         merge_entries,
-                        target_type=edge.target_type,
+                        target_type=target_fact.statement_type,
                         locator_values=(
-                            edge.target_display_number,
-                            target.get("author_label"),
-                            target.get("system_number"),
+                            target_fact.display_locator,
+                            target_fact.author_locator,
+                            target_fact.system_locator,
                         ),
                     )
             if len(matches) == 1:
@@ -591,7 +815,7 @@ def merge_reference_edges(
                 _apply_target(
                     match,
                     edge=edge,
-                    target_statement=target,
+                    target_fact=target_fact,
                     method="tex_source_graph_override",
                 )
                 decisions_by_mention[edge.mention_id] = _edge_decision(
@@ -599,7 +823,7 @@ def merge_reference_edges(
                 )
                 continue
 
-            appended_entry = _appended_entry(edge=edge, target_statement=target)
+            appended_entry = _appended_entry(edge=edge, target_fact=target_fact)
             entries.append(appended_entry)
             merge_entries.append(appended_entry)
             if len(matches) > 1:
@@ -619,7 +843,7 @@ def merge_reference_edges(
         seen_targets: set[int] = set()
         retained_entries: list[_ReferenceEntry] = []
         for entry in entries:
-            state = entry.state
+            state = entry._owned_state
             if state is None:
                 retained_entries.append(entry)
                 continue
@@ -634,9 +858,10 @@ def merge_reference_edges(
             if not retained:
                 continue
             entry.retain_indices(retained)
-            if entry.state is None:
+            retained_state = entry._owned_state
+            if retained_state is None:
                 raise AssertionError("retained non-citation entry lost its state")
-            seen_targets.update(entry.state.indices)
+            seen_targets.update(retained_state.indices)
             retained_entries.append(entry)
         entries_by_source[position] = retained_entries
         statement["references"] = [entry.payload for entry in retained_entries]
@@ -644,7 +869,7 @@ def merge_reference_edges(
     _attach_used_by_resolved_links(
         projected,
         {
-            source_index: [(entry.payload, entry.state) for entry in entries]
+            source_index: [(entry.payload, entry._owned_state) for entry in entries]
             for source_index, entries in entries_by_source.items()
         },
     )

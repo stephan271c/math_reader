@@ -199,6 +199,49 @@ def _entry_edge(target_index: int) -> TexReferenceEdge:
     )
 
 
+def test_tex_reference_edge_rejects_noncanonical_or_unknown_target_type() -> None:
+    with pytest.raises(ValueError, match="must be canonical"):
+        replace(_entry_edge(0), target_type="Theorem")
+
+    with pytest.raises(ValueError, match="unknown target statement type"):
+        replace(_entry_edge(0), target_type="widget")
+
+
+def test_tex_reference_edge_requires_a_usable_target_locator() -> None:
+    with pytest.raises(ValueError, match="requires a usable locator"):
+        replace(
+            _entry_edge(0),
+            target_label="  ",
+            target_display_number=None,
+        )
+
+
+@pytest.mark.parametrize("value", [[], {}, 7, True, (), object()])
+@pytest.mark.parametrize("field", ["target_label", "target_display_number"])
+def test_tex_reference_edge_rejects_non_string_locator_values(
+    field: str,
+    value: object,
+) -> None:
+    with pytest.raises(ValueError, match=rf"{field} must be a string or null"):
+        replace(_entry_edge(0), **{field: value})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("target_label", "target_display_number"),
+    [(None, None), (" ", "\t")],
+)
+def test_tex_reference_edge_rejects_missing_usable_locator_values(
+    target_label: str | None,
+    target_display_number: str | None,
+) -> None:
+    with pytest.raises(ValueError, match="requires a usable locator"):
+        replace(
+            _entry_edge(0),
+            target_label=target_label,
+            target_display_number=target_display_number,
+        )
+
+
 def test_builds_one_typed_edge_from_reconciliation_mapping() -> None:
     target = _target(0)
     tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
@@ -223,6 +266,94 @@ def test_builds_one_typed_edge_from_reconciliation_mapping() -> None:
     )
 
 
+def test_edge_builder_fills_omitted_locator_facts_from_linked_statement() -> None:
+    target = replace(_target(0), latex_label=None, display_number=None)
+    tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
+
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    assert len(built) == 1
+    edge = built[0]
+    assert isinstance(edge, TexReferenceEdge)
+    assert edge.target_label == "statement:0"
+    assert edge.target_display_number == "1"
+
+
+@pytest.mark.parametrize(
+    ("target_changes", "message"),
+    [
+        ({"latex_label": "statement:other"}, "target label disagrees"),
+        ({"display_number": "99"}, "display number disagrees"),
+    ],
+)
+def test_edge_builder_rejects_duplicate_locator_disagreement(
+    target_changes: dict[str, str],
+    message: str,
+) -> None:
+    target = replace(_target(0), **target_changes)  # type: ignore[arg-type]
+    tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
+
+    with pytest.raises(ValueError, match=message):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result),
+        )
+
+
+@pytest.mark.parametrize(
+    ("owner", "field", "message"),
+    [
+        ("target", "latex_label", "target label must be a string or null"),
+        (
+            "target",
+            "display_number",
+            "target display number must be a string or null",
+        ),
+        (
+            "statement",
+            "latex_label",
+            "linked statement label must be a string or null",
+        ),
+        (
+            "statement",
+            "display_number",
+            "linked statement display number must be a string or null",
+        ),
+    ],
+)
+def test_edge_builder_rejects_malformed_locator_facts_before_normalization(
+    owner: str,
+    field: str,
+    message: str,
+) -> None:
+    target = _target(0)
+    statements = None
+    if owner == "target":
+        target = replace(target, **{field: ["malformed"]})  # type: ignore[arg-type]
+    else:
+        statements = (
+            replace(  # type: ignore[arg-type]
+                _tex_statement(0), **{field: ["malformed"]}
+            ),
+            _tex_statement(1),
+            _tex_statement(2),
+        )
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=statements,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=_reconciliation(tex_result),
+        )
+
+
 def test_projects_edge_writes_mention_identity_and_rebuilds_used_by() -> None:
     target = _target(0)
     result = _project(_tex_result(_mention(source=1, target=target), targets=(target,)))
@@ -230,7 +361,7 @@ def test_projects_edge_writes_mention_identity_and_rebuilds_used_by() -> None:
     reference = result.statements[1]["references"][0]
     assert reference["tex_mention_id"] == f"mention-1-{target.target_id}-statement"
     assert reference["resolved_index"] == 0
-    assert reference["resolved_type"] == "Theorem"
+    assert reference["resolved_type"] == "theorem"
     assert reference["resolution_method"] == "tex_source_graph"
     assert reference["analysis_status"] == "success"
     assert result.statements[0]["used_by"][0]["statement_index"] == 1
@@ -449,7 +580,7 @@ def test_equation_entry_rejects_statement_correction_before_mutation() -> None:
 
     assert entry.payload == original_payload
     assert entry.classification == "equation"
-    assert entry.state is original_state
+    assert entry.state == original_state
     assert entry.identity is None
 
 
@@ -464,7 +595,10 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
 
     entry.resolve_to_statement(
         edge=_entry_edge(3),
-        target_statement=_final_statement(3),  # type: ignore[arg-type]
+        target_statement=_final_statement(  # type: ignore[arg-type]
+            3,
+            statement_type="Theorem",
+        ),
         method="tex_source_graph_override",
     )
 
@@ -495,6 +629,135 @@ def test_merge_eligible_entry_corrects_and_retains_coupled_state() -> None:
     assert retained_entry.state is not None
     assert retained_entry.state.indices == (4,)
     assert retained_entry.identity is retained_identity
+
+
+def test_statement_target_disagreement_rejects_correction_atomically() -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Theorem 1",
+            "kind": "absolute",
+            "target": "1",
+            "resolved_index": 2,
+        }
+    )
+    original_payload = entry.payload
+    original_state = entry.state
+    original_identity = entry.identity
+
+    with pytest.raises(ValueError, match="target type disagrees"):
+        entry.resolve_to_statement(
+            edge=_entry_edge(0),
+            target_statement=_final_statement(  # type: ignore[arg-type]
+                0,
+                statement_type="Proposition",
+            ),
+            method="tex_source_graph_override",
+        )
+
+    assert entry.payload == original_payload
+    assert entry.state == original_state
+    assert entry.identity is original_identity
+
+
+def test_statement_target_index_disagreement_rejects_correction_atomically() -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {"raw": "Theorem 1", "kind": "absolute", "target": "1"}
+    )
+    original_payload = entry.payload
+
+    with pytest.raises(ValueError, match="target index disagrees"):
+        entry.resolve_to_statement(
+            edge=_entry_edge(0),
+            target_statement=_final_statement(  # type: ignore[arg-type]
+                1,
+                statement_type="Theorem",
+            ),
+            method="tex_source_graph_override",
+        )
+
+    assert entry.payload == original_payload
+
+
+def test_nested_state_and_payload_views_are_detached_from_entry() -> None:
+    input_payload = {
+        "raw": "Theorem 1",
+        "kind": "absolute",
+        "target": "1",
+        "resolved_index": 2,
+        "candidate_resolutions": [{"index": 2, "evidence": {"labels": ["1"]}}],
+    }
+    entry = tex_overlay._ReferenceEntry.from_payload(input_payload)
+
+    input_payload["candidate_resolutions"][0]["index"] = 99
+    state_view = entry.state
+    assert state_view is not None
+    state_view.candidate_resolutions[0]["evidence"]["labels"].append("changed")
+    payload_view = entry.payload
+    payload_view["candidate_resolutions"][0]["index"] = 88
+
+    fresh_state = entry.state
+    assert fresh_state is not None
+    assert fresh_state.candidate_resolutions == (
+        {"index": 2, "evidence": {"labels": ["1"]}},
+    )
+    assert entry.payload["candidate_resolutions"] == [
+        {"index": 2, "evidence": {"labels": ["1"]}}
+    ]
+
+
+def test_overlay_internals_do_not_read_detached_public_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reject_public_state_read(
+        _entry: tex_overlay._ReferenceEntry,
+    ) -> ReferenceResolutionState | None:
+        raise AssertionError("overlay orchestration read detached public state")
+
+    monkeypatch.setattr(
+        tex_overlay._ReferenceEntry,
+        "state",
+        property(reject_public_state_read),
+    )
+    target = _target(0)
+
+    result = _project(
+        _tex_result(_mention(source=1, target=target), targets=(target,)),
+        statements=[
+            _final_statement(0),
+            _final_statement(
+                1,
+                references=[
+                    {
+                        "raw": "Theorems 1 and 3",
+                        "kind": "absolute",
+                        "resolved_indices": [0, 2],
+                    }
+                ],
+            ),
+            _final_statement(2),
+        ],
+    )
+
+    assert result.decisions[0].decision == "corroborated"
+    assert result.statements[1]["references"][0]["resolved_indices"] == [0, 2]
+
+
+def test_retain_indices_does_not_alias_candidate_state_and_payload() -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Theorems 1 and 2",
+            "kind": "absolute",
+            "resolved_indices": [1, 2],
+            "candidate_resolutions": [{"index": 2, "labels": ["2"]}],
+        }
+    )
+
+    entry.retain_indices((2,))
+    state_view = entry.state
+    assert state_view is not None
+    state_view.candidate_resolutions[0]["labels"].append("changed")
+
+    assert entry.payload["candidate_resolutions"] == [{"index": 2, "labels": ["2"]}]
 
 
 def test_exposed_payload_cannot_change_entry_classification() -> None:
@@ -578,7 +841,47 @@ def test_failed_statement_correction_keeps_original_snapshot(
         )
 
     assert entry.payload == original_payload
-    assert entry.state is original_state
+    assert entry.state == original_state
+    assert entry.identity is original_identity
+
+
+def test_failed_final_snapshot_validation_keeps_original_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = tex_overlay._ReferenceEntry.from_payload(
+        {
+            "raw": "Theorem 1",
+            "kind": "absolute",
+            "target": "1",
+            "resolved_index": 2,
+        }
+    )
+    original_payload = entry.payload
+    original_state = entry.state
+    original_identity = entry.identity
+
+    def return_incoherent_identity(
+        cls: type[AbsoluteReferenceIdentity],
+        payload: dict[str, object],
+    ) -> AbsoluteReferenceIdentity:
+        del cls, payload
+        return AbsoluteReferenceIdentity("lemma", "99", "99")
+
+    monkeypatch.setattr(
+        AbsoluteReferenceIdentity,
+        "from_parsed_payload",
+        classmethod(return_incoherent_identity),
+    )
+
+    with pytest.raises(ValueError, match="snapshot is internally inconsistent"):
+        entry.resolve_to_statement(
+            edge=_entry_edge(0),
+            target_statement=_final_statement(0),  # type: ignore[arg-type]
+            method="tex_source_graph_override",
+        )
+
+    assert entry.payload == original_payload
+    assert entry.state == original_state
     assert entry.identity is original_identity
 
 
@@ -896,7 +1199,7 @@ def test_unique_stable_locator_is_corrected_atomically() -> None:
     reference = result.statements[1]["references"][0]
     assert result.decisions[0].decision == "corrected"
     assert reference["resolved_index"] == 0
-    assert reference["resolved_type"] == "Theorem"
+    assert reference["resolved_type"] == "theorem"
     assert reference["resolved_author_label"] == "1"
     assert reference["resolved_system_number"] == "1"
     assert reference["resolution_method"] == "tex_source_graph_override"

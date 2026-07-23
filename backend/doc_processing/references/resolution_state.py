@@ -7,6 +7,7 @@ is present only when a reference resolves to multiple statement indices.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -88,7 +89,7 @@ class ReferenceResolutionState:
             resolved_type=resolved_type if isinstance(resolved_type, str) else None,
             method=method if isinstance(method, str) else None,
             confidence=confidence if isinstance(confidence, str) else None,
-            candidate_resolutions=tuple(candidate_resolutions)
+            candidate_resolutions=tuple(deepcopy(candidate_resolutions))
             if isinstance(candidate_resolutions, list)
             else (),
             sub_locator=sub_locator if isinstance(sub_locator, str) else None,
@@ -134,7 +135,7 @@ class ReferenceResolutionState:
         if self.confidence is not None:
             ref["resolution_confidence"] = self.confidence
         if self.candidate_resolutions:
-            ref["candidate_resolutions"] = list(self.candidate_resolutions)
+            ref["candidate_resolutions"] = deepcopy(list(self.candidate_resolutions))
         else:
             ref.pop("candidate_resolutions", None)
         if self.sub_locator:

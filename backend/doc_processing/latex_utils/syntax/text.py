@@ -71,7 +71,7 @@ RE = {
 }
 
 
-def has_unescaped_comment(text: str) -> bool:
+def _unescaped_comment_offset(text: str) -> int | None:
     for idx, ch in enumerate(text):
         if ch != "%":
             continue
@@ -81,8 +81,12 @@ def has_unescaped_comment(text: str) -> bool:
             backslashes += 1
             scan -= 1
         if backslashes % 2 == 0:
-            return True
-    return False
+            return idx
+    return None
+
+
+def has_unescaped_comment(text: str) -> bool:
+    return _unescaped_comment_offset(text) is not None
 
 
 def replace_latex_command(match: re.Match[str]) -> str:
@@ -97,6 +101,20 @@ def join_spaced_letters(match: re.Match[str]) -> str:
 def strip_latex_comments(text: str) -> str:
     """Remove percent comments line-by-line using the package regex policy."""
     return "\n".join(RE["latex_comment"].sub(" ", line) for line in text.splitlines())
+
+
+def mask_latex_comments(text: str) -> str:
+    """Mask comments with spaces while preserving every source offset."""
+    chars = list(text)
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        content = line.removesuffix("\n").removesuffix("\r")
+        comment_offset = _unescaped_comment_offset(content)
+        if comment_offset is not None:
+            for index in range(offset + comment_offset, offset + len(content)):
+                chars[index] = " "
+        offset += len(line)
+    return "".join(chars)
 
 
 def strip_citations_and_refs(text: str) -> str:
@@ -174,6 +192,7 @@ __all__ = [
     "RE",
     "has_unescaped_comment",
     "join_spaced_letters",
+    "mask_latex_comments",
     "normalize_latex_text",
     "normalize_operators",
     "replace_latex_command",

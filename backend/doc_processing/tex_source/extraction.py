@@ -984,6 +984,7 @@ def extract_tex_directory(
         source_root,
         source_texts,
         dict(aux.bibliography_key_to_marker),
+        source_graph=graph,
     )
     effective_policy = reference_policy or ReferencePolicy()
     non_math_label_scopes = collect_non_math_label_scopes(source_texts)

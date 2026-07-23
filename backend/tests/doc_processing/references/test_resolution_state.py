@@ -106,6 +106,18 @@ def test_reference_resolution_state_applies_resolved_payload_shape() -> None:
     assert ref["sub_locator"] == "(a)"
 
 
+def test_reference_resolution_state_detaches_nested_candidates_at_boundaries() -> None:
+    source = {"candidate_resolutions": [{"index": 2, "evidence": {"labels": ["2"]}}]}
+    state = ReferenceResolutionState.from_payload(source)
+
+    source["candidate_resolutions"][0]["evidence"]["labels"].append("source")
+    applied: dict[str, object] = {}
+    state.apply_to_payload(applied)
+    applied["candidate_resolutions"][0]["evidence"]["labels"].append("applied")  # type: ignore[index]
+
+    assert state.candidate_resolutions == ({"index": 2, "evidence": {"labels": ["2"]}},)
+
+
 def test_reference_resolution_state_clears_absent_metadata_on_apply() -> None:
     ref = {
         "candidate_resolutions": [{"index": 99}],
