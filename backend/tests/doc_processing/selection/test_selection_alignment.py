@@ -43,6 +43,7 @@ from doc_processing.selection.alignment import (
     iter_alignment_page_shards,
 )
 from doc_processing.selection.source_hashes import (
+    ArtifactSourceDigests,
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
     build_alignment_source_hashes,
@@ -190,6 +191,39 @@ def test_alignment_snapshot_reuses_canonical_source_pdf_digest(
     )
 
     assert snapshot.source_hashes.source_pdf_sha256 == canonical_digest
+
+
+def test_artifact_source_digests_accept_canonical_sha256() -> None:
+    canonical_digest = "0123456789abcdef" * 4
+
+    digests = ArtifactSourceDigests(
+        ocr_markdown_sha256=canonical_digest,
+        ocr_blocks_sha256=None,
+        source_pdf_sha256=None,
+    )
+
+    assert digests.ocr_markdown_sha256 == canonical_digest
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "a" * 63,
+        "a" * 65,
+        "+" + "a" * 63,
+        "-" + "a" * 63,
+        "0x" + "a" * 62,
+        "A" * 64,
+        "a" * 63 + "g",
+    ],
+)
+def test_artifact_source_digests_reject_noncanonical_sha256(digest: str) -> None:
+    with pytest.raises(ValueError, match="ArtifactSourceDigests.ocr_markdown_sha256"):
+        ArtifactSourceDigests(
+            ocr_markdown_sha256=digest,
+            ocr_blocks_sha256=None,
+            source_pdf_sha256=None,
+        )
 
 
 def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(

@@ -134,10 +134,8 @@ def _require_sha256_hex(value: object, context: str) -> None:
         raise ValueError(f"{context} must be a SHA-256 hex digest.")
     if value != value.lower():
         raise ValueError(f"{context} must be a lowercase SHA-256 hex digest.")
-    try:
-        int(value, 16)
-    except ValueError as exc:
-        raise ValueError(f"{context} must be a SHA-256 hex digest.") from exc
+    if any(character not in "0123456789abcdef" for character in value):
+        raise ValueError(f"{context} must be a SHA-256 hex digest.")
 
 
 def build_alignment_source_hashes(

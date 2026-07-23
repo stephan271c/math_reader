@@ -31,6 +31,17 @@ def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
     return payload
 
 
+class _IndexReadCountingStatement(dict[str, Any]):
+    def __init__(self, statement: ReferenceResolverStatementPayload) -> None:
+        super().__init__(statement)
+        self.index_reads = 0
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "index":
+            self.index_reads += 1
+        return super().get(key, default)
+
+
 @pytest.mark.parametrize(
     ("reference", "expected"),
     [
@@ -946,25 +957,28 @@ def test_attach_used_by_links_keeps_existing_used_by_when_later_target_invalid()
     assert statements[1]["used_by"] == existing_source_used_by
 
 
-def test_attach_used_by_links_uses_non_dense_statement_identity() -> None:
+def test_attach_used_by_links_admits_non_dense_statement_identity_once() -> None:
     statements = [
-        _resolver_statement(index=10),
-        _resolver_statement(
-            index=20,
-            references=[
-                {
-                    "raw": "Lemma 10",
-                    "kind": "absolute",
-                    "target": "10",
-                    "resolved_index": 10,
-                    "citation": None,
-                }
-            ],
+        _IndexReadCountingStatement(_resolver_statement(index=10)),
+        _IndexReadCountingStatement(
+            _resolver_statement(
+                index=20,
+                references=[
+                    {
+                        "raw": "Lemma 10",
+                        "kind": "absolute",
+                        "target": "10",
+                        "resolved_index": 10,
+                        "citation": None,
+                    }
+                ],
+            )
         ),
     ]
 
-    attach_used_by_links(statements)
+    attach_used_by_links(statements)  # type: ignore[arg-type]
 
+    assert [statement.index_reads for statement in statements] == [1, 1]
     assert statements[0]["used_by"] == [
         {
             "statement_index": 20,

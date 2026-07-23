@@ -8,8 +8,11 @@ pipeline removes those fields before writing statements.json.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import heapq
 from pathlib import Path
+import re
+from typing import Literal
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
@@ -38,6 +41,24 @@ from ..latex_utils.syntax.spans import (
     only_whitespace_or_comments,
 )
 
+_RAW_ENVIRONMENT_TOKEN_RE = re.compile(
+    r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ContainedEquationFact:
+    """One equation associated with a statement or its attached proof."""
+
+    owner_region: Literal["statement", "proof"]
+    environment_name: str
+    normalized_span: tuple[int, int]
+    normalized_body_span: tuple[int, int]
+    raw_span: tuple[int, int] | None
+    raw_body_span: tuple[int, int] | None
+    labels: tuple[str, ...]
+
 
 @dataclass(frozen=True, slots=True)
 class ParsedStatementFact:
@@ -60,8 +81,154 @@ class ParsedStatementFact:
     normalized_proof_span: tuple[int, int] | None
     statement_labels: tuple[str, ...]
     all_labels: tuple[str, ...]
+    contained_equations: tuple[ContainedEquationFact, ...]
     source_file_path: str
     document_position: TexDocumentPosition | None = None
+
+
+def _raw_equation_projection(
+    tex_content: str,
+    raw_boundaries: tuple[int, ...],
+    environment: LatexEnvironmentSpan,
+) -> tuple[
+    tuple[int, int] | None,
+    tuple[int, int] | None,
+    tuple[str, ...],
+]:
+    raw_environment_start = raw_boundaries[environment.start]
+    raw_environment_end_start = raw_boundaries[environment.body_end]
+    canonical_begin = re.escape(rf"\begin{{{environment.name}}}")
+    raw_end = _RAW_ENVIRONMENT_TOKEN_RE.match(
+        tex_content,
+        raw_environment_end_start,
+    )
+    if (
+        re.match(
+            canonical_begin,
+            tex_content[raw_environment_start:],
+            flags=re.IGNORECASE,
+        )
+        is None
+        or raw_end is None
+        or raw_end.group("kind").casefold() != "end"
+        or raw_end.group("name").strip().casefold() != environment.name.casefold()
+    ):
+        return None, None, ()
+
+    raw_body_span = (
+        raw_boundaries[environment.body_start],
+        raw_boundaries[environment.body_end],
+    )
+    labels = tuple(
+        dict.fromkeys(
+            label
+            for label in LABEL_RE.findall(
+                tex_content[raw_body_span[0] : raw_body_span[1]]
+            )
+            if label
+        )
+    )
+    return (
+        (
+            raw_environment_start,
+            raw_boundaries[environment.end],
+        ),
+        raw_body_span,
+        labels,
+    )
+
+
+def _associate_contained_equations(
+    statements: list[ParsedStatementFact],
+    *,
+    scan: LatexDocumentScan,
+    normalized: str,
+    tex_content: str,
+    raw_boundaries: tuple[int, ...],
+) -> list[ParsedStatementFact]:
+    """Associate ordered equations with all containing statement/proof ranges."""
+
+    owner_ranges: list[tuple[int, int, int, Literal["statement", "proof"]]] = []
+    for index, statement in enumerate(statements):
+        owner_ranges.append((*statement.normalized_statement_span, index, "statement"))
+        if statement.normalized_proof_span is not None:
+            owner_ranges.append((*statement.normalized_proof_span, index, "proof"))
+    owner_ranges.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+
+    contained: list[list[ContainedEquationFact]] = [[] for _ in statements]
+    active_ranges: dict[int, tuple[int, int, int, Literal["statement", "proof"]]] = {}
+    active_ends: list[tuple[int, int]] = []
+    range_index = 0
+    for environment in scan.environments:
+        if environment.base_name not in EQUATION_ENV_NAMES:
+            continue
+        while (
+            range_index < len(owner_ranges)
+            and owner_ranges[range_index][0] <= environment.start
+        ):
+            owner = owner_ranges[range_index]
+            active_ranges[range_index] = owner
+            heapq.heappush(active_ends, (owner[1], range_index))
+            range_index += 1
+        while active_ends and active_ends[0][0] <= environment.start:
+            _, expired_index = heapq.heappop(active_ends)
+            active_ranges.pop(expired_index, None)
+
+        owners: dict[int, Literal["statement", "proof"]] = {}
+        for _, owner_end, statement_index, region in active_ranges.values():
+            if environment.end > owner_end:
+                continue
+            current = owners.get(statement_index)
+            if current is None or (current == "proof" and region == "statement"):
+                owners[statement_index] = region
+        if not owners:
+            continue
+
+        raw_span, raw_body_span, labels = _raw_equation_projection(
+            tex_content,
+            raw_boundaries,
+            environment,
+        )
+        for statement_index, region in owners.items():
+            contained[statement_index].append(
+                ContainedEquationFact(
+                    owner_region=region,
+                    environment_name=environment.name,
+                    normalized_span=(environment.start, environment.end),
+                    normalized_body_span=(
+                        environment.body_start,
+                        environment.body_end,
+                    ),
+                    raw_span=raw_span,
+                    raw_body_span=raw_body_span,
+                    labels=labels,
+                )
+            )
+
+    associated: list[ParsedStatementFact] = []
+    for statement, equations in zip(statements, contained, strict=True):
+        start, end = statement.normalized_statement_span
+        statement_label_text = list(normalized[start:end])
+        for equation in equations:
+            if equation.owner_region != "statement":
+                continue
+            equation_start, equation_end = equation.normalized_span
+            for position in range(equation_start - start, equation_end - start):
+                statement_label_text[position] = " "
+        statement_labels = tuple(
+            raw_label
+            for raw_label in LABEL_RE.findall("".join(statement_label_text))
+            if raw_label
+        )
+        associated.append(
+            replace(
+                statement,
+                latex_label=statement_labels[0] if statement_labels else None,
+                statement_labels=statement_labels,
+                contained_equations=tuple(equations),
+            )
+        )
+    return associated
 
 
 def parse_statement_facts(
@@ -193,28 +360,6 @@ def parse_statement_facts(
             content_abs_start + statement_rel_start,
             content_abs_start + statement_rel_start + len(statement_text),
         )
-        statement_label_text = list(statement_text)
-        for nested in scan.environments:
-            if (
-                nested.base_name not in EQUATION_ENV_NAMES
-                or nested.start < statement_normalized_span[0]
-                or nested.end > statement_normalized_span[1]
-            ):
-                continue
-            for position in range(
-                nested.start - statement_normalized_span[0],
-                nested.end - statement_normalized_span[0],
-            ):
-                statement_label_text[position] = " "
-        statement_labels = [
-            raw_label
-            for raw_label in LABEL_RE.findall("".join(statement_label_text))
-            if raw_label
-        ]
-        # The public label follows the statement text itself; labels discovered
-        # only in proof or nested equation content remain private linking facts.
-        label = statement_labels[0] if statement_labels else None
-
         all_labels: list[str] = []
         for raw_label in LABEL_RE.findall(content):
             if raw_label and raw_label not in all_labels:
@@ -276,7 +421,7 @@ def parse_statement_facts(
             ParsedStatementFact(
                 canonical_type=statement_type,
                 environment_name=env_name,
-                latex_label=label,
+                latex_label=None,
                 statement=raw_statement_text,
                 proof=raw_proof_text,
                 source_file=tex_file.name,
@@ -289,13 +434,20 @@ def parse_statement_facts(
                 statement_line_span=(line_num, line_end),
                 proof_span=proof_span,
                 normalized_proof_span=normalized_proof_span,
-                statement_labels=tuple(statement_labels),
+                statement_labels=(),
                 all_labels=tuple(all_labels),
+                contained_equations=(),
                 source_file_path=str(tex_file),
             )
         )
 
-    return statements
+    return _associate_contained_equations(
+        statements,
+        scan=scan,
+        normalized=normalized,
+        tex_content=tex_content,
+        raw_boundaries=raw_boundaries,
+    )
 
 
 def _collect_blocked_spans(
@@ -313,4 +465,4 @@ def _collect_blocked_spans(
     return blocked
 
 
-__all__ = ["ParsedStatementFact", "parse_statement_facts"]
+__all__ = ["ContainedEquationFact", "ParsedStatementFact", "parse_statement_facts"]

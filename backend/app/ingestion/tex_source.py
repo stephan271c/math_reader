@@ -276,6 +276,8 @@ async def load_document_tex_result(
         if not worker.cancelled():
             with suppress(Exception):
                 worker.result()
+        if prepared_capture:
+            _remember_prepared_tex(prepared_key, prepared_capture[0])
         raise
     if prepared_capture:
         _remember_prepared_tex(prepared_key, prepared_capture[0])

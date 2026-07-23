@@ -44,7 +44,6 @@ from .resolved_graph import (
     ResolvedReferenceGraph,
     ResolvedReferencePair,
     attach_used_by_resolved_links,
-    require_statement_index,
     statement_by_index,
 )
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
@@ -167,8 +166,7 @@ def attach_used_by_links(
 
     indexed = statement_by_index(statements)
     references_by_source: dict[int, list[ResolvedReferencePair]] = {}
-    for position, statement in enumerate(statements):
-        source_index = require_statement_index(statement, position=position)
+    for position, (source_index, statement) in enumerate(indexed.items()):
         references_by_source[source_index] = [
             (
                 reference,
@@ -346,9 +344,8 @@ def resolve_reference_graph(
 
     return ResolvedReferenceGraphResult(
         graph=ResolvedReferenceGraph(
-            resolver_statements,
+            admitted_statement_by_index,
             entries_by_source,
-            _admitted_statement_by_index=admitted_statement_by_index,
         ),
         stats=stats.as_raw_dict(),
         unresolved=unresolved,

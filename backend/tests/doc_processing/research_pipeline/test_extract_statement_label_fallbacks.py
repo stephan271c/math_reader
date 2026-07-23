@@ -2,6 +2,9 @@ from pathlib import Path
 
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source import extract_tex_directory
+from doc_processing.tex_source.latex_parser.label_occurrences import (
+    collect_raw_label_occurrences,
+)
 from doc_processing.tex_source.latex_parser.non_math_labels import (
     collect_non_math_label_scopes,
 )
@@ -138,6 +141,8 @@ def test_global_label_fallback_links_unknown_environment(tmp_path: Path) -> None
 
 
 def test_non_math_prefix_requires_a_complete_prefix_boundary() -> None:
-    scopes = collect_non_math_label_scopes({"paper.tex": r"\label{fight:main}"})
+    scopes = collect_non_math_label_scopes(
+        collect_raw_label_occurrences({"paper.tex": r"\label{fight:main}"})
+    )
 
     assert "fight:main" not in scopes

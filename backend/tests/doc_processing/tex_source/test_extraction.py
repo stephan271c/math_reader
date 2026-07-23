@@ -7,8 +7,7 @@ import pytest
 
 import doc_processing.tex_source.extraction as tex_extraction_module
 from doc_processing.tex_source.latex_parser import equation_candidates
-from doc_processing.tex_source.latex_parser import label_index as label_index_module
-from doc_processing.tex_source.latex_parser import non_math_labels
+from doc_processing.tex_source.latex_parser import label_occurrences
 from doc_processing.tex_source.latex_parser import statement_extraction
 from doc_processing.tex_source.latex_utils.references import bibliography
 import doc_processing.tex_source.source_graph as source_graph_module
@@ -299,7 +298,7 @@ def test_source_graph_preserves_source_admission_diagnostics(
     assert ("source_symlink_ignored", "linked.tex") in diagnostics
 
 
-def test_extraction_reads_masks_and_indexes_each_tex_source_once(
+def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -322,10 +321,14 @@ def test_extraction_reads_masks_and_indexes_each_tex_source_once(
     masks: dict[str, int] = {}
     graph_masks: dict[str, int] = {}
     indexes: dict[str, int] = {}
+    label_scans: dict[str, int] = {}
+    containment_sweeps: dict[str, int] = {}
     original_read_text = Path.read_text
     original_mask = source_graph_module.mask_latex_comments
     original_graph_mask = source_graph_module._mask_source_graph_comments
     original_line_starts = source_graph_module._line_starts
+    original_label_scan = label_occurrences._scan_file_label_occurrences
+    original_containment_sweep = statement_extraction._associate_contained_equations
 
     def counted_read_text(path: Path, *args, **kwargs):
         if path.parent == tmp_path and path.suffix == ".tex":
@@ -347,18 +350,30 @@ def test_extraction_reads_masks_and_indexes_each_tex_source_once(
     def reject_reindex(*args, **kwargs):
         pytest.fail("an admitted TeX source rebuilt its line-position index")
 
+    def counted_label_scan(source_file_rel: str, content: str, **kwargs):
+        label_scans[source_file_rel] = label_scans.get(source_file_rel, 0) + 1
+        return original_label_scan(source_file_rel, content, **kwargs)
+
+    def counted_containment_sweep(statements, **kwargs):
+        tex_content = kwargs["tex_content"]
+        containment_sweeps[tex_content] = containment_sweeps.get(tex_content, 0) + 1
+        return original_containment_sweep(statements, **kwargs)
+
     monkeypatch.setattr(Path, "read_text", counted_read_text)
     monkeypatch.setattr(source_graph_module, "mask_latex_comments", counted_mask)
     monkeypatch.setattr(
         source_graph_module, "_mask_source_graph_comments", counted_graph_mask
     )
     monkeypatch.setattr(source_graph_module, "_line_starts", counted_line_starts)
-    for module in (
-        equation_candidates,
-        label_index_module,
-        non_math_labels,
+    monkeypatch.setattr(
+        label_occurrences, "_scan_file_label_occurrences", counted_label_scan
+    )
+    monkeypatch.setattr(
         statement_extraction,
-    ):
+        "_associate_contained_equations",
+        counted_containment_sweep,
+    )
+    for module in (equation_candidates, label_occurrences, statement_extraction):
         monkeypatch.setattr(module, "line_positions", reject_reindex)
     monkeypatch.setattr(bibliography, "mask_latex_comments", reject_reindex)
 
@@ -369,6 +384,11 @@ def test_extraction_reads_masks_and_indexes_each_tex_source_once(
     assert masks == {text: 1 for text in sources.values()}
     assert graph_masks == {text: 1 for text in sources.values()}
     assert indexes == {text: 1 for text in sources.values()}
+    assert label_scans == {"main.tex": 1, "section.tex": 1}
+    assert containment_sweeps == {
+        sources["main.tex"]: 1,
+        sources["section.tex"]: 1,
+    }
 
 
 def test_typed_extraction_retains_display_numbers_and_delayed_proof_ownership(
@@ -905,6 +925,111 @@ def test_independently_discovered_owned_proof_keeps_references(tmp_path: Path) -
     assert proof.ownership.claim_kind == "source_label"
     assert {mention.labels for mention in proof_mentions} == {("owner",), ("helper",)}
     assert all(mention.target_ids for mention in proof_mentions)
+
+
+def test_prepared_containment_distinguishes_statement_proof_and_outside_equations(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{equation}\\label{eq:before}a=0\\end{equation}\n"
+        "\\begin{theorem}\\label{thm:one}One "
+        "\\begin{equation}\\label{eq:statement}a=1\\end{equation}"
+        "\\end{theorem}\n"
+        "\\begin{proof}Proof "
+        "\\begin{equation}\\label{eq:proof}a=2\\end{equation}"
+        "\\end{proof}\n"
+        "\\begin{equation}\\label{eq:between}a=3\\end{equation}\n"
+        "\\begin{lemma}\\label{lem:two}Two.\\end{lemma}\n"
+        "\\begin{equation}\\label{eq:after}a=4\\end{equation}\n",
+        encoding="utf-8",
+    )
+
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+
+    assert prepared is not None
+    assert [fact.latex_label for fact in prepared.statement_facts] == [
+        "thm:one",
+        "lem:two",
+    ]
+    assert [
+        (equation.owner_region, equation.labels)
+        for equation in prepared.statement_facts[0].contained_equations
+    ] == [
+        ("statement", ("eq:statement",)),
+        ("proof", ("eq:proof",)),
+    ]
+    assert prepared.statement_facts[1].contained_equations == ()
+    assert prepared.statement_reference_facts[0].equation_labels == (
+        "eq:statement",
+        "eq:proof",
+    )
+    assert prepared.statement_reference_facts[1].equation_labels == ()
+    assert [
+        fact.latex_labels
+        for fact in prepared.reference_facts
+        if fact.target_kind == "equation"
+    ] == [("eq:before",), ("eq:between",), ("eq:after",)]
+
+
+def test_nested_statement_containment_is_shared_and_half_open(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{outer}Outer "
+        "\\begin{lemma}\\label{inner}Inner "
+        "\\begin{equation}\\label{eq:nested}x=1\\end{equation}"
+        "\\end{lemma}"
+        "\\end{theorem}"
+        "\\begin{equation}\\label{eq:boundary}x=2\\end{equation}\n",
+        encoding="utf-8",
+    )
+
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+
+    assert prepared is not None
+    outer, inner = prepared.statement_facts
+    assert outer.latex_label == "outer"
+    assert inner.latex_label == "inner"
+    assert [equation.labels for equation in outer.contained_equations] == [
+        ("eq:nested",)
+    ]
+    assert [equation.labels for equation in inner.contained_equations] == [
+        ("eq:nested",)
+    ]
+    assert [fact.equation_labels for fact in prepared.statement_reference_facts] == [
+        ("eq:nested",),
+        ("eq:nested",),
+    ]
+    standalone_equations = [
+        fact for fact in prepared.reference_facts if fact.target_kind == "equation"
+    ]
+    assert [fact.latex_labels for fact in standalone_equations] == [("eq:boundary",)]
+
+
+def test_contained_equation_projection_maps_canonical_tokens_through_aliases(
+    tmp_path: Path,
+) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\newcommand{\\bt}{\\begin{theorem}}\n"
+        "\\newcommand{\\et}{\\end{theorem}}\n"
+        "\\bt Owner "
+        "\\begin{equation}\\label{eq:raw}x=1\\end{equation}"
+        "\\et\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+
+    assert prepared is not None
+    equation = prepared.statement_facts[0].contained_equations[0]
+    expected_start = raw.index(r"\begin{equation}")
+    expected_end = raw.index(r"\end{equation}") + len(r"\end{equation}")
+    assert equation.raw_span == (expected_start, expected_end)
+    assert raw[expected_start:expected_end] == (
+        r"\begin{equation}\label{eq:raw}x=1\end{equation}"
+    )
+    assert equation.labels == ("eq:raw",)
 
 
 @pytest.mark.parametrize(

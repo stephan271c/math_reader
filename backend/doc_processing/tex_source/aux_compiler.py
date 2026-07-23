@@ -831,7 +831,7 @@ def compile_aux(
                 "aux_compilation_failed",
                 "AUX compilation produced no usable mappings",
             )
-        if error_kinds and set(error_kinds) == {"unavailable"}:
+        if unavailable_engines == set(_HISTORICAL_ENGINES):
             return result("unavailable")
         if error_kinds and set(error_kinds) == {"timeout"}:
             return result("timed_out")

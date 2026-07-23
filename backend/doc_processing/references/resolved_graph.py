@@ -528,19 +528,14 @@ class SourceReferenceEntries:
 class ResolvedReferenceGraph:
     """One owned forward graph from resolver admission through publication."""
 
-    __slots__ = ("_sources", "_statement_by_index", "_statements")
+    __slots__ = ("_sources", "_statement_by_index")
 
     def __init__(
         self,
-        statements: Sequence[InternalReferenceResolverStatementPayload],
+        statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
         entries_by_source: Mapping[int, Sequence[ResolvedReferenceEntry]],
-        *,
-        _admitted_statement_by_index: dict[
-            int, InternalReferenceResolverStatementPayload
-        ],
     ) -> None:
-        self._statements = list(statements)
-        self._statement_by_index = _admitted_statement_by_index
+        self._statement_by_index = statement_by_index
         if entries_by_source.keys() != self._statement_by_index.keys():
             raise ValueError(
                 "resolved references must be keyed by every source statement index"
@@ -549,7 +544,7 @@ class ResolvedReferenceGraph:
             source_index: SourceReferenceEntries(entries_by_source[source_index])
             for source_index in self._statement_by_index
         }
-        for statement in self._statements:
+        for statement in self._statement_by_index.values():
             statement["references"] = []
 
     @classmethod
@@ -566,18 +561,17 @@ class ResolvedReferenceGraph:
             for statement in projected
         }
         return cls(
-            projected,
+            admitted_statement_by_index,
             entries_by_source,
-            _admitted_statement_by_index=admitted_statement_by_index,
         )
 
     @property
     def statement_count(self) -> int:
-        return len(self._statements)
+        return len(self._statement_by_index)
 
     @property
     def statement_indices(self) -> tuple[int, ...]:
-        return tuple(statement["index"] for statement in self._statements)
+        return tuple(self._statement_by_index)
 
     def statement(self, index: int) -> InternalReferenceResolverStatementPayload:
         return self._statement_by_index[index]
@@ -588,8 +582,7 @@ class ResolvedReferenceGraph:
     def retain_unique_forward_targets(self) -> None:
         """Apply overlay self/duplicate cleanup while keeping indexes coherent."""
 
-        for statement in self._statements:
-            source_index = statement["index"]
+        for source_index in self._statement_by_index:
             source = self._sources[source_index]
             seen_targets: set[int] = set()
             for entry in source.entries:
@@ -616,8 +609,7 @@ class ResolvedReferenceGraph:
         published: list[InternalReferenceResolverStatementPayload] = []
         published_by_index: dict[int, InternalReferenceResolverStatementPayload] = {}
         pairs_by_source: dict[int, list[ResolvedReferencePair]] = {}
-        for statement in self._statements:
-            source_index = statement["index"]
+        for source_index, statement in self._statement_by_index.items():
             statement_payload = deepcopy(
                 {
                     key: value

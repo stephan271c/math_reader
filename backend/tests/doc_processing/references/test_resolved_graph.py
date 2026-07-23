@@ -850,6 +850,8 @@ def test_from_payloads_indexes_once_and_publication_does_not_reindex(
     )
 
     assert calls == 1
+    assert graph.statement_count == 2
+    assert graph.statement_indices == (3, 8)
 
     def reject_reindex(_statements: object) -> dict[int, object]:
         raise AssertionError("publication reindexed its detached statements")

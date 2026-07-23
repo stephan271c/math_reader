@@ -19,8 +19,12 @@ from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
 )
 from doc_processing.tex_source.latex_parser.label_index import build_global_label_index
+from doc_processing.tex_source.latex_parser.label_occurrences import (
+    collect_raw_label_occurrences,
+)
 from doc_processing.tex_source.latex_parser.non_math_labels import (
     collect_non_math_label_objects,
+    collect_non_math_label_scopes,
 )
 from doc_processing.tex_source.latex_parser.reference_object_facts import (
     ParsedReferenceObjectFact,
@@ -32,7 +36,10 @@ from doc_processing.tex_source.latex_utils.references import (
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
-from doc_processing.tex_source.source_graph import SourceCoordinateIndex
+from doc_processing.tex_source.source_graph import (
+    SourceCoordinateIndex,
+    _mask_source_graph_comments,
+)
 from doc_processing.tex_source.latex_utils.syntax.comments import (
     CommentIndex,
     is_position_commented,
@@ -153,8 +160,9 @@ def test_reference_collectors_emit_one_typed_fact_contract(tmp_path: Path) -> No
         blocked_spans=[],
         aux_label_to_number={},
     )
-    non_math_facts = collect_non_math_label_objects({"main.tex": tex})
-    label_facts = build_global_label_index({"main.tex": tex})
+    label_occurrences = collect_raw_label_occurrences({"main.tex": tex})
+    non_math_facts = collect_non_math_label_objects(label_occurrences)
+    label_facts = build_global_label_index(label_occurrences)
     bibliography = extract_bibliography_registry(
         tmp_path,
         {"main.tex": tex},
@@ -180,6 +188,59 @@ def test_reference_collectors_emit_one_typed_fact_contract(tmp_path: Path) -> No
             continue
         start, end = fact.char_span
         assert tex[start:end] == fact.raw_tex
+
+
+def test_raw_label_occurrences_preserve_projection_contracts() -> None:
+    first = (
+        "\\begin{table}\\label{shared}\\label{shared}\\end{table}\n"
+        "% \\label{fig:hidden}\v\\label{fig:also-hidden}\n"
+        "\\label{dup}\\label{dup}\n"
+    )
+    second = "\\begin{figure}\\label{shared}\\end{figure}\n\\label{dup}\n"
+    contents = {"first.tex": first, "second.tex": second}
+    occurrences = collect_raw_label_occurrences(
+        contents,
+        source_comment_masks={
+            source_file: _mask_source_graph_comments(content)
+            for source_file, content in contents.items()
+        },
+    )
+
+    scopes = collect_non_math_label_scopes(occurrences)
+    non_math = collect_non_math_label_objects(occurrences)
+    global_labels = build_global_label_index(occurrences)
+
+    assert {"fig:hidden", "fig:also-hidden"}.isdisjoint(
+        item.source_label for item in occurrences
+    )
+    assert scopes["shared"] == "figure"
+    assert [
+        (item.target_kind, item.source_file_rel, item.line_span)
+        for item in non_math
+        if item.latex_labels == ("shared",)
+    ] == [
+        ("table", "first.tex", (1, 1)),
+        ("figure", "second.tex", (1, 1)),
+    ]
+    assert [
+        (item.source_file_rel, item.line_span)
+        for item in global_labels
+        if item.latex_labels == ("dup",)
+    ] == [("first.tex", (3, 3)), ("second.tex", (2, 2))]
+
+    first_shared = next(
+        item
+        for item in global_labels
+        if item.source_file_rel == "first.tex" and item.latex_labels == ("shared",)
+    )
+    start, end = first_shared.char_span or (-1, -1)
+    assert first_shared.semantic_id == f"label:first.tex:{start}:{end}"
+    assert first[start:end] == first_shared.raw_tex == r"\label{shared}"
+    assert first_shared.line_context == {
+        "prev": "",
+        "line": r"\begin{table}\label{shared}\label{shared}\end{table}",
+        "next": "% \\label{fig:hidden}\v\\label{fig:also-hidden}",
+    }
 
 
 def test_incomplete_reference_facts_fail_at_the_typed_boundary() -> None:

@@ -721,7 +721,92 @@ async def test_supported_persisted_source_hydration_uses_archive_without_rehashi
     assert aux_timeouts == [45.0, 8.0, 8.0]
 
 
-async def test_load_document_tex_result_cancellation_reaches_worker(
+async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    source_payload = (
+        rb"\documentclass{article}\begin{document}"
+        rb"\begin{theorem}Stable theorem.\end{theorem}\end{document}"
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Stable theorem.",
+        ocr_blocks_json=canonical_ocr_payload("Stable theorem.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
+    started = Event()
+    cancellation_observed = Event()
+    release_aux = Event()
+    analysis_calls = 0
+    aux_calls = 0
+    first_source_root: Path | None = None
+    original_analyze = tex_extraction_module._analyze_source_tree
+
+    def counted_analyze(*args, **kwargs):
+        nonlocal analysis_calls
+        analysis_calls += 1
+        return original_analyze(*args, **kwargs)
+
+    def cancelling_aux(
+        source_root: Path,
+        *,
+        cancellation_event: Event | None,
+        **kwargs,
+    ):
+        nonlocal aux_calls, first_source_root
+        aux_calls += 1
+        assert cancellation_event is not None
+        if aux_calls == 1:
+            first_source_root = source_root
+            started.set()
+            assert cancellation_event.wait(timeout=2)
+            cancellation_observed.set()
+            assert release_aux.wait(timeout=2)
+            return AuxCompilationResult(
+                status="cancelled",
+                attempt_count=1,
+                had_errors=True,
+            )
+        return AuxCompilationResult(
+            status="failed",
+            attempt_count=1,
+            had_errors=True,
+        )
+
+    monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
+    monkeypatch.setattr(tex_source_module, "compile_aux", cancelling_aux)
+    task = asyncio.create_task(
+        load_document_tex_result(session_factory, document_id=document_id)
+    )
+    assert await asyncio.to_thread(started.wait, 1)
+
+    task.cancel()
+    assert await asyncio.to_thread(cancellation_observed.wait, 1)
+    assert first_source_root is not None
+    assert first_source_root.exists()
+    assert not task.done()
+
+    release_aux.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not first_source_root.exists()
+    retried = await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert retried is not None
+    assert retried.aux.status == "failed"
+    assert [statement.raw_tex for statement in retried.statements] == [
+        "Stable theorem."
+    ]
+    assert analysis_calls == 1
+    assert aux_calls == 2
+
+
+async def test_cancelled_tex_load_without_preparation_does_not_create_cache(
     session_factory,
     app_factory,
     monkeypatch,
@@ -732,26 +817,27 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
     started = Event()
-    stopped = Event()
+    calls = 0
 
     def blocking_extract(
         payload: bytes,
         *,
-        aux_compilation_enabled: bool,
-        aux_timeout_seconds: float,
         cancellation_event: Event | None,
+        prepared,
+        prepared_capture,
         **kwargs,
     ) -> TexExtractionResult:
+        nonlocal calls
+        calls += 1
         assert cancellation_event is not None
-        started.set()
-        assert cancellation_event.wait(timeout=2)
-        stopped.set()
+        assert prepared is None
+        assert prepared_capture == []
+        if calls == 1:
+            started.set()
+            assert cancellation_event.wait(timeout=2)
         return _tex_result()
 
-    monkeypatch.setattr(
-        "app.ingestion.tex_source._extract_source_archive",
-        blocking_extract,
-    )
+    monkeypatch.setattr(tex_source_module, "_extract_source_archive", blocking_extract)
     task = asyncio.create_task(
         load_document_tex_result(session_factory, document_id=document_id)
     )
@@ -761,7 +847,11 @@ async def test_load_document_tex_result_cancellation_reaches_worker(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert stopped.is_set()
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        is not None
+    )
+    assert calls == 2
 
 
 @pytest.mark.parametrize("tex_status", ["available", "partial"])

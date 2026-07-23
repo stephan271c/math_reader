@@ -42,6 +42,7 @@ from .contracts import (
 )
 from .latex_parser.equation_candidates import extract_equation_candidates
 from .latex_parser.label_index import build_global_label_index
+from .latex_parser.label_occurrences import collect_raw_label_occurrences
 from .latex_parser.non_math_labels import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
@@ -92,10 +93,6 @@ _VISIBLE_OWNER_RE = re.compile(
     rf"\b(?P<type>{_OWNER_TYPE_PATTERN})\s*[~ ]+"
     r"(?P<number>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)",
     re.I,
-)
-_RAW_ENVIRONMENT_TOKEN_RE = re.compile(
-    r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
-    re.IGNORECASE,
 )
 
 
@@ -276,52 +273,13 @@ def _canonical_statements(
 def _statement_reference_facts(
     facts: list[ParsedStatementFact],
     statements: tuple[TexStatement, ...],
-    source_texts: Mapping[str, str],
-    normalized_sources: Mapping[str, NormalizedLatexSource],
-    structural_scans: Mapping[str, LatexDocumentScan],
     aux_label_to_number: Mapping[SourceLabelKey, str],
 ) -> tuple[StatementReferenceFacts, ...]:
     result: list[StatementReferenceFacts] = []
     for index, (fact, statement) in enumerate(zip(facts, statements, strict=True)):
-        ranges = [fact.normalized_statement_span]
-        if fact.normalized_proof_span is not None:
-            ranges.append(fact.normalized_proof_span)
-
-        source_file = fact.source_file_rel
-        raw_text = source_texts[source_file]
-        normalized_source = normalized_sources[source_file]
         labels: list[str] = []
-        for environment in structural_scans[source_file].environments:
-            if environment.base_name not in EQUATION_ENV_NAMES or not any(
-                start <= environment.start and environment.end <= end
-                for start, end in ranges
-            ):
-                continue
-            raw_environment_start = normalized_source.raw_boundaries[environment.start]
-            raw_environment_end_start = normalized_source.raw_boundaries[
-                environment.body_end
-            ]
-            canonical_begin = re.escape(rf"\begin{{{environment.name}}}")
-            raw_end = _RAW_ENVIRONMENT_TOKEN_RE.match(
-                raw_text, raw_environment_end_start
-            )
-            if (
-                re.match(
-                    canonical_begin,
-                    raw_text[raw_environment_start:],
-                    flags=re.IGNORECASE,
-                )
-                is None
-                or raw_end is None
-                or raw_end.group("kind").casefold() != "end"
-                or raw_end.group("name").strip().casefold()
-                != environment.name.casefold()
-            ):
-                continue
-            raw_body_start, raw_body_end = normalized_source.raw_span(
-                environment.body_start, environment.body_end
-            )
-            for label in LABEL_RE.findall(raw_text[raw_body_start:raw_body_end]):
+        for equation in fact.contained_equations:
+            for label in equation.labels:
                 if label and label not in labels:
                     labels.append(label)
 
@@ -1034,6 +992,10 @@ def prepare_tex_directory(
         relative: analysis.files[relative].bibliography_comment_mask
         for relative in graph.reachable_files
     }
+    source_label_comment_masks = {
+        relative: analysis.files[relative].graph_comment_mask
+        for relative in graph.reachable_files
+    }
 
     statement_env_names, statement_env_to_type = discover_statement_environments(
         source_texts
@@ -1104,9 +1066,6 @@ def prepare_tex_directory(
     statement_reference_facts = _statement_reference_facts(
         statement_facts,
         structural_statements,
-        source_texts,
-        normalized_sources,
-        structural_scans,
         structural_aux.label_to_display_number,
     )
     statement_aux_labels = tuple(
@@ -1174,21 +1133,15 @@ def prepare_tex_directory(
         source_comment_masks=source_comment_masks,
         source_line_starts=source_line_starts,
     )
-    non_math_label_scopes = collect_non_math_label_scopes(source_texts)
-    reference_facts.extend(
-        collect_non_math_label_objects(
-            source_texts,
-            source_lines=source_lines,
-            source_line_starts=source_line_starts,
-        )
+    label_occurrences = collect_raw_label_occurrences(
+        source_texts,
+        source_lines=source_lines,
+        source_line_starts=source_line_starts,
+        source_comment_masks=source_label_comment_masks,
     )
-    reference_facts.extend(
-        build_global_label_index(
-            source_texts,
-            source_lines=source_lines,
-            source_line_starts=source_line_starts,
-        )
-    )
+    non_math_label_scopes = collect_non_math_label_scopes(label_occurrences)
+    reference_facts.extend(collect_non_math_label_objects(label_occurrences))
+    reference_facts.extend(build_global_label_index(label_occurrences))
     reference_facts.extend(
         fact
         for facts in bibliography_registry.candidates_by_key.values()
