@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
 import type { DocumentRead } from "@/lib/api/backend";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import type {
@@ -159,6 +159,15 @@ function threadFixture(index: number): ChatThread {
   };
 }
 
+function threadSummaryFixture(index: number): ChatThreadSummary {
+  const {
+    preview: _preview,
+    workspaceState: _workspaceState,
+    ...summary
+  } = threadFixture(index);
+  return summary;
+}
+
 test("selected-thread query authority requires a non-placeholder update after mount", () => {
   assert.equal(
     isSelectedThreadQueryAuthoritative({
@@ -190,11 +199,11 @@ test("selected-thread query authority requires a non-placeholder update after mo
   );
 });
 
-test("useChatThread treats list data as preview until the detail request succeeds", async (t) => {
+test("useChatThread waits for full detail when only a list summary is cached", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createTestQueryClient();
-  const previewThread = { ...threadFixture(1), title: "List preview" };
-  const canonicalThread = { ...previewThread, title: "Canonical detail" };
+  const previewThread = { ...threadSummaryFixture(1), title: "List preview" };
+  const canonicalThread = { ...threadFixture(1), title: "Canonical detail" };
   const snapshots: ChatThreadQuerySnapshot[] = [];
   let resolveFetch: (response: Response) => void = () => undefined;
   const fetchResult = new Promise<Response>((resolve) => {
@@ -228,8 +237,8 @@ test("useChatThread treats list data as preview until the detail request succeed
 
   await waitFor(() => {
     const snapshot = snapshots.at(-1);
-    assert.equal(snapshot?.data?.title, "List preview");
-    assert.equal(snapshot?.isPlaceholderData, true);
+    assert.equal(snapshot?.data, undefined);
+    assert.equal(snapshot?.isPlaceholderData, false);
     assert.equal(snapshot?.isFetchedAfterMount, false);
     assert.equal(
       snapshot && isSelectedThreadQueryAuthoritative(snapshot),
@@ -342,7 +351,7 @@ test("useProjectThreadsInfinite stops when the server returns no over-fetch row"
     requestUrls.push(url);
     return Response.json(
       Array.from({ length: initialVisibleCount }, (_, index) =>
-        threadFixture(index),
+        threadSummaryFixture(index),
       ),
     );
   };
@@ -400,7 +409,7 @@ test("useProjectThreadsInfinite updates rendered rows after same-page cache chan
     const limit = Number(url.searchParams.get("limit") ?? "0");
     return Response.json(
       Array.from({ length: limit }, (_, index) =>
-        threadFixture(offset + index),
+        threadSummaryFixture(offset + index),
       ),
     );
   };
@@ -441,7 +450,7 @@ test("useProjectThreadsInfinite updates rendered rows after same-page cache chan
             ...data,
             pages: [
               Array.from({ length: 6 }, (_, index) =>
-                threadFixture(100 + index),
+                threadSummaryFixture(100 + index),
               ),
             ],
           };
@@ -715,7 +724,7 @@ async function assertProjectThreadsInfiniteProfile(
     const limit = Number(url.searchParams.get("limit") ?? "0");
     return Response.json(
       Array.from({ length: limit }, (_, index) =>
-        threadFixture(offset + index),
+        threadSummaryFixture(offset + index),
       ),
     );
   };

@@ -5,6 +5,7 @@ import {
   type MockApiHandler,
 } from "../api-core";
 import { findThread, threadFixture, type SidebarWorkflowState } from "./state";
+import { threadSummaryFixture } from "../api-factories";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
 
@@ -46,7 +47,12 @@ export function threadHandlers(
           offset,
           projectId: threadsMatch.projectId,
         });
-        await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+        await fulfillJson(
+          route,
+          projectThreads
+            .slice(offset, offset + limit)
+            .map(threadSummaryFixture),
+        );
         return true;
       }
 

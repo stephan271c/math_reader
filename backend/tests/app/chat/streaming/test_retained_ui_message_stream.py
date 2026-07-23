@@ -330,6 +330,42 @@ async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
     assert reloaded_messages[-1]["id"] != edited_assistant_id
 
 
+async def test_failed_edit_generation_preserves_the_original_transcript(
+    client,
+    app,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    thread = await _new_thread(client, "Failed edit")
+    human_id = uuid4()
+    initial = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=_submit_body(thread["id"], "Original", message_id=human_id),
+    )
+    assert initial.status_code == 200
+    original_messages = await _messages(client, thread["id"])
+
+    original_agent = app.state.pdf_chat_agent
+    app.state.pdf_chat_agent = _FailingAgent("private edit failure")
+    try:
+        failed = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/stream",
+            json=_submit_body(
+                thread["id"],
+                "Edited",
+                action={"type": "edit", "targetMessageId": str(human_id)},
+            ),
+        )
+    finally:
+        app.state.pdf_chat_agent = original_agent
+
+    assert failed.status_code == 200
+    assert _ui_chunks(failed.text)[-2:] == [
+        {"type": "error", "errorText": "The assistant response failed."},
+        "[DONE]",
+    ]
+    assert await _messages(client, thread["id"]) == original_messages
+
+
 async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     client,
     app,

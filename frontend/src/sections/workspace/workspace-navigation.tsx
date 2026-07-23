@@ -22,7 +22,7 @@ import type { ProjectRead } from "@/lib/api/backend";
 import { getChatThreadForApi } from "@/lib/api/chat";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
+import { findCachedProjectThreadSummary } from "@/lib/chat/threads/list-cache";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
@@ -167,7 +167,7 @@ export function WorkspaceNavigationProvider({
       readLatestRoute: () => visibleRoute,
       resolveThreadProjectId: async (requestApiUrl, requestThreadId) => {
         const canonicalId = canonicalThreadId(requestThreadId);
-        const cachedThread = findCachedChatThread(
+        const cachedThread = findCachedProjectThreadSummary(
           queryClient,
           requestApiUrl,
           canonicalId,

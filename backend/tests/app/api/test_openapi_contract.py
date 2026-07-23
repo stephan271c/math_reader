@@ -694,6 +694,46 @@ def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
     assert not any("_" in field_name for field_name in response_properties)
 
 
+def test_openapi_uses_thread_summaries_only_for_project_list(
+    openapi_schema: dict,
+) -> None:
+    list_schema = _operation(
+        openapi_schema,
+        "/api/v1/projects/{project_id}/chat/threads",
+        "get",
+    )["responses"]["200"]["content"]["application/json"]["schema"]
+    assert list_schema == {
+        "items": {"$ref": "#/components/schemas/ChatThreadSummaryRead"},
+        "type": "array",
+        "title": "Response Listprojectchatthreads",
+    }
+    summary_schema = openapi_schema["components"]["schemas"]["ChatThreadSummaryRead"]
+    assert set(summary_schema["properties"]) == {
+        "id",
+        "project_id",
+        "title",
+        "created_at",
+        "updated_at",
+    }
+    assert set(summary_schema["required"]) == set(summary_schema["properties"])
+
+    full_thread_operations = (
+        ("/api/v1/projects/{project_id}/chat/threads/{thread_id}", "put", "200"),
+        ("/api/v1/chat/threads/{thread_id}", "get", "200"),
+        ("/api/v1/chat/threads/{thread_id}", "patch", "200"),
+        (
+            "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
+            "post",
+            "201",
+        ),
+    )
+    for path, method, status_code in full_thread_operations:
+        response_schema = _operation(openapi_schema, path, method)["responses"][
+            status_code
+        ]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/ChatThreadRead"}
+
+
 def test_openapi_declares_shared_error_response_schema(openapi_schema: dict) -> None:
     assert "ErrorResponse" in openapi_schema["components"]["schemas"]
 

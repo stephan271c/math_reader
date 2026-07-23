@@ -24,7 +24,11 @@ import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
 } from "@/lib/api/chat";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type {
+  ChatThread,
+  ChatThreadSummary,
+  PdfChatMessage,
+} from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   type ProjectThreadPaginationProfile,
@@ -48,7 +52,7 @@ type ServerQueryOptions<TData> = Omit<
 };
 
 type ProjectThreadInfiniteOptions = Pick<
-  ServerQueryOptions<ChatThread[]>,
+  ServerQueryOptions<ChatThreadSummary[]>,
   "enabled"
 >;
 

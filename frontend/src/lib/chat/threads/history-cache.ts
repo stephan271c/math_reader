@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { listChatThreadMessageTailForApi } from "@/lib/api/chat";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type { ChatThreadSummary, PdfChatMessage } from "@/lib/chat/types";
 import {
   projectThreadInfiniteData,
   type ProjectThreadInfiniteData,
@@ -40,7 +40,7 @@ export function selectedProjectThreadHistoryInfiniteKey(
 }
 
 export function selectedProjectThreadHistoryInfiniteData(
-  threads: ChatThread[],
+  threads: ChatThreadSummary[],
 ): ProjectThreadInfiniteData {
   return projectThreadInfiniteData(
     SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,

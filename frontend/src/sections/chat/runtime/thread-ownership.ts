@@ -233,6 +233,7 @@ export class ThreadOwnershipDirectory {
       canonicalId,
       localOwnership,
     );
+    if (ownership === localOwnership) return ownership;
     this.set(ownership);
     return ownership;
   }

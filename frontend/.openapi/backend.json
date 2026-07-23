@@ -742,6 +742,43 @@
         "title": "ChatThreadRead",
         "type": "object"
       },
+      "ChatThreadSummaryRead": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ChatThreadSummaryRead",
+        "type": "object"
+      },
       "ChatThreadUpdate": {
         "properties": {
           "title": {
@@ -2392,7 +2429,21 @@
           },
           "ui_parts": {
             "items": {
-              "anyOf": [
+              "discriminator": {
+                "mapping": {
+                  "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
+                  "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
+                  "reasoning": "#/components/schemas/PublicReasoningPart",
+                  "step-start": "#/components/schemas/PublicStepStartPart",
+                  "text": "#/components/schemas/PublicTextPart",
+                  "tool-list_project_documents": "#/components/schemas/PublicListProjectDocumentsPart",
+                  "tool-read_file": "#/components/schemas/PublicReadFilePart",
+                  "tool-retrieve_project_context": "#/components/schemas/PublicRetrieveProjectContextPart",
+                  "tool-statement_search": "#/components/schemas/PublicStatementSearchPart"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
                 {
                   "$ref": "#/components/schemas/PublicStepStartPart"
                 },
@@ -2403,88 +2454,16 @@
                   "$ref": "#/components/schemas/PublicReasoningPart"
                 },
                 {
-                  "discriminator": {
-                    "mapping": {
-                      "input-available": "#/components/schemas/PublicListProjectDocumentsInputPart",
-                      "output-available": "#/components/schemas/PublicListProjectDocumentsOutputPart",
-                      "output-error": "#/components/schemas/PublicListProjectDocumentsErrorPart"
-                    },
-                    "propertyName": "state"
-                  },
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/PublicListProjectDocumentsInputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicListProjectDocumentsOutputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicListProjectDocumentsErrorPart"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/PublicListProjectDocumentsPart"
                 },
                 {
-                  "discriminator": {
-                    "mapping": {
-                      "input-available": "#/components/schemas/PublicRetrieveProjectContextInputPart",
-                      "output-available": "#/components/schemas/PublicRetrieveProjectContextOutputPart",
-                      "output-error": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
-                    },
-                    "propertyName": "state"
-                  },
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/PublicRetrieveProjectContextInputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicRetrieveProjectContextOutputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/PublicRetrieveProjectContextPart"
                 },
                 {
-                  "discriminator": {
-                    "mapping": {
-                      "input-available": "#/components/schemas/PublicReadFileInputPart",
-                      "output-available": "#/components/schemas/PublicReadFileOutputPart",
-                      "output-error": "#/components/schemas/PublicReadFileErrorPart"
-                    },
-                    "propertyName": "state"
-                  },
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/PublicReadFileInputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicReadFileOutputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicReadFileErrorPart"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/PublicReadFilePart"
                 },
                 {
-                  "discriminator": {
-                    "mapping": {
-                      "input-available": "#/components/schemas/PublicStatementSearchInputPart",
-                      "output-available": "#/components/schemas/PublicStatementSearchOutputPart",
-                      "output-error": "#/components/schemas/PublicStatementSearchErrorPart"
-                    },
-                    "propertyName": "state"
-                  },
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/PublicStatementSearchInputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicStatementSearchOutputPart"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicStatementSearchErrorPart"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/PublicStatementSearchPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
@@ -2839,6 +2818,27 @@
         "title": "PublicListProjectDocumentsOutputPart",
         "type": "object"
       },
+      "PublicListProjectDocumentsPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicListProjectDocumentsInputPart",
+            "output-available": "#/components/schemas/PublicListProjectDocumentsOutputPart",
+            "output-error": "#/components/schemas/PublicListProjectDocumentsErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicListProjectDocumentsInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicListProjectDocumentsOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicListProjectDocumentsErrorPart"
+          }
+        ]
+      },
       "PublicNoToolInput": {
         "additionalProperties": false,
         "properties": {},
@@ -3183,6 +3183,27 @@
         ],
         "title": "PublicReadFileOutputPart",
         "type": "object"
+      },
+      "PublicReadFilePart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicReadFileInputPart",
+            "output-available": "#/components/schemas/PublicReadFileOutputPart",
+            "output-error": "#/components/schemas/PublicReadFileErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicReadFileInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicReadFileOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicReadFileErrorPart"
+          }
+        ]
       },
       "PublicReasoningPart": {
         "additionalProperties": false,
@@ -3589,6 +3610,27 @@
         "title": "PublicRetrieveProjectContextOutputPart",
         "type": "object"
       },
+      "PublicRetrieveProjectContextPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicRetrieveProjectContextInputPart",
+            "output-available": "#/components/schemas/PublicRetrieveProjectContextOutputPart",
+            "output-error": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicRetrieveProjectContextInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicRetrieveProjectContextOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
+          }
+        ]
+      },
       "PublicStatementMarkdownLocation": {
         "additionalProperties": false,
         "properties": {
@@ -3798,6 +3840,27 @@
         ],
         "title": "PublicStatementSearchOutputPart",
         "type": "object"
+      },
+      "PublicStatementSearchPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicStatementSearchInputPart",
+            "output-available": "#/components/schemas/PublicStatementSearchOutputPart",
+            "output-error": "#/components/schemas/PublicStatementSearchErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicStatementSearchInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicStatementSearchOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicStatementSearchErrorPart"
+          }
+        ]
       },
       "PublicStatementSearchResult": {
         "additionalProperties": false,
@@ -9307,7 +9370,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ChatThreadRead"
+                    "$ref": "#/components/schemas/ChatThreadSummaryRead"
                   },
                   "title": "Response Listprojectchatthreads",
                   "type": "array"

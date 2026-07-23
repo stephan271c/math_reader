@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from langchain_core.messages import BaseMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
@@ -157,7 +158,7 @@ class PreparedChatRun:
     human_message_id: UUID
     turn_id: UUID
     canonical_base: CanonicalRunBase
-    _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
+    _agent_messages: tuple[BaseMessage, ...] = field(repr=False)
     _context: PreparedPdfChatContext = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
 
@@ -186,10 +187,7 @@ class PreparedChatRun:
         object.__setattr__(
             self,
             "_agent_messages",
-            tuple(
-                (type(message), message.model_dump_json())
-                for message in agent_input["messages"]
-            ),
+            tuple(message.model_copy(deep=True) for message in agent_input["messages"]),
         )
         object.__setattr__(self, "_context", context)
         object.__setattr__(
@@ -200,12 +198,7 @@ class PreparedChatRun:
 
     @property
     def agent_input(self) -> PdfTurnAgentInput:
-        return {
-            "messages": [
-                message_class.model_validate_json(payload_json)
-                for message_class, payload_json in self._agent_messages
-            ]
-        }
+        return {"messages": list(self._agent_messages)}
 
     @property
     def context(self) -> PreparedPdfChatContext:
@@ -441,17 +434,22 @@ class ChatRunService:
         """Prepare a latest-human edit and defer tail replacement until success."""
 
         thread = await require_thread(self.repository, thread_id)
-        human_message = await self.repository.get_message_by_role(
-            thread_id=thread_id,
-            message_id=human_message_id,
-            role=ChatMessageRole.human,
-        )
         latest_human_message = await self.repository.get_latest_human_message(thread_id)
-        human_message = _require_latest_human_message(
-            human_message,
-            latest_human_message,
-            human_message_id,
-        )
+        if (
+            latest_human_message is not None
+            and latest_human_message.id == human_message_id
+        ):
+            human_message = latest_human_message
+        else:
+            human_message = _require_latest_human_message(
+                await self.repository.get_message_by_role(
+                    thread_id=thread_id,
+                    message_id=human_message_id,
+                    role=ChatMessageRole.human,
+                ),
+                latest_human_message,
+                human_message_id,
+            )
         document_loader = CachedProjectDocumentLoader(
             session=self.session,
             project_id=thread.project_id,

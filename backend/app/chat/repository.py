@@ -92,6 +92,15 @@ class ChatThreadWorkspaceRead:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectThreadSummaryRow:
+    id: UUID
+    project_id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ChatThreadForkClone:
     """Uncommitted relational fork state plus its complete identity mapping."""
 
@@ -377,9 +386,15 @@ class ChatRepository:
         *,
         offset: int | None = None,
         limit: int | None = None,
-    ) -> list[ChatThread]:
+    ) -> list[ProjectThreadSummaryRow]:
         statement = (
-            select(ChatThread)
+            select(
+                ChatThread.id,
+                ChatThread.project_id,
+                ChatThread.title,
+                ChatThread.created_at,
+                ChatThread.updated_at,
+            )
             .where(ChatThread.project_id == project_id)
             .order_by(ChatThread.updated_at.desc())
         )
@@ -387,31 +402,8 @@ class ChatRepository:
             statement = statement.offset(offset)
         if limit is not None:
             statement = statement.limit(limit)
-        result = await self.session.scalars(statement)
-        return list(result.all())
-
-    async def list_project_thread_workspace_reads(
-        self,
-        project_id: UUID,
-        *,
-        offset: int | None = None,
-        limit: int | None = None,
-    ) -> list[ChatThreadWorkspaceRead]:
-        threads = await self.list_project_thread_previews(
-            project_id,
-            offset=offset,
-            limit=limit,
-        )
-        project_document_ids = await ProjectsRepository(
-            self.session
-        ).list_project_document_ids(project_id)
-        return [
-            await self.thread_workspace_read(
-                thread,
-                project_document_ids=project_document_ids,
-            )
-            for thread in threads
-        ]
+        result = await self.session.execute(statement)
+        return [ProjectThreadSummaryRow(*row) for row in result.tuples()]
 
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:
         result = await self.session.scalar(

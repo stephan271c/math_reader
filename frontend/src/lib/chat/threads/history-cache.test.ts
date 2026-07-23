@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type { ChatThreadSummary, PdfChatMessage } from "@/lib/chat/types";
 import {
   reconcileCleanChatHistory,
   SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
@@ -34,20 +34,13 @@ const RAW_SELECTED_HISTORY_KEY_PATTERN =
 
 const RAW_SELECTED_HISTORY_KEY_OWNER = "lib/chat/threads/history-cache.ts";
 
-function threadFixture(id: string, projectId: string): ChatThread {
+function threadFixture(id: string, projectId: string): ChatThreadSummary {
   return {
     created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: projectId,
     title: id,
     updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
-    },
   };
 }
 
@@ -79,7 +72,7 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function initialWorkspaceData(threads: ChatThread[] | undefined) {
+function initialWorkspaceData(threads: ChatThreadSummary[] | undefined) {
   return {
     activeProjectId: "project-1",
     apiUrl,

@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import {
   projectThreadPageHasContinuation,
   projectThreadPageVisibleCount,
@@ -18,6 +18,8 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
+  findCachedChatThread,
+  findCachedProjectThreadSummary,
   ProjectThreadDirectory,
   projectThreadDirectoryForQuery,
   projectThreadsFromCachedQueryData,
@@ -28,14 +30,25 @@ import {
 const now = "2026-06-22T12:00:00.000Z";
 const scope = { apiUrl: "http://api.test", projectId: "project-1" };
 
-function threadFixture(id: string, projectId = scope.projectId): ChatThread {
+function threadFixture(
+  id: string,
+  projectId = scope.projectId,
+): ChatThreadSummary {
   return {
     created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: projectId,
     title: id,
     updated_at: now,
+  };
+}
+
+function fullThreadFixture(
+  id: string,
+  projectId = scope.projectId,
+): ChatThread {
+  return {
+    ...threadFixture(id, projectId),
     workspaceState: {
       activeDocumentId: null,
       openDocumentIds: [],
@@ -63,9 +76,9 @@ function directorySourcePage(
 }
 
 function inspectionCountingPage(
-  threads: ChatThread[],
+  threads: ChatThreadSummary[],
   inspect: () => void,
-): ChatThread[] {
+): ChatThreadSummary[] {
   return new Proxy(threads, {
     get(target, property, receiver) {
       if (property !== Symbol.iterator) {
@@ -94,6 +107,34 @@ test("projectThreadsFromCachedQueryData reads list and infinite thread caches", 
   assert.deepEqual(projectThreadsFromCachedQueryData(threads), threads);
   assert.deepEqual(projectThreadsFromCachedQueryData(infiniteData), threads);
   assert.deepEqual(projectThreadsFromCachedQueryData({}), []);
+});
+
+test("list summaries never masquerade as full cached thread detail", () => {
+  const queryClient = new QueryClient();
+  const summary = threadFixture("thread-1");
+  queryClient.setQueryData(
+    queryKeys.projectThreads(scope.apiUrl, scope.projectId),
+    [summary],
+  );
+
+  assert.equal(
+    findCachedChatThread(queryClient, scope.apiUrl, summary.id),
+    undefined,
+  );
+  assert.equal(
+    findCachedProjectThreadSummary(queryClient, scope.apiUrl, summary.id),
+    summary,
+  );
+
+  const detail = fullThreadFixture("thread-1");
+  queryClient.setQueryData(
+    queryKeys.chatThread(scope.apiUrl, detail.id),
+    detail,
+  );
+  assert.equal(
+    findCachedChatThread(queryClient, scope.apiUrl, detail.id),
+    detail,
+  );
 });
 
 test("removeProjectThread removes cached threads and preserves identity when unchanged", () => {
@@ -242,7 +283,7 @@ test("project thread directory hydrates every cached page and loads one bounded 
         initialPageParam: { limit: 3, offset: 0 },
         queryFn: async () => {
           initialFetches += 1;
-          return [] as ChatThread[];
+          return [] as ChatThreadSummary[];
         },
         queryKey: key,
       });
@@ -630,7 +671,7 @@ test("project thread directory inspects a linear number of threads across many p
     },
   });
 
-  const delivered: ChatThread[] = [];
+  const delivered: ChatThreadSummary[] = [];
   let page = await directory.list();
   delivered.push(...page.threads);
   while (page.nextCursor) {
@@ -779,14 +820,19 @@ test("upsertProjectThread publishes create, rename, and fork results to paginate
     pageParams: [{ limit: 2, offset: 0 }],
     pages: [[first]],
   });
-  const renamed = { ...first, title: "Renamed" };
-  const forked = threadFixture("thread-fork");
+  const renamed = { ...fullThreadFixture("thread-1"), title: "Renamed" };
+  const forked = fullThreadFixture("thread-fork");
 
   upsertProjectThread(queryClient, scope, renamed);
   upsertProjectThread(queryClient, scope, forked);
 
   assert.deepEqual(queryClient.getQueryData<ProjectThreadInfiniteData>(key), {
     pageParams: [{ limit: 2, offset: 0 }],
-    pages: [[forked, renamed]],
+    pages: [
+      [
+        threadFixture("thread-fork"),
+        { ...threadFixture("thread-1"), title: "Renamed" },
+      ],
+    ],
   });
 });

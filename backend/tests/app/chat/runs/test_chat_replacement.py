@@ -13,11 +13,14 @@ import app.chat.runs.service as chat_run_service_module
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import InvalidChatRegenerationError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
+    AnsweredRegenerationReplacementPlan,
     ChatMessageUpdatePlan,
     EditReplacementPlan,
+    UnansweredRegenerationReplacementPlan,
     apply_replacement_plan,
 )
 from app.chat.runs.commands import (
@@ -115,6 +118,16 @@ def _edit_replacement_plan(
     )
 
 
+async def _turn_id(
+    session: AsyncSession,
+    human_message_id: UUID,
+) -> UUID:
+    human_message = await session.get(ChatMessage, human_message_id)
+    assert human_message is not None
+    assert human_message.turn_id is not None
+    return human_message.turn_id
+
+
 def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> None:
     document_a_id = uuid4()
     document_b_id = uuid4()
@@ -181,6 +194,202 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         "empty_response": False,
     }
     assert materialized_again.generated_context_drafts[0] is draft
+
+
+async def test_regeneration_replacement_settles_current_answered_and_unanswered_turns(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, answered_thread_id = await app_factory.create_thread()
+    answered_human_id, answered_assistant_id = await app_factory.seed_messages(
+        answered_thread_id,
+        [
+            (ChatMessageRole.human, "answered question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    _, unanswered_thread_id = await app_factory.create_thread()
+    [unanswered_human_id] = await app_factory.seed_messages(
+        unanswered_thread_id,
+        [(ChatMessageRole.human, "unanswered question")],
+    )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=answered_thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=answered_human_id,
+                turn_id=await _turn_id(session, answered_human_id),
+                expected_assistant_message_id=answered_assistant_id,
+            ),
+        )
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=unanswered_thread_id,
+            replacement_plan=UnansweredRegenerationReplacementPlan(
+                human_message_id=unanswered_human_id,
+                turn_id=await _turn_id(session, unanswered_human_id),
+            ),
+        )
+
+        assert [
+            message.id for message in await repository.list_messages(answered_thread_id)
+        ] == [answered_human_id]
+        assert [
+            message.id
+            for message in await repository.list_messages(unanswered_thread_id)
+        ] == [unanswered_human_id]
+
+
+async def test_regeneration_settlement_does_not_recheck_preceding_ancestry(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    predecessor_id, human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "noncanonical predecessor"),
+            (ChatMessageRole.human, "prepared target"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=await _turn_id(session, human_id),
+                expected_assistant_message_id=assistant_id,
+            ),
+        )
+
+        assert [
+            message.id for message in await repository.list_messages(thread_id)
+        ] == [
+            predecessor_id,
+            human_id,
+        ]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error", "message_match"),
+    [
+        ("new-human", InvalidChatRegenerationError, "user target is stale"),
+        (
+            "new-assistant",
+            InvalidChatRegenerationError,
+            "answer state or assistant target is stale",
+        ),
+        (
+            "answered-to-unanswered",
+            InvalidChatRegenerationError,
+            "answer state or assistant target is stale",
+        ),
+        (
+            "unanswered-to-answered",
+            InvalidChatRegenerationError,
+            "answer state or assistant target is stale",
+        ),
+        ("changed-human-turn", RuntimeError, "settlement turn is stale"),
+        ("missing-human-turn", RuntimeError, "settlement turn is stale"),
+        ("changed-assistant-turn", RuntimeError, "settlement turn is stale"),
+    ],
+)
+async def test_regeneration_settlement_rejects_stale_target_without_deleting_messages(
+    mutation: str,
+    expected_error: type[Exception],
+    message_match: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    initially_answered = mutation != "unanswered-to-answered"
+    message_ids = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "prepared target"),
+            *([(ChatMessageRole.ai, "prepared answer")] if initially_answered else []),
+        ],
+    )
+    human_id = message_ids[0]
+    expected_assistant_id = message_ids[1] if initially_answered else None
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        prepared_turn_id = await _turn_id(session, human_id)
+        if mutation == "new-human":
+            await repository.create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.human,
+                content="newer question",
+                turn_id=uuid4(),
+            )
+        elif mutation == "new-assistant":
+            await repository.create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.ai,
+                content="different answer",
+                turn_id=prepared_turn_id,
+            )
+        elif mutation == "answered-to-unanswered":
+            assistant = await session.get(ChatMessage, expected_assistant_id)
+            assert assistant is not None
+            await session.delete(assistant)
+            await session.flush()
+        elif mutation == "unanswered-to-answered":
+            await repository.create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.ai,
+                content="new answer",
+                turn_id=prepared_turn_id,
+            )
+        elif mutation in {"changed-human-turn", "missing-human-turn"}:
+            human = await session.get(ChatMessage, human_id)
+            assert human is not None
+            human.turn_id = None if mutation == "missing-human-turn" else uuid4()
+            await session.flush()
+        elif mutation == "changed-assistant-turn":
+            assistant = await session.get(ChatMessage, expected_assistant_id)
+            assert assistant is not None
+            assistant.turn_id = uuid4()
+            await session.flush()
+        else:
+            raise AssertionError(f"Unsupported mutation: {mutation}")
+
+        snapshot = [
+            (message.id, message.turn_id)
+            for message in await repository.list_messages(thread_id)
+        ]
+        replacement_plan = (
+            AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=prepared_turn_id,
+                expected_assistant_message_id=expected_assistant_id,
+            )
+            if expected_assistant_id is not None
+            else UnansweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=prepared_turn_id,
+            )
+        )
+
+        with pytest.raises(expected_error, match=message_match):
+            await apply_replacement_plan(
+                repository=repository,
+                thread_id=thread_id,
+                replacement_plan=replacement_plan,
+            )
+
+        assert [
+            (message.id, message.turn_id)
+            for message in await repository.list_messages(thread_id)
+        ] == snapshot
 
 
 def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() -> None:

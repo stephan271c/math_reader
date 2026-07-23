@@ -73,6 +73,14 @@ class ChatThreadWorkspaceStateRead(_ChatThreadWorkspaceStateCore):
     schema_version: Literal[1] = Field(alias="schemaVersion")
 
 
+class ChatThreadSummaryRead(ORMModel):
+    id: UUID
+    project_id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class ChatThreadRead(ORMModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 

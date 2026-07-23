@@ -371,17 +371,6 @@ function toPendingSelectionInput(
   return { ...selection };
 }
 
-export interface ResolvedPendingSelectionData {
-  pages?: SelectionPage[] | null;
-  raw_pdf_text?: string | null;
-  selection_expansion?: ActiveSelectionExpansionRequest | null;
-  text: string;
-  sentence_indices?: number[];
-  source_offsets?: { start: number | null; end: number | null };
-  statements?: SelectionStatementInput[] | null;
-  debug_metrics?: SelectionDebugMetricsInput | null;
-}
-
 export function reidentifyPendingSelection(
   selection: PendingSelection,
   identity: PendingSelectionDocumentIdentity,
@@ -389,35 +378,6 @@ export function reidentifyPendingSelection(
   return createPendingSelection({
     ...toPendingSelectionInput(selection),
     identity,
-  });
-}
-
-export function applyResolvedPendingSelectionData(
-  selection: PendingSelection,
-  resolved: ResolvedPendingSelectionData,
-): PendingSelection {
-  return createPendingSelection({
-    ...toPendingSelectionInput(selection),
-    pages: resolved.pages ?? selection.pages,
-    text: resolved.text,
-    ...(resolved.raw_pdf_text !== undefined
-      ? { raw_pdf_text: resolved.raw_pdf_text }
-      : {}),
-    ...(resolved.sentence_indices !== undefined
-      ? { sentence_indices: resolved.sentence_indices }
-      : {}),
-    ...(resolved.source_offsets !== undefined
-      ? { source_offsets: resolved.source_offsets }
-      : {}),
-    ...(resolved.statements !== undefined
-      ? { statements: resolved.statements }
-      : {}),
-    ...(resolved.selection_expansion !== undefined
-      ? { selection_expansion: resolved.selection_expansion }
-      : {}),
-    ...(resolved.debug_metrics !== undefined
-      ? { debug_metrics: resolved.debug_metrics }
-      : {}),
   });
 }
 

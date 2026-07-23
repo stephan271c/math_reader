@@ -111,8 +111,9 @@ interface InitialDataOptions {
   threads?: ChatThread[];
 }
 
-interface NavigationInitialData extends WorkspaceQueryFixture {
+interface NavigationInitialData extends Omit<WorkspaceQueryFixture, "threads"> {
   assistantId: string;
+  threads?: ChatThread[];
 }
 
 function initialData(options: InitialDataOptions = {}): NavigationInitialData {
@@ -311,7 +312,9 @@ function installSidebarFetchMock({
       const offset = Number(url.searchParams.get("offset") ?? "0");
       const limit = Number(url.searchParams.get("limit") ?? "1000");
       return Response.json(
-        (threadsByProject[projectId] ?? []).slice(offset, offset + limit),
+        (threadsByProject[projectId] ?? [])
+          .slice(offset, offset + limit)
+          .map(({ workspaceState: _workspaceState, ...summary }) => summary),
       );
     }
 
@@ -457,15 +460,15 @@ test("project folder expands latest threads and Show more appends ten", async (t
 
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
-  await view.findByText("Preview project-1 4");
-  assert.equal(view.queryAllByText("Preview project-1 5").length, 0);
+  await view.findByText("Thread project-1 4");
+  assert.equal(view.queryAllByText("Thread project-1 5").length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
 
   await user.click(view.getByRole("button", { name: "Show more" }));
 
-  await view.findByText("Preview project-1 14");
-  assert.equal(view.queryAllByText("Preview project-1 15").length, 0);
+  await view.findByText("Thread project-1 14");
+  assert.equal(view.queryAllByText("Thread project-1 15").length, 0);
   assert.equal(threadRequests[1].searchParams.get("offset"), "5");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
 });
@@ -500,7 +503,7 @@ test("project folder hides Show more without an over-fetch row", async (t) => {
 
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
-  await view.findByText("Preview project-1 4");
+  await view.findByText("Thread project-1 4");
   assert.equal(view.queryAllByRole("button", { name: "Show more" }).length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
@@ -548,7 +551,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  await user.click(await view.findByText("Preview project-2 1"));
+  await user.click(await view.findByText("Thread project-2 1"));
 
   await waitFor(() => {
     assert.equal(latestSearchParams.get("projectId"), "project-2");
@@ -624,7 +627,7 @@ test("project plus retires same-project pending new-thread submission and clears
       .getAttribute("aria-pressed"),
     "false",
   );
-  await user.click(await view.findByText("Preview project-1 1"));
+  await user.click(await view.findByText("Thread project-1 1"));
 
   await waitFor(() => {
     assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
@@ -753,19 +756,19 @@ test("selected project history fetches fifty then appends ten near the bottom", 
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
-  await view.findByText("Preview project-1 49");
-  assert.equal(view.queryAllByText("Preview project-1 50").length, 0);
+  await view.findByText("Thread project-1 49");
+  assert.equal(view.queryAllByText("Thread project-1 50").length, 0);
   await act(async () => {
     for (const trigger of intersectionTriggers) {
       trigger();
     }
   });
-  await view.findByText("Preview project-1 59");
+  await view.findByText("Thread project-1 59");
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "51");
   assert.equal(threadRequests[1].searchParams.get("offset"), "50");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
-  assert.equal(view.queryAllByText("Preview project-1 60").length, 0);
+  assert.equal(view.queryAllByText("Thread project-1 60").length, 0);
 });
 
 test("cross-project project plus writes the target new-thread route atomically", async (t) => {
@@ -884,7 +887,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  const projectTwoThread = await view.findByText("Preview project-2 1");
+  const projectTwoThread = await view.findByText("Thread project-2 1");
   const projectOnePlus = await view.findByLabelText("New thread in Project 1");
 
   await act(async () => {
@@ -946,7 +949,7 @@ test("selected project tab click is not overwritten by thread route completion",
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  const projectTwoThread = await view.findByText("Preview project-2 1");
+  const projectTwoThread = await view.findByText("Thread project-2 1");
 
   fireEvent.click(projectTwoThread);
   fireEvent.click(await view.findByRole("button", { name: "Documents" }));

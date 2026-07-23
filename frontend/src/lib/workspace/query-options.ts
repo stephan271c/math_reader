@@ -7,7 +7,7 @@ import {
   type ProjectRead,
 } from "@/lib/api/backend";
 import { listProjectChatThreadsForApi } from "@/lib/api/chat";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThreadSummary } from "@/lib/chat/types";
 import { isDocumentProcessing } from "@/lib/document-status";
 import {
   appendProjectThreadPageParam,
@@ -58,7 +58,7 @@ export function projectThreadsInfiniteQueryOptions(
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
   return infiniteQueryOptions<
-    ChatThread[],
+    ChatThreadSummary[],
     Error,
     ProjectThreadInfiniteData,
     ReturnType<typeof queryKeys.projectThreadsInfinite>,

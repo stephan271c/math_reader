@@ -284,14 +284,9 @@ export function createChatRuntimeCoordinator(
     let previous;
     try {
       previous = runtime.getMainItemState();
-    } catch {
-      try {
-        await runtime.switchToNewThread();
-        previous = runtime.getMainItemState();
-      } catch (switchError) {
-        dependencies.logError("Failed to select a new chat draft", switchError);
-        return "failed";
-      }
+    } catch (error) {
+      dependencies.logError("Failed to select a new chat draft", error);
+      return "failed";
     }
     const previousOwnership =
       dependencies.threadOwnerships.get(previous.id) ??

@@ -7,7 +7,6 @@ import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/hist
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { useThreadRename } from "@/sections/navigation/hooks/use-thread-rename";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
@@ -66,7 +65,7 @@ export function ProjectThreadHistory({
     () =>
       threads.map((thread) => ({
         id: thread.id,
-        preview: threadPreview(thread),
+        preview: thread.title,
         title: thread.title,
       })),
     [threads],

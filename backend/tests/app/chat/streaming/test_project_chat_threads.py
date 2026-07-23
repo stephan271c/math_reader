@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import Request
 from langgraph.checkpoint.base import empty_checkpoint
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -54,9 +55,82 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     ).json()
 
     assert len(threads) == 1
+    assert set(threads[0]) == {
+        "id",
+        "project_id",
+        "title",
+        "created_at",
+        "updated_at",
+    }
     assert threads[0]["id"] == created["id"]
     assert threads[0]["title"] == "A thread"
-    assert threads[0]["preview"] == "A thread"
+    assert "workspaceState" not in threads[0]
+
+
+async def test_chat_thread_list_does_not_load_workspace_state(
+    client,
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, _document_id = await app_factory.create_project_with_document()
+    await app_factory.create_thread(project_id=project_id)
+
+    async def fail_workspace_loading(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("thread list must not load workspace state")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "thread_workspace_read",
+        fail_workspace_loading,
+    )
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_project_document_ids",
+        fail_workspace_loading,
+    )
+
+    response = await client.get(f"/api/v1/projects/{project_id}/chat/threads")
+
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == 1
+    assert "workspaceState" not in response.json()[0]
+
+
+async def test_chat_thread_list_sql_selects_only_summary_columns(
+    client,
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, _document_id = await app_factory.create_project_with_document()
+    await app_factory.create_thread(project_id=project_id)
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        if "FROM chat_threads" in statement:
+            statements.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        response = await client.get(f"/api/v1/projects/{project_id}/chat/threads")
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert response.status_code == 200, response.text
+    assert len(statements) == 1
+    selected_columns = statements[0].partition(" FROM chat_threads")[0]
+    assert selected_columns == (
+        "SELECT chat_threads.id, chat_threads.project_id, chat_threads.title, "
+        "chat_threads.created_at, chat_threads.updated_at"
+    )
+    assert "metadata_json" not in statements[0]
 
 
 async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
@@ -280,7 +354,7 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
     assert "workspace_state" not in thread
 
     threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
-    assert threads[0]["workspaceState"] == expected_workspace_state
+    assert "workspaceState" not in threads[0]
 
     async with session_factory() as session:
         persisted = await session.get(ChatThread, thread_id)
@@ -366,53 +440,6 @@ async def test_chat_thread_creation_rejects_inconsistent_workspace_payloads(
         )
 
         assert response.status_code == 422, payload
-
-
-async def test_chat_thread_list_reconciles_unlinked_workspace_without_writing_metadata(
-    client,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    unlinked_document_id = await app_factory.add_project_document(
-        project_id,
-        title="Unlinked.pdf",
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        await repository.update_thread_workspace_state(
-            thread_id,
-            open_document_ids=[document_id, unlinked_document_id],
-            active_document_id=unlinked_document_id,
-            page_by_document_id={document_id: 2, unlinked_document_id: 9},
-        )
-        await session.commit()
-        thread = await session.get(ChatThread, thread_id)
-        assert thread is not None
-        original_metadata = deepcopy(thread.metadata_json)
-
-    async with session_factory() as session:
-        await ProjectsRepository(session).remove_document(
-            project_id,
-            unlinked_document_id,
-        )
-        await session.commit()
-
-    threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
-
-    assert threads[0]["workspaceState"] == {
-        "schemaVersion": 1,
-        "openDocumentIds": [str(document_id)],
-        "activeDocumentId": None,
-        "pageByDocumentId": {str(document_id): 2},
-    }
-    async with session_factory() as session:
-        persisted = await session.get(ChatThread, thread_id)
-
-    assert persisted is not None
-    assert persisted.metadata_json is not None
-    assert persisted.metadata_json == original_metadata
 
 
 async def test_get_chat_thread_reconciles_unlinked_workspace_without_writing_metadata(

@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { DocumentRead } from "@/lib/api/backend";
 import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat/threads/anchor-cache";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -88,8 +88,8 @@ function cachedSingleProjectThreads(
 function cachedProjectThreads(
   queryClient: QueryClient,
   scope: DeletedProjectCacheScope,
-): ChatThread[] {
-  const threadsById = new Map<string, ChatThread>();
+): ChatThreadSummary[] {
+  const threadsById = new Map<string, ChatThreadSummary>();
   for (const [, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
   })) {

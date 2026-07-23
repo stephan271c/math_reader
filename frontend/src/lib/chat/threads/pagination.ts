@@ -1,6 +1,6 @@
 import type { InfiniteData } from "@tanstack/react-query";
 
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThreadSummary } from "@/lib/chat/types";
 
 export interface ProjectThreadPaginationConfig {
   appendLimit: number;
@@ -20,7 +20,7 @@ export type ProjectThreadPageParam = {
 };
 
 export type ProjectThreadInfiniteData = InfiniteData<
-  ChatThread[],
+  ChatThreadSummary[],
   ProjectThreadPageParam
 >;
 
@@ -54,7 +54,7 @@ export function projectThreadPageVisibleCount(
 
 export function projectThreadPageHasContinuation(
   config: ProjectThreadPaginationConfig,
-  page: ChatThread[],
+  page: ChatThreadSummary[],
   pageIndex: number,
 ): boolean {
   return page.length > projectThreadPageVisibleCount(config, pageIndex);
@@ -62,7 +62,7 @@ export function projectThreadPageHasContinuation(
 
 export function projectThreadInfiniteData(
   config: ProjectThreadPaginationConfig,
-  threads: ChatThread[],
+  threads: ChatThreadSummary[],
 ): ProjectThreadInfiniteData {
   return {
     pageParams: [initialProjectThreadPageParam(config)],
@@ -72,10 +72,10 @@ export function projectThreadInfiniteData(
 
 export function renderedProjectThreadsFromPages(
   config: ProjectThreadPaginationConfig,
-  pages: ChatThread[][],
-): ChatThread[] {
+  pages: ChatThreadSummary[][],
+): ChatThreadSummary[] {
   const seenThreadIds = new Set<string>();
-  const renderedThreads: ChatThread[] = [];
+  const renderedThreads: ChatThreadSummary[] = [];
 
   pages.forEach((page, index) => {
     const visibleCount = projectThreadPageVisibleCount(config, index);
@@ -99,7 +99,7 @@ export function renderedProjectThreadsFromPages(
 export function renderedProjectThreadsFromInfiniteData(
   config: ProjectThreadPaginationConfig,
   data: ProjectThreadInfiniteData | undefined,
-): ChatThread[] {
+): ChatThreadSummary[] {
   if (!data) {
     return [];
   }

@@ -13,6 +13,7 @@ import type {
   ChatMessageRead,
   ChatThreadCreate,
   ChatThreadRead,
+  ChatThreadSummaryRead,
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
   EnsureProjectChatThreadData,
@@ -21,7 +22,11 @@ import type {
   ListProjectChatThreadsData,
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type {
+  ChatThread,
+  ChatThreadSummary,
+  PdfChatMessage,
+} from "@/lib/chat/types";
 import {
   canonicalThreadId,
   type CanonicalThreadId,
@@ -108,11 +113,20 @@ function normalizeChatThread(thread: ChatThreadRead): ChatThread {
   };
 }
 
+function normalizeChatThreadSummary(
+  thread: ChatThreadSummaryRead,
+): ChatThreadSummary {
+  return {
+    ...thread,
+    id: canonicalThreadId(thread.id),
+  };
+}
+
 export async function listProjectChatThreadsForApi(
   apiUrl: string,
   projectId: string,
   requestOptions: ProjectThreadListRequestOptions,
-): Promise<ChatThread[]> {
+): Promise<ChatThreadSummary[]> {
   const { cache, signal } = requestOptions;
   const query = projectThreadListQuery(requestOptions);
   try {
@@ -124,7 +138,7 @@ export async function listProjectChatThreadsForApi(
       ...(signal ? { signal } : {}),
       throwOnError: true,
     });
-    return threads.map(normalizeChatThread);
+    return threads.map(normalizeChatThreadSummary);
   } catch (error) {
     throw toApiError(error, "Failed to load threads");
   }

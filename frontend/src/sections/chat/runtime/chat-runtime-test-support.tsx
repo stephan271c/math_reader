@@ -31,7 +31,11 @@ import type {
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import type {
+  ChatThread,
+  ChatThreadSummary,
+  PdfChatMessage,
+} from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
@@ -184,6 +188,16 @@ export function threadFixture(id: string, projectId: string): ChatThread {
   };
 }
 
+function threadSummaryFixture(thread: ChatThread): ChatThreadSummary {
+  return {
+    created_at: thread.created_at,
+    id: thread.id,
+    project_id: thread.project_id,
+    title: thread.title,
+    updated_at: thread.updated_at,
+  };
+}
+
 const threads = [
   threadFixture(threadA, projectA),
   threadFixture(threadB, projectA),
@@ -248,6 +262,7 @@ function createControlledStream(
       if (settled) return;
       enqueue({ type: "text-end", id: "text-1" });
       enqueue({ type: "finish", finishReason: "stop" });
+      controller?.enqueue(encoder.encode("data: [DONE]\n\n"));
       settled = true;
       release();
       controller?.close();
@@ -851,7 +866,9 @@ export function renderRuntimeHarness(
       const limit = Number(
         url.searchParams.get("limit") ?? String(matchingThreads.length),
       );
-      return Response.json(matchingThreads.slice(offset, offset + limit));
+      return Response.json(
+        matchingThreads.slice(offset, offset + limit).map(threadSummaryFixture),
+      );
     }
     if (request.method === "PUT" && projectThreadMatch) {
       const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;

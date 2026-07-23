@@ -411,6 +411,36 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
     assert "latest user message" in exc_info.value.detail
 
 
+async def test_prepare_edit_preserves_missing_and_foreign_target_classification(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "current question")],
+    )
+    _, foreign_thread_id = await app_factory.create_thread()
+    [foreign_human_id] = await app_factory.seed_messages(
+        foreign_thread_id,
+        [(ChatMessageRole.human, "foreign question")],
+    )
+
+    for target_message_id in (uuid4(), foreign_human_id):
+        async with session_factory() as session:
+            with pytest.raises(InvalidChatEditError) as exc_info:
+                await ChatRunService(
+                    session, checkpoint_history_dependency()
+                ).prepare_edit_for_streaming(
+                    thread_id=thread_id,
+                    human_message_id=target_message_id,
+                    payload=chat_edit_command(message="invalid target"),
+                )
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "chat_invalid_edit_target"
+        assert exc_info.value.detail == "The target message is not a user message."
+
+
 async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,

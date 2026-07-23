@@ -158,6 +158,24 @@ test("canonical ownership lookup performs one indexed operation for a large dire
   assert.equal(lookupOperations, 1);
 });
 
+test("unchanged ready claims preserve the ownership and both indexes", () => {
+  let lookupOperations = 0;
+  const directory = new ThreadOwnershipDirectory({
+    onCanonicalLookup: () => {
+      lookupOperations += 1;
+    },
+  });
+  const ready = directory.claim("remote-thread-id", owner, candidate);
+
+  lookupOperations = 0;
+  const unchanged = directory.claim("remote-thread-id", owner, candidate);
+
+  assert.equal(unchanged, ready);
+  assert.equal(lookupOperations, 1);
+  assert.equal(directory.get("remote-thread-id"), ready);
+  assert.equal(directory.getCanonical(owner, candidate), ready);
+});
+
 test("directory promotion makes local and canonical keys resolve one ownership", () => {
   const directory = new ThreadOwnershipDirectory();
   const draft = directory.claim(localThreadId, owner, null);

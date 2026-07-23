@@ -9,7 +9,7 @@ import {
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThreadSummary } from "@/lib/chat/types";
 import {
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
   selectedProjectThreadHistoryInfiniteKey,
@@ -38,20 +38,13 @@ function documentFixture(id: string): DocumentRead {
   };
 }
 
-function threadFixture(id: string, projectId: string): ChatThread {
+function threadFixture(id: string, projectId: string): ChatThreadSummary {
   return {
     created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: projectId,
     title: id,
     updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
-    },
   };
 }
 
@@ -108,8 +101,10 @@ test("prefetches explicit project resources in projects-first order with no-stor
   assert.equal(calls.length, 3);
   assert.ok(calls.includes("/api/v1/projects/project-2/documents::no-store"));
   assert.ok(
-    calls.includes(
-      "/api/v1/projects/project-2/chat/threads:?offset=0&limit=51:no-store",
+    calls.some((call) =>
+      /^\/api\/v1\/projects\/project-2\/chat\/threads:\?(?=.*offset=0)(?=.*limit=51).*:no-store$/.test(
+        call,
+      ),
     ),
   );
   assert.deepEqual(

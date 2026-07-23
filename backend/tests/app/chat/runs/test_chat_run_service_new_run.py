@@ -103,7 +103,20 @@ def _selection_for(document_id: UUID, *, text_value: str) -> dict[str, object]:
 
 
 def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
-    message = HumanMessage(content="Original", id="human-1")
+    system_message = SystemMessage(
+        content=[{"type": "text", "text": "System original"}],
+        additional_kwargs={"system": {"flags": ["original"]}},
+        id="system-1",
+        response_metadata={"usage": {"input_tokens": 1}},
+        custom_extension={"labels": ["system"]},
+    )
+    human_message = HumanMessage(
+        content=[{"type": "text", "text": "Human original"}],
+        additional_kwargs={"human": {"flags": ["original"]}},
+        id="human-1",
+        response_metadata={"usage": {"input_tokens": 2}},
+        custom_extension={"labels": ["human"]},
+    )
     snapshot = admitted_chat_selection(
         {
             "document_id": str(uuid4()),
@@ -125,18 +138,50 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
         thread_id=uuid4(),
         human_message_id=uuid4(),
         turn_id=uuid4(),
-        agent_input={"messages": [message]},
+        agent_input={"messages": [system_message, human_message]},
         context=context,
         canonical_base=CanonicalRunBase.initial(),
     )
 
-    message.content = "Mutated"
+    system_message.content[0]["text"] = "Caller system mutation"
+    system_message.additional_kwargs["system"]["flags"].append("caller")
+    system_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(system_message, "custom_extension")["labels"].append("caller")
+    human_message.content[0]["text"] = "Caller human mutation"
+    human_message.additional_kwargs["human"]["flags"].append("caller")
+    human_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(human_message, "custom_extension")["labels"].append("caller")
     caller_selections.clear()
     first_input = prepared.agent_input
     first_context = prepared.context
-    first_input["messages"][0].content = "Consumer mutation"
+    owned_system, owned_human = first_input["messages"]
 
-    assert prepared.agent_input["messages"][0].content == "Original"
+    assert isinstance(owned_system, SystemMessage)
+    assert isinstance(owned_human, HumanMessage)
+    assert owned_system is not system_message
+    assert owned_human is not human_message
+    assert owned_system.content == [{"type": "text", "text": "System original"}]
+    assert owned_human.content == [{"type": "text", "text": "Human original"}]
+    assert owned_system.additional_kwargs == {"system": {"flags": ["original"]}}
+    assert owned_human.additional_kwargs == {"human": {"flags": ["original"]}}
+    assert owned_system.id == "system-1"
+    assert owned_human.id == "human-1"
+    assert owned_system.response_metadata == {"usage": {"input_tokens": 1}}
+    assert owned_human.response_metadata == {"usage": {"input_tokens": 2}}
+    assert getattr(owned_system, "custom_extension") == {"labels": ["system"]}
+    assert getattr(owned_human, "custom_extension") == {"labels": ["human"]}
+
+    owned_human.content[0]["text"] = "Consumer mutation"
+    second_input = prepared.agent_input
+
+    assert second_input is not first_input
+    assert second_input["messages"] is not first_input["messages"]
+    assert second_input["messages"][0] is owned_system
+    assert second_input["messages"][1] is owned_human
+    assert second_input["messages"][1].content == [
+        {"type": "text", "text": "Consumer mutation"}
+    ]
+    assert human_message.content == [{"type": "text", "text": "Caller human mutation"}]
     second_context = prepared.context
     assert second_context is first_context
     assert second_context.selections == (snapshot,)

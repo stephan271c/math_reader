@@ -47,6 +47,7 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
     ChatThreadCreate,
     ChatThreadRead,
+    ChatThreadSummaryRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
 )
@@ -116,7 +117,7 @@ UI_MESSAGE_STREAM_RESUME_RESPONSE: dict[int | str, dict[str, Any]] = {
 
 @router.get(
     "/projects/{project_id}/chat/threads",
-    response_model=list[ChatThreadRead],
+    response_model=list[ChatThreadSummaryRead],
     operation_id="listProjectChatThreads",
 )
 async def list_project_chat_threads(
@@ -124,23 +125,24 @@ async def list_project_chat_threads(
     offset: int | None = Query(default=None, ge=0),
     limit: int | None = Query(default=None, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
-) -> list[ChatThreadRead]:
+) -> list[ChatThreadSummaryRead]:
     await _require_project(session, project_id)
     repository = ChatRepository(session)
-    thread_reads = await repository.list_project_thread_workspace_reads(
+    threads = await repository.list_project_thread_previews(
         project_id,
         offset=offset,
         limit=limit,
     )
-    serialized_threads = [
-        _serialize_thread(
-            thread_read.thread,
-            preview=thread_read.thread.title,
-            workspace_state=thread_read.workspace_state,
+    return [
+        ChatThreadSummaryRead(
+            id=thread.id,
+            project_id=thread.project_id,
+            title=thread.title,
+            created_at=thread.created_at,
+            updated_at=thread.updated_at,
         )
-        for thread_read in thread_reads
+        for thread in threads
     ]
-    return serialized_threads
 
 
 @router.put(

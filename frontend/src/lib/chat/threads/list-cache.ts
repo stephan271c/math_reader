@@ -1,6 +1,6 @@
 import { InfiniteQueryObserver, type QueryClient } from "@tanstack/react-query";
 
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   projectThreadPageHasContinuation,
@@ -20,13 +20,13 @@ export type ProjectThreadScope = {
 type ProjectThreadDirectorySourcePage = Readonly<{
   hasMore: boolean;
   pageIndex: number;
-  threads: readonly ChatThread[];
+  threads: readonly ChatThreadSummary[];
   visibleCount: number;
 }>;
 
 export type ProjectThreadDirectoryPage = Readonly<{
   nextCursor?: string;
-  threads: ChatThread[];
+  threads: ChatThreadSummary[];
 }>;
 
 type ProjectThreadDirectorySource = Readonly<{
@@ -84,7 +84,7 @@ export class ProjectThreadDirectory {
   readonly #deliveredThreadIds = new Set<CanonicalThreadId>();
   readonly #projectedThreadIds = new Set<CanonicalThreadId>();
   #cursorGeneration = 0;
-  #firstProcessedPage: readonly ChatThread[] | undefined;
+  #firstProcessedPage: readonly ChatThreadSummary[] | undefined;
   #hasMore = false;
   #nextCursor: string | undefined;
   #processedPageCount = 0;
@@ -106,8 +106,8 @@ export class ProjectThreadDirectory {
     this.#firstProcessedPage = firstPage;
   }
 
-  #readAvailableThreads(): ChatThread[] {
-    const threads: ChatThread[] = [];
+  #readAvailableThreads(): ChatThreadSummary[] {
+    const threads: ChatThreadSummary[] = [];
     for (;;) {
       const page = this.#source.readPage(this.#processedPageCount);
       if (!page) {
@@ -213,15 +213,15 @@ function removeThreadFromInfiniteData(
 }
 
 function upsertThreadInList(
-  threads: ChatThread[],
-  thread: ChatThread,
-): ChatThread[] {
+  threads: ChatThreadSummary[],
+  thread: ChatThreadSummary,
+): ChatThreadSummary[] {
   return [thread, ...threads.filter((item) => item.id !== thread.id)];
 }
 
 function upsertThreadInInfiniteData(
   data: ProjectThreadInfiniteData,
-  thread: ChatThread,
+  thread: ChatThreadSummary,
 ): ProjectThreadInfiniteData {
   const pages = data.pages.map((page) =>
     page.filter((item) => item.id !== thread.id),
@@ -233,7 +233,9 @@ function upsertThreadInInfiniteData(
   };
 }
 
-export function projectThreadsFromCachedQueryData(data: unknown): ChatThread[] {
+export function projectThreadsFromCachedQueryData(
+  data: unknown,
+): ChatThreadSummary[] {
   if (Array.isArray(data)) {
     return data;
   }
@@ -248,12 +250,18 @@ export function findCachedChatThread(
   apiUrl: string,
   threadId: CanonicalThreadId,
 ): ChatThread | undefined {
-  const singleThread = queryClient.getQueryData<ChatThread>(
+  return queryClient.getQueryData<ChatThread>(
     queryKeys.chatThread(apiUrl, threadId),
   );
-  if (singleThread) {
-    return singleThread;
-  }
+}
+
+export function findCachedProjectThreadSummary(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+): ChatThreadSummary | undefined {
+  const singleThread = findCachedChatThread(queryClient, apiUrl, threadId);
+  if (singleThread) return singleThread;
 
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: ["backend", apiUrl],
@@ -293,7 +301,7 @@ export function removeProjectThread(
       if (!isProjectThreadsListQuery(queryKey, rootKey)) {
         continue;
       }
-      queryClient.setQueryData<ChatThread[]>(queryKey, () => {
+      queryClient.setQueryData<ChatThreadSummary[]>(queryKey, () => {
         const next = cachedData.filter((thread) => thread.id !== threadId);
         return next.length === cachedData.length ? cachedData : next;
       });
@@ -320,6 +328,13 @@ export function upsertProjectThread(
   }
 
   const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  const summary: ChatThreadSummary = {
+    created_at: thread.created_at,
+    id: thread.id,
+    project_id: thread.project_id,
+    title: thread.title,
+    updated_at: thread.updated_at,
+  };
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: rootKey,
   })) {
@@ -327,8 +342,8 @@ export function upsertProjectThread(
       if (!isProjectThreadsListQuery(queryKey, rootKey)) {
         continue;
       }
-      queryClient.setQueryData<ChatThread[]>(queryKey, () =>
-        upsertThreadInList(cachedData, thread),
+      queryClient.setQueryData<ChatThreadSummary[]>(queryKey, () =>
+        upsertThreadInList(cachedData, summary),
       );
       continue;
     }
@@ -338,7 +353,7 @@ export function upsertProjectThread(
     }
     queryClient.setQueryData<ProjectThreadInfiniteData>(
       queryKey,
-      upsertThreadInInfiniteData(cachedData, thread),
+      upsertThreadInInfiniteData(cachedData, summary),
     );
   }
 }

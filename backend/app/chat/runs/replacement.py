@@ -14,7 +14,7 @@ from app.chat.runs.commands import (
     ExplicitEditSelections,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
-from app.chat.runs.regeneration import require_regeneration_eligibility
+from app.chat.runs.regeneration import require_current_regeneration_target
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -114,14 +114,13 @@ async def apply_replacement_plan(
             if isinstance(replacement_plan, AnsweredRegenerationReplacementPlan)
             else None
         )
-        eligibility = await require_regeneration_eligibility(
+        await require_current_regeneration_target(
             repository=repository,
             thread_id=thread_id,
             human_message_id=replacement_plan.human_message_id,
             expected_assistant_message_id=expected_assistant_message_id,
+            turn_id=replacement_plan.turn_id,
         )
-        if eligibility.turn_id != replacement_plan.turn_id:
-            raise RuntimeError("Regeneration settlement turn is stale.")
         delete_message_ids = (
             ()
             if expected_assistant_message_id is None

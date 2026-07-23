@@ -2,6 +2,7 @@ import type { UIMessage, UITools } from "ai";
 import type {
   ChatMessageRead,
   ChatThreadRead,
+  ChatThreadSummaryRead,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -13,6 +14,9 @@ import type {
 export type { ChatMessageRead };
 export type ChatMessageSelection = PublicChatSelection;
 export type ChatThread = Omit<ChatThreadRead, "id"> & {
+  id: CanonicalThreadId;
+};
+export type ChatThreadSummary = Omit<ChatThreadSummaryRead, "id"> & {
   id: CanonicalThreadId;
 };
 export type ModelDocumentStatus =

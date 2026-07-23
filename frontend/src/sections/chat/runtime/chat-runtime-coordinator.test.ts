@@ -103,7 +103,10 @@ function coordinatorFixture(
     initialize?: () => Promise<void>;
     projectId?: string;
     remoteThreadId?: string;
+    navigationIntent?: ChatNavigationIntent;
     runtime?: ChatRuntimeCoordinatorRuntimePort | null;
+    onSwitchToNewThread?: () => void;
+    onSwitchToThread?: (threadId: string) => void;
     switchToNewThread?: () => Promise<void>;
     thread?: ThreadFixture;
     workspaceReady?: boolean;
@@ -151,13 +154,16 @@ function coordinatorFixture(
           switchToNewThread:
             options.switchToNewThread ??
             (async () => {
+              options.onSwitchToNewThread?.();
               mainItem = {
                 id: "local-2",
                 remoteId: undefined,
                 status: "new",
               };
             }),
-          switchToThread: async () => undefined,
+          switchToThread: async (threadId) => {
+            options.onSwitchToThread?.(threadId);
+          },
         } satisfies ChatRuntimeCoordinatorRuntimePort)
       : options.runtime;
   const errors: Array<Readonly<{ message: string; error: unknown }>> = [];
@@ -192,7 +198,7 @@ function coordinatorFixture(
           ownership.lifecycle.canonicalThreadId === canonicalId,
       ) ?? null,
     readAgentSettings: () => ({ agentModel: "model-final" }),
-    readNavigationIntent: () => navigationIntent,
+    readNavigationIntent: () => options.navigationIntent ?? navigationIntent,
     readScope: () => scope,
     readWorkspaceCapture: () =>
       options.workspaceReady === false
@@ -433,11 +439,115 @@ test("append failure preserves the composer and reports the original thread kind
   assert.equal(fixture.thread.appended.length, 0);
 });
 
-test("draft navigation reports a controlled switch failure", async () => {
-  const switchError = new Error("Switch failed");
+test("draft navigation switches once and claims the selected draft", async () => {
+  let switchCount = 0;
   const fixture = coordinatorFixture({
     remoteThreadId,
-    switchToNewThread: () => Promise.reject(switchError),
+    onSwitchToNewThread: () => {
+      switchCount += 1;
+    },
+  });
+  const intent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: remoteThreadId,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(await fixture.coordinator.transitionToDraft(intent), "ready");
+  assert.equal(switchCount, 1);
+  assert.equal(fixture.ownerships.get("local-2")?.lifecycle.state, "draft");
+});
+
+test("draft navigation rescopes an empty singleton with one switch", async () => {
+  let switchCount = 0;
+  const fixture = coordinatorFixture({
+    switchToNewThread: async () => {
+      switchCount += 1;
+    },
+  });
+  const intent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: null,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(await fixture.coordinator.transitionToDraft(intent), "ready");
+  assert.equal(switchCount, 1);
+  assert.equal(fixture.ownerships.get(localThreadId)?.lifecycle.state, "draft");
+});
+
+test("superseded draft navigation restores the newer visible thread", async () => {
+  const restoredThreadIds: string[] = [];
+  const newerIntent = {
+    apiUrl,
+    generation: 1,
+    projectId,
+    threadId: remoteThreadId,
+  } satisfies ChatNavigationIntent;
+  const fixture = coordinatorFixture({
+    navigationIntent: newerIntent,
+    onSwitchToThread: (threadId) => restoredThreadIds.push(threadId),
+    remoteThreadId,
+  });
+  const supersededIntent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: null,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(
+    await fixture.coordinator.transitionToDraft(supersededIntent),
+    "superseded",
+  );
+  assert.deepEqual(restoredThreadIds, [remoteThreadId]);
+  assert.equal(fixture.ownerships.has("local-2"), false);
+});
+
+test("an unavailable mounted main item fails without switching", async () => {
+  const readError = new Error("Main item unavailable");
+  let switchCount = 0;
+  const runtime = {
+    getMainItemState() {
+      throw readError;
+    },
+    getSelectedThreadState: () => ({ isRunning: false, messages: [] }),
+    getThread: () => threadFixture("Question").port,
+    getThreadItem: () => ({
+      getState: () => ({ id: localThreadId, status: "new" }),
+      initialize: async () => undefined,
+    }),
+    switchToNewThread: async () => {
+      switchCount += 1;
+    },
+    switchToThread: async () => undefined,
+  } satisfies ChatRuntimeCoordinatorRuntimePort;
+  const fixture = coordinatorFixture({ runtime });
+  const intent = {
+    apiUrl,
+    generation: 0,
+    projectId,
+    threadId: null,
+  } satisfies ChatNavigationIntent;
+
+  assert.equal(await fixture.coordinator.transitionToDraft(intent), "failed");
+  assert.equal(switchCount, 0);
+  assert.deepEqual(fixture.errors, [
+    { message: "Failed to select a new chat draft", error: readError },
+  ]);
+});
+
+test("draft navigation reports a controlled switch failure", async () => {
+  const switchError = new Error("Switch failed");
+  let switchCount = 0;
+  const fixture = coordinatorFixture({
+    remoteThreadId,
+    switchToNewThread: () => {
+      switchCount += 1;
+      return Promise.reject(switchError);
+    },
   });
   const intent = {
     apiUrl,
@@ -447,6 +557,7 @@ test("draft navigation reports a controlled switch failure", async () => {
   } satisfies ChatNavigationIntent;
 
   assert.equal(await fixture.coordinator.transitionToDraft(intent), "failed");
+  assert.equal(switchCount, 1);
   assert.deepEqual(fixture.errors, [
     { message: "Failed to select a new chat draft", error: switchError },
   ]);

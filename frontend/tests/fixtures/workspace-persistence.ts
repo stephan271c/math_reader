@@ -23,6 +23,7 @@ import {
   documentFixture as baseDocumentFixture,
   projectFixture,
   threadFixture,
+  threadSummaryFixture,
   twoPagePdfBuffer,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
@@ -416,7 +417,10 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         offset,
         projectId: threadsMatch.projectId,
       });
-      await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+      await fulfillJson(
+        route,
+        projectThreads.slice(offset, offset + limit).map(threadSummaryFixture),
+      );
       return true;
     },
     async (context) => {

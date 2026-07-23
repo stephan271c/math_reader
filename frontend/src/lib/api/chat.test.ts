@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ensureProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
+  getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
@@ -30,6 +31,15 @@ function threadResponse(threadId = "thread-1", projectId = "project-1") {
     updated_at: now,
     workspaceState: { ...workspaceState, schemaVersion: 1 },
   };
+}
+
+function threadSummaryResponse(threadId = "thread-1", projectId = "project-1") {
+  const {
+    preview: _preview,
+    workspaceState: _workspaceState,
+    ...summary
+  } = threadResponse(threadId, projectId);
+  return summary;
 }
 
 test("fork sends the current workspace as its only request body", async () => {
@@ -105,7 +115,7 @@ test("thread initialization validates returned identity and workspace", async ()
 test("generated thread responses reject assistant-ui local ids", async () => {
   await assert.rejects(
     withMockFetch(
-      async () => jsonResponse([threadResponse("__LOCALID_0")]),
+      async () => jsonResponse([threadSummaryResponse("__LOCALID_0")]),
       () =>
         listProjectChatThreadsForApi(apiUrl, "project-1", {
           limit: 1,
@@ -113,6 +123,41 @@ test("generated thread responses reject assistant-ui local ids", async () => {
         }),
     ),
     /initialization did not settle/,
+  );
+});
+
+test("thread list summaries normalize without workspace state", async () => {
+  const summaries = await withMockFetch(
+    async () => jsonResponse([threadSummaryResponse()]),
+    () =>
+      listProjectChatThreadsForApi(apiUrl, "project-1", {
+        limit: 1,
+        offset: 0,
+      }),
+  );
+
+  assert.deepEqual(summaries, [
+    {
+      created_at: now,
+      id: threadId,
+      project_id: "project-1",
+      title: "Question",
+      updated_at: now,
+    },
+  ]);
+  assert.equal("workspaceState" in summaries[0], false);
+});
+
+test("full thread detail still requires workspace state", async () => {
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          ...threadSummaryResponse(),
+        }),
+      () => getChatThreadForApi(apiUrl, threadId),
+    ),
+    /missing required workspaceState/,
   );
 });
 

@@ -392,6 +392,32 @@ export type ChatThreadRead = {
 };
 
 /**
+ * ChatThreadSummaryRead
+ */
+export type ChatThreadSummaryRead = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ChatThreadUpdate
  */
 export type ChatThreadUpdate = {
@@ -1247,31 +1273,7 @@ export type PublicChatMessageMetadata = {
     /**
      * Ui Parts
      */
-    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | ({
-        state: 'input-available';
-    } & PublicListProjectDocumentsInputPart) | ({
-        state: 'output-available';
-    } & PublicListProjectDocumentsOutputPart) | ({
-        state: 'output-error';
-    } & PublicListProjectDocumentsErrorPart) | ({
-        state: 'input-available';
-    } & PublicRetrieveProjectContextInputPart) | ({
-        state: 'output-available';
-    } & PublicRetrieveProjectContextOutputPart) | ({
-        state: 'output-error';
-    } & PublicRetrieveProjectContextErrorPart) | ({
-        state: 'input-available';
-    } & PublicReadFileInputPart) | ({
-        state: 'output-available';
-    } & PublicReadFileOutputPart) | ({
-        state: 'output-error';
-    } & PublicReadFileErrorPart) | ({
-        state: 'input-available';
-    } & PublicStatementSearchInputPart) | ({
-        state: 'output-available';
-    } & PublicStatementSearchOutputPart) | ({
-        state: 'output-error';
-    } & PublicStatementSearchErrorPart) | PublicStatementSearchSourcePart | PublicRagSourcesPart>;
+    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart>;
 };
 
 /**
@@ -1478,6 +1480,14 @@ export type PublicListProjectDocumentsOutputPart = {
      */
     type: 'tool-list_project_documents';
 };
+
+export type PublicListProjectDocumentsPart = ({
+    state: 'input-available';
+} & PublicListProjectDocumentsInputPart) | ({
+    state: 'output-available';
+} & PublicListProjectDocumentsOutputPart) | ({
+    state: 'output-error';
+} & PublicListProjectDocumentsErrorPart);
 
 /**
  * PublicNoToolInput
@@ -1686,6 +1696,14 @@ export type PublicReadFileOutputPart = {
      */
     type: 'tool-read_file';
 };
+
+export type PublicReadFilePart = ({
+    state: 'input-available';
+} & PublicReadFileInputPart) | ({
+    state: 'output-available';
+} & PublicReadFileOutputPart) | ({
+    state: 'output-error';
+} & PublicReadFileErrorPart);
 
 /**
  * PublicReasoningPart
@@ -1909,6 +1927,14 @@ export type PublicRetrieveProjectContextOutputPart = {
     type: 'tool-retrieve_project_context';
 };
 
+export type PublicRetrieveProjectContextPart = ({
+    state: 'input-available';
+} & PublicRetrieveProjectContextInputPart) | ({
+    state: 'output-available';
+} & PublicRetrieveProjectContextOutputPart) | ({
+    state: 'output-error';
+} & PublicRetrieveProjectContextErrorPart);
+
 /**
  * PublicStatementMarkdownLocation
  */
@@ -2018,6 +2044,14 @@ export type PublicStatementSearchOutputPart = {
      */
     type: 'tool-statement_search';
 };
+
+export type PublicStatementSearchPart = ({
+    state: 'input-available';
+} & PublicStatementSearchInputPart) | ({
+    state: 'output-available';
+} & PublicStatementSearchOutputPart) | ({
+    state: 'output-error';
+} & PublicStatementSearchErrorPart);
 
 /**
  * PublicStatementSearchResult
@@ -4946,7 +4980,7 @@ export type ListProjectChatThreadsResponses = {
      *
      * Successful Response
      */
-    200: Array<ChatThreadRead>;
+    200: Array<ChatThreadSummaryRead>;
 };
 
 export type ListProjectChatThreadsResponse = ListProjectChatThreadsResponses[keyof ListProjectChatThreadsResponses];
