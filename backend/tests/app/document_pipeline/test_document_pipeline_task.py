@@ -15,6 +15,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
+from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 import app.document_pipeline.tasks as pipeline_tasks
@@ -593,6 +594,75 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
     )
 
     assert captured == {}
+
+
+async def test_stale_statement_completion_is_skipped_without_overwriting_newer_status(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.ocr_ready,
+    )
+
+    class _StaleService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_statement_extraction(self, *, document_id: UUID, **kwargs):
+            del kwargs
+            async with self.session_factory() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                document.status = DocumentStatus.ocr_ready
+                await session.commit()
+            raise StatementPublicationSourceStaleError("older source snapshot")
+
+    class _UnexpectedFlow:
+        def __init__(self, session_factory_arg) -> None:
+            del session_factory_arg
+            raise AssertionError("Stale statement work must not continue the flow.")
+
+    class _ConfigResolver:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            del session_factory_arg, settings
+
+        async def resolve_task_reference(self, reference, *, document_id):
+            del reference, document_id
+            return SimpleNamespace(
+                api_key="test-key",
+                model="test-model",
+                provider="openai",
+                base_url="https://example.test/v1",
+                chunk_limit=1000,
+                reasoning_effort=None,
+            )
+
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.StatementExtractionService", _StaleService
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.ExtractionConfigResolver", _ConfigResolver
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.DocumentPipelineFlow", _UnexpectedFlow
+    )
+
+    outcome = await process_document_statements(
+        document_id,
+        ExtractionConfigReference.environment().to_task_arg(),
+    )
+
+    assert outcome == pipeline.PipelineTaskOutcome.SKIPPED
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.status == DocumentStatus.ocr_ready
 
 
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(

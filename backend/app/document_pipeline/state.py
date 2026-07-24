@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import JSON, and_, delete, exists, or_, update
+from sqlalchemy import JSON, and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
@@ -20,7 +20,10 @@ from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION, PdfLineIndex
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceSnapshot,
+    ArtifactSourceDigests,
+)
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -31,6 +34,10 @@ class DocumentPipelineStateInvariantError(RuntimeError):
     """Raised when an internal document pipeline state invariant is violated."""
 
 
+class StatementPublicationSourceStaleError(ValueError):
+    """Raised when completed statement output no longer matches current OCR."""
+
+
 _PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES = (
     DocumentStatus.ocr_ready,
     DocumentStatus.statements_ready,
@@ -38,6 +45,19 @@ _PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES = (
     DocumentStatus.indexing_failed,
     DocumentStatus.indexed,
 )
+
+
+def _non_blank_ocr_markdown():
+    without_line_whitespace = func.replace(
+        func.replace(
+            func.replace(DocumentArtifact.ocr_markdown, "\n", ""),
+            "\r",
+            "",
+        ),
+        "\t",
+        "",
+    )
+    return func.length(func.trim(without_line_whitespace)) > 0
 
 
 def statement_extraction_progress(
@@ -285,29 +305,27 @@ class DocumentPipelineStateService:
         document_id: UUID,
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
+        expected_source: ArtifactSourceDigests,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         """Store statements only if they match the current OCR artifact.
 
         On success, stale RAG manifest/chunks are removed because chunking depends
-        on the statement index. Markdown mismatch fails before destructive writes.
+        on the statement index. The source claim and destructive writes share the
+        caller's transaction.
         """
 
+        if not await self._claim_statement_publication_source(
+            document_id=document_id,
+            expected_source=expected_source,
+        ):
+            await self._raise_statement_source_claim_failure(document_id)
         document = await self.session.get(Document, document_id)
         if document is None:
-            raise DocumentPipelineDocumentMissing(
-                f"Document {document_id} was not found."
+            raise DocumentPipelineStateInvariantError(
+                f"Document {document_id} source row was claimed for statement "
+                "publication but its document could not be loaded."
             )
-
-        artifact = await DocumentArtifactRepository(
-            self.session
-        ).get_required_ocr_markdown_artifact(document_id)
-        if artifact.ocr_markdown != ocr_markdown:
-            raise ValueError(
-                f"Document {document_id} statement storage OCR markdown does not "
-                "match the stored artifact."
-            )
-        artifact.rag_manifest_json = None
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
@@ -321,3 +339,90 @@ class DocumentPipelineStateService:
         await self.session.flush()
         await self.session.refresh(document)
         return document
+
+    async def _claim_statement_publication_source(
+        self,
+        *,
+        document_id: UUID,
+        expected_source: ArtifactSourceDigests,
+    ) -> bool:
+        """Claim the exact OCR source row and invalidate its RAG manifest."""
+
+        markdown_matches = (
+            DocumentArtifact.ocr_markdown_sha256.is_(None)
+            if expected_source.ocr_markdown_sha256 is None
+            else DocumentArtifact.ocr_markdown_sha256
+            == expected_source.ocr_markdown_sha256
+        )
+        blocks_match = (
+            DocumentArtifact.ocr_blocks_sha256.is_(None)
+            if expected_source.ocr_blocks_sha256 is None
+            else DocumentArtifact.ocr_blocks_sha256 == expected_source.ocr_blocks_sha256
+        )
+        pdf_matches = (
+            DocumentArtifact.source_pdf_sha256.is_(None)
+            if expected_source.source_pdf_sha256 is None
+            else DocumentArtifact.source_pdf_sha256 == expected_source.source_pdf_sha256
+        )
+        claim = await self.session.execute(
+            update(DocumentArtifact)
+            .where(
+                DocumentArtifact.document_id == document_id,
+                func.length(DocumentArtifact.source_pdf) > 0,
+                _non_blank_ocr_markdown(),
+                DocumentArtifact.ocr_blocks_json.is_not(None),
+                DocumentArtifact.ocr_blocks_json != JSON.NULL,
+                markdown_matches,
+                blocks_match,
+                pdf_matches,
+            )
+            .values(rag_manifest_json=None)
+        )
+        return dml_rowcount(claim) == 1
+
+    async def _raise_statement_source_claim_failure(self, document_id: UUID) -> None:
+        """Diagnose a failed claim without hydrating large artifact payloads."""
+
+        document_exists = await self.session.scalar(
+            select(Document.id).where(Document.id == document_id)
+        )
+        if document_exists is None:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
+        source = (
+            await self.session.execute(
+                select(
+                    _non_blank_ocr_markdown().label("has_ocr_markdown"),
+                    and_(
+                        DocumentArtifact.ocr_blocks_json.is_not(None),
+                        DocumentArtifact.ocr_blocks_json != JSON.NULL,
+                    ).label("has_ocr_blocks"),
+                    (func.length(DocumentArtifact.source_pdf) > 0).label(
+                        "has_source_pdf"
+                    ),
+                ).where(DocumentArtifact.document_id == document_id)
+            )
+        ).one_or_none()
+        if source is None:
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available "
+                "with OCR markdown."
+            )
+        if not source.has_ocr_markdown:
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available "
+                "with OCR markdown."
+            )
+        if not source.has_ocr_blocks:
+            raise ValueError(
+                f"Document {document_id} does not have OCR blocks available."
+            )
+        if not source.has_source_pdf:
+            raise ValueError(
+                f"Document {document_id} does not have source PDF bytes available."
+            )
+        raise StatementPublicationSourceStaleError(
+            f"Statement output for document {document_id} does not match the "
+            "current OCR source hashes."
+        )

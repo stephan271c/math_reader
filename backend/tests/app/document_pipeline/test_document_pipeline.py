@@ -40,7 +40,10 @@ from doc_processing.extraction.contracts import (
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceSnapshot,
+    ArtifactSourceDigests,
+)
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
@@ -121,10 +124,16 @@ async def test_document_pipeline_service_stores_statement_outputs(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.source_pdf is not None
+        expected_publication_source = ArtifactSourceDigests(
+            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+            source_pdf_sha256=artifact.source_pdf_sha256,
+        )
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
     stored_projections: list[AppResolvedStatements] = []
+    stored_sources: list[ArtifactSourceDigests] = []
     indexed_projections: list[AppResolvedStatements] = []
     row_builder_projections: list[AppResolvedStatements] = []
     sanitized_projections: list[AppResolvedStatements] = []
@@ -144,6 +153,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert isinstance(app_resolved_statements, AppResolvedStatements)
         stored_statement_markdown.append(kwargs["ocr_markdown"])
         stored_projections.append(app_resolved_statements)
+        stored_sources.append(kwargs["expected_source"])
         return await original_store_statement_success(self, *args, **kwargs)
 
     async def spy_replace_for_document(self, *args, **kwargs):
@@ -252,6 +262,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     }
     assert result == 1
     assert stored_statement_markdown == [source_markdown]
+    assert stored_sources == [expected_publication_source]
     assert indexed_statement_markdown == [source_markdown]
     assert len(sanitized_projections) == 1
     projection = sanitized_projections[0]

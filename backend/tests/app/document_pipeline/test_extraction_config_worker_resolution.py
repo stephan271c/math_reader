@@ -19,6 +19,7 @@ from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
@@ -414,12 +415,19 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         ):
             payload = {"statements": [], "summary": {}}
             async with self.session_factory() as session:
+                artifact = await session.get(DocumentArtifact, document_id)
+                assert artifact is not None
                 await DocumentPipelineStateService(session).store_statement_success(
                     document_id=document_id,
                     app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                         payload
                     ),
                     ocr_markdown="# Parsed OCR",
+                    expected_source=ArtifactSourceDigests(
+                        ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+                        ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+                        source_pdf_sha256=artifact.source_pdf_sha256,
+                    ),
                 )
                 await session.commit()
             return {"resolved_statements": payload}

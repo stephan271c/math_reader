@@ -12,6 +12,7 @@ from app.documents.repositories.artifacts import (
     DocumentPdfLineIndexUnavailableError,
     set_artifact_source_hashes,
 )
+from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.observability.queries import ObservabilityQueryService
@@ -153,6 +154,49 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in event_by_type
     assert (
         "document_pipeline.statement_extraction.source_ocr.failed" not in event_by_type
+    )
+
+
+async def test_stale_statement_storage_is_observed_as_skipped(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+
+    async def reject_stale_storage(self, **kwargs):
+        del self, kwargs
+        raise StatementPublicationSourceStaleError("older source snapshot")
+
+    monkeypatch.setattr(
+        StatementExtractionService,
+        "_store_resolved_statements",
+        reject_stale_storage,
+    )
+
+    with pytest.raises(StatementPublicationSourceStaleError):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+            extraction_payloads=[_empty_normalized_extraction_payload()],
+        )
+
+    events = await _statement_observability_events(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    skipped = by_type[
+        "document_pipeline.statement_extraction.resolved_statements.skipped"
+    ]
+    assert skipped.status == "skipped"
+    assert skipped.payload_json["stale_source"] is True
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.failed"
+        not in by_type
     )
 
 

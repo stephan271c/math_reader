@@ -18,6 +18,7 @@ from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
+    StatementPublicationSourceStaleError,
 )
 from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
@@ -202,6 +203,8 @@ async def process_document_statements(
             correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
+        return PipelineTaskOutcome.SKIPPED
+    except StatementPublicationSourceStaleError:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
         # Preserve lifecycle failure observability by re-raising after the

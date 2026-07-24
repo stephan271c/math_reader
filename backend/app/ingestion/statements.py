@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
+    StatementPublicationSourceStaleError,
     statement_extraction_progress,
 )
 from app.documents.ocr_source import (
@@ -30,7 +31,10 @@ from app.ingestion.tex_observability import (
     record_tex_source_outcomes,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.stage_recorder import run_observed_stage
+from app.observability.stage_recorder import (
+    ObservedStageExceptionStatus,
+    run_observed_stage,
+)
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import (
@@ -38,6 +42,7 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 
 logger = logging.getLogger(__name__)
@@ -217,9 +222,24 @@ class StatementExtractionService:
                 document_id=document_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
+                expected_source=ArtifactSourceDigests(
+                    ocr_markdown_sha256=(source_ocr.ocr_source.ocr_markdown_sha256),
+                    ocr_blocks_sha256=source_ocr.ocr_source.ocr_blocks_sha256,
+                    source_pdf_sha256=source_ocr.ocr_source.source_pdf_sha256,
+                ),
             ),
             completed_payload=lambda value: {"statement_count": value},
             failed_message="Statement extraction resolved statement storage failed.",
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=StatementPublicationSourceStaleError,
+                    status="skipped",
+                    message=(
+                        "Statement storage skipped because its OCR source is stale."
+                    ),
+                    payload={"stale_source": True},
+                ),
+            ),
         )
         return statement_count
 
@@ -229,6 +249,7 @@ class StatementExtractionService:
         document_id: UUID,
         result: StatementPipelineResult,
         ocr_markdown: str,
+        expected_source: ArtifactSourceDigests,
     ) -> int:
         async with self.session_factory() as session:
             app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
@@ -238,6 +259,7 @@ class StatementExtractionService:
                 document_id=document_id,
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
+                expected_source=expected_source,
             )
             await session.commit()
             return len(app_resolved_statements.statement_rows())
