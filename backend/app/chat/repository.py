@@ -30,13 +30,17 @@ from app.chat.models import (
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.types import PdfChatContextBaseline
+from app.chat.context.types import (
+    ChatContextBaselineInvalidError,
+    PdfChatContextBaseline,
+)
 from app.chat.context.events.registry import context_event_order, is_context_event
 from app.chat.context.generated_types import (
     FrozenGeneratedContextMessage,
     PersistableGeneratedContextMessageDraft,
 )
 from app.chat.context.generated_metadata import GeneratedContextMetadata
+from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
     ChatMessageMetadata,
@@ -47,8 +51,6 @@ from app.chat.context.selection_types import (
 )
 from app.chat.context.generated_records import (
     GeneratedContextInvariantError,
-    GeneratedContextRecord,
-    generated_context_record_order_key,
     required_generated_context_record_from_message,
 )
 from app.chat.context.generated_snapshots import (
@@ -72,7 +74,6 @@ from app.chat.thread_workspace_state import (
     ThreadWorkspaceStateInvariantError,
     empty_thread_workspace_state,
     reconcile_project_documents,
-    thread_metadata_dict,
     thread_metadata_mapping,
     workspace_state_from_input,
     workspace_state_from_metadata,
@@ -273,20 +274,33 @@ class ChatRepository:
 
         fork_base_title, fork_index = await self._next_fork_identity(source_thread)
         fork_title = _fork_title(fork_base_title, fork_index)
-        metadata = thread_metadata_dict(source_thread.metadata_json)
-        metadata.update(
-            {
-                FORK_BASE_TITLE_METADATA_KEY: fork_base_title,
-                FORK_INDEX_METADATA_KEY: fork_index,
-                FORK_NAMING_BASE_TITLE_METADATA_KEY: fork_base_title,
-                FORK_SOURCE_THREAD_ID_METADATA_KEY: str(source_thread_id),
-                FORK_SOURCE_MESSAGE_ID_METADATA_KEY: str(assistant_message.id),
-            }
+        source_metadata = thread_metadata_mapping(source_thread.metadata_json)
+        if "context_baseline" not in source_metadata:
+            raise ChatContextBaselineInvalidError(
+                "Persisted chat context baseline metadata is missing for fork."
+            )
+        baseline = PdfChatContextBaseline.from_metadata(
+            source_metadata["context_baseline"]
         )
+        fork_document_snapshots = _project_document_snapshots_for_fork_prefix(
+            baseline=baseline,
+            owned_context_rows=owned_context_rows,
+        )
+        metadata = {
+            "context_baseline": baseline.to_metadata(),
+            PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY: (
+                project_document_snapshot_ledger_to_metadata(fork_document_snapshots)
+            ),
+            FORK_BASE_TITLE_METADATA_KEY: fork_base_title,
+            FORK_INDEX_METADATA_KEY: fork_index,
+            FORK_NAMING_BASE_TITLE_METADATA_KEY: fork_base_title,
+            FORK_SOURCE_THREAD_ID_METADATA_KEY: str(source_thread_id),
+            FORK_SOURCE_MESSAGE_ID_METADATA_KEY: str(assistant_message.id),
+        }
         forked_thread = ChatThread(
             project_id=source_thread.project_id,
             title=fork_title,
-            metadata_json=deepcopy(metadata),
+            metadata_json=metadata,
         )
         self.session.add(forked_thread)
         await self.session.flush()
@@ -824,34 +838,6 @@ class ChatRepository:
             )
         return [messages_by_id[message_id] for message_id in message_ids]
 
-    async def list_generated_context_records_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-    ) -> list[GeneratedContextRecord]:
-        """Load generated context sidecars attached to one human message."""
-
-        result = await self.session.scalars(
-            _generated_context_messages_select(thread_id)
-            .where(ChatMessage.context_human_message_id == human_message_id)
-            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-        )
-        entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []
-        for message in result.all():
-            record = required_generated_context_record_from_message(message)
-            entries.append((message, record))
-        return [
-            record
-            for message, record in sorted(
-                entries,
-                key=lambda entry: generated_context_record_order_key(
-                    entry[1],
-                    message_id=entry[0].id,
-                ),
-            )
-        ]
-
     async def list_project_document_context_for_human_turn(
         self,
         *,
@@ -999,25 +985,6 @@ class ChatRepository:
                 "Reading-position SQL query hydrated a different event snapshot."
             )
         return record.snapshot.current_pdf
-
-    async def list_project_document_generated_context_records(
-        self,
-        *,
-        thread_id: UUID,
-    ) -> list[GeneratedContextRecord]:
-        result = await self.session.scalars(
-            _generated_context_messages_select(thread_id)
-            .where(
-                ChatMessage.context_event.in_(
-                    ("project_document_added", "project_document_changed")
-                )
-            )
-            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-        )
-        records: list[GeneratedContextRecord] = []
-        for message in result.all():
-            records.append(required_generated_context_record_from_message(message))
-        return records
 
     async def create_message(
         self,
@@ -1298,6 +1265,37 @@ def _forked_message_metadata(
     if target_producer_id is not None:
         canonical_ref["producer_assistant_run_id"] = str(target_producer_id)
     return metadata
+
+
+def _project_document_snapshots_for_fork_prefix(
+    *,
+    baseline: PdfChatContextBaseline,
+    owned_context_rows: Sequence[ChatMessage],
+) -> tuple[ProjectDocumentSnapshot, ...]:
+    """Rebuild the fork ledger from its baseline and copied event prefix."""
+
+    snapshots_by_id = {
+        snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
+    }
+    ordered_ids = list(snapshots_by_id)
+    for message in owned_context_rows:
+        event = message.context_event
+        if event not in {"project_document_added", "project_document_changed"}:
+            continue
+        snapshot = hydrate_generated_context_snapshot(
+            cast(ContextEvent, event),
+            message.metadata_json,
+        )
+        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
+            raise GeneratedContextInvariantError(
+                "Fork project-document context hydrated a different variant."
+            )
+        for project_document_event in snapshot.project_document_events:
+            document = project_document_event.snapshot
+            if document.id not in snapshots_by_id:
+                ordered_ids.append(document.id)
+            snapshots_by_id[document.id] = document
+    return tuple(snapshots_by_id[document_id] for document_id in ordered_ids)
 
 
 def _generated_context_message_filters(

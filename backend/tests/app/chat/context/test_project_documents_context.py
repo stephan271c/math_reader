@@ -1,22 +1,14 @@
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 
 from app.chat.context import project_documents as project_documents_module
 from app.chat.context import rendering as rendering_module
-from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated_records import GeneratedContextRecord
-from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
-from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import (
-    latest_project_document_snapshots,
     project_document_context_diff,
     project_documents_context_from_snapshots,
 )
 from app.chat.context.rendering import render_project_documents_context
-from app.chat.context.types import PdfChatContextBaseline
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
@@ -49,16 +41,6 @@ def _snapshot(
         source_pdf_sha256=source_pdf_sha256,
         ocr_markdown_sha256=ocr_markdown_sha256,
         ocr_blocks_sha256=ocr_blocks_sha256,
-    )
-
-
-def _baseline(
-    snapshots: list[ProjectDocumentSnapshot] | None = None,
-) -> PdfChatContextBaseline:
-    return PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
-        project_document_snapshots=tuple(snapshots or []),
-        initial_current_pdf=CurrentPdfContext(),
     )
 
 
@@ -199,39 +181,3 @@ def test_project_document_context_diff_uses_only_bounded_known_snapshots() -> No
 
     assert [event.snapshot.id for event in diff.added] == [document.id]
     assert diff.changed == ()
-
-
-async def test_project_document_context_diff_uses_latest_generated_snapshots() -> None:
-    baseline_unchanged = _snapshot("baseline", title="Baseline.pdf")
-    generated_before = _snapshot("generated", title="Generated.pdf")
-    generated_after = _snapshot(
-        "generated",
-        title="Generated.pdf",
-        ocr_markdown_sha256="new-ocr",
-    )
-    added = _snapshot("added", title="Added.pdf")
-    prior_human_id = uuid4()
-    prior_record = GeneratedContextRecord(
-        human_message_id=prior_human_id,
-        snapshot=ProjectDocumentsContextSnapshot(
-            event="project_document_added",
-            project_document_events=(
-                ProjectDocumentContextEvent(
-                    snapshot=generated_before,
-                    model_status="no_ocr_markdown",
-                ),
-            ),
-        ),
-    )
-    known_snapshots = latest_project_document_snapshots(
-        baseline=_baseline([baseline_unchanged]),
-        generated_context_records=(prior_record,),
-    )
-    diff = project_document_context_diff(
-        known_snapshots=tuple(known_snapshots.values()),
-        documents=(baseline_unchanged, generated_after, added),
-    )
-
-    assert [event.snapshot.id for event in diff.added] == ["added"]
-    assert [event.snapshot.id for event in diff.changed] == ["generated"]
-    assert diff.changed[0].model_status == "ocr_markdown_no_rag_chunks"

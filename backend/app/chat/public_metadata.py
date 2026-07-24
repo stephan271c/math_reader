@@ -12,8 +12,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
-    TypeAdapter,
-    ValidationError,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -381,8 +380,6 @@ PublicUiPart = Annotated[
     Field(discriminator="type"),
 ]
 
-_public_ui_part_adapter = TypeAdapter(PublicUiPart)
-
 
 class CurrentChatMessageMetadataInvalidError(RuntimeError):
     """Raised when versioned app-written metadata is mechanically malformed."""
@@ -401,29 +398,38 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     )
     citation_context: PublicCitationContext | MISSING = MISSING
 
+    @field_serializer("selections", "ui_parts", "citation_context")
+    def _serialize_projected_payload(self, value: object) -> object:
+        """Serialize the already-allowlisted payload without re-validating it."""
+
+        return value
+
 
 def project_public_chat_message_metadata(
     *,
     role: ChatMessageRole,
     metadata: object,
 ) -> PublicChatMessageMetadata | None:
-    """Project one closed privacy allowlist for current and legacy rows.
-
-    Versioned current rows take the mechanical trusted projection. Unversioned
-    rows are the evidenced compatibility domain and retain member-by-member
-    salvage. The internal version discriminator is never part of the public DTO.
-    """
+    """Project the current canonical metadata format through a closed allowlist."""
 
     if not isinstance(metadata, Mapping):
         return None
+    public_keys = (
+        {"selections"}
+        if role == ChatMessageRole.human
+        else {"ui_parts", "citation_context"}
+        if role == ChatMessageRole.ai
+        else set()
+    )
+    if not public_keys.intersection(metadata):
+        return None
+
     schema_version = metadata.get(CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY)
-    if schema_version == CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION:
-        return _project_current_chat_message_metadata(role=role, metadata=metadata)
-    if CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY in metadata:
+    if schema_version != CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION:
         raise CurrentChatMessageMetadataInvalidError(
             f"Unsupported chat message metadata schema version {schema_version!r}."
         )
-    return _project_legacy_chat_message_metadata(role=role, metadata=metadata)
+    return _project_current_chat_message_metadata(role=role, metadata=metadata)
 
 
 def _project_current_chat_message_metadata(
@@ -432,10 +438,8 @@ def _project_current_chat_message_metadata(
     metadata: Mapping[object, object],
 ) -> PublicChatMessageMetadata | None:
     if role == ChatMessageRole.human:
-        if "selections" not in metadata:
-            return None
         selections = [
-            _current_public_selection(selection)
+            _project_selection(selection)
             for selection in _current_list(metadata["selections"], "selections")
         ]
         if not selections:
@@ -443,273 +447,218 @@ def _project_current_chat_message_metadata(
                 "Current human selections must not be empty."
             )
         return PublicChatMessageMetadata.model_construct(selections=selections)
-    if role != ChatMessageRole.ai:
-        return None
 
-    ui_parts = None
+    values: dict[str, object] = {}
     if "ui_parts" in metadata:
         raw_parts = _current_list(metadata["ui_parts"], "ui_parts")
         if not raw_parts:
             raise CurrentChatMessageMetadataInvalidError(
                 "Current assistant UI parts must not be empty."
             )
-        ui_parts = [_current_public_ui_part(part) for part in raw_parts]
-    citation_context = (
-        _current_public_citation_context(metadata["citation_context"])
-        if "citation_context" in metadata
-        else None
-    )
-    if ui_parts is None and citation_context is None:
-        return None
-    values: dict[str, object] = {}
-    if ui_parts is not None:
-        values["ui_parts"] = ui_parts
-    if citation_context is not None:
-        values["citation_context"] = citation_context
-    return PublicChatMessageMetadata.model_construct(**cast(Any, values))
+        values["ui_parts"] = [_project_ui_part(part) for part in raw_parts]
+    if "citation_context" in metadata:
+        values["citation_context"] = _project_public_fields(
+            PublicCitationContext,
+            metadata["citation_context"],
+            label="citation context",
+        )
+    return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
 
 
-def _project_legacy_chat_message_metadata(
-    *,
-    role: ChatMessageRole,
-    metadata: Mapping[object, object],
-) -> PublicChatMessageMetadata | None:
-    if role == ChatMessageRole.human:
-        selections = _project_public_selections(metadata.get("selections"))
-        return PublicChatMessageMetadata(selections=selections) if selections else None
-    if role != ChatMessageRole.ai:
-        return None
-
-    ui_parts = _project_public_ui_parts(metadata.get("ui_parts"))
-    citation_context = _project_public_citation_context(
-        metadata.get("citation_context")
-    )
-    if citation_context is None:
-        return PublicChatMessageMetadata(ui_parts=ui_parts) if ui_parts else None
-    if not ui_parts:
-        return PublicChatMessageMetadata(citation_context=citation_context)
-    return PublicChatMessageMetadata(
-        ui_parts=ui_parts, citation_context=citation_context
-    )
-
-
-def _current_public_selection(value: object) -> PublicChatSelection:
+def _project_selection(value: object) -> dict[str, object]:
     selection = _current_mapping(value, "selection")
-    _require_current_keys(
-        selection,
-        required={"document_id", "pages", "text"},
-        optional={
-            "document_title",
-            "raw_pdf_text",
-            "source_offsets",
-            "sentence_indices",
-            "statements",
-            "selection_expansion",
-        },
-        label="selection",
-    )
     pages = [
-        _current_public_selection_page(page)
-        for page in _current_list(selection["pages"], "selection.pages")
+        _project_selection_page(page)
+        for page in _current_list(
+            _required_member(selection, "pages", "selection"),
+            "selection.pages",
+        )
     ]
-    values: dict[str, object] = {
-        "document_id": selection["document_id"],
-        "pages": pages,
-        "text": selection["text"],
-    }
-    if "document_title" in selection:
-        values["document_title"] = selection["document_title"]
-    return PublicChatSelection.model_construct(**cast(Any, values))
-
-
-def _current_public_selection_page(value: object) -> PublicChatSelectionPage:
-    page = _current_mapping(value, "selection page")
-    _require_current_keys(
-        page,
-        required={"page_index", "rects"},
-        label="selection page",
+    return _project_public_fields(
+        PublicChatSelection,
+        selection,
+        label="selection",
+        overrides={"pages": pages},
     )
+
+
+def _project_selection_page(value: object) -> dict[str, object]:
+    page = _current_mapping(value, "selection page")
     rects = [
-        _construct_current_model(
+        _project_public_fields(
             PublicChatSelectionRect,
             rect,
-            required={"x0", "y0", "x1", "y1"},
             label="selection rectangle",
         )
-        for rect in _current_list(page["rects"], "selection page rects")
+        for rect in _current_list(
+            _required_member(page, "rects", "selection page"),
+            "selection page rects",
+        )
     ]
     if not rects:
         raise CurrentChatMessageMetadataInvalidError(
             "Current selection pages must contain rectangles."
         )
-    return PublicChatSelectionPage.model_construct(
-        page_index=page["page_index"],
-        rects=rects,
+    return _project_public_fields(
+        PublicChatSelectionPage,
+        page,
+        label="selection page",
+        overrides={"rects": rects},
     )
 
 
-def _current_public_citation_context(value: object) -> PublicCitationContext:
-    return _construct_current_model(
-        PublicCitationContext,
-        value,
-        required={"current_pdf_document_id"},
-        label="citation context",
-    )
-
-
-def _current_public_ui_part(value: object) -> PublicUiPart:
+def _project_ui_part(value: object) -> dict[str, object]:
     part = _current_mapping(value, "assistant UI part")
     part_type = part.get("type")
     if part_type == "step-start":
-        return _construct_current_model(
+        return _project_public_fields(
             PublicStepStartPart,
             part,
-            required={"type"},
             label="step-start part",
         )
-    if part_type in {
+    if part_type == "text":
+        return _project_public_fields(PublicTextPart, part, label="text part")
+    if part_type == "reasoning":
+        return _project_public_fields(
+            PublicReasoningPart,
+            part,
+            label="reasoning part",
+        )
+    if isinstance(part_type, str) and part_type in {
         "tool-list_project_documents",
         "tool-retrieve_project_context",
         "tool-read_file",
         "tool-statement_search",
     }:
-        return _current_public_tool_part(part, cast(str, part_type))
+        return _project_tool_part(part, part_type)
     if part_type == "data-statement-search-source":
-        return _current_statement_search_source_part(part)
+        return _project_statement_search_source_part(part)
     if part_type == "data-rag-sources":
-        return _current_rag_sources_part(part)
+        return _project_rag_sources_part(part)
     raise CurrentChatMessageMetadataInvalidError(
         f"Unsupported current assistant UI part type {part_type!r}."
     )
 
 
-def _current_public_tool_part(
+def _project_tool_part(
     part: Mapping[object, object],
     part_type: str,
-) -> PublicUiPart:
+) -> dict[str, object]:
     state = part.get("state")
-    required = {"type", "toolCallId", "state", "input", "title"}
-    if state == "output-available":
-        required.add("output")
-    elif state == "output-error":
-        required.add("errorText")
-    elif state != "input-available":
+    if state not in {"input-available", "output-available", "output-error"}:
         raise CurrentChatMessageMetadataInvalidError(
             f"Unsupported current tool part state {state!r}."
         )
 
-    input_model: BaseModel
+    raw_input = _required_member(part, "input", f"{part_type} part")
     output: object = None
     if part_type == "tool-list_project_documents":
-        input_model = _construct_current_model(
+        tool_input = _project_public_fields(
             PublicNoToolInput,
-            part["input"],
-            required=set(),
+            raw_input,
             label="list-project-documents input",
         )
         if state == "output-available":
             output = [
-                _construct_current_model(
+                _project_public_fields(
                     PublicProjectDocumentSummary,
                     item,
-                    required={"id", "title", "status"},
                     label="project document summary",
                 )
-                for item in _current_list(part["output"], "project document output")
+                for item in _current_list(
+                    _required_member(part, "output", f"{part_type} part"),
+                    "project document output",
+                )
             ]
-        model_types = {
-            "input-available": PublicListProjectDocumentsInputPart,
-            "output-available": PublicListProjectDocumentsOutputPart,
-            "output-error": PublicListProjectDocumentsErrorPart,
-        }
+        if state == "input-available":
+            model_type = PublicListProjectDocumentsInputPart
+        elif state == "output-available":
+            model_type = PublicListProjectDocumentsOutputPart
+        else:
+            model_type = PublicListProjectDocumentsErrorPart
     elif part_type == "tool-retrieve_project_context":
-        input_model = _construct_current_model(
+        tool_input = _project_public_fields(
             PublicRetrieveProjectContextInput,
-            part["input"],
-            required={"query"},
-            optional={"scope", "document_id", "limit"},
+            raw_input,
             label="retrieve-project-context input",
         )
         if state == "output-available":
             output = [
-                _current_retrieval_result(item)
-                for item in _current_list(part["output"], "retrieval output")
+                _project_retrieval_result(item)
+                for item in _current_list(
+                    _required_member(part, "output", f"{part_type} part"),
+                    "retrieval output",
+                )
             ]
-        model_types = {
-            "input-available": PublicRetrieveProjectContextInputPart,
-            "output-available": PublicRetrieveProjectContextOutputPart,
-            "output-error": PublicRetrieveProjectContextErrorPart,
-        }
+        if state == "input-available":
+            model_type = PublicRetrieveProjectContextInputPart
+        elif state == "output-available":
+            model_type = PublicRetrieveProjectContextOutputPart
+        else:
+            model_type = PublicRetrieveProjectContextErrorPart
     elif part_type == "tool-read_file":
-        input_model = _construct_current_model(
+        tool_input = _project_public_fields(
             PublicReadFileInput,
-            part["input"],
-            required=set(),
-            optional={"document_id", "offset", "limit"},
+            raw_input,
             label="read-file input",
         )
         if state == "output-available":
-            output = _current_document_markdown_read(part["output"])
-        model_types = {
-            "input-available": PublicReadFileInputPart,
-            "output-available": PublicReadFileOutputPart,
-            "output-error": PublicReadFileErrorPart,
-        }
+            output = _project_public_fields(
+                PublicDocumentMarkdownRead,
+                _required_member(part, "output", f"{part_type} part"),
+                label="document markdown read",
+            )
+        if state == "input-available":
+            model_type = PublicReadFileInputPart
+        elif state == "output-available":
+            model_type = PublicReadFileOutputPart
+        else:
+            model_type = PublicReadFileErrorPart
     else:
-        input_model = _construct_current_model(
+        tool_input = _project_public_fields(
             PublicStatementSearchInput,
-            part["input"],
-            required={"query"},
-            optional={"document_id"},
+            raw_input,
             label="statement-search input",
         )
-        if state == "output-available" and part["output"] is not None:
-            output = _current_statement_search_result(part["output"])
-        model_types = {
-            "input-available": PublicStatementSearchInputPart,
-            "output-available": PublicStatementSearchOutputPart,
-            "output-error": PublicStatementSearchErrorPart,
-        }
+        if state == "output-available":
+            raw_output = _required_member(part, "output", f"{part_type} part")
+            output = (
+                None if raw_output is None else _project_statement_result(raw_output)
+            )
+        if state == "input-available":
+            model_type = PublicStatementSearchInputPart
+        elif state == "output-available":
+            model_type = PublicStatementSearchOutputPart
+        else:
+            model_type = PublicStatementSearchErrorPart
 
-    overrides: dict[str, object] = {"input": input_model}
+    overrides: dict[str, object] = {"input": tool_input}
     if state == "output-available":
         overrides["output"] = output
-    return _construct_current_model(
-        model_types[cast(str, state)],
+    return _project_public_fields(
+        model_type,
         part,
-        required=required,
         label=f"{part_type} part",
         overrides=overrides,
     )
 
 
-def _current_retrieval_result(value: object) -> PublicRetrievalResult:
+def _project_retrieval_result(value: object) -> dict[str, object]:
     result = _current_mapping(value, "retrieval result")
-    required = {
-        "document_id",
-        "document_title",
-        "document_ref",
-        "chunk_id",
-        "source_ref",
-        "citation_id",
-        "score",
-        "text",
-        "markdown_location",
-        "statements",
-    }
-    return _construct_current_model(
+    return _project_public_fields(
         PublicRetrievalResult,
         result,
-        required=required,
         label="retrieval result",
         overrides={
-            "markdown_location": _current_statement_markdown_location(
-                result["markdown_location"]
+            "markdown_location": _project_public_fields(
+                PublicStatementMarkdownLocation,
+                _required_member(result, "markdown_location", "retrieval result"),
+                label="statement markdown location",
             ),
             "statements": [
-                _current_retrieval_statement(item)
+                _project_retrieval_statement(item)
                 for item in _current_list(
-                    result["statements"],
+                    _required_member(result, "statements", "retrieval result"),
                     "retrieval statements",
                 )
             ],
@@ -717,253 +666,200 @@ def _current_retrieval_result(value: object) -> PublicRetrievalResult:
     )
 
 
-def _current_retrieval_statement(value: object) -> PublicRetrievalStatementResult:
+def _project_retrieval_statement(value: object) -> dict[str, object]:
     statement = _current_mapping(value, "retrieval statement")
-    return _construct_current_model(
+    return _project_public_fields(
         PublicRetrievalStatementResult,
         statement,
-        required={
-            "name",
-            "statement_type",
-            "author_label",
-            "system_number",
-            "statement",
-            "proof",
-            "reference_names",
-            "used_by_names",
-            "markdown_location",
-            "proof_markdown_location",
-        },
         label="retrieval statement",
         overrides={
-            "markdown_location": _current_retrieval_markdown_location(
-                statement["markdown_location"]
+            "markdown_location": _project_public_fields(
+                PublicRetrievalStatementMarkdownLocation,
+                _required_member(
+                    statement,
+                    "markdown_location",
+                    "retrieval statement",
+                ),
+                label="retrieval statement markdown location",
             ),
-            "proof_markdown_location": _current_retrieval_markdown_location(
-                statement["proof_markdown_location"]
+            "proof_markdown_location": _project_public_fields(
+                PublicRetrievalStatementMarkdownLocation,
+                _required_member(
+                    statement,
+                    "proof_markdown_location",
+                    "retrieval statement",
+                ),
+                label="retrieval statement proof markdown location",
             ),
         },
     )
 
 
-def _current_retrieval_markdown_location(
-    value: object,
-) -> PublicRetrievalStatementMarkdownLocation:
-    return _construct_current_model(
-        PublicRetrievalStatementMarkdownLocation,
-        value,
-        required={"start_line", "end_line"},
-        optional={"start_offset", "end_offset"},
-        label="retrieval statement markdown location",
-    )
-
-
-def _current_statement_markdown_location(
-    value: object,
-) -> PublicStatementMarkdownLocation:
-    return _construct_current_model(
-        PublicStatementMarkdownLocation,
-        value,
-        required={"start_line", "end_line", "start_offset", "end_offset"},
-        label="statement markdown location",
-    )
-
-
-def _current_document_markdown_read(value: object) -> PublicDocumentMarkdownRead:
-    return _construct_current_model(
-        PublicDocumentMarkdownRead,
-        value,
-        required={
-            "document_id",
-            "title",
-            "content_type",
-            "line_numbering",
-            "offset",
-            "limit",
-            "total_lines",
-            "start_line",
-            "end_line",
-            "has_more",
-            "next_offset",
-            "truncated_by",
-            "text",
-        },
-        label="document markdown read",
-    )
-
-
-def _current_statement_search_result(value: object) -> PublicStatementSearchResult:
+def _project_statement_result(value: object) -> dict[str, object]:
     result = _current_mapping(value, "statement-search result")
-    return _construct_current_model(
+    return _project_public_fields(
         PublicStatementSearchResult,
         result,
-        required={
-            "document_id",
-            "document_title",
-            "name",
-            "statement",
-            "proof",
-            "markdown_location",
-            "proof_markdown_location",
-            "equations",
-            "references",
-            "used_by",
-        },
         label="statement-search result",
         overrides={
-            "markdown_location": _current_statement_markdown_location(
-                result["markdown_location"]
+            "markdown_location": _project_public_fields(
+                PublicStatementMarkdownLocation,
+                _required_member(
+                    result,
+                    "markdown_location",
+                    "statement-search result",
+                ),
+                label="statement markdown location",
             ),
-            "proof_markdown_location": _current_statement_markdown_location(
-                result["proof_markdown_location"]
+            "proof_markdown_location": _project_public_fields(
+                PublicStatementMarkdownLocation,
+                _required_member(
+                    result,
+                    "proof_markdown_location",
+                    "statement-search result",
+                ),
+                label="statement proof markdown location",
             ),
         },
     )
 
 
-def _current_statement_search_source_part(
+def _project_statement_search_source_part(
     part: Mapping[object, object],
-) -> PublicStatementSearchSourcePart:
+) -> dict[str, object]:
     data = _current_mapping(part.get("data"), "statement-search source data")
     targets = [
-        _construct_current_model(
+        _project_public_fields(
             PublicStatementSearchSourceTarget,
             target,
-            required={"kind", "label", "page_indices", "line_regions", "pdf_regions"},
             label="statement-search source target",
-            overrides=_current_source_geometry(target),
+            overrides=_project_source_geometry(target),
         )
-        for target in _current_list(data["targets"], "statement-search targets")
+        for target in _current_list(
+            _required_member(data, "targets", "statement-search source data"),
+            "statement-search targets",
+        )
     ]
-    data_model = _construct_current_model(
+    public_data = _project_public_fields(
         PublicStatementSearchSourceData,
         data,
-        required={
-            "toolCallId",
-            "document_id",
-            "document_title",
-            "statement_index",
-            "name",
-            "targets",
-        },
         label="statement-search source data",
         overrides={"targets": targets},
     )
-    return _construct_current_model(
+    return _project_public_fields(
         PublicStatementSearchSourcePart,
         part,
-        required={"type", "data"},
-        optional={"id"},
         label="statement-search source part",
-        overrides={"data": data_model},
+        overrides={"data": public_data},
     )
 
 
-def _current_rag_sources_part(
+def _project_rag_sources_part(
     part: Mapping[object, object],
-) -> PublicRagSourcesPart:
+) -> dict[str, object]:
     data = _current_mapping(part.get("data"), "RAG sources data")
-    sources = []
-    for source_value in _current_list(data["sources"], "RAG sources"):
+    sources: list[dict[str, object]] = []
+    for source_value in _current_list(
+        _required_member(data, "sources", "RAG sources data"),
+        "RAG sources",
+    ):
         source = _current_mapping(source_value, "RAG source")
         sources.append(
-            _construct_current_model(
+            _project_public_fields(
                 PublicRagCitationSource,
                 source,
-                required={
-                    "sourceId",
-                    "sourceRef",
-                    "documentId",
-                    "documentRef",
-                    "documentTitle",
-                    "chunkId",
-                    "citationId",
-                    "title",
-                    "pageIndices",
-                    "markdownStartLine",
-                    "markdownEndLine",
-                    "line_regions",
-                    "pdf_regions",
-                    "snippet",
-                },
                 label="RAG source",
-                overrides=_current_source_geometry(source),
+                overrides=_project_source_geometry(source),
             )
         )
-    data_model = _construct_current_model(
+    public_data = _project_public_fields(
         PublicRagSourcesData,
         data,
-        required={"toolCallId", "sources"},
         label="RAG sources data",
         overrides={"sources": sources},
     )
-    return _construct_current_model(
+    return _project_public_fields(
         PublicRagSourcesPart,
         part,
-        required={"type", "data"},
-        optional={"id"},
         label="RAG sources part",
-        overrides={"data": data_model},
+        overrides={"data": public_data},
     )
 
 
-def _current_source_geometry(value: object) -> dict[str, object]:
+def _project_source_geometry(value: object) -> dict[str, object]:
     source = _current_mapping(value, "source geometry")
     return {
         "line_regions": [
-            _current_region(region, line_region=True)
-            for region in _current_list(source["line_regions"], "line regions")
+            _project_region(region, line_region=True)
+            for region in _current_list(
+                _required_member(source, "line_regions", "source geometry"),
+                "line regions",
+            )
         ],
         "pdf_regions": [
-            _current_region(region, line_region=False)
-            for region in _current_list(source["pdf_regions"], "PDF regions")
+            _project_region(region, line_region=False)
+            for region in _current_list(
+                _required_member(source, "pdf_regions", "source geometry"),
+                "PDF regions",
+            )
         ],
     }
 
 
-def _current_region(value: object, *, line_region: bool) -> dict[str, object]:
+def _project_region(value: object, *, line_region: bool) -> dict[str, object]:
     region = _current_mapping(value, "source region")
-    required = {"page_index", "bbox_2d"}
-    optional = (
-        {"global_line_index", "block_index", "line_index"} if line_region else set()
-    )
-    _require_current_keys(
-        region,
-        required=required,
-        optional=optional,
-        label="source region",
-    )
-    return {cast(str, key): region[key] for key in required | optional if key in region}
+    public_names = ["page_index", "bbox_2d"]
+    if line_region:
+        public_names.extend(("global_line_index", "block_index", "line_index"))
+    for name in ("page_index", "bbox_2d"):
+        _required_member(region, name, "source region")
+    return {name: region[name] for name in public_names if name in region}
 
 
-_CurrentModelT = TypeVar("_CurrentModelT", bound=BaseModel)
+_PublicModelT = TypeVar("_PublicModelT", bound=BaseModel)
 
 
-def _construct_current_model(
-    model_type: type[_CurrentModelT],
+def _project_public_fields(
+    model_type: type[_PublicModelT],
     value: object,
     *,
-    required: set[str],
     label: str,
-    optional: set[str] | None = None,
     overrides: Mapping[str, object] | None = None,
-) -> _CurrentModelT:
+) -> dict[str, object]:
+    """Select one DTO's declared fields without recursively validating values."""
+
     mapping = _current_mapping(value, label)
-    allowed_optional = optional or set()
-    _require_current_keys(
-        mapping,
-        required=required,
-        optional=allowed_optional,
-        label=label,
-    )
-    values = {
-        cast(str, key): mapping[key]
-        for key in required | allowed_optional
-        if key in mapping
-    }
-    if overrides:
-        values.update(overrides)
-    return model_type.model_construct(**cast(Any, values))
+    projected: dict[str, object] = {}
+    replacements = overrides or {}
+    for field_name, field in model_type.model_fields.items():
+        public_name = field.serialization_alias or field.alias or field_name
+        if field_name in replacements:
+            projected[public_name] = replacements[field_name]
+        elif public_name in mapping:
+            projected[public_name] = mapping[public_name]
+        elif field_name in mapping:
+            projected[public_name] = mapping[field_name]
+        elif field.is_required():
+            raise CurrentChatMessageMetadataInvalidError(
+                f"Current {label} is missing field {public_name!r}."
+            )
+        else:
+            default = field.get_default(call_default_factory=True)
+            if default is not MISSING:
+                projected[public_name] = default
+    return projected
+
+
+def _required_member(
+    value: Mapping[object, object],
+    name: str,
+    label: str,
+) -> object:
+    if name not in value:
+        raise CurrentChatMessageMetadataInvalidError(
+            f"Current {label} is missing field {name!r}."
+        )
+    return value[name]
 
 
 def _current_mapping(value: object, label: str) -> Mapping[object, object]:
@@ -980,103 +876,6 @@ def _current_list(value: object, label: str) -> list[object]:
             f"Current {label} must be an array."
         )
     return value
-
-
-def _require_current_keys(
-    value: Mapping[object, object],
-    *,
-    required: set[str],
-    label: str,
-    optional: set[str] | None = None,
-) -> None:
-    actual = set(value)
-    missing = required - actual
-    unexpected = actual - required - (optional or set())
-    if missing or unexpected:
-        details = []
-        if missing:
-            details.append(f"missing keys {sorted(missing)!r}")
-        if unexpected:
-            details.append(
-                f"unexpected keys {sorted((repr(key) for key in unexpected))!r}"
-            )
-        raise CurrentChatMessageMetadataInvalidError(
-            f"Current {label} has {' and '.join(details)}."
-        )
-
-
-def _project_public_selections(value: object) -> list[PublicChatSelection]:
-    if not isinstance(value, list):
-        return []
-    projected: list[PublicChatSelection] = []
-    for selection in value:
-        payload = _public_selection_payload(selection)
-        if payload is None:
-            continue
-        try:
-            projected.append(PublicChatSelection.model_validate(payload))
-        except ValidationError:
-            continue
-    return projected
-
-
-def _public_selection_payload(value: object) -> dict[str, object] | None:
-    if not isinstance(value, Mapping):
-        return None
-    pages = value.get("pages")
-    if not isinstance(pages, list):
-        return None
-    public_pages: list[dict[str, object]] = []
-    for page in pages:
-        if not isinstance(page, Mapping):
-            return None
-        rects = page.get("rects")
-        if not isinstance(rects, list):
-            return None
-        public_rects: list[dict[str, object]] = []
-        for rect in rects:
-            if not isinstance(rect, Mapping):
-                return None
-            public_rects.append(
-                {key: rect[key] for key in ("x0", "y0", "x1", "y1") if key in rect}
-            )
-        public_pages.append(
-            {
-                "page_index": page.get("page_index"),
-                "rects": public_rects,
-            }
-        )
-    payload: dict[str, object] = {
-        "document_id": value.get("document_id"),
-        "pages": public_pages,
-        "text": value.get("text"),
-    }
-    if "document_title" in value:
-        payload["document_title"] = value["document_title"]
-    return payload
-
-
-def _project_public_ui_parts(value: object) -> list[PublicUiPart]:
-    if not isinstance(value, list):
-        return []
-    projected: list[PublicUiPart] = []
-    for part in value:
-        try:
-            projected.append(_public_ui_part_adapter.validate_python(part))
-        except ValidationError:
-            continue
-    return projected
-
-
-def _project_public_citation_context(value: object) -> PublicCitationContext | None:
-    if not isinstance(value, Mapping) or "current_pdf_document_id" not in value:
-        return None
-    try:
-        return PublicCitationContext.model_validate(
-            {"current_pdf_document_id": value["current_pdf_document_id"]}
-        )
-    except ValidationError:
-        return None
 
 
 __all__ = [

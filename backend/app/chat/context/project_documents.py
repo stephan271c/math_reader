@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.model_document_status import (
@@ -18,7 +17,6 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.context.types import PdfChatContextBaseline
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
 )
@@ -201,9 +199,7 @@ def project_document_context_diff(
 
 
 def project_documents_from_turn(
-    generated_context_records: Sequence[
-        GeneratedContextRecord | ProjectDocumentContextRecord
-    ],
+    generated_context_records: Sequence[ProjectDocumentContextRecord],
     human_message_id: UUID,
     *,
     event: ContextEvent,
@@ -219,25 +215,6 @@ def project_documents_from_turn(
         ):
             events.extend(snapshot.project_document_events)
     return tuple(events)
-
-
-def latest_project_document_snapshots(
-    *,
-    baseline: PdfChatContextBaseline,
-    generated_context_records: Sequence[GeneratedContextRecord],
-) -> dict[str, ProjectDocumentSnapshot]:
-    """Build a ledger once for pre-ledger threads, then persist the result."""
-
-    snapshots = {
-        snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
-    }
-    for record in generated_context_records:
-        snapshot = record.snapshot
-        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
-            continue
-        for event in snapshot.project_document_events:
-            snapshots[event.snapshot.id] = event.snapshot
-    return snapshots
 
 
 def _ordered_documents(

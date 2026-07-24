@@ -19,7 +19,7 @@ from app.chat.context.generated_types import (
     PersistableGeneratedContextMessageDraft,
 )
 from app.chat.context.project_documents import (
-    latest_project_document_snapshots,
+    ProjectDocumentSnapshotLedgerInvalidError,
     project_document_context_diff,
     project_documents_from_turn,
 )
@@ -119,6 +119,14 @@ async def resolve_new_turn_context(
         workspace_state=workspace_state,
         document_loader=document_loader,
     )
+    mentioned_statements = await mentioned_statements_for_current_pdf(
+        session=session,
+        current_pdf=resolved_current_pdf,
+        human_content=payload.message,
+    )
+    latest_reading_position = await repository.get_latest_reading_position_context(
+        thread_id
+    )
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
@@ -129,35 +137,13 @@ async def resolve_new_turn_context(
         thread
     )
     if known_document_snapshots is None:
-        # Compatibility for pre-ledger threads: compact the historical rows once.
-        # Every subsequent read transfers only O(P) latest document snapshots.
-        historical_records = (
-            await repository.list_project_document_generated_context_records(
-                thread_id=thread_id,
-            )
-        )
-        known_document_snapshots = tuple(
-            latest_project_document_snapshots(
-                baseline=baseline,
-                generated_context_records=historical_records,
-            ).values()
-        )
-        repository.set_thread_project_document_snapshot_ledger(
-            thread,
-            snapshots=known_document_snapshots,
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger is missing."
         )
     current_document_snapshots = tuple(await document_loader.list())
     document_context_diff = project_document_context_diff(
         known_snapshots=known_document_snapshots,
         documents=current_document_snapshots,
-    )
-    mentioned_statements = await mentioned_statements_for_current_pdf(
-        session=session,
-        current_pdf=resolved_current_pdf,
-        human_content=payload.message,
-    )
-    latest_reading_position = await repository.get_latest_reading_position_context(
-        thread_id
     )
     repository.set_thread_project_document_snapshot_ledger(
         thread,
@@ -224,19 +210,8 @@ async def resolve_replay_turn_context(
         document_loader=document_loader,
     )
     if repository.get_thread_project_document_snapshot_ledger(thread) is None:
-        historical_records = (
-            await repository.list_project_document_generated_context_records(
-                thread_id=thread.id,
-            )
-        )
-        repository.set_thread_project_document_snapshot_ledger(
-            thread,
-            snapshots=tuple(
-                latest_project_document_snapshots(
-                    baseline=baseline,
-                    generated_context_records=historical_records,
-                ).values()
-            ),
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger is missing."
         )
     # Edits change user text, so statement mentions must be recomputed.
     mentioned_statements = await mentioned_statements_for_current_pdf(

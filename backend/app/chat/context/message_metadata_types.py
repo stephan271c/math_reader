@@ -20,7 +20,7 @@ class PersistedStepStartPart(TypedDict):
 
 
 class PersistedContentPart(TypedDict):
-    """Historical durable text/reasoning part accepted by public hydration."""
+    """Canonical durable text/reasoning part from completed assistant state."""
 
     type: Literal["text", "reasoning"]
     text: str

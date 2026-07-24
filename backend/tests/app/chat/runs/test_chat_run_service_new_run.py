@@ -11,6 +11,7 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
+import app.chat.runs.turn_context as chat_turn_context_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.context.selection_types import ChatSelectionSnapshot
@@ -646,7 +647,36 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     statements: list[str] = []
     flushes: list[None] = []
+    preparation_events: list[str] = []
     engine = session_factory.kw["bind"]
+
+    resolve_mentions = chat_turn_context_module.mentioned_statements_for_current_pdf
+
+    async def track_mentioned_statement_read(**kwargs: Any):
+        result = await resolve_mentions(**kwargs)
+        preparation_events.append("mentioned_statements_read")
+        return result
+
+    monkeypatch.setattr(
+        chat_turn_context_module,
+        "mentioned_statements_for_current_pdf",
+        track_mentioned_statement_read,
+    )
+    get_latest_reading_position = ChatRepository.get_latest_reading_position_context
+
+    async def track_reading_position_read(
+        self: ChatRepository,
+        queried_thread_id: UUID,
+    ):
+        result = await get_latest_reading_position(self, queried_thread_id)
+        preparation_events.append("reading_position_read")
+        return result
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_latest_reading_position_context",
+        track_reading_position_read,
+    )
 
     def capture_sql(
         _connection: object,
@@ -656,7 +686,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         _context: object,
         _executemany: object,
     ) -> None:
-        statements.append(" ".join(statement.split()))
+        normalized = " ".join(statement.split())
+        statements.append(normalized)
+        if "UPDATE chat_threads" in normalized:
+            preparation_events.append("thread_update")
 
     event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
     try:
@@ -690,9 +723,14 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     thread_updates = [
         statement for statement in statements if "UPDATE chat_threads" in statement
     ]
-    assert len(flushes) == 2
-    assert len(thread_updates) == 2
+    assert len(flushes) == 1
+    assert len(thread_updates) == 1
     assert all("metadata_json" in statement for statement in thread_updates)
+    assert preparation_events == [
+        "mentioned_statements_read",
+        "reading_position_read",
+        "thread_update",
+    ]
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context.project_id == project_id
@@ -778,6 +816,55 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert submitted_anchor.document_id == document_id
     assert submitted_anchor.selection_index == 0
     assert submitted_anchor.selected_text == "selected text"
+
+
+async def test_prepare_new_run_rolls_back_staged_context_on_post_resolution_failure(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    flushes: list[None] = []
+
+    async def fail_after_context_resolution(
+        _self: ChatRepository,
+        thread,
+        **_kwargs: object,
+    ) -> None:
+        assert "context_baseline" in thread.metadata_json
+        assert "project_document_snapshot_ledger" in thread.metadata_json
+        raise RuntimeError("injected post-context failure")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "replace_thread_workspace_state",
+        fail_after_context_resolution,
+    )
+
+    with pytest.raises(RuntimeError, match="injected post-context failure"):
+        async with session_factory() as session:
+            event.listen(
+                session.sync_session,
+                "after_flush",
+                lambda *_args: flushes.append(None),
+            )
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(),
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(message="Do not persist this turn"),
+            )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        messages = await repository.list_messages(thread_id)
+
+    assert flushes == []
+    assert thread is not None
+    assert thread.metadata_json is None
+    assert messages == []
 
 
 async def test_later_submit_edit_and_regenerate_use_only_final_commit_flush(
@@ -1063,7 +1150,6 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
 async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document(
         title="Original.pdf"
@@ -1122,17 +1208,6 @@ async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
         document.title = "Renamed.pdf"
         await session.commit()
 
-    async def fail_historical_replay(
-        *_args: object,
-        **_kwargs: object,
-    ) -> None:
-        raise AssertionError("ledger-backed turns must not replay document history")
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "list_project_document_generated_context_records",
-        fail_historical_replay,
-    )
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,

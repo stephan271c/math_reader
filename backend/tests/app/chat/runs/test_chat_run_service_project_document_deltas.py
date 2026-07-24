@@ -322,6 +322,150 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     assert len(unchanged.agent_input["messages"]) == 1
 
 
+async def test_fork_rebuilds_document_ledger_from_copied_prefix(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Document V1.pdf"
+    )
+    _, source_thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=source_thread_id,
+            payload=chat_submit_command(message="Observe V1"),
+        )
+        await _commit_and_complete_turn(
+            session,
+            thread_id=source_thread_id,
+            turn_id=first.turn_id,
+        )
+
+    await app_factory.mark_ocr_ready(
+        document_id,
+        title="Document V2.pdf",
+        ocr_markdown="Version two OCR",
+    )
+
+    async with session_factory() as session:
+        second = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=source_thread_id,
+            payload=chat_submit_command(message="Observe V2"),
+        )
+        await _commit_and_complete_turn(
+            session,
+            thread_id=source_thread_id,
+            turn_id=second.turn_id,
+        )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        source_messages = await repository.list_messages(source_thread_id)
+        assert source_thread is not None
+        first_assistant = next(
+            message
+            for message in source_messages
+            if message.role is ChatMessageRole.ai and message.turn_id == first.turn_id
+        )
+        second_assistant = next(
+            message
+            for message in source_messages
+            if message.role is ChatMessageRole.ai and message.turn_id == second.turn_id
+        )
+        source_ledger = source_thread.metadata_json["project_document_snapshot_ledger"]
+        assert source_ledger["snapshots"][0]["title"] == "Document V2.pdf"
+
+        earlier_fork = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=first_assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        tip_fork = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=second_assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        earlier_fork_id = earlier_fork.thread.id
+        tip_fork_id = tip_fork.thread.id
+        assert (
+            tip_fork.thread.metadata_json["project_document_snapshot_ledger"]
+            == source_ledger
+        )
+        assert (
+            tip_fork.thread.metadata_json["project_document_snapshot_ledger"]
+            is not source_ledger
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        earlier_thread = await repository.get_thread_basic(earlier_fork_id)
+        tip_thread = await repository.get_thread_basic(tip_fork_id)
+        earlier_messages = await repository.list_messages(earlier_fork_id)
+        assert source_thread is not None
+        assert earlier_thread is not None
+        assert tip_thread is not None
+        assert (
+            source_thread.metadata_json["project_document_snapshot_ledger"]
+            == (tip_thread.metadata_json["project_document_snapshot_ledger"])
+        )
+        assert (
+            earlier_thread.metadata_json["project_document_snapshot_ledger"][
+                "snapshots"
+            ][0]["title"]
+            == "Document V1.pdf"
+        )
+        assert not [
+            message
+            for message in earlier_messages
+            if message.context_event == "project_document_changed"
+        ]
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=earlier_fork_id,
+            payload=chat_submit_command(message="Observe V2 from the fork"),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        fork_records = await repository.list_project_document_context_for_human_turn(
+            thread_id=earlier_fork_id,
+            human_message_id=prepared.human_message_id,
+            turn_id=prepared.turn_id,
+        )
+        fork_thread = await repository.get_thread_basic(earlier_fork_id)
+
+    assert [record.event for record in fork_records] == ["project_document_changed"]
+    assert (
+        fork_records[0].snapshot.project_document_events[0].snapshot.title
+        == "Document V2.pdf"
+    )
+    assert fork_thread is not None
+    assert (
+        fork_thread.metadata_json["project_document_snapshot_ledger"]["snapshots"][0][
+            "title"
+        ]
+        == "Document V2.pdf"
+    )
+
+
 async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_document(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,

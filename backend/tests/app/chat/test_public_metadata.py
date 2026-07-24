@@ -3,9 +3,8 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
-import app.chat.public_metadata as public_metadata_module
 from app.chat.context.message_metadata_types import (
     CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
@@ -29,6 +28,10 @@ def _current_metadata(metadata: dict[str, object]) -> dict[str, object]:
 
 
 def _public_dump(metadata: object) -> dict[str, object]:
+    if isinstance(metadata, dict) and (
+        CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY not in metadata
+    ):
+        metadata = _current_metadata(metadata)
     projected = project_public_chat_message_metadata(
         role=ChatMessageRole.ai,
         metadata=metadata,
@@ -96,7 +99,9 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
             "expanded_statement_indices": [3],
         },
     }
-    stored = {"selections": [selection], "canonical_checkpoint": {"private": True}}
+    stored = _current_metadata(
+        {"selections": [selection], "canonical_checkpoint": {"private": True}}
+    )
     original = deepcopy(stored)
 
     projected = project_public_chat_message_metadata(
@@ -270,85 +275,65 @@ def test_public_ui_part_schema_dispatches_by_type() -> None:
     assert schema["discriminator"]["propertyName"] == "type"
 
 
-def test_public_ui_parts_fail_closed_without_echoing_private_nested_values() -> None:
+def test_public_ui_parts_omit_private_fields_at_nested_boundaries() -> None:
     parts = [
         {
-            "type": "data-private-run",
-            "data": {
-                "checkpoint_id": "checkpoint-private",
-                "turn_id": "turn-private",
-                "producer_assistant_run_id": "run-private",
-            },
-        },
-        {
-            "type": "tool-private_provider",
-            "toolCallId": "private-tool",
-            "state": "output-available",
-            "input": {"prompt": "private prompt", "provider": "private provider"},
-            "output": {"stack": "private stack"},
-            "title": "Private tool",
-        },
-        {
             "type": "tool-list_project_documents",
-            "toolCallId": "malformed-known",
+            "toolCallId": "list-known",
             "state": "output-available",
             "input": {"prompt": "must not leak"},
-            "output": [],
+            "output": [
+                {
+                    "id": "doc-1",
+                    "title": "Notes",
+                    "status": "fully_indexed",
+                    "provider_token": "must not leak",
+                }
+            ],
             "title": "Listing documents",
+            "checkpoint_id": "must not leak",
         },
         {
             "type": "data-rag-sources",
             "data": {
                 "toolCallId": "malformed-data",
                 "sources": [{**_rag_source(), "checkpoint_id": "must not leak"}],
+                "internal_trace": "must not leak",
             },
         },
-        {"type": "text", "text": "Safe history", "state": "done"},
+        {
+            "type": "text",
+            "text": "Safe history",
+            "state": "done",
+            "provider_payload": "must not leak",
+        },
     ]
 
     dumped = _public_dump({"ui_parts": parts})
 
     assert dumped == {
-        "ui_parts": [{"type": "text", "text": "Safe history", "state": "done"}]
-    }
-    payload = repr(dumped)
-    for private_value in (
-        "checkpoint-private",
-        "turn-private",
-        "run-private",
-        "private prompt",
-        "private provider",
-        "private stack",
-        "must not leak",
-    ):
-        assert private_value not in payload
-
-
-@pytest.mark.parametrize("line_field", ["markdownStartLine", "markdownEndLine"])
-def test_public_rag_source_with_negative_markdown_line_fails_closed(
-    line_field: str,
-) -> None:
-    rag_source = _rag_source()
-    rag_source[line_field] = -1
-
-    dumped = _public_dump(
-        {
-            "ui_parts": [
-                {
-                    "type": "data-rag-sources",
-                    "data": {
-                        "toolCallId": "malformed-rag-lines",
-                        "sources": [rag_source],
-                    },
+        "ui_parts": [
+            {
+                "type": "tool-list_project_documents",
+                "toolCallId": "list-known",
+                "state": "output-available",
+                "input": {},
+                "output": [
+                    {"id": "doc-1", "title": "Notes", "status": "fully_indexed"}
+                ],
+                "title": "Listing documents",
+            },
+            {
+                "type": "data-rag-sources",
+                "data": {
+                    "toolCallId": "malformed-data",
+                    "sources": [_rag_source()],
                 },
-                {"type": "text", "text": "Safe history", "state": "done"},
-            ]
-        }
-    )
-
-    assert dumped == {
-        "ui_parts": [{"type": "text", "text": "Safe history", "state": "done"}]
+            },
+            {"type": "text", "text": "Safe history", "state": "done"},
+        ]
     }
+    assert "must not leak" not in repr(dumped)
 
 
 def test_required_nullable_fields_remain_explicit_and_optional_fields_omit() -> None:
@@ -433,14 +418,18 @@ def test_public_defaults_serialize_when_persisted_fields_are_missing() -> None:
 def test_current_metadata_projects_mechanically_without_legacy_validation(
     monkeypatch,
 ) -> None:
-    def fail_legacy_validation(_value: object):
-        raise AssertionError("current metadata must not enter legacy validation")
+    calls: list[type[BaseModel]] = []
+    construct = BaseModel.model_construct.__func__
 
-    monkeypatch.setattr(
-        public_metadata_module._public_ui_part_adapter,
-        "validate_python",
-        fail_legacy_validation,
-    )
+    def spy_construct(
+        cls: type[BaseModel],
+        _fields_set: set[str] | None = None,
+        **values: object,
+    ) -> BaseModel:
+        calls.append(cls)
+        return construct(cls, _fields_set=_fields_set, **values)
+
+    monkeypatch.setattr(BaseModel, "model_construct", classmethod(spy_construct))
     rag_part = {
         "type": "data-rag-sources",
         "id": "retrieve-current",
@@ -466,6 +455,7 @@ def test_current_metadata_projects_mechanically_without_legacy_validation(
     }
     assert CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY not in repr(dumped)
     assert "checkpoint" not in repr(dumped)
+    assert calls == [PublicChatMessageMetadata]
 
 
 def test_current_human_selection_uses_closed_mechanical_allowlist() -> None:
@@ -512,27 +502,55 @@ def test_current_human_selection_uses_closed_mechanical_allowlist() -> None:
     }
 
 
-def test_malformed_current_metadata_fails_instead_of_entering_legacy_salvage() -> None:
+def test_unknown_current_fields_are_omitted_instead_of_rejected() -> None:
     rag_source = {**_rag_source(), "private_checkpoint": "must not leak"}
 
+    dumped = _public_dump(
+        _current_metadata(
+            {
+                "ui_parts": [
+                    {
+                        "type": "data-rag-sources",
+                        "data": {
+                            "toolCallId": "retrieve-current",
+                            "sources": [rag_source],
+                        },
+                    }
+                ]
+            }
+        )
+    )
+
+    assert "private_checkpoint" not in repr(dumped)
+    assert dumped["ui_parts"][0]["data"]["sources"] == [_rag_source()]
+
+
+def test_malformed_current_top_level_structure_fails_loudly() -> None:
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError, match="must be an array"
+    ):
+        _public_dump(_current_metadata({"ui_parts": {"type": "text"}}))
+
+
+def test_unversioned_current_payload_fails_directly() -> None:
     with pytest.raises(
         CurrentChatMessageMetadataInvalidError,
-        match="unexpected keys",
+        match="Unsupported chat message metadata schema version None",
     ):
-        _public_dump(
-            _current_metadata(
-                {
-                    "ui_parts": [
-                        {
-                            "type": "data-rag-sources",
-                            "data": {
-                                "toolCallId": "retrieve-current",
-                                "sources": [rag_source],
-                            },
-                        }
-                    ]
-                }
+        project_public_chat_message_metadata(
+            role=ChatMessageRole.ai,
+            metadata={"ui_parts": [{"type": "text", "text": "legacy"}]},
+        )
+
+
+def test_empty_or_internal_only_metadata_has_no_public_payload() -> None:
+    for metadata in (None, {}, {"canonical_checkpoint": {"private": True}}):
+        assert (
+            project_public_chat_message_metadata(
+                role=ChatMessageRole.ai,
+                metadata=metadata,
             )
+            is None
         )
 
 
@@ -541,4 +559,10 @@ def test_unknown_current_metadata_version_fails_directly() -> None:
         CurrentChatMessageMetadataInvalidError,
         match="Unsupported chat message metadata schema version",
     ):
-        _public_dump({CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: 2})
+        project_public_chat_message_metadata(
+            role=ChatMessageRole.ai,
+            metadata={
+                CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: 2,
+                "ui_parts": [{"type": "text", "text": "unsupported"}],
+            },
+        )

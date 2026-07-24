@@ -3,10 +3,15 @@ from __future__ import annotations
 from uuid import uuid4
 
 from langchain_core.messages import SystemMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.repository import ChatRepository
-from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
+from app.chat.context.generated_snapshots import (
+    MentionedStatementsContextSnapshot,
+    hydrate_generated_context_snapshot,
+)
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -90,15 +95,20 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert "Proof body should not be injected" not in context_message.content
 
     async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_generated_context_records_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        row = await session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(ChatMessage.is_generated_context.is_(True))
+            .where(ChatMessage.context_human_message_id == human_message_id)
+            .where(ChatMessage.context_event == "mentioned_statements")
         )
 
-    assert [record.event for record in records] == ["mentioned_statements"]
-    snapshot = records[0].snapshot
+    assert row is not None
+    snapshot = hydrate_generated_context_snapshot(
+        "mentioned_statements",
+        row.metadata_json,
+    )
     assert isinstance(snapshot, MentionedStatementsContextSnapshot)
     assert snapshot.to_metadata() == {
         "document_id": str(document_id),
