@@ -5,7 +5,10 @@ from dataclasses import asdict
 import pytest
 
 from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
-from doc_processing.extraction.progress import report_required_progress
+from doc_processing.extraction.progress import (
+    is_progress_milestone,
+    report_required_progress,
+)
 
 
 class _RecordingObserver:
@@ -14,6 +17,36 @@ class _RecordingObserver:
 
     async def record(self, record: StatementPipelineTelemetryRecord) -> None:
         self.events.append(asdict(record))
+
+
+def test_progress_milestones_are_bounded_for_large_jobs() -> None:
+    reported = [0]
+    last_reported = 0
+    for completed in range(1, 101):
+        if is_progress_milestone(
+            last_reported=last_reported,
+            completed=completed,
+            total=100,
+        ):
+            reported.append(completed)
+            last_reported = completed
+
+    assert reported == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+
+
+def test_progress_milestones_report_every_small_job_completion() -> None:
+    reported = [0]
+    last_reported = 0
+    for completed in range(1, 5):
+        if is_progress_milestone(
+            last_reported=last_reported,
+            completed=completed,
+            total=4,
+        ):
+            reported.append(completed)
+            last_reported = completed
+
+    assert reported == [0, 1, 2, 3, 4]
 
 
 async def test_report_required_progress_accepts_sync_callback() -> None:

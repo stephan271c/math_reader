@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
@@ -134,25 +135,34 @@ class StatementExtractionService:
             )
 
         async def report_progress(completed: int, total: int) -> None:
-            # Progress is committed with its own session because the extraction
-            # runner invokes this callback outside final statement storage.
-            async with self.session_factory() as progress_session:
-                await DocumentPipelineStateService(
-                    progress_session
-                ).update_statement_progress(
-                    document_id=document_id,
-                    progress=statement_extraction_progress(
-                        completed=completed,
-                        total=total,
-                    ),
+            # The state row is the user-visible progress authority. Milestones
+            # commit independently of final storage, while ordinary database
+            # failures remain best effort so a durable cache part is not paid
+            # for twice. A deleted document is still a typed task failure.
+            try:
+                async with self.session_factory() as progress_session:
+                    await DocumentPipelineStateService(
+                        progress_session
+                    ).update_statement_progress(
+                        document_id=document_id,
+                        progress=statement_extraction_progress(
+                            completed=completed,
+                            total=total,
+                        ),
+                    )
+                    await progress_session.commit()
+            except DocumentPipelineDocumentMissing:
+                raise
+            except Exception:
+                logger.warning(
+                    "Failed to persist statement extraction progress milestone.",
+                    exc_info=True,
+                    extra={
+                        "document_id": str(document_id),
+                        "completed": completed,
+                        "total": total,
+                    },
                 )
-                await progress_session.commit()
-            await stage_recorder.record(
-                stage="progress",
-                status="updated",
-                message="Statement extraction progress updated.",
-                payload_json={"completed": completed, "total": total},
-            )
 
         # The extraction runner is framework-neutral. Cache, progress, and
         # observability adapters are the only app side effects during the run.

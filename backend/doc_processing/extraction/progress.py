@@ -13,6 +13,28 @@ from .observability import (
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 
 
+def is_progress_milestone(
+    *,
+    last_reported: int,
+    completed: int,
+    total: int,
+) -> bool:
+    """Return whether progress crossed a bounded deterministic milestone.
+
+    Jobs with at most ten chunks report every completion. Larger jobs report
+    when they cross a ten-percent bucket, plus final completion. The pipeline
+    separately reports the initial zero state.
+    """
+
+    if completed <= last_reported:
+        return False
+    if completed == total:
+        return True
+    if total <= 10:
+        return True
+    return (completed * 10) // total > (last_reported * 10) // total
+
+
 async def report_required_progress(
     *,
     progress_callback: ProgressCallback,
@@ -40,5 +62,6 @@ async def report_required_progress(
 
 __all__ = [
     "ProgressCallback",
+    "is_progress_milestone",
     "report_required_progress",
 ]

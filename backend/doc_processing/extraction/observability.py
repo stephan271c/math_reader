@@ -21,9 +21,7 @@ T = TypeVar("T")
 
 class StatementTelemetryStage(StrEnum):
     CHUNKS_PLANNED = "chunks_planned"
-    LLM_CHUNK_REQUEST = "llm_chunk_request"
-    LLM_CHUNK_NORMALIZATION = "llm_chunk_normalization"
-    EXTRACTION_CACHE_WRITE = "extraction_cache_write"
+    CHUNK_COMPLETED = "chunk_completed"
     CACHE_SUMMARY = "cache_summary"
     EXTRACTION_PIPELINE = "extraction_pipeline"
     PROGRESS = "progress"

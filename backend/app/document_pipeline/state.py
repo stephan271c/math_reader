@@ -124,16 +124,22 @@ class DocumentPipelineStateService:
         *,
         document_id: UUID,
         progress: DocumentProcessingProgress | None,
-    ) -> Document:
-        """Persist or clear the current statement-extraction progress JSON."""
+    ) -> None:
+        """Update progress without hydrating a document the caller does not use."""
 
-        document = await self._get_document_or_raise(document_id)
-        document.processing_progress_json = (
-            progress.model_dump(mode="json") if progress is not None else None
+        result = await self.session.execute(
+            update(Document)
+            .where(Document.id == document_id)
+            .values(
+                processing_progress_json=(
+                    progress.model_dump(mode="json") if progress is not None else None
+                )
+            )
         )
-        await self.session.flush()
-        await self.session.refresh(document)
-        return document
+        if dml_rowcount(result) == 0:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
 
     async def store_ocr_success(
         self,

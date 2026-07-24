@@ -619,6 +619,16 @@ Generated data directories, caches, dependency folders, and large experiment out
 5. Statement extraction:
 - `process_document_statements_task` sets `statements_pending`.
 - `StatementExtractionService.run_statement_extraction(...)` calls the in-memory statement pipeline.
+- Each newly normalized LLM chunk is committed immediately to
+  `document_statement_extraction_parts`; this per-chunk cache is the resume
+  authority, and `force_refresh` explicitly clears matching parts.
+- Per-chunk durable diagnostics are limited to one best-effort
+  `chunk_completed` event after the cache commit. Provider usage/cost records
+  retain their exact call correlation independently.
+- User-visible extraction progress is written directly on the document at the
+  initial state, deterministic ten-percent milestones (every chunk for jobs of
+  at most ten chunks), and final completion. Progress persistence and diagnostic
+  failures are best effort unless the document itself was deleted.
 - Resolved statements, offsets/regions, forward references, reverse `used_by` links, equations, and labels are stored as `DocumentStatement`/`DocumentStatementLabel` rows.
 - Status moves to `chunks_pending`; the task enqueues RAG indexing.
 

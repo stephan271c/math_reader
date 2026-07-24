@@ -36,7 +36,7 @@ async def test_observe_statement_stage_operation_failure_records_failed_event() 
     with pytest.raises(RuntimeError) as exc_info:
         await observe_statement_stage(
             observer,
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
+            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
             payload_json=payload,
             operation=operation,
             emit_started=False,
@@ -45,7 +45,7 @@ async def test_observe_statement_stage_operation_failure_records_failed_event() 
     assert exc_info.value is original_error
     assert len(observer.events) == 1
     failed_event = observer.events[0]
-    assert failed_event["stage"] == StatementTelemetryStage.LLM_CHUNK_REQUEST
+    assert failed_event["stage"] == StatementTelemetryStage.EXTRACTION_PIPELINE
     assert failed_event["status"] == StatementTelemetryStatus.FAILED
     assert failed_event["level"] == "error"
     assert failed_event["error_type"] == "RuntimeError"
@@ -65,7 +65,7 @@ async def test_observe_statement_stage_failed_observer_failure_keeps_operation_e
     with pytest.raises(RuntimeError) as exc_info:
         await observe_statement_stage(
             _FailingObserver(),
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
+            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
             payload_json={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=False,
@@ -92,7 +92,7 @@ async def test_observe_statement_stage_started_observer_failure_skips_operation(
     with pytest.raises(TypeError, match="bad telemetry contract"):
         await observe_statement_stage(
             _FailingObserver(),
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
+            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
             payload_json={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=True,
@@ -112,7 +112,7 @@ async def test_observe_statement_stage_completed_observer_failure_propagates() -
     with pytest.raises(TypeError, match="bad telemetry contract"):
         await observe_statement_stage(
             _FailingObserver(),
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
+            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
             payload_json={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=False,

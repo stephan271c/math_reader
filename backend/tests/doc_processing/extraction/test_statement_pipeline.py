@@ -549,14 +549,16 @@ async def test_malformed_fixture_payload_fails_before_cache_use(
         )
 
 
-async def test_llm_extraction_stores_successful_parts_before_later_failure(
+async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     monkeypatch,
 ) -> None:
     stored: dict[str, dict] = {}
+    provider_calls: list[str] = []
+    second_chunk_attempts = 0
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
-            return {}
+            return dict(stored)
 
         async def clear_parts(self, *, run_key, chunks):
             return None
@@ -569,7 +571,11 @@ async def test_llm_extraction_stores_successful_parts_before_later_failure(
             return None
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        nonlocal second_chunk_attempts
+        provider_calls.append(content)
         if "Second" in content:
+            second_chunk_attempts += 1
+        if second_chunk_attempts == 1 and "Second" in content:
             raise RuntimeError("provider failed")
         return {"raw": content}
 
@@ -615,6 +621,24 @@ async def test_llm_extraction_stores_successful_parts_before_later_failure(
 
     assert list(stored) == ["chunk_001"]
     assert stored["chunk_001"]["source_file"] == "chunk_001.md"
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+    )
+
+    assert provider_calls == ["First chunk.", "Second chunk.", "Second chunk."]
+    assert [part.source_chunk_id for part in parts] == ["chunk_001", "chunk_002"]
+    assert list(stored) == ["chunk_001", "chunk_002"]
 
 
 async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:

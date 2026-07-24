@@ -14,6 +14,8 @@ from app.documents.repositories.artifacts import (
 )
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from app.observability.queries import ObservabilityQueryService
+from app.observability.read_models import ObservabilityUsageFilters
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
@@ -92,27 +94,16 @@ def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
         event
         for event in events
         if event.event_type.startswith(
-            "document_pipeline.statement_extraction.llm_chunk_request."
+            "document_pipeline.statement_extraction.chunk_completed."
         )
     ]
-
-
-def _single_event(
-    events: list[ObservabilityEvent],
-    event_type: str,
-) -> ObservabilityEvent:
-    matches = [event for event in events if event.event_type == event_type]
-    assert len(matches) == 1
-    return matches[0]
 
 
 def _single_terminal_chunk_event(
     events: list[ObservabilityEvent],
 ) -> ObservabilityEvent:
     terminal_events = [
-        event
-        for event in _chunk_events(events)
-        if event.status in {"completed", "failed"}
+        event for event in _chunk_events(events) if event.status == "completed"
     ]
     assert len(terminal_events) == 1
     assert len({event.payload_json["llm_call_id"] for event in terminal_events}) == 1
@@ -250,26 +241,33 @@ async def test_statement_extraction_service_persists_joinable_observability(
     )
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
     chunk_events = _chunk_events(stage_events)
-    assert {event.status for event in chunk_events} == {"started", "completed"}
+    assert len(chunk_events) == 1
+    assert {event.status for event in chunk_events} == {"completed"}
     terminal_event = _single_terminal_chunk_event(stage_events)
     assert terminal_event.status == "completed"
     chunk_call_ids = {event.payload_json["llm_call_id"] for event in chunk_events}
     assert chunk_call_ids == {usage_event.llm_call_id}
-    normalization_completed = _single_event(
-        stage_events,
-        "document_pipeline.statement_extraction.llm_chunk_normalization.completed",
+    assert terminal_event.payload_json["chunk_id"] == "chunk_001"
+    assert terminal_event.payload_json["llm_call_id"] == usage_event.llm_call_id
+    assert terminal_event.payload_json["cache_persisted"] is True
+    assert "run_key_sha256" in terminal_event.payload_json
+    assert not any(
+        event.event_type.startswith(
+            (
+                "document_pipeline.statement_extraction.llm_chunk_request.",
+                "document_pipeline.statement_extraction.llm_chunk_normalization.",
+                "document_pipeline.statement_extraction.extraction_cache_write.",
+                "document_pipeline.statement_extraction.progress.",
+            )
+        )
+        for event in stage_events
     )
-    cache_completed = _single_event(
-        stage_events,
-        "document_pipeline.statement_extraction.extraction_cache_write.completed",
-    )
-    assert normalization_completed.payload_json["chunk_id"] == "chunk_001"
-    assert cache_completed.payload_json["chunk_id"] == "chunk_001"
     assert (
-        normalization_completed.payload_json["llm_call_id"] == usage_event.llm_call_id
+        "document_pipeline.statement_extraction.resolved_statements.started" in by_type
     )
-    assert cache_completed.payload_json["llm_call_id"] == usage_event.llm_call_id
-    assert "run_key_sha256" in cache_completed.payload_json
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
+    )
     assert usage_event.observability_metadata_json == {
         "chunk": {
             "chunk_id": "chunk_001",
@@ -279,6 +277,18 @@ async def test_statement_extraction_service_persists_joinable_observability(
             "source_offsets": {"start": 0, "end": len(source_text)},
         }
     }
+    async with session_factory() as session:
+        usage_summary = await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(
+                document_id=document_id,
+                operation="statement_extraction",
+            )
+        )
+    assert usage_summary["totals"]["llm_call_count"] == 1
+    assert usage_summary["totals"]["successful_call_count"] == 1
+    assert usage_summary["totals"]["input_tokens"] == 10
+    assert usage_summary["totals"]["output_tokens"] == 6
+    assert usage_summary["totals"]["total_tokens"] == 16
     persisted_json = _persisted_payload_text(
         usage_events=[usage_event],
         stage_events=stage_events,

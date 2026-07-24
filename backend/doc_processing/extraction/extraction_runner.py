@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -32,11 +33,15 @@ from .observability import (
     StatementPipelineObserver,
     StatementTelemetryStage,
     StatementTelemetryStatus,
+    duration_ms,
     notify_statement_event,
-    observe_statement_stage,
 )
 from .parts import ExtractionPartPayloadError
-from .progress import ProgressCallback, report_required_progress
+from .progress import (
+    ProgressCallback,
+    is_progress_milestone,
+    report_required_progress,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -220,19 +225,11 @@ async def _extract_markdown_chunk(
     usage_observer: LlmUsageObserver | None = None,
 ) -> NormalizedExtractionPayload:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
+    started_at = perf_counter()
     llm_call_id = f"llm_{uuid4()}"
     chunk_payload = _chunk_observability_payload(chunk=chunk, idx=idx, total=total)
-    request_payload = {
-        **chunk_payload,
-        "llm_call_id": llm_call_id,
-        "model": model,
-        "provider": provider,
-    }
-    completion = await observe_statement_stage(
-        observer,
-        stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-        payload_json=request_payload,
-        operation=lambda: send_llm_request(
+    try:
+        completion = await send_llm_request(
             client,
             chunk.source_text,
             system_prompt,
@@ -240,52 +237,64 @@ async def _extract_markdown_chunk(
             llm_call_id=llm_call_id,
             observability_metadata={"chunk": chunk_payload},
             usage_observer=usage_observer,
-        ),
-        completed_payload_json=lambda result: {
-            **request_payload,
-            **safe_provider_completion_summary(result),
-        },
-    )
-    normalization_payload = _llm_post_provider_payload(
-        chunk=chunk,
-        idx=idx,
-        total=total,
-        llm_call_id=llm_call_id,
-        model=model,
-        provider=provider,
-        completion=completion,
-    )
-    payload = await observe_statement_stage(
-        observer,
-        stage=StatementTelemetryStage.LLM_CHUNK_NORMALIZATION,
-        payload_json=normalization_payload,
-        operation=lambda: normalize_extraction_completion(
+        )
+        payload = normalize_extraction_completion(
             Path(f"{chunk.chunk_id}.md"), completion
-        ),
-    )
-    payload["source_file"] = f"{chunk.chunk_id}.md"
-    if extraction_cache is not None and run_key is not None:
-        # Cache the normalized LLM output for this source chunk before
-        # cross-chunk enrichment, reference resolution, and final app
-        # statement-index validation.
-        cache_payload = _llm_post_provider_payload(
+        )
+        payload["source_file"] = f"{chunk.chunk_id}.md"
+        cache_persisted = False
+        if extraction_cache is not None and run_key is not None:
+            # This commit is the per-chunk recovery boundary. It precedes
+            # enrichment, reference resolution, final storage, and diagnostics.
+            await extraction_cache.store_part(
+                run_key=run_key,
+                chunk=chunk,
+                payload=payload,
+            )
+            cache_persisted = True
+    except Exception:
+        logger.exception(
+            "Statement extraction chunk failed.",
+            extra={
+                **chunk_payload,
+                "llm_call_id": llm_call_id,
+                "llm_model": model,
+                "llm_provider": provider,
+            },
+        )
+        raise
+
+    completed_payload = {
+        **_llm_post_provider_payload(
             chunk=chunk,
             idx=idx,
             total=total,
             llm_call_id=llm_call_id,
             model=model,
             provider=provider,
-            run_key=run_key,
-        )
-        await observe_statement_stage(
+            completion=completion,
+            run_key=run_key if cache_persisted else None,
+        ),
+        "cache_persisted": cache_persisted,
+    }
+    try:
+        await notify_statement_event(
             observer,
-            stage=StatementTelemetryStage.EXTRACTION_CACHE_WRITE,
-            payload_json=cache_payload,
-            operation=lambda: extraction_cache.store_part(
-                run_key=run_key,
-                chunk=chunk,
-                payload=payload,
-            ),
+            stage=StatementTelemetryStage.CHUNK_COMPLETED,
+            status=StatementTelemetryStatus.COMPLETED,
+            duration_ms=duration_ms(started_at),
+            payload_json=completed_payload,
+        )
+    except Exception:
+        # Diagnostics are best effort after the paid call and durable cache
+        # write; a telemetry failure must not force that chunk to run again.
+        logger.warning(
+            "Failed to record completed statement extraction chunk telemetry.",
+            exc_info=True,
+            extra={
+                **chunk_payload,
+                "llm_call_id": llm_call_id,
+            },
         )
     return payload
 
@@ -340,17 +349,24 @@ async def _run_llm_extraction(
         reasoning_effort=config.reasoning_effort,
     )
     completed = cached_count
+    last_reported = 0
     progress_failed = False
     progress_lock = asyncio.Lock()
 
     async def report_chunk_progress(result) -> None:
-        nonlocal completed, progress_failed
+        nonlocal completed, last_reported, progress_failed
         if progress_callback is None or not result.succeeded:
             return
         async with progress_lock:
             if progress_failed:
                 return
             completed += 1
+            if not is_progress_milestone(
+                last_reported=last_reported,
+                completed=completed,
+                total=len(chunks),
+            ):
+                return
             try:
                 await report_required_progress(
                     progress_callback=progress_callback,
@@ -358,18 +374,28 @@ async def _run_llm_extraction(
                     completed=completed,
                     total=len(chunks),
                 )
+                last_reported = completed
             except Exception:
                 progress_failed = True
                 raise
 
     try:
-        if cached_count and progress_callback is not None:
+        if (
+            cached_count
+            and progress_callback is not None
+            and is_progress_milestone(
+                last_reported=last_reported,
+                completed=cached_count,
+                total=len(chunks),
+            )
+        ):
             await report_required_progress(
                 progress_callback=progress_callback,
                 observer=observer,
                 completed=cached_count,
                 total=len(chunks),
             )
+            last_reported = cached_count
 
         chunks_to_extract = [
             chunk for chunk in chunks if chunk.chunk_id not in cached_payloads

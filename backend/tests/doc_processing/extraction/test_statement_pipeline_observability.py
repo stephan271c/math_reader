@@ -129,8 +129,7 @@ def _terminal_chunk_events(events: list[dict[str, object]]) -> list[dict[str, ob
     return [
         event
         for event in events
-        if event["stage"] == "llm_chunk_request"
-        and event["status"] in {"completed", "failed"}
+        if event["stage"] == "chunk_completed" and event["status"] == "completed"
     ]
 
 
@@ -185,7 +184,7 @@ async def test_notify_statement_observer_propagates_observer_failure() -> None:
         await notify_statement_observer(_FailingObserver(), _telemetry_record())
 
 
-async def test_llm_extraction_observer_records_cache_and_chunk_events(
+async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk(
     monkeypatch,
 ) -> None:
     events: list[dict[str, object]] = []
@@ -261,40 +260,26 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     assert cache_event["payload_json"]["cached_chunk_count"] == 1
     assert cache_event["payload_json"]["cached_chunk_ids"] == ["chunk_001"]
 
-    request_events = [
-        event for event in events if event["stage"] == "llm_chunk_request"
-    ]
-    assert [event["status"] for event in request_events] == ["started", "completed"]
-    assert request_events[0]["payload_json"]["chunk_id"] == "chunk_002"
-    assert request_events[0]["payload_json"]["chunk_index"] == 2
-    assert request_events[0]["payload_json"]["chunk_total"] == 2
-    assert request_events[0]["payload_json"]["provider"] == "openrouter"
-    assert "statement_count" not in request_events[1]["payload_json"]
-    normalization_events = [
-        event for event in events if event["stage"] == "llm_chunk_normalization"
-    ]
-    assert [event["status"] for event in normalization_events] == [
-        "started",
-        "completed",
-    ]
-    assert normalization_events[0]["payload_json"]["chunk_id"] == "chunk_002"
-    assert (
-        normalization_events[0]["payload_json"]["llm_call_id"]
-        == (request_events[0]["payload_json"]["llm_call_id"])
-    )
-    cache_write_events = [
-        event for event in events if event["stage"] == "extraction_cache_write"
-    ]
-    assert [event["status"] for event in cache_write_events] == [
-        "started",
-        "completed",
-    ]
-    assert cache_write_events[0]["payload_json"]["chunk_id"] == "chunk_002"
-    assert (
-        cache_write_events[0]["payload_json"]["llm_call_id"]
-        == (request_events[0]["payload_json"]["llm_call_id"])
-    )
-    assert "run_key_sha256" in cache_write_events[0]["payload_json"]
+    chunk_events = [event for event in events if event["stage"] == "chunk_completed"]
+    assert len(chunk_events) == 1
+    completed_event = chunk_events[0]
+    assert completed_event["status"] == "completed"
+    assert completed_event["payload_json"]["chunk_id"] == "chunk_002"
+    assert completed_event["payload_json"]["chunk_index"] == 2
+    assert completed_event["payload_json"]["chunk_total"] == 2
+    assert completed_event["payload_json"]["provider"] == "openrouter"
+    assert completed_event["payload_json"]["cache_persisted"] is True
+    assert "run_key_sha256" in completed_event["payload_json"]
+    assert {
+        event["stage"]
+        for event in events
+        if event["stage"]
+        in {
+            "llm_chunk_request",
+            "llm_chunk_normalization",
+            "extraction_cache_write",
+        }
+    } == set()
     assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_id"] == (
         "chunk_002"
     )
@@ -354,14 +339,10 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
         observer=observer,
     )
 
-    request_events = [
-        event for event in observer.events if event["stage"] == "llm_chunk_request"
-    ]
-    assert [event["status"] for event in request_events] == ["started", "completed"]
-    started_payload = request_events[0]["payload_json"]
-    completed_payload = request_events[1]["payload_json"]
-    assert started_payload["llm_call_id"] == completed_payload["llm_call_id"]
-    assert request_kwargs[0]["llm_call_id"] == started_payload["llm_call_id"]
+    chunk_event = _single_terminal_chunk_event(observer.events)
+    completed_payload = chunk_event["payload_json"]
+    assert request_kwargs[0]["llm_call_id"] == completed_payload["llm_call_id"]
+    assert completed_payload["cache_persisted"] is False
     assert request_kwargs[0]["observability_metadata"] == {
         "chunk": {
             "chunk_id": "chunk_001",
@@ -377,6 +358,67 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     assert "api-key-should-not-persist" not in str(
         request_kwargs[0]["observability_metadata"]
     )
+
+
+async def test_completed_chunk_survives_diagnostic_event_failure(
+    monkeypatch,
+) -> None:
+    stored_chunks: list[str] = []
+
+    class _FailingChunkObserver:
+        async def record(self, record: StatementPipelineTelemetryRecord) -> None:
+            if record.stage == StatementTelemetryStage.CHUNK_COMPLETED:
+                raise RuntimeError("diagnostic database unavailable")
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            stored_chunks.append(chunk.chunk_id)
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
+    )
+
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+        observer=_FailingChunkObserver(),
+    )
+
+    assert stored_chunks == ["chunk_001"]
+    assert len(parts) == 1
 
 
 async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
@@ -465,6 +507,73 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
     assert progress_calls == [(1, 2), (2, 2)]
     assert len(set(progress_calls)) == 2
     assert max_active_progress_callbacks == 1
+
+
+async def test_llm_extraction_reports_large_job_progress_at_ten_percent_milestones(
+    monkeypatch,
+) -> None:
+    progress_calls: list[tuple[int, int]] = []
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
+    )
+    chunks = [
+        MarkdownChunk(
+            f"chunk_{index:03d}",
+            f"Chunk {index}.",
+            index * 10,
+            index * 10 + 8,
+            {},
+        )
+        for index in range(1, 21)
+    ]
+
+    await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="\n".join(chunk.source_text for chunk in chunks),
+        chunk_limit=30_000,
+        progress_callback=lambda completed, total: progress_calls.append(
+            (completed, total)
+        ),
+    )
+
+    assert progress_calls == [
+        (2, 20),
+        (4, 20),
+        (6, 20),
+        (8, 20),
+        (10, 20),
+        (12, 20),
+        (14, 20),
+        (16, 20),
+        (18, 20),
+        (20, 20),
+    ]
 
 
 async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
@@ -861,7 +970,7 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
     assert "extraction_pipeline.failed" in event_types
 
 
-async def test_provider_success_then_normalization_failure_records_completed_terminal(
+async def test_normalization_failure_emits_only_aggregate_failure(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -924,33 +1033,21 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
             observer=observer,
         )
 
-    terminal_event = _single_terminal_chunk_event(observer.events)
-    assert terminal_event["status"] == "completed"
-    assert terminal_event["payload_json"]["finish_reason"] == "stop"
-    assert terminal_event["payload_json"]["raw_response_chars"] == len(
-        "not valid\nextraction json"
-    )
-    assert "statement_count" not in terminal_event["payload_json"]
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
-    assert "llm_chunk_request.failed" not in event_types
-    assert "llm_chunk_normalization.started" in event_types
-    assert "llm_chunk_normalization.failed" in event_types
+    assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
-    normalization_failure = next(
-        event
+    assert all(
+        event["stage"]
+        not in {
+            "llm_chunk_request",
+            "llm_chunk_normalization",
+            "extraction_cache_write",
+        }
         for event in observer.events
-        if event["stage"] == "llm_chunk_normalization" and event["status"] == "failed"
     )
-    assert normalization_failure["payload_json"]["chunk_id"] == "chunk_001"
-    assert (
-        normalization_failure["payload_json"]["llm_call_id"]
-        == (terminal_event["payload_json"]["llm_call_id"])
-    )
-    assert normalization_failure["error_type"] == "ValueError"
-    assert "not valid" not in str(normalization_failure["payload_json"])
 
 
-async def test_provider_success_then_cache_failure_records_completed_terminal(
+async def test_cache_failure_emits_only_aggregate_failure(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -1012,29 +1109,12 @@ async def test_provider_success_then_cache_failure_records_completed_terminal(
             observer=observer,
         )
 
-    terminal_event = _single_terminal_chunk_event(observer.events)
-    assert terminal_event["status"] == "completed"
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
-    assert "llm_chunk_request.failed" not in event_types
-    assert "llm_chunk_normalization.completed" in event_types
-    assert "extraction_cache_write.started" in event_types
-    assert "extraction_cache_write.failed" in event_types
+    assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
-    cache_failure = next(
-        event
-        for event in observer.events
-        if event["stage"] == "extraction_cache_write" and event["status"] == "failed"
-    )
-    assert cache_failure["payload_json"]["chunk_id"] == "chunk_001"
-    assert (
-        cache_failure["payload_json"]["llm_call_id"]
-        == (terminal_event["payload_json"]["llm_call_id"])
-    )
-    assert cache_failure["error_type"] == "RuntimeError"
-    assert "run_key_sha256" in cache_failure["payload_json"]
 
 
-async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
+async def test_provider_failure_emits_only_aggregate_failure(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -1055,7 +1135,7 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
         fail_send_llm_request,
     )
 
-    with pytest.raises(RuntimeError, match="provider failed") as exc_info:
+    with pytest.raises(RuntimeError, match="provider failed"):
         markdown = "Theorem 1. Test."
         ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
@@ -1078,9 +1158,6 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
             observer=observer,
         )
 
-    assert not hasattr(exc_info.value, "_statement_extraction_llm_chunk_request_failed")
-    terminal_event = _single_terminal_chunk_event(observer.events)
-    assert terminal_event["status"] == "failed"
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
-    assert "llm_chunk_request.failed" in event_types
+    assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types

@@ -60,7 +60,12 @@ def statement_stage_recorder(
 
 
 class StatementPipelineTelemetryAdapter:
-    """Translate doc_processing telemetry callbacks into app stage records."""
+    """Persist the compact extraction event contract as app stage records.
+
+    Per-chunk diagnostics consist of one best-effort ``chunk_completed`` event
+    after the normalized cache part is durable. Provider request, local
+    normalization, and cache-write failures remain structured process logs.
+    """
 
     def __init__(self, recorder: PipelineStageRecorder) -> None:
         self.recorder = recorder
@@ -157,32 +162,8 @@ def _statement_telemetry_message(*, stage: str, status: str) -> str:
     messages = {
         ("chunks_planned", "completed"): "Statement extraction chunks planned.",
         ("chunks_planned", "failed"): "Statement extraction chunk planning failed.",
-        ("llm_chunk_request", "started"): (
-            "Statement extraction LLM chunk request started."
-        ),
-        ("llm_chunk_request", "completed"): (
-            "Statement extraction LLM chunk request completed."
-        ),
-        ("llm_chunk_request", "failed"): (
-            "Statement extraction LLM chunk request failed."
-        ),
-        ("llm_chunk_normalization", "started"): (
-            "Statement extraction LLM chunk normalization started."
-        ),
-        ("llm_chunk_normalization", "completed"): (
-            "Statement extraction LLM chunk normalization completed."
-        ),
-        ("llm_chunk_normalization", "failed"): (
-            "Statement extraction LLM chunk normalization failed."
-        ),
-        ("extraction_cache_write", "started"): (
-            "Statement extraction cache write started."
-        ),
-        ("extraction_cache_write", "completed"): (
-            "Statement extraction cache write completed."
-        ),
-        ("extraction_cache_write", "failed"): (
-            "Statement extraction cache write failed."
+        ("chunk_completed", "completed"): (
+            "Statement extraction chunk completed and cached."
         ),
         ("cache_summary", "completed"): (
             "Statement extraction cache hit summary recorded."
