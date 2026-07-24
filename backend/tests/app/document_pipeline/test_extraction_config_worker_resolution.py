@@ -440,11 +440,13 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory: object,
     ) -> None:
         captured["flow_phase"] = phase
         captured["flow_document_id"] = document_id
         captured["flow_extraction_config_reference"] = extraction_config_reference
         captured["flow_parent_request_id"] = parent_request_id
+        captured["flow_session_factory"] = session_factory
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(

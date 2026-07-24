@@ -978,6 +978,6 @@ export async function expectRestoredProjectAWorkspace(page: Page) {
       projectId: PROJECT_ALPHA_ID,
       openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
       activeDocumentId: DOC_ALPHA_SECOND_ID,
-      currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
+      currentPages: { [DOC_ALPHA_SECOND_ID]: 1 },
     });
 }

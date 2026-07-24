@@ -26,14 +26,14 @@ function ScopedWorkspaceRuntime() {
   const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
 
   return (
-    <WorkspaceSelectionScope apiUrl={apiUrl} projectId={projectId}>
-      <WorkspaceNavigationProvider>
+    <WorkspaceNavigationProvider>
+      <WorkspaceSelectionScope apiUrl={apiUrl} projectId={projectId}>
         <ProjectActionsProvider>
           <PdfViewerProvider>
             <ReaderWorkspace />
           </PdfViewerProvider>
         </ProjectActionsProvider>
-      </WorkspaceNavigationProvider>
-    </WorkspaceSelectionScope>
+      </WorkspaceSelectionScope>
+    </WorkspaceNavigationProvider>
   );
 }

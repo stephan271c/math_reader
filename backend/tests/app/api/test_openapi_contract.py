@@ -137,6 +137,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "get",
             "/api/v1/documents/{document_id}/statements/{statement_index}",
         ): "getDocumentStatementDetail",
+        ("post", "/api/v1/documents/{document_id}/rag/retry"): "retryDocumentRag",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
             "put",
@@ -185,7 +186,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 40
+    assert len(actual) == 41
 
 
 def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(

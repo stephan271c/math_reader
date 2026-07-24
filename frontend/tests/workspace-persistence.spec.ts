@@ -107,27 +107,47 @@ test("user-created workspace snapshot persists and restores on root navigation",
     page.getByRole("button", { name: "Beta Newest Project", exact: true }),
   ).toBeVisible();
   await gotoAlphaProjectWithOpenDocuments(page);
-  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({ currentPages: { [DOC_ALPHA_SECOND_ID]: 1 } });
+  await advanceActiveDocumentToPageTwo(page, DOC_ALPHA_SECOND_ID);
 
   await expect
     .poll(
       () =>
-        readWorkspaceState(page).then(
-          (state) => state?.activeProjectId ?? null,
-        ),
+        readWorkspaceState(page).then((state) => ({
+          activeDocumentId:
+            state?.projects[PROJECT_ALPHA_ID]?.activeDocumentId ?? null,
+          activeProjectId: state?.activeProjectId ?? null,
+          secondPage:
+            state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId[
+              DOC_ALPHA_SECOND_ID
+            ] ?? null,
+        })),
       { timeout: 20000 },
     )
-    .toBe(PROJECT_ALPHA_ID);
+    .toEqual({
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      activeProjectId: PROJECT_ALPHA_ID,
+      secondPage: 2,
+    });
 
   await page.goto("/");
-  await expectRestoredProjectAWorkspace(page);
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      currentPages: { [DOC_ALPHA_SECOND_ID]: 2 },
+    });
 
   await page.waitForTimeout(1100);
-  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 1);
+  await page.getByRole("button", { name: "Previous Page" }).click();
   await expect
     .poll(() => readProbeState(page), { timeout: 10000 })
     .toMatchObject({
-      currentPages: { [DOC_ALPHA_FIRST_ID]: 1 },
+      currentPages: { [DOC_ALPHA_SECOND_ID]: 1 },
     });
 });
 

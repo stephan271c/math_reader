@@ -74,6 +74,9 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
     page.getByRole("button", { name: "Created Project", exact: true }),
   ).toBeVisible();
 
+  await page
+    .getByRole("button", { name: "Created Project", exact: true })
+    .hover();
   await page.getByLabel("New thread in Created Project").click();
   await page.getByRole("button", { name: "Documents" }).click();
   await expect(
@@ -395,6 +398,9 @@ test("selected project detail keeps chat active when project plus starts a new t
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Beta Project", exact: true })
+    .hover();
   await page.getByLabel("New thread in Beta Project").click();
   await expect(
     page.getByRole("heading", { name: "Beta Project" }),
@@ -451,7 +457,9 @@ test("selected project detail keeps chat active when project plus starts a new t
 test("chat composition workflows preserve commands, edit, regeneration, toggles, and citation clicks", async ({
   page,
 }) => {
-  const log = await setupSidebarWorkflowMocks(page);
+  const log = await setupSidebarWorkflowMocks(page, {
+    includeThreadRead: true,
+  });
 
   await page.goto(
     `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
@@ -527,9 +535,12 @@ test("markdown rendering lazy-loads highlighted code while preserving math and c
   page,
 }) => {
   await installClipboardProbe(page);
-  await setupSidebarWorkflowMocks(page);
+  await setupSidebarWorkflowMocks(page, { includeThreadRead: true });
 
-  await page.goto("/");
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+  await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   await expect(composer).toBeVisible();
   await composer.fill("Markdown verification");

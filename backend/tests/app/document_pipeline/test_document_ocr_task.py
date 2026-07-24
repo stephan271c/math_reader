@@ -42,6 +42,7 @@ from app.settings.ocr import (
     serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.factories import partial_non_alignment_ocr_source_pdf
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 
@@ -364,7 +365,11 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    document_id = asyncio.run(app_factory.create_ocr_pending_document())
+    document_id = asyncio.run(
+        app_factory.create_ocr_pending_document(
+            source_pdf=partial_non_alignment_ocr_source_pdf()
+        )
+    )
     preference = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
@@ -432,7 +437,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
         task_id="ocr-ready-mineru-task-id",
     )
 
-    assert parse_calls == [b"%PDF-1.4 fake"]
+    assert parse_calls == [partial_non_alignment_ocr_source_pdf()]
     assert continued == [(PipelinePhase.OCR, str(document_id), None)]
 
     async def assert_success() -> None:
@@ -474,11 +479,13 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory: object,
     ) -> None:
         captured["flow_phase"] = phase
         captured["flow_document_id"] = document_id
         captured["flow_extraction_config_reference"] = extraction_config_reference
         captured["flow_parent_request_id"] = parent_request_id
+        captured["flow_session_factory"] = session_factory
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)

@@ -41,6 +41,7 @@ from app.settings.ocr import (
 )
 from doc_processing.matching.text_spans import find_strict_full_text_span
 from tests.app.observability.persistence_fakes import BrokenSessionFactory
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 FIXTURE_ROOT = Path(__file__).parents[2] / "fixtures" / "mineru"
@@ -1229,7 +1230,7 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
     runner = MineruRawRunner(context, settings=Settings(_env_file=None))
     provider = MineruProvider(runner)
 
-    with caplog.at_level("INFO", logger=runtime_module.__name__):
+    with capture_app_logger(caplog, 20, runtime_module.__name__):
         result = await provider.parse_pdf(b"pdf")
 
     assert result.content.markdown == "line one"

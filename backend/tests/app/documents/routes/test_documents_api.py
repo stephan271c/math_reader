@@ -191,7 +191,7 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
     document_id = await app_factory.create_ocr_ready_document(
         title="Large Artifact",
         original_filename="large.pdf",
-        source_pdf=b"%PDF-large",
+        source_pdf=one_page_pdf_with_text("Large artifact source."),
         ocr_markdown="line 1\nline 2",
         ocr_blocks_json=canonical_ocr_payload("line 1"),
     )

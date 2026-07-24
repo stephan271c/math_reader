@@ -27,6 +27,7 @@ from tests.app.factories import (
     partial_non_alignment_ocr_blocks_json,
     partial_non_alignment_ocr_source_pdf,
 )
+from tests.ocr_source_fixtures import one_page_pdf_with_text
 
 
 def _ocr_blocks_payload(content: str) -> OcrBlocksPayload:
@@ -51,9 +52,10 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     document_id = await app_factory.create_document()
     ocr_blocks = _ocr_blocks_payload("old")
     rag_manifest = {"chunk_count": 1}
+    source_pdf = one_page_pdf_with_text("old")
     await app_factory.add_artifact(
         document_id,
-        source_pdf=b"%PDF-1.4",
+        source_pdf=source_pdf,
         ocr_markdown="old",
         ocr_blocks_json=ocr_blocks,
         rag_manifest_json=rag_manifest,
@@ -63,7 +65,7 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
         artifact = await session.get(DocumentArtifact, document_id)
 
     assert artifact is not None
-    assert artifact.source_pdf == b"%PDF-1.4"
+    assert artifact.source_pdf == source_pdf
     assert artifact.ocr_markdown == "old"
     assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.rag_manifest_json == rag_manifest
@@ -78,7 +80,7 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
         artifact = await session.get(DocumentArtifact, document_id)
 
     assert artifact is not None
-    assert artifact.source_pdf == b"%PDF-1.4"
+    assert artifact.source_pdf == source_pdf
     assert artifact.ocr_markdown == "new"
     assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.rag_manifest_json == rag_manifest
@@ -207,7 +209,8 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    preserved_source_pdf = b"%PDF-original"
+    preserved_source_pdf = one_page_pdf_with_text("original")
+    replacement_source_pdf = one_page_pdf_with_text("replacement")
     replace_blocks = _ocr_blocks_payload("replacement")
     document_id = await app_factory.create_document(title="Uploaded")
     await app_factory.add_artifact(document_id, source_pdf=preserved_source_pdf)
@@ -243,7 +246,7 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
 
     await app_factory.mark_ocr_ready(
         document_id,
-        source_pdf=b"%PDF-replacement",
+        source_pdf=replacement_source_pdf,
         ocr_markdown="Replacement OCR",
         ocr_blocks_json=replace_blocks,
     )
@@ -252,7 +255,7 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
         artifact = await session.get(DocumentArtifact, document_id)
 
     assert artifact is not None
-    assert artifact.source_pdf == b"%PDF-replacement"
+    assert artifact.source_pdf == replacement_source_pdf
     assert artifact.ocr_markdown == "Replacement OCR"
     assert artifact.ocr_blocks_json == replace_blocks
     expected_digests = build_artifact_source_digest_update(
@@ -334,6 +337,7 @@ async def test_app_factory_create_alignment_ready_document_creates_coherent_sour
             blocks=artifact.ocr_blocks_json,
         ),
         source_pdf=artifact.source_pdf,
+        source_pdf_sha256=artifact.source_pdf_sha256,
     )
     assert (
         artifact.ocr_markdown_sha256 == source.source.source_hashes.ocr_markdown_sha256
