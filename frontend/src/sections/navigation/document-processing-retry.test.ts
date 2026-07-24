@@ -21,10 +21,21 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
     }),
     [{ type: "retry-ocr", documentId: "doc-ocr" }],
   );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-indexing",
+      status: "indexing_failed",
+    }),
+    [{ type: "retry-indexing", documentId: "doc-indexing" }],
+  );
 });
 
 test("documentProcessingRetryIntentsForDocument ignores statuses without retry actions", () => {
-  for (const status of ["indexing_failed", "indexed"] as const) {
+  for (const status of [
+    "chunks_pending",
+    "indexing_pending",
+    "indexed",
+  ] as const) {
     assert.deepEqual(
       documentProcessingRetryIntentsForDocument({
         id: `doc-${status}`,

@@ -13,6 +13,7 @@ import {
   resolveDocumentSelection as resolveDocumentSelectionRequest,
   resumeDocumentStatements as resumeDocumentStatementsRequest,
   retryDocumentOcr as retryDocumentOcrRequest,
+  retryDocumentRag as retryDocumentRagRequest,
   saveAnnotatedDocumentPdf as saveAnnotatedDocumentPdfRequest,
   updateProject as updateProjectRequest,
   uploadProjectDocument as uploadProjectDocumentRequest,
@@ -253,6 +254,19 @@ export async function retryDocumentOcr(
     retryDocumentOcrRequest({
       baseUrl: apiUrl,
       body: extractionPayload,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function retryDocumentRag(
+  apiUrl: string,
+  documentId: string,
+): Promise<DocumentRead> {
+  return withRequestError("Indexing retry failed", () =>
+    retryDocumentRagRequest({
+      baseUrl: apiUrl,
       path: { document_id: documentId },
       throwOnError: true,
     }),

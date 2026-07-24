@@ -111,12 +111,14 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
   const cases: Array<{
     intent: DocumentProcessingRetryIntent;
     expectedStatus: string;
+    expectedBody: unknown;
     expectedToast: string;
     expectedUrl: string;
   }> = [
     {
       intent: { type: "resume-statements", documentId: "doc-1" },
       expectedStatus: "statements_pending",
+      expectedBody: extractionRequestBody,
       expectedToast: "Statement extraction queued",
       expectedUrl: `http://api.test${buildApiPath(
         apiRoutes.resumeDocumentStatements,
@@ -126,6 +128,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     {
       intent: { type: "restart-statements", documentId: "doc-1" },
       expectedStatus: "statements_pending",
+      expectedBody: extractionRequestBody,
       expectedToast: "Statement extraction restarted",
       expectedUrl: `http://api.test${buildApiPath(
         apiRoutes.resumeDocumentStatements,
@@ -135,10 +138,21 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     {
       intent: { type: "retry-ocr", documentId: "doc-1" },
       expectedStatus: "ocr_pending",
+      expectedBody: extractionRequestBody,
       expectedToast: "OCR queued",
       expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
         document_id: "doc-1",
       })}`,
+    },
+    {
+      intent: { type: "retry-indexing", documentId: "doc-1" },
+      expectedStatus: "chunks_pending",
+      expectedBody: undefined,
+      expectedToast: "Indexing queued",
+      expectedUrl: `http://api.test${buildApiPath(
+        apiRoutes.retryDocumentRag,
+        { document_id: "doc-1" },
+      )}`,
     },
   ];
 
@@ -172,7 +186,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
 
     assert.equal(calls.length, 1, retryCase.intent.type);
     assert.equal(calls[0].url, retryCase.expectedUrl, retryCase.intent.type);
-    assert.deepEqual(calls[0].jsonBody, extractionRequestBody);
+    assert.deepEqual(calls[0].jsonBody, retryCase.expectedBody);
     assert.deepEqual(invalidations, [
       {
         exact: true,
@@ -279,11 +293,11 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
     async () => {
       act(() => {
         firstRetry = controls.current.retryProcessing({
-          type: "resume-statements",
+          type: "retry-indexing",
           documentId: "doc-1",
         });
         duplicateRetry = controls.current.retryProcessing({
-          type: "restart-statements",
+          type: "retry-indexing",
           documentId: "doc-1",
         });
       });
@@ -297,7 +311,7 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
           jsonResponse({
             id: "doc-1",
             title: "Doc",
-            status: "statements_pending",
+            status: "chunks_pending",
           }),
         );
         await Promise.all([firstRetry, duplicateRetry]);
@@ -311,7 +325,7 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
   assert.equal(calls.length, 1);
   assert.equal(
     calls[0].url,
-    `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
+    `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
       document_id: "doc-1",
     })}`,
   );
@@ -329,8 +343,8 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
       return jsonResponse(
         {
           error: {
-            code: "ocr_retry_failed",
-            message: "OCR queue rejected by backend",
+            code: "rag_enqueue_unavailable",
+            message: "Indexing queue rejected by backend",
             request_id: "request-1",
           },
         },
@@ -340,7 +354,7 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
     async () => {
       await act(async () => {
         await controls.current.retryProcessing({
-          type: "retry-ocr",
+          type: "retry-indexing",
           documentId: "doc-1",
         });
       });
@@ -353,6 +367,6 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
   assert.equal(calls.length, 1);
   assert.equal(toast.getToasts().length, toastCount + 1);
   const toastEntry = lastToast();
-  assert.equal(toastEntry.title, "OCR retry failed");
-  assert.equal(toastEntry.description, "OCR queue rejected by backend");
+  assert.equal(toastEntry.title, "Indexing retry failed");
+  assert.equal(toastEntry.description, "Indexing queue rejected by backend");
 });

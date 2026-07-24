@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -140,23 +139,18 @@ async def test_lifecycle_session_setup_failure_propagates(
     assert operation_called is False
 
 
-async def _record_enqueue(entrypoint: str) -> None:
+async def _record_enqueue() -> None:
     enqueued_task = EnqueuedPipelineTask(
         pipeline_phase="rag",
         document_id=uuid4(),
         celery_task_id="task-id",
         parent_request_id="req_parent",
     )
-    if entrypoint == "sync":
-        await asyncio.to_thread(pipeline.record_pipeline_enqueue_event, enqueued_task)
-        return
     await pipeline.async_record_pipeline_enqueue_event(enqueued_task)
 
 
-@pytest.mark.parametrize("entrypoint", ("sync", "async"))
 async def test_enqueue_db_logging_failure_does_not_break_enqueue(
     monkeypatch: pytest.MonkeyPatch,
-    entrypoint: str,
 ) -> None:
     monkeypatch.setattr(
         pipeline,
@@ -164,13 +158,11 @@ async def test_enqueue_db_logging_failure_does_not_break_enqueue(
         broken_persistence_context,
     )
 
-    await _record_enqueue(entrypoint)
+    await _record_enqueue()
 
 
-@pytest.mark.parametrize("entrypoint", ("sync", "async"))
 async def test_enqueue_session_setup_failure_propagates(
     monkeypatch: pytest.MonkeyPatch,
-    entrypoint: str,
 ) -> None:
     monkeypatch.setattr(
         pipeline,
@@ -179,4 +171,29 @@ async def test_enqueue_session_setup_failure_propagates(
     )
 
     with pytest.raises(RuntimeError, match="session setup failed"):
-        await _record_enqueue(entrypoint)
+        await _record_enqueue()
+
+
+async def test_enqueue_with_app_factory_skips_disposable_task_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory,
+) -> None:
+    async def reject_task_context():
+        raise AssertionError("application dispatch must reuse its session factory")
+        yield
+
+    monkeypatch.setattr(
+        pipeline,
+        "task_session_factory_context",
+        asynccontextmanager(reject_task_context),
+    )
+
+    await pipeline.async_record_pipeline_enqueue_event(
+        EnqueuedPipelineTask(
+            pipeline_phase="rag",
+            document_id=uuid4(),
+            celery_task_id="task-id",
+            parent_request_id="req_parent",
+        ),
+        session_factory=session_factory,
+    )

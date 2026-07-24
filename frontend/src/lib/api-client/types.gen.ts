@@ -4097,6 +4097,60 @@ export type GetOriginalDocumentPdfResponses = {
 
 export type GetOriginalDocumentPdfResponse = GetOriginalDocumentPdfResponses[keyof GetOriginalDocumentPdfResponses];
 
+export type RetryDocumentRagData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/rag/retry';
+};
+
+export type RetryDocumentRagErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type RetryDocumentRagError = RetryDocumentRagErrors[keyof RetryDocumentRagErrors];
+
+export type RetryDocumentRagResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentRead;
+};
+
+export type RetryDocumentRagResponse = RetryDocumentRagResponses[keyof RetryDocumentRagResponses];
+
 export type ResolveDocumentSelectionData = {
     body: SelectionResolveRequest;
     path: {

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,6 +31,18 @@ from app.ingestion.maintenance import (
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.observability.pipeline import EnqueuedPipelineTask
+import app.observability.pipeline as observability_pipeline
+from app.document_pipeline.tasks import process_document_ocr_task
+
+
+def _enqueued(document_id: UUID, phase: str) -> EnqueuedPipelineTask:
+    return EnqueuedPipelineTask(
+        pipeline_phase=phase,
+        document_id=document_id,
+        celery_task_id=f"{phase}-task-id",
+        parent_request_id=None,
+    )
 
 
 async def test_extraction_config_repository_stores_request_secret_with_expiry(
@@ -169,9 +184,9 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
         )
         await session.commit()
 
-    def fail_enqueue(
+    async def fail_enqueue(
         document_id, extraction_config_reference=None, parent_request_id=None
-    ) -> None:
+    ) -> EnqueuedPipelineTask:
         raise KombuOperationalError("Redis is unavailable.")
 
     async def fail_delete(self, *, config_id) -> int:
@@ -229,9 +244,9 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
     captured: dict[str, object] = {}
     parent_request_id = f"{phase}-parent-request"
 
-    def fail_ocr_dispatch(
+    async def fail_ocr_dispatch(
         document_id, extraction_config_reference, parent_request_id
-    ) -> None:
+    ) -> EnqueuedPipelineTask:
         captured["signature"] = (
             document_id,
             extraction_config_reference,
@@ -239,9 +254,9 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
         )
         raise KombuOperationalError("Redis is unavailable.")
 
-    def fail_statement_dispatch(
+    async def fail_statement_dispatch(
         document_id, extraction_config_reference, force_refresh, parent_request_id
-    ) -> None:
+    ) -> EnqueuedPipelineTask:
         captured["signature"] = (
             document_id,
             extraction_config_reference,
@@ -307,10 +322,11 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
         session.add(_document(document_id, title="Doc"))
         await session.commit()
 
-    def enqueue_statements(
+    async def enqueue_statements(
         document_id, extraction_config_reference, force_refresh, parent_request_id
-    ) -> None:
+    ) -> EnqueuedPipelineTask:
         queued_references.append(extraction_config_reference)
+        return _enqueued(document_id, "statement_extraction")
 
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
@@ -368,10 +384,11 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
         )
         await session.commit()
 
-    def enqueue_ocr(
+    async def enqueue_ocr(
         document_id, extraction_config_reference=None, parent_request_id=None
-    ) -> None:
+    ) -> EnqueuedPipelineTask:
         queued_references.append(extraction_config_reference)
+        return _enqueued(document_id, "ocr")
 
     async with session_factory() as session:
         session.add(
@@ -419,6 +436,52 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
     assert pending_document is None
     assert handoff_record is not None
     assert handoff_record.document_id == document_id
+
+
+async def test_app_handoff_dispatch_is_direct_async_without_per_enqueue_pruning(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(_document(document_id, title="Direct async dispatch"))
+        await session.commit()
+
+    async def reject_to_thread(*_args, **_kwargs):
+        raise AssertionError("extraction dispatch must not use asyncio.to_thread")
+
+    async def reject_prune(*_args, **_kwargs):
+        raise AssertionError("retention pruning is a maintenance responsibility")
+
+    @asynccontextmanager
+    async def reject_disposable_task_factory():
+        raise AssertionError("app enqueue must reuse the application session factory")
+        yield
+
+    monkeypatch.setattr(asyncio, "to_thread", reject_to_thread)
+    monkeypatch.setattr(
+        extraction_config_maintenance,
+        "best_effort_prune_expired_extraction_configs",
+        reject_prune,
+    )
+    monkeypatch.setattr(
+        observability_pipeline,
+        "task_session_factory_context",
+        reject_disposable_task_factory,
+    )
+    monkeypatch.setattr(
+        process_document_ocr_task,
+        "apply_async",
+        lambda **_kwargs: SimpleNamespace(id="direct-async-task-id"),
+    )
+
+    dispatcher = ExtractionConfigHandoffDispatcher(session_factory)
+    for _ in range(2):
+        await dispatcher.dispatch_ocr(
+            document_id,
+            extraction_config=_request_config(),
+            parent_request_id="req-direct-async",
+        )
 
 
 async def test_failed_startup_prune_does_not_advance_daily_guard(

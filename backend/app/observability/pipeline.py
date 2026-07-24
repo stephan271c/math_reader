@@ -7,7 +7,6 @@ events. Use PipelineStageRecorder for finer user-visible pipeline stages.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from kombu.exceptions import OperationalError as KombuOperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
@@ -74,16 +74,6 @@ def validate_optional_parent_request_id(parent_request_id: object) -> str | None
     if parent_request_id.strip() == "":
         raise ValueError("parent_request_id must be a non-empty string or None.")
     return parent_request_id
-
-
-def ensure_no_running_event_loop(function_name: str, *, hint: str) -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    raise RuntimeError(
-        f"{function_name}() cannot be used inside a running event loop; {hint}"
-    )
 
 
 def celery_task_id(celery_request: object | None) -> str | None:
@@ -169,6 +159,7 @@ class PipelineTaskDispatcher:
         args: list[Any],
         parent_request_id: str | None,
         settings: Settings | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> EnqueuedPipelineTask:
         dispatch = self.dispatch(
             spec=spec,
@@ -179,31 +170,7 @@ class PipelineTaskDispatcher:
         await async_record_pipeline_enqueue_event(
             enqueued_task=dispatch,
             settings=settings,
-        )
-        return dispatch
-
-    def dispatch_and_record_sync(
-        self,
-        *,
-        spec: PipelineTaskDispatchSpec,
-        document_id: UUID | str,
-        args: list[Any],
-        parent_request_id: str | None,
-        settings: Settings | None = None,
-    ) -> EnqueuedPipelineTask:
-        ensure_no_running_event_loop(
-            "dispatch_and_record_sync",
-            hint="use the async enqueue helper instead.",
-        )
-        dispatch = self.dispatch(
-            spec=spec,
-            document_id=document_id,
-            args=args,
-            parent_request_id=parent_request_id,
-        )
-        record_pipeline_enqueue_event(
-            enqueued_task=dispatch,
-            settings=settings,
+            session_factory=session_factory,
         )
         return dispatch
 
@@ -336,6 +303,7 @@ async def async_record_pipeline_enqueue_event(
     *,
     retry_attempt: int | None = None,
     settings: Settings | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     correlation = CorrelationSnapshot(
         document_id=enqueued_task.document_id,
@@ -358,25 +326,10 @@ async def async_record_pipeline_enqueue_event(
         correlation=correlation,
         retry_attempt=retry_attempt,
     )
-    await _record_pipeline_event_record(record, settings=settings)
-
-
-def record_pipeline_enqueue_event(
-    enqueued_task: EnqueuedPipelineTask,
-    *,
-    retry_attempt: int | None = None,
-    settings: Settings | None = None,
-) -> None:
-    ensure_no_running_event_loop(
-        "record_pipeline_enqueue_event",
-        hint="await async_record_pipeline_enqueue_event() instead.",
-    )
-    asyncio.run(
-        async_record_pipeline_enqueue_event(
-            enqueued_task,
-            retry_attempt=retry_attempt,
-            settings=settings,
-        )
+    await _record_pipeline_event_record(
+        record,
+        settings=settings,
+        session_factory=session_factory,
     )
 
 
@@ -393,7 +346,14 @@ async def _record_pipeline_event_record(
     record: ObservabilityEventRecord,
     *,
     settings: Settings | None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
+    if session_factory is not None:
+        await ObservabilityService(
+            session_factory,
+            settings or get_settings(),
+        ).record_event_record(record)
+        return
     async with task_session_factory_context() as session_factory:
         await ObservabilityService(
             session_factory,

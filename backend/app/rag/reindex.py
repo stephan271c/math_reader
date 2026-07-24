@@ -82,7 +82,11 @@ async def run(
 
     if args.enqueue:
         for document_id in document_ids:
-            await async_enqueue_document_rag(document_id, parent_request_id=None)
+            await async_enqueue_document_rag(
+                document_id,
+                parent_request_id=None,
+                session_factory=resolved_session_factory,
+            )
         count = len(document_ids)
     else:
         service = RAGIndexingService(resolved_session_factory)

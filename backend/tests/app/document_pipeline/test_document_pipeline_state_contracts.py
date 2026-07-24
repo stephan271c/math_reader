@@ -53,7 +53,7 @@ def test_statement_extraction_progress_preserves_valid_counters() -> None:
     }
 
 
-async def test_mark_statement_pending_if_failed_rowcount_zero_returns_none_without_reload(
+async def test_mark_statement_pending_if_resumable_rowcount_zero_returns_none_without_reload(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
@@ -69,12 +69,12 @@ async def test_mark_statement_pending_if_failed_rowcount_zero_returns_none_witho
 
     result = await DocumentPipelineStateService(
         _Session()  # type: ignore[arg-type]
-    ).mark_statement_extraction_pending_if_failed(document_id)
+    ).mark_statement_extraction_pending_if_resumable(document_id)
 
     assert result is None
 
 
-async def test_mark_statement_pending_if_failed_nonzero_missing_reload_raises(
+async def test_mark_statement_pending_if_resumable_nonzero_missing_reload_raises(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
@@ -96,21 +96,24 @@ async def test_mark_statement_pending_if_failed_nonzero_missing_reload_raises(
     with pytest.raises(DocumentPipelineStateInvariantError, match=str(document_id)):
         await DocumentPipelineStateService(
             _Session()  # type: ignore[arg-type]
-        ).mark_statement_extraction_pending_if_failed(document_id)
+        ).mark_statement_extraction_pending_if_resumable(document_id)
 
 
-async def test_mark_statement_pending_if_failed_updates_failed_document(
+@pytest.mark.parametrize(
+    "initial_status",
+    [DocumentStatus.ocr_ready, DocumentStatus.statement_failed],
+)
+async def test_mark_statement_pending_if_resumable_updates_document(
     session_factory,
     app_factory,
+    initial_status: DocumentStatus,
 ) -> None:
-    document_id: UUID = await app_factory.create_document(
-        status=DocumentStatus.statement_failed
-    )
+    document_id: UUID = await app_factory.create_document(status=initial_status)
 
     async with session_factory() as session:
         document = await DocumentPipelineStateService(
             session
-        ).mark_statement_extraction_pending_if_failed(document_id)
+        ).mark_statement_extraction_pending_if_resumable(document_id)
         await session.commit()
 
     assert document is not None

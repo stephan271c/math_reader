@@ -21,3 +21,12 @@ class DocumentStatementExtractionEnqueueError(ServiceUnavailableError):
     def __init__(self, document_id: UUID) -> None:
         self.document_id = document_id
         super().__init__(details={"document_id": str(document_id)})
+
+
+class DocumentRagEnqueueError(ServiceUnavailableError):
+    code = "rag_enqueue_unavailable"
+    message = "Document indexing could not be queued. Try again later."
+
+    def __init__(self, document_id: UUID) -> None:
+        self.document_id = document_id
+        super().__init__(details={"document_id": str(document_id)})

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,6 +11,7 @@ from app.documents.exceptions import (
     DocumentNotFoundError,
     DocumentOcrNotReadyError,
     DocumentPdfNotFoundError,
+    DocumentRagRetryNotAllowedError,
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document, DocumentArtifact
@@ -252,6 +254,29 @@ async def test_mark_statement_extraction_pending_for_resume_updates_failed_docum
     assert preparation.document.status == DocumentStatus.statements_pending
 
 
+async def test_mark_statement_extraction_pending_for_resume_starts_ocr_ready_document(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id = await app_factory.create_document(status=DocumentStatus.ocr_ready)
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=pdf_bytes,
+        ocr_markdown="# OCR\n\nStatement text.",
+        ocr_blocks_json=[],
+    )
+
+    async with session_factory() as session:
+        preparation = await DocumentIngestService(
+            session
+        ).mark_statement_extraction_pending_for_resume(document_id)
+        await session.commit()
+
+    assert preparation.should_enqueue is True
+    assert preparation.document.status == DocumentStatus.statements_pending
+
+
 async def test_mark_statement_extraction_pending_for_resume_is_idempotent_when_pending(
     session_factory,
     app_factory,
@@ -291,3 +316,56 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
         await session.commit()
 
     assert document.status == DocumentStatus.statement_failed
+
+
+async def test_concurrent_rag_retries_admit_exactly_one_transition(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_statement_ready_document(
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1",
+                    "statement": "Theorem 1.",
+                }
+            ]
+        }
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        await session.commit()
+
+    ready = 0
+    ready_lock = asyncio.Lock()
+    release = asyncio.Event()
+
+    async def retry() -> Document:
+        nonlocal ready
+        async with session_factory() as session:
+            async with ready_lock:
+                ready += 1
+                if ready == 2:
+                    release.set()
+            await release.wait()
+            result = await DocumentIngestService(session).mark_rag_pending_for_retry(
+                document_id
+            )
+            await session.commit()
+            return result
+
+    results = await asyncio.gather(retry(), retry(), return_exceptions=True)
+
+    assert sum(isinstance(result, Document) for result in results) == 1
+    assert (
+        sum(isinstance(result, DocumentRagRetryNotAllowedError) for result in results)
+        == 1
+    )
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+    assert stored is not None
+    assert stored.status == DocumentStatus.chunks_pending

@@ -19,10 +19,10 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 import app.document_pipeline.tasks as pipeline_tasks
 from app.document_pipeline.dispatch import (
+    async_enqueue_document_ocr,
+    async_enqueue_document_rag,
+    async_enqueue_document_statements,
     async_enqueue_pipeline_phase,
-    enqueue_document_ocr,
-    enqueue_document_rag,
-    enqueue_document_statements,
 )
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.tasks import (
@@ -74,7 +74,7 @@ async def _seed_document(
         pytest.param("rag", id="rag dispatch uses document-only queue args"),
     ],
 )
-def test_enqueue_document_helpers_use_named_queue_and_serializable_args(
+async def test_enqueue_document_helpers_use_named_queue_and_serializable_args(
     monkeypatch,
     phase: str,
 ) -> None:
@@ -92,8 +92,12 @@ def test_enqueue_document_helpers_use_named_queue_and_serializable_args(
         process_document_statements_task, "apply_async", fake_apply_async
     )
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
+
+    async def ignore_enqueue_event(*args, **kwargs) -> None:
+        return None
+
     monkeypatch.setattr(
-        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
+        pipeline, "async_record_pipeline_enqueue_event", ignore_enqueue_event
     )
 
     document_id = uuid4()
@@ -103,16 +107,18 @@ def test_enqueue_document_helpers_use_named_queue_and_serializable_args(
         "config_id": extraction_config_id,
     }
     if phase == "ocr":
-        dispatch = enqueue_document_ocr(document_id, extraction_config_reference)
+        dispatch = await async_enqueue_document_ocr(
+            document_id, extraction_config_reference
+        )
         expected_args = [str(document_id), extraction_config_reference]
     elif phase == "statement_extraction":
-        dispatch = enqueue_document_statements(
+        dispatch = await async_enqueue_document_statements(
             document_id,
             extraction_config_reference,
         )
         expected_args = [str(document_id), extraction_config_reference]
     else:
-        dispatch = enqueue_document_rag(document_id)
+        dispatch = await async_enqueue_document_rag(document_id)
         expected_args = [str(document_id)]
 
     assert captured["args"] == expected_args
@@ -123,7 +129,7 @@ def test_enqueue_document_helpers_use_named_queue_and_serializable_args(
     assert dispatch.pipeline_phase == phase
 
 
-def test_enqueue_helpers_serialize_typed_extraction_config_references(
+async def test_enqueue_helpers_serialize_typed_extraction_config_references(
     monkeypatch,
 ) -> None:
     captured: dict[str, object] = {}
@@ -144,16 +150,20 @@ def test_enqueue_helpers_serialize_typed_extraction_config_references(
         "apply_async",
         capture_statement_task,
     )
+
+    async def ignore_enqueue_event(*args, **kwargs) -> None:
+        return None
+
     monkeypatch.setattr(
-        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
+        pipeline, "async_record_pipeline_enqueue_event", ignore_enqueue_event
     )
 
     document_id = uuid4()
     reference = ExtractionConfigReference.database(uuid4())
     expected_task_arg = reference.to_task_arg()
 
-    enqueue_document_ocr(document_id, reference)
-    enqueue_document_statements(document_id, reference)
+    await async_enqueue_document_ocr(document_id, reference)
+    await async_enqueue_document_statements(document_id, reference)
 
     assert captured == {
         "ocr_args": [str(document_id), expected_task_arg],
@@ -161,7 +171,9 @@ def test_enqueue_helpers_serialize_typed_extraction_config_references(
     }
 
 
-def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> None:
+async def test_enqueue_helpers_strip_unknown_extraction_config_fields(
+    monkeypatch,
+) -> None:
     captured: dict[str, object] = {}
 
     def capture_ocr_task(*, args, queue, headers):
@@ -178,8 +190,12 @@ def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> 
         "apply_async",
         capture_statement_task,
     )
+
+    async def ignore_enqueue_event(*args, **kwargs) -> None:
+        return None
+
     monkeypatch.setattr(
-        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
+        pipeline, "async_record_pipeline_enqueue_event", ignore_enqueue_event
     )
 
     document_id = uuid4()
@@ -194,15 +210,15 @@ def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> 
         "config_id": extraction_config_id,
     }
 
-    enqueue_document_ocr(document_id, unsafe_reference)
-    enqueue_document_statements(document_id, unsafe_reference)
+    await async_enqueue_document_ocr(document_id, unsafe_reference)
+    await async_enqueue_document_statements(document_id, unsafe_reference)
 
     assert captured["ocr_args"] == [str(document_id), expected_reference]
     assert captured["statement_args"] == [str(document_id), expected_reference]
     assert "secret-api-key" not in str(captured)
 
 
-def test_enqueue_document_statements_appends_force_refresh_only_when_true(
+async def test_enqueue_document_statements_appends_force_refresh_only_when_true(
     monkeypatch,
 ) -> None:
     """Statement dispatch catches accidental loss of forced rerun intent."""
@@ -215,14 +231,18 @@ def test_enqueue_document_statements_appends_force_refresh_only_when_true(
     monkeypatch.setattr(
         process_document_statements_task, "apply_async", fake_apply_async
     )
+
+    async def ignore_enqueue_event(*args, **kwargs) -> None:
+        return None
+
     monkeypatch.setattr(
-        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
+        pipeline, "async_record_pipeline_enqueue_event", ignore_enqueue_event
     )
 
     document_id = uuid4()
     reference = ExtractionConfigReference.database(uuid4()).to_task_arg()
 
-    enqueue_document_statements(document_id, reference, force_refresh=True)
+    await async_enqueue_document_statements(document_id, reference, force_refresh=True)
 
     assert captured["args"] == [str(document_id), reference, True]
 
@@ -511,7 +531,8 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
         yield session_factory
 
     class _SkippedService:
-        def __init__(self, session_factory_arg, *, settings, runtime_manager) -> None:
+        def __init__(self, session_factory_arg, *, settings, provider) -> None:
+            del settings, provider
             captured["session_factory"] = session_factory_arg
 
         async def process_document(self, document_id: UUID, *, correlation):

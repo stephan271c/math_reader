@@ -128,6 +128,7 @@ class DocumentPipelineFlow:
                 document_id=context.document_id,
                 extraction_config_reference=context.extraction_config_reference,
                 parent_request_id=context.correlation.parent_request_id,
+                session_factory=self.session_factory,
             )
         except Exception:
             # The source phase succeeded; if handoff fails, expose the target

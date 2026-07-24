@@ -100,12 +100,14 @@ def captured_document_tasks(
 
     captures = CapturedDocumentTasks()
 
-    def enqueue_ocr(
+    async def enqueue_ocr(
         document_id,
         extraction_config_reference=None,
         *,
         parent_request_id,
+        session_factory=None,
     ) -> None:
+        del session_factory
         captures.record_ocr(
             document_id,
             extraction_config_reference,
@@ -113,13 +115,15 @@ def captured_document_tasks(
             thread_id=threading.get_ident(),
         )
 
-    def enqueue_statements(
+    async def enqueue_statements(
         document_id,
         extraction_config_reference=None,
         force_refresh=False,
         *,
         parent_request_id,
+        session_factory=None,
     ) -> None:
+        del session_factory
         captures.record_statements(
             document_id,
             extraction_config_reference,
@@ -129,12 +133,30 @@ def captured_document_tasks(
         )
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.enqueue_document_ocr",
+        "app.document_pipeline.dispatch.async_enqueue_document_ocr",
         enqueue_ocr,
     )
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.enqueue_document_statements",
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
         enqueue_statements,
+    )
+
+    async def enqueue_rag(
+        document_id,
+        *,
+        parent_request_id,
+        session_factory=None,
+    ) -> None:
+        del session_factory
+        captures.record_rag(
+            document_id,
+            parent_request_id=parent_request_id,
+            thread_id=threading.get_ident(),
+        )
+
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
+        enqueue_rag,
     )
     return captures
 

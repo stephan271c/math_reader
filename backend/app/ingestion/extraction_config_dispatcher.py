@@ -6,9 +6,8 @@ module owns the compensating cleanup for rows created during a failed dispatch.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -24,7 +23,6 @@ from app.ingestion.extraction_config_handoff import (
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
-from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.observability.pipeline import EnqueuedPipelineTask
 
@@ -34,11 +32,11 @@ logger = logging.getLogger(__name__)
 
 OcrDispatch = Callable[
     [UUID, ExtractionTaskReference | None, str | None],
-    EnqueuedPipelineTask,
+    Awaitable[EnqueuedPipelineTask],
 ]
 StatementDispatch = Callable[
     [UUID, ExtractionTaskReference, bool, str | None],
-    EnqueuedPipelineTask,
+    Awaitable[EnqueuedPipelineTask],
 ]
 
 
@@ -63,8 +61,8 @@ class ExtractionConfigHandoffDispatcher:
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings or get_settings()
-        self._ocr_dispatch = ocr_dispatch or _enqueue_document_ocr
-        self._statement_dispatch = statement_dispatch or _enqueue_document_statements
+        self._ocr_dispatch = ocr_dispatch
+        self._statement_dispatch = statement_dispatch
 
     async def dispatch_ocr(
         self,
@@ -81,11 +79,19 @@ class ExtractionConfigHandoffDispatcher:
             # The handoff row commit and Celery dispatch are intentionally
             # non-atomic. If dispatch fails after commit, delete the new row
             # best-effort and re-raise the original dispatch failure.
-            return await asyncio.to_thread(
-                self._ocr_dispatch,
+            if self._ocr_dispatch is not None:
+                return await self._ocr_dispatch(
+                    document_id,
+                    reference.task_arg,
+                    parent_request_id,
+                )
+            from app.document_pipeline.dispatch import async_enqueue_document_ocr
+
+            return await async_enqueue_document_ocr(
                 document_id,
                 reference.task_arg,
-                parent_request_id,
+                parent_request_id=parent_request_id,
+                session_factory=self.session_factory,
             )
         except Exception:
             await self.cleanup_new_reference(reference)
@@ -109,12 +115,23 @@ class ExtractionConfigHandoffDispatcher:
             # The handoff row commit and Celery dispatch are intentionally
             # non-atomic. If dispatch fails after commit, delete the new row
             # best-effort and re-raise the original dispatch failure.
-            return await asyncio.to_thread(
-                self._statement_dispatch,
+            if self._statement_dispatch is not None:
+                return await self._statement_dispatch(
+                    document_id,
+                    reference.task_arg,
+                    force_refresh,
+                    parent_request_id,
+                )
+            from app.document_pipeline.dispatch import (
+                async_enqueue_document_statements,
+            )
+
+            return await async_enqueue_document_statements(
                 document_id,
                 reference.task_arg,
-                force_refresh,
-                parent_request_id,
+                force_refresh=force_refresh,
+                parent_request_id=parent_request_id,
+                session_factory=self.session_factory,
             )
         except Exception:
             await self.cleanup_new_reference(reference)
@@ -141,10 +158,6 @@ class ExtractionConfigHandoffDispatcher:
             document_id=document_id,
             plan=plan,
             expires_at=expires_at,
-        )
-        await best_effort_prune_expired_extraction_configs(
-            self.session_factory,
-            now=datetime.now(UTC),
         )
         return PreparedExtractionConfigReference(
             task_arg=DatabaseExtractionConfigReference(record_id),
@@ -187,33 +200,3 @@ class ExtractionConfigHandoffDispatcher:
                     expires_at=expires_at,
                 )
                 return record.id
-
-
-def _enqueue_document_ocr(
-    document_id: UUID,
-    extraction_config_reference: ExtractionTaskReference | None,
-    parent_request_id: str | None,
-) -> EnqueuedPipelineTask:
-    from app.document_pipeline.dispatch import enqueue_document_ocr
-
-    return enqueue_document_ocr(
-        document_id,
-        extraction_config_reference,
-        parent_request_id=parent_request_id,
-    )
-
-
-def _enqueue_document_statements(
-    document_id: UUID,
-    extraction_config_reference: ExtractionTaskReference,
-    force_refresh: bool,
-    parent_request_id: str | None,
-) -> EnqueuedPipelineTask:
-    from app.document_pipeline.dispatch import enqueue_document_statements
-
-    return enqueue_document_statements(
-        document_id,
-        extraction_config_reference,
-        force_refresh=force_refresh,
-        parent_request_id=parent_request_id,
-    )

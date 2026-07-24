@@ -646,6 +646,25 @@ Failure states are explicit:
 - statement extraction failures use `statement_failed`.
 - indexing failures use `indexing_failed`.
 
+Manual recovery is phase-specific and conservative:
+- OCR failures use `POST /documents/{document_id}/ocr/retry`.
+- `POST /documents/{document_id}/statements/resume` resumes
+  `statement_failed` or explicitly starts an `ocr_ready` document when current
+  extraction settings are supplied. It does not republish `statements_pending`.
+- `POST /documents/{document_id}/rag/retry` atomically admits only a fully
+  prepared `indexing_failed` document. `chunks_pending` and `indexing_pending`
+  are rejected because they may still have active work.
+
+The local pipeline intentionally commits phase/source state before publishing
+the next Celery task, so workers using separate sessions see durable inputs.
+Ordinary publish failures are caught and written as the target phase's failure
+status. Abrupt process death in the small commit-to-publish interval can leave a
+pending state without a queued task; there is no outbox, scanner, or lease-based
+reconciler. Explicit OCR, statement-from-`ocr_ready`, and failed-indexing actions
+recover valuable durable artifacts where intent is unambiguous; ambiguous
+`statements_pending`, `chunks_pending`, and `indexing_pending` remain an accepted
+local process-loss limitation.
+
 ### 4.2 Reader, PDF, Annotation, and Anchor Flow
 
 1. The frontend loads project documents from `/api/v1/projects/{project_id}/documents`.

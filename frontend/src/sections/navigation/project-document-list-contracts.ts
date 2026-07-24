@@ -147,6 +147,16 @@ function retryActionForIntent(
         variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
+    case "retry-indexing":
+      return {
+        disabled: options.retrying,
+        icon: "refresh",
+        id: `${intent.documentId}:retry-indexing`,
+        label: "Retry indexing",
+        loading: options.retrying,
+        variant: "outline",
+        onClick: () => options.onRetryProcessing(intent),
+      };
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;

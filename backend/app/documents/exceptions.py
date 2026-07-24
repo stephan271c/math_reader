@@ -32,6 +32,11 @@ class DocumentStatementExtractionNotResumableError(ConflictError):
     message = "Document statement extraction cannot be resumed from its current status."
 
 
+class DocumentRagRetryNotAllowedError(ConflictError):
+    code = "document_rag_retry_not_allowed"
+    message = "Document indexing cannot be retried from its current state."
+
+
 class ChatAnchorNotFoundError(NotFoundError):
     code = "document_chat_anchor_not_found"
     message = "Chat anchor not found."

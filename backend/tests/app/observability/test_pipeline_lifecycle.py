@@ -157,32 +157,38 @@ async def _events_for_document(session_factory, document_id: UUID):
         ).all()
 
 
-def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -> None:
+async def test_enqueue_records_after_success_with_parent_request_header(
+    monkeypatch,
+) -> None:
     document_id = uuid4()
     calls: list[object] = []
     apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
-    def fake_record_enqueue(
+    async def fake_record_enqueue(
         *,
         enqueued_task,
         settings,
         retry_attempt=None,
+        session_factory=None,
     ):
         calls.append("record_enqueue")
         captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
+        captured["session_factory"] = session_factory
 
     monkeypatch.setattr(
         pipeline_tasks.process_document_ocr_task,
         "apply_async",
         apply_async,
     )
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fake_record_enqueue)
+    monkeypatch.setattr(
+        pipeline, "async_record_pipeline_enqueue_event", fake_record_enqueue
+    )
 
     extraction_config_reference = {"kind": "database", "config_id": str(uuid4())}
-    result = pipeline_dispatch.enqueue_document_ocr(
+    result = await pipeline_dispatch.async_enqueue_document_ocr(
         document_id,
         extraction_config_reference,
         parent_request_id="req_current",
@@ -198,11 +204,11 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
     assert captured["enqueued_task"] is result
 
 
-def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
+async def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     calls: list[str] = []
     apply_async = ApplyAsyncCapture(error=KombuOperationalError("redis unavailable"))
 
-    def record_enqueue(**_kwargs):
+    async def record_enqueue(**_kwargs):
         calls.append("record_enqueue")
 
     monkeypatch.setattr(
@@ -210,13 +216,13 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
         "apply_async",
         apply_async,
     )
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", record_enqueue)
+    monkeypatch.setattr(pipeline, "async_record_pipeline_enqueue_event", record_enqueue)
 
     with pytest.raises(
         DocumentPipelineDispatchError,
         match="Document OCR task could not be dispatched.",
     ) as exc_info:
-        pipeline_dispatch.enqueue_document_ocr(
+        await pipeline_dispatch.async_enqueue_document_ocr(
             uuid4(),
             None,
             parent_request_id=None,
@@ -227,48 +233,48 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path"),
+    ("phase", "task_path"),
     [
         (
-            lambda document_id: pipeline_dispatch.enqueue_document_ocr(
-                document_id,
-                parent_request_id=None,
-            ),
+            "ocr",
             pipeline_tasks.process_document_ocr_task,
         ),
         (
-            lambda document_id: pipeline_dispatch.enqueue_document_statements(
-                document_id,
-                {"kind": "database", "config_id": str(uuid4())},
-                parent_request_id=None,
-            ),
+            "statement_extraction",
             pipeline_tasks.process_document_statements_task,
         ),
         (
-            lambda document_id: pipeline_dispatch.enqueue_document_rag(
-                document_id,
-                parent_request_id=None,
-            ),
+            "rag",
             pipeline_tasks.process_document_rag_task,
         ),
     ],
 )
-def test_malformed_document_id_fails_before_enqueue_dispatch(
+async def test_malformed_document_id_fails_before_enqueue_dispatch(
     monkeypatch,
-    enqueue,
+    phase,
     task_path,
 ) -> None:
     calls: list[str] = []
     apply_async = ApplyAsyncCapture()
 
-    def fake_record_enqueue(**_kwargs):
+    async def fake_record_enqueue(**_kwargs):
         calls.append("record_enqueue")
 
     monkeypatch.setattr(task_path, "apply_async", apply_async)
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fake_record_enqueue)
+    monkeypatch.setattr(
+        pipeline, "async_record_pipeline_enqueue_event", fake_record_enqueue
+    )
 
     with pytest.raises(ValueError, match="Invalid document_id UUID"):
-        enqueue("not-a-uuid")
+        if phase == "ocr":
+            await pipeline_dispatch.async_enqueue_document_ocr("not-a-uuid")
+        elif phase == "statement_extraction":
+            await pipeline_dispatch.async_enqueue_document_statements(
+                "not-a-uuid",
+                {"kind": "database", "config_id": str(uuid4())},
+            )
+        else:
+            await pipeline_dispatch.async_enqueue_document_rag("not-a-uuid")
 
     assert apply_async.calls + calls == []
 
@@ -349,82 +355,17 @@ async def test_async_enqueue_event_records_inside_running_loop(
     assert event.payload_json["parent_request_id"] == "req_original"
 
 
-async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None:
-    with pytest.raises(RuntimeError, match="async_record_pipeline_enqueue_event"):
-        pipeline.record_pipeline_enqueue_event(
-            EnqueuedPipelineTask(
-                pipeline_phase="rag",
-                document_id=uuid4(),
-                celery_task_id="task-id",
-                parent_request_id="req_parent",
-            )
-        )
-
-
-@pytest.mark.parametrize(
-    ("enqueue", "task_path"),
-    [
-        (
-            lambda document_id: pipeline_dispatch.enqueue_document_ocr(
-                document_id,
-                None,
-                parent_request_id=None,
-            ),
-            pipeline_tasks.process_document_ocr_task,
-        ),
-        (
-            lambda document_id: pipeline_dispatch.enqueue_document_statements(
-                document_id,
-                {"kind": "database", "config_id": str(uuid4())},
-                parent_request_id=None,
-            ),
-            pipeline_tasks.process_document_statements_task,
-        ),
-        (
-            lambda document_id: pipeline_dispatch.enqueue_document_rag(
-                document_id,
-                parent_request_id=None,
-            ),
-            pipeline_tasks.process_document_rag_task,
-        ),
-    ],
-)
-async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
-    monkeypatch,
-    enqueue,
-    task_path,
-) -> None:
-    calls: list[str] = []
-    apply_async = ApplyAsyncCapture()
-
-    def fake_record_enqueue(**_kwargs):
-        calls.append("record_enqueue")
-
-    monkeypatch.setattr(task_path, "apply_async", apply_async)
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fake_record_enqueue)
-
-    with pytest.raises(RuntimeError) as exc_info:
-        enqueue(uuid4())
-
-    message = str(exc_info.value)
-    assert "dispatch_and_record_sync" in message
-    assert "async enqueue helper" in message
-    assert apply_async.calls + calls == []
-
-
 async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> None:
     document_id = uuid4()
     apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
-
-    def fail_sync_recording(**_kwargs):
-        raise AssertionError("sync enqueue recording should not be used")
 
     async def fake_async_recording(
         *,
         enqueued_task,
         settings,
         retry_attempt=None,
+        session_factory=None,
     ):
         captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
@@ -435,7 +376,6 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         "apply_async",
         apply_async,
     )
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fail_sync_recording)
     monkeypatch.setattr(
         pipeline,
         "async_record_pipeline_enqueue_event",
@@ -470,14 +410,12 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
-    def fail_sync_recording(**_kwargs):
-        raise AssertionError("sync enqueue recording should not be used")
-
     async def fake_async_recording(
         *,
         enqueued_task,
         settings,
         retry_attempt=None,
+        session_factory=None,
     ):
         captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
@@ -488,7 +426,6 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         "apply_async",
         apply_async,
     )
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fail_sync_recording)
     monkeypatch.setattr(
         pipeline,
         "async_record_pipeline_enqueue_event",
@@ -525,14 +462,12 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
-    def fail_sync_recording(**_kwargs):
-        raise AssertionError("sync enqueue recording should not be used")
-
     async def fake_async_recording(
         *,
         enqueued_task,
         settings,
         retry_attempt=None,
+        session_factory=None,
     ):
         captured["enqueued_task"] = enqueued_task
         captured["record_settings"] = settings
@@ -543,7 +478,6 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         "apply_async",
         apply_async,
     )
-    monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", fail_sync_recording)
     monkeypatch.setattr(
         pipeline,
         "async_record_pipeline_enqueue_event",

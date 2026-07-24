@@ -8,16 +8,17 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, update
+from sqlalchemy import JSON, delete, exists, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
 from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from doc_processing.layout.pdf_line_index import PdfLineIndex
@@ -87,20 +88,23 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
-    async def mark_statement_extraction_pending_if_failed(
+    async def mark_statement_extraction_pending_if_resumable(
         self, document_id: UUID
     ) -> Document | None:
-        """Atomically reopen a failed statement phase for retry.
+        """Atomically start or reopen statement extraction.
 
-        Returns None when the document is not currently statement_failed; raises
-        an invariant error if the database reports an update but reload fails.
+        Returns None unless the document is OCR-ready or statement-failed;
+        raises an invariant error if the database reports an update but reload
+        fails.
         """
 
         result = await self.session.execute(
             update(Document)
             .where(
                 Document.id == document_id,
-                Document.status == DocumentStatus.statement_failed,
+                Document.status.in_(
+                    (DocumentStatus.ocr_ready, DocumentStatus.statement_failed)
+                ),
             )
             .values(
                 status=DocumentStatus.statements_pending,
@@ -113,8 +117,55 @@ class DocumentPipelineStateService:
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineStateInvariantError(
-                f"Document {document_id} was updated from statement_failed to "
-                "statements_pending but could not be reloaded."
+                f"Document {document_id} was updated from a statement-resumable "
+                "state to statements_pending but could not be reloaded."
+            )
+        await self.session.refresh(document)
+        return document
+
+    async def mark_rag_pending_if_retryable(self, document_id: UUID) -> Document | None:
+        """Atomically reopen fully prepared failed RAG indexing.
+
+        The status and prerequisite checks share one conditional update, so
+        concurrent callers cannot publish duplicate retry work and incomplete
+        documents cannot enter the RAG queue.
+        """
+
+        artifact_is_ready = exists().where(
+            DocumentArtifact.document_id == document_id,
+            DocumentArtifact.source_pdf.is_not(None),
+            DocumentArtifact.source_pdf_sha256.is_not(None),
+            DocumentArtifact.ocr_markdown.is_not(None),
+            DocumentArtifact.ocr_blocks_json.is_not(None),
+            DocumentArtifact.ocr_blocks_json != JSON.NULL,
+            DocumentArtifact.pdf_line_index_json.is_not(None),
+            DocumentArtifact.pdf_line_index_json != JSON.NULL,
+            DocumentArtifact.pdf_line_index_version.is_not(None),
+            DocumentArtifact.pdf_line_index_source_pdf_sha256.is_not(None),
+            DocumentArtifact.pdf_line_index_source_pdf_sha256
+            == DocumentArtifact.source_pdf_sha256,
+        )
+        statements_exist = exists().where(DocumentStatement.document_id == document_id)
+        result = await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == DocumentStatus.indexing_failed,
+                artifact_is_ready,
+                statements_exist,
+            )
+            .values(
+                status=DocumentStatus.chunks_pending,
+                processing_progress_json=None,
+            )
+        )
+        if dml_rowcount(result) == 0:
+            return None
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise DocumentPipelineStateInvariantError(
+                f"Document {document_id} was updated from indexing_failed to "
+                "chunks_pending but could not be reloaded."
             )
         await self.session.refresh(document)
         return document

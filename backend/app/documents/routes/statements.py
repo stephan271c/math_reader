@@ -48,8 +48,9 @@ async def resume_document_statements(
     force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
-    """Resume statement extraction from a failed or already-pending document.
+    """Start or resume statement extraction with explicit current settings.
 
+    OCR-ready and failed documents atomically enter pending state.
     Already-pending documents are returned without a second enqueue. When a
     worker dispatch is needed, pending state is committed before queuing and
     dispatch failures are translated to a service-unavailable API error.

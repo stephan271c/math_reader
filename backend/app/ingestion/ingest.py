@@ -15,6 +15,7 @@ from app.documents.exceptions import (
     DocumentNotFoundError,
     DocumentOcrNotReadyError,
     DocumentPdfNotFoundError,
+    DocumentRagRetryNotAllowedError,
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
@@ -172,7 +173,10 @@ class DocumentIngestService:
                 document=document,
                 should_enqueue=False,
             )
-        if document.status != DocumentStatus.statement_failed:
+        if document.status not in (
+            DocumentStatus.ocr_ready,
+            DocumentStatus.statement_failed,
+        ):
             raise DocumentStatementExtractionNotResumableError(
                 details={
                     "document_id": str(document_id),
@@ -181,7 +185,7 @@ class DocumentIngestService:
             )
 
         document = (
-            await self.document_state.mark_statement_extraction_pending_if_failed(
+            await self.document_state.mark_statement_extraction_pending_if_resumable(
                 document_id
             )
         )
@@ -207,6 +211,46 @@ class DocumentIngestService:
             document=document,
             should_enqueue=True,
         )
+
+    async def mark_rag_pending_for_retry(self, document_id: UUID) -> Document:
+        document = await self.document_state.mark_rag_pending_if_retryable(document_id)
+        if document is not None:
+            return document
+
+        current = await self.documents.get(document_id)
+        if current is None:
+            raise DocumentNotFoundError()
+        raise DocumentRagRetryNotAllowedError(
+            details={
+                "document_id": str(document_id),
+                "status": str(current.status),
+            }
+        )
+
+    async def enqueue_rag_task(
+        self,
+        document_id: UUID,
+        *,
+        parent_request_id: str | None,
+    ) -> None:
+        from app.document_pipeline.dispatch import async_enqueue_document_rag
+
+        await async_enqueue_document_rag(
+            document_id,
+            parent_request_id=parent_request_id,
+            session_factory=self.session_factory,
+        )
+
+    async def record_rag_enqueue_failure(self, document_id: UUID) -> Document:
+        document = await self.document_state.update_status(
+            document_id,
+            DocumentStatus.indexing_failed,
+        )
+        logger.exception(
+            "RAG indexing for document %s could not be queued.",
+            document_id,
+        )
+        return document
 
     async def enqueue_statement_extraction_task(
         self,

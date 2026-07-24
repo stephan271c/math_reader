@@ -48,12 +48,21 @@ class StatementTaskCall:
         return _database_config_id(self.extraction_config_reference)
 
 
+@dataclass(frozen=True, slots=True)
+class RagTaskCall:
+    document_id: str
+    parent_request_id: str | None
+    thread_id: int
+
+
 class CapturedDocumentTasks:
     def __init__(self) -> None:
         self.ocr_calls: list[OcrTaskCall] = []
         self.statement_calls: list[StatementTaskCall] = []
+        self.rag_calls: list[RagTaskCall] = []
         self._ocr_failure: Exception | None = None
         self._statement_failure: Exception | None = None
+        self._rag_failure: Exception | None = None
 
     def record_ocr(
         self,
@@ -105,13 +114,35 @@ class CapturedDocumentTasks:
     def fail_statements_with(self, exc: Exception) -> None:
         self._statement_failure = exc
 
+    def record_rag(
+        self,
+        document_id: object,
+        *,
+        parent_request_id: str | None,
+        thread_id: int,
+    ) -> None:
+        if self._rag_failure is not None:
+            raise self._rag_failure
+        self.rag_calls.append(
+            RagTaskCall(
+                document_id=str(document_id),
+                parent_request_id=parent_request_id,
+                thread_id=thread_id,
+            )
+        )
+
+    def fail_rag_with(self, exc: Exception) -> None:
+        self._rag_failure = exc
+
     def clear_failures(self) -> None:
         self._ocr_failure = None
         self._statement_failure = None
+        self._rag_failure = None
 
     def clear(self) -> None:
         self.ocr_calls.clear()
         self.statement_calls.clear()
+        self.rag_calls.clear()
         self.clear_failures()
 
     def ocr_payloads(self) -> list[tuple[str, str | None]]:
@@ -124,3 +155,6 @@ class CapturedDocumentTasks:
             (call.document_id, call.extraction_config_id, call.force_refresh)
             for call in self.statement_calls
         ]
+
+    def rag_payloads(self) -> list[str]:
+        return [call.document_id for call in self.rag_calls]

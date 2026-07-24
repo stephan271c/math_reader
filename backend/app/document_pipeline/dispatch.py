@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.document_pipeline.flow import PipelinePhase
 from app.ingestion.extraction_config_handoff import (
@@ -60,29 +62,6 @@ RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 )
 
 
-def enqueue_document_ocr(
-    document_id: UUID | str,
-    extraction_config_reference: (
-        ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-        | None
-    ) = None,
-    *,
-    parent_request_id: str | None = None,
-) -> EnqueuedPipelineTask:
-    """Enqueue OCR and carry an optional config reference for later phases."""
-
-    task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    return pipeline_task_dispatcher.dispatch_and_record_sync(
-        spec=OCR_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=[str(document_id), task_arg],
-        parent_request_id=parent_request_id,
-        settings=settings,
-    )
-
-
 async def async_enqueue_document_ocr(
     document_id: UUID | str,
     extraction_config_reference: (
@@ -93,6 +72,7 @@ async def async_enqueue_document_ocr(
     ) = None,
     *,
     parent_request_id: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> EnqueuedPipelineTask:
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
     return await pipeline_task_dispatcher.dispatch_and_record(
@@ -101,33 +81,7 @@ async def async_enqueue_document_ocr(
         args=[str(document_id), task_arg],
         parent_request_id=parent_request_id,
         settings=settings,
-    )
-
-
-def enqueue_document_statements(
-    document_id: UUID | str,
-    extraction_config_reference: (
-        ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-    ),
-    force_refresh: bool = False,
-    *,
-    parent_request_id: str | None = None,
-) -> EnqueuedPipelineTask:
-    """Enqueue statement extraction with the required worker config reference."""
-
-    task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    if task_arg is None:
-        raise ValueError(
-            "Statement extraction requires an extraction config reference."
-        )
-    return pipeline_task_dispatcher.dispatch_and_record_sync(
-        spec=STATEMENT_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=_document_statements_args(document_id, task_arg, force_refresh),
-        parent_request_id=parent_request_id,
-        settings=settings,
+        session_factory=session_factory,
     )
 
 
@@ -141,6 +95,7 @@ async def async_enqueue_document_statements(
     force_refresh: bool = False,
     *,
     parent_request_id: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> EnqueuedPipelineTask:
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
     if task_arg is None:
@@ -153,22 +108,7 @@ async def async_enqueue_document_statements(
         args=_document_statements_args(document_id, task_arg, force_refresh),
         parent_request_id=parent_request_id,
         settings=settings,
-    )
-
-
-def enqueue_document_rag(
-    document_id: UUID | str,
-    *,
-    parent_request_id: str | None = None,
-) -> EnqueuedPipelineTask:
-    """Enqueue RAG indexing, whose task input is only the document identity."""
-
-    return pipeline_task_dispatcher.dispatch_and_record_sync(
-        spec=RAG_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=[str(document_id)],
-        parent_request_id=parent_request_id,
-        settings=settings,
+        session_factory=session_factory,
     )
 
 
@@ -176,6 +116,7 @@ async def async_enqueue_document_rag(
     document_id: UUID | str,
     *,
     parent_request_id: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> EnqueuedPipelineTask:
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=RAG_PIPELINE_DISPATCH,
@@ -183,6 +124,7 @@ async def async_enqueue_document_rag(
         args=[str(document_id)],
         parent_request_id=parent_request_id,
         settings=settings,
+        session_factory=session_factory,
     )
 
 
@@ -197,6 +139,7 @@ async def async_enqueue_pipeline_phase(
         | None
     ) = None,
     parent_request_id: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> EnqueuedPipelineTask:
     """Dispatch a transition-selected phase with phase-specific validation."""
 
@@ -206,6 +149,7 @@ async def async_enqueue_pipeline_phase(
             document_id,
             extraction_config_reference,
             parent_request_id=parent_request_id,
+            session_factory=session_factory,
         )
     if resolved_phase == PipelinePhase.STATEMENT_EXTRACTION:
         if extraction_config_reference is None:
@@ -216,11 +160,13 @@ async def async_enqueue_pipeline_phase(
             document_id,
             extraction_config_reference,
             parent_request_id=parent_request_id,
+            session_factory=session_factory,
         )
     if resolved_phase == PipelinePhase.RAG:
         return await async_enqueue_document_rag(
             document_id,
             parent_request_id=parent_request_id,
+            session_factory=session_factory,
         )
     raise ValueError(f"Unsupported document pipeline phase: {phase!r}")
 

@@ -396,6 +396,48 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
   assert.deepEqual(retryRequests, [{ type: "retry-ocr", documentId: "doc-1" }]);
 });
 
+test("buildProjectDocumentListItems exposes indexing retry action", () => {
+  const document: DocumentRead = {
+    ...documentFixture("doc-1"),
+    status: "indexing_failed",
+  };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: (intent) => retryRequests.push(intent),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.deepEqual(
+    item.retryActions.map((action) => ({
+      disabled: action.disabled,
+      label: action.label,
+      loading: action.loading,
+    })),
+    [{ disabled: false, label: "Retry indexing", loading: false }],
+  );
+
+  item.retryActions[0]?.onClick?.();
+
+  assert.deepEqual(retryRequests, [
+    { type: "retry-indexing", documentId: "doc-1" },
+  ]);
+});
+
 test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   const retriedDocumentIds: string[] = [];
   const viewerState: ViewerState = {

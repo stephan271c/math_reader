@@ -7475,6 +7475,110 @@
         ]
       }
     },
+    "/api/v1/documents/{document_id}/rag/retry": {
+      "post": {
+        "description": "Reopen failed indexing exactly once and publish the committed retry.\n\nOnly a fully prepared ``indexing_failed`` document can transition to\n``chunks_pending``. Pending phases are deliberately rejected rather than\nambiguously publishing another task.",
+        "operationId": "retryDocumentRag",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Retry Document Rag",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
     "/api/v1/documents/{document_id}/selection/resolve": {
       "post": {
         "description": "Resolve an EmbedPDF selection against current alignment shards.\n\nThe request uses zero-based page indices and PDF rectangles; the response\nexposes OCR markdown text, source offsets, statement context, and debug\nmetrics. Missing or stale shards become document-alignment API errors.",
@@ -7699,7 +7803,7 @@
     },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
-        "description": "Resume statement extraction from a failed or already-pending document.\n\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
+        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready and failed documents atomically enter pending state.\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
         "operationId": "resumeDocumentStatements",
         "parameters": [
           {

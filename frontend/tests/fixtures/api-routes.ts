@@ -25,6 +25,7 @@ import type {
   ResolveDocumentSelectionData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
+  RetryDocumentRagData,
   SaveAnnotatedDocumentPdfData,
   StartChatRunData,
   StopCurrentChatRunData,
@@ -216,6 +217,10 @@ export const apiRoutes = {
   retryDocumentOcr: route<RetryDocumentOcrData>(
     "POST",
     "/api/v1/documents/{document_id}/ocr/retry",
+  )({ document_id: "documentId" }),
+  retryDocumentRag: route<RetryDocumentRagData>(
+    "POST",
+    "/api/v1/documents/{document_id}/rag/retry",
   )({ document_id: "documentId" }),
   saveAnnotatedDocumentPdf: route<SaveAnnotatedDocumentPdfData>(
     "PUT",

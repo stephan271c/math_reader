@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import {
   resumeDocumentStatements,
   retryDocumentOcr,
+  retryDocumentRag,
   type DocumentRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
@@ -21,7 +22,8 @@ import { mutationKeys, queryKeys } from "@/lib/query-keys";
 export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
   | { type: "restart-statements"; documentId: string }
-  | { type: "retry-ocr"; documentId: string };
+  | { type: "retry-ocr"; documentId: string }
+  | { type: "retry-indexing"; documentId: string };
 
 interface UseDocumentProcessingRetryOptions {
   apiUrl: string;
@@ -48,6 +50,7 @@ export function documentProcessingRetryIntentsForDocument(
     case "ocr":
       return [{ type: "retry-ocr", documentId: document.id }];
     case "indexing":
+      return [{ type: "retry-indexing", documentId: document.id }];
     case null:
       return [];
   }
@@ -188,6 +191,9 @@ async function dispatchRetryIntent(
     case "retry-ocr":
       await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
       return;
+    case "retry-indexing":
+      await retryDocumentRag(apiUrl, intent.documentId);
+      return;
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;
@@ -217,6 +223,11 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
         title: "OCR queued",
         description: "The document has been queued for OCR processing.",
       };
+    case "retry-indexing":
+      return {
+        title: "Indexing queued",
+        description: "The document has been queued for indexing.",
+      };
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;
@@ -232,6 +243,8 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
       return "Statement extraction restart failed.";
     case "retry-ocr":
       return "OCR retry failed.";
+    case "retry-indexing":
+      return "Indexing retry failed.";
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;
@@ -247,6 +260,8 @@ function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
       return "Restart extraction failed";
     case "retry-ocr":
       return "OCR retry failed";
+    case "retry-indexing":
+      return "Indexing retry failed";
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;
