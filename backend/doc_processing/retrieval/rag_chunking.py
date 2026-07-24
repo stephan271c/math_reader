@@ -71,63 +71,6 @@ class RAGChunkBuildResult:
     statement_span_validation: RagStatementSpanValidationSnapshot
 
 
-def _statement_context_from_payload(
-    metadata: ParsedStatementMetadata,
-    *,
-    line_starts: list[int] | None = None,
-) -> dict[str, Any]:
-    """Return the citation metadata embedded in each overlapping chunk."""
-
-    statement_span = metadata.statement_span
-    proof_span = metadata.proof_span
-    statement_start_line = metadata.markdown_start_line
-    statement_end_line = metadata.markdown_end_line
-    proof_start_line = metadata.proof_markdown_start_line
-    proof_end_line = metadata.proof_markdown_end_line
-    if line_starts is not None and statement_span is not None:
-        if statement_start_line is None:
-            statement_start_line = _line_number_for_offset(
-                line_starts, statement_span.start
-            )
-        if statement_end_line is None:
-            statement_end_line = _line_number_for_offset(
-                line_starts, max(statement_span.start, statement_span.end - 1)
-            )
-    if line_starts is not None and proof_span is not None:
-        if proof_start_line is None:
-            proof_start_line = _line_number_for_offset(line_starts, proof_span.start)
-        if proof_end_line is None:
-            proof_end_line = _line_number_for_offset(
-                line_starts, max(proof_span.start, proof_span.end - 1)
-            )
-    return {
-        "statement_index": metadata.index,
-        "name": metadata.name,
-        "statement_type": metadata.statement_type,
-        "author_label": metadata.author_label,
-        "system_number": metadata.system_number,
-        "labels": list(metadata.labels),
-        "references": list(metadata.references),
-        "used_by": list(metadata.used_by),
-        "statement": metadata.statement_text,
-        "markdown_start_offset": statement_span.start if statement_span else None,
-        "markdown_end_offset": statement_span.end if statement_span else None,
-        "markdown_start_line": statement_start_line,
-        "markdown_end_line": statement_end_line,
-        "page_indices": list(metadata.page_indices),
-        "pdf_regions": list(metadata.pdf_regions),
-        "line_regions": list(metadata.line_regions),
-        "proof": metadata.proof_text,
-        "proof_markdown_start_offset": proof_span.start if proof_span else None,
-        "proof_markdown_end_offset": proof_span.end if proof_span else None,
-        "proof_markdown_start_line": proof_start_line,
-        "proof_markdown_end_line": proof_end_line,
-        "proof_page_indices": list(metadata.proof_page_indices),
-        "proof_pdf_regions": list(metadata.proof_pdf_regions),
-        "proof_line_regions": list(metadata.proof_line_regions),
-    }
-
-
 def _line_starts(text: str) -> list[int]:
     # Markdown citation line numbers are 1-based. Offsets remain 0-based.
     return [0] + [match.end() for match in re.finditer(r"\n", text)]
@@ -286,13 +229,8 @@ def run_rag_chunking(
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[PdfRegion]] = {}
     proof_regions_by_index: dict[int, list[PdfRegion]] = {}
-    statement_context_by_index: dict[int, dict[str, Any]] = {}
     for metadata in statement_metadata:
         index = metadata.index
-        statement_context_by_index[index] = _statement_context_from_payload(
-            metadata,
-            line_starts=line_starts,
-        )
         statement_regions_by_index[index] = list(metadata.pdf_regions)
         proof_regions_by_index[index] = list(metadata.proof_pdf_regions)
 
@@ -375,11 +313,6 @@ def run_rag_chunking(
                 "pdf_regions": pdf_regions,
                 "line_regions": normalized_line_regions,
                 "statement_indices": statement_indices,
-                "statements": [
-                    statement_context_by_index[index]
-                    for index in statement_indices
-                    if index in statement_context_by_index
-                ],
                 "math_spans": overlapping_math,
                 "oversized": oversized,
             }

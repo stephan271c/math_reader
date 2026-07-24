@@ -95,7 +95,6 @@ def test_rag_chunk_from_chunking_payload_drops_chunker_only_fields() -> None:
                 "markdown_end_offset": 8,
                 "page_indices": [0],
                 "statement_indices": [1],
-                "statements": [{"name": "Theorem 1"}],
                 "pdf_regions": [
                     {
                         "page_index": 0,

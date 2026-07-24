@@ -58,6 +58,26 @@ class StatementCatalogRecord:
 
 
 @dataclass(slots=True, frozen=True)
+class StatementRetrievalGraphRecord:
+    """Narrow statement graph projection used to enrich retrieved chunks."""
+
+    document_id: UUID
+    statement_index: int
+    name: str
+    references: tuple[int, ...]
+    used_by: tuple[int, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class StatementDisplayNameRecord:
+    """Canonical display name for one targeted relationship endpoint."""
+
+    document_id: UUID
+    statement_index: int
+    name: str
+
+
+@dataclass(slots=True, frozen=True)
 class DocumentStatementIndexRecord:
     """Statement record paired with its document title for response assembly."""
 

@@ -36,7 +36,9 @@ from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementCatalogRecord,
+    StatementDisplayNameRecord,
     StatementIndexRecord,
+    StatementRetrievalGraphRecord,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -392,6 +394,88 @@ class StatementIndexRepository:
             )
         return output
 
+    async def list_retrieval_graph_by_indices(
+        self,
+        *,
+        document_id: UUID,
+        statement_indices: Sequence[int],
+    ) -> list[StatementRetrievalGraphRecord]:
+        """Load only graph pointers and display-name parts for selected statements."""
+
+        indices = list(dict.fromkeys(statement_indices))
+        if not indices:
+            return []
+        rows = await self.session.execute(
+            select(
+                DocumentStatement.document_id,
+                DocumentStatement.statement_index,
+                DocumentStatement.statement_type,
+                DocumentStatement.author_label,
+                DocumentStatement.system_number,
+                DocumentStatement.references,
+                DocumentStatement.used_by,
+            )
+            .where(
+                DocumentStatement.document_id == document_id,
+                _app_named_statement_filter(),
+                DocumentStatement.statement_index.in_(indices),
+            )
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+        return [
+            StatementRetrievalGraphRecord(
+                document_id=row.document_id,
+                statement_index=row.statement_index,
+                name=require_statement_display_name_from_parts(
+                    row.statement_type,
+                    row.author_label,
+                    row.system_number,
+                ),
+                references=tuple(_hydrate_canonical_list(row.references)),
+                used_by=tuple(_hydrate_canonical_list(row.used_by)),
+            )
+            for row in rows.all()
+        ]
+
+    async def list_display_names_by_indices(
+        self,
+        *,
+        document_id: UUID,
+        statement_indices: Sequence[int],
+    ) -> list[StatementDisplayNameRecord]:
+        """Load only canonical names for targeted graph endpoints."""
+
+        indices = list(dict.fromkeys(statement_indices))
+        if not indices:
+            return []
+        rows = await self.session.execute(
+            select(
+                DocumentStatement.document_id,
+                DocumentStatement.statement_index,
+                DocumentStatement.statement_type,
+                DocumentStatement.author_label,
+                DocumentStatement.system_number,
+            )
+            .where(
+                DocumentStatement.document_id == document_id,
+                _app_named_statement_filter(),
+                DocumentStatement.statement_index.in_(indices),
+            )
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+        return [
+            StatementDisplayNameRecord(
+                document_id=row.document_id,
+                statement_index=row.statement_index,
+                name=require_statement_display_name_from_parts(
+                    row.statement_type,
+                    row.author_label,
+                    row.system_number,
+                ),
+            )
+            for row in rows.all()
+        ]
+
     async def list_by_indices(
         self,
         *,
@@ -412,6 +496,11 @@ class StatementIndexRepository:
             .order_by(DocumentStatement.statement_index.asc())
         )
         return list(result.all())
+
+    async def get_document_title(self, *, document_id: UUID) -> str | None:
+        return await self.session.scalar(
+            select(Document.title).where(Document.id == document_id)
+        )
 
     async def list_document_statement_records(
         self,

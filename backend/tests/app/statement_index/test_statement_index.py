@@ -20,7 +20,7 @@ from app.documents.regions import (
 )
 from app.statement_index.context import (
     statement_context,
-    statement_contexts_for_retrieval_results,
+    statement_metadata_for_retrieval_results,
 )
 from app.statement_index.contracts import (
     StatementIndexContractError,
@@ -1277,7 +1277,7 @@ def test_statement_context_does_not_fallback_to_proof_location() -> None:
     ]
 
 
-async def test_statement_contexts_for_retrieval_results_enriches_relationship_names(
+async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -1332,6 +1332,19 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     proof_pdf_regions_json=[],
                     proof_line_regions_json=[],
                 ),
+                *[
+                    DocumentStatement(
+                        document_id=document_id,
+                        statement_index=100 + index,
+                        statement_type="Lemma",
+                        author_label=f"unrelated-{index}",
+                        statement_text=f"Unrelated statement {index}.",
+                        # A broad full-record hydration would fail on this impossible
+                        # region shape; the retrieval projection never selects it.
+                        pdf_regions_json=cast(Any, {"not": "a canonical list"}),
+                    )
+                    for index in range(25)
+                ],
             ]
         )
         await session.commit()
@@ -1339,14 +1352,16 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
     class RecordingStatementIndexService:
         def __init__(self, service: StatementIndexService) -> None:
             self.service = service
-            self.requests: list[list[int]] = []
+            self.graph_requests: list[list[int]] = []
+            self.name_requests: list[list[int]] = []
 
-        async def get_statements_by_indices(self, **kwargs):
-            self.requests.append(list(kwargs["statement_indices"]))
-            return await self.service.get_statements_by_indices(**kwargs)
+        async def get_retrieval_graph_by_indices(self, **kwargs):
+            self.graph_requests.append(list(kwargs["statement_indices"]))
+            return await self.service.get_retrieval_graph_by_indices(**kwargs)
 
-        async def list_catalog_by_document(self, **kwargs):
-            return await self.service.list_catalog_by_document(**kwargs)
+        async def get_display_names_by_indices(self, **kwargs):
+            self.name_requests.append(list(kwargs["statement_indices"]))
+            return await self.service.get_display_names_by_indices(**kwargs)
 
     retrieval_results = [
         RetrievalResult(
@@ -1383,13 +1398,13 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
 
     async with session_factory() as session:
         service = RecordingStatementIndexService(StatementIndexService(session))
-        contexts = await statement_contexts_for_retrieval_results(
+        contexts = await statement_metadata_for_retrieval_results(
             service=service,
             results=retrieval_results,
-            document_titles={document_id: "Doc"},
         )
 
-    assert service.requests == [[2, 1]]
+    assert service.graph_requests == [[2, 1]]
+    assert service.name_requests == [[0, 3]]
     assert [item["name"] for item in contexts[(document_id, "chunk-a")]] == [
         "Lemma 4.5",
         "Theorem 4.1",
@@ -1399,14 +1414,14 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
         "Lemma 4.5",
     ]
     lemma_context = contexts[(document_id, "chunk-a")][0]
-    assert lemma_context["document_title"] == "Doc"
-    assert lemma_context["reference_names"] == ["Theorem 4.1"]
-    assert lemma_context["used_by_names"] == ["Corollary 4.6"]
-    assert "references" not in lemma_context
-    assert "used_by" not in lemma_context
+    assert lemma_context == {
+        "name": "Lemma 4.5",
+        "references": ["Theorem 4.1"],
+        "used_by": ["Corollary 4.6"],
+    }
 
 
-async def test_statement_contexts_for_retrieval_results_rejects_unresolved_indices(
+async def test_statement_metadata_for_retrieval_results_rejects_unresolved_indices(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -1414,7 +1429,7 @@ async def test_statement_contexts_for_retrieval_results_rejects_unresolved_indic
     async with session_factory() as session:
         service = StatementIndexService(session)
         with pytest.raises(StatementIndexContractError) as exc_info:
-            await statement_contexts_for_retrieval_results(
+            await statement_metadata_for_retrieval_results(
                 service=service,
                 results=[
                     RetrievalResult(
@@ -1433,7 +1448,6 @@ async def test_statement_contexts_for_retrieval_results_rejects_unresolved_indic
                         math_spans=[],
                     )
                 ],
-                document_titles={document_id: "Doc"},
             )
 
     message = str(exc_info.value)
@@ -1442,7 +1456,54 @@ async def test_statement_contexts_for_retrieval_results_rejects_unresolved_indic
     assert "statement_index=999" in message
 
 
-async def test_statement_contexts_for_retrieval_results_keeps_empty_indices_empty(
+async def test_statement_metadata_rejects_missing_relationship_target(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        session.add(
+            DocumentStatement(
+                document_id=document_id,
+                statement_index=4,
+                statement_type="Theorem",
+                author_label="4.5",
+                statement_text="Theorem 4.5.",
+                references=[999],
+            )
+        )
+        await session.commit()
+
+    result = RetrievalResult(
+        document_id=document_id,
+        chunk_id="chunk-dangling",
+        score=0.9,
+        text="Theorem 4.5.",
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        markdown_start_line=None,
+        markdown_end_line=None,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
+        statement_indices=[4],
+        math_spans=[],
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(StatementIndexContractError) as exc_info:
+            await statement_metadata_for_retrieval_results(
+                service=StatementIndexService(session),
+                results=[result],
+            )
+
+    message = str(exc_info.value)
+    assert str(document_id) in message
+    assert "statement_index=4" in message
+    assert "target_statement_index=999" in message
+
+
+async def test_statement_metadata_for_retrieval_results_skips_empty_indices_reads(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -1463,12 +1524,19 @@ async def test_statement_contexts_for_retrieval_results_keeps_empty_indices_empt
         math_spans=[],
     )
 
-    async with session_factory() as session:
-        contexts = await statement_contexts_for_retrieval_results(
-            service=StatementIndexService(session),
-            results=[result],
-            document_titles={document_id: "Doc"},
-        )
+    class RejectingStatementIndexService:
+        async def get_retrieval_graph_by_indices(self, **kwargs):
+            del kwargs
+            raise AssertionError("empty chunks must not read statement graph rows")
+
+        async def get_display_names_by_indices(self, **kwargs):
+            del kwargs
+            raise AssertionError("empty chunks must not read statement name rows")
+
+    contexts = await statement_metadata_for_retrieval_results(
+        service=RejectingStatementIndexService(),
+        results=[result],
+    )
 
     assert contexts[(document_id, "chunk-empty")] == []
 
@@ -2431,8 +2499,43 @@ async def _seed_statement_search_index(session_factory):
 
 async def test_statement_search_exact_lookup_returns_statement_relationships_and_locations(
     session_factory,
+    monkeypatch,
 ) -> None:
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+    label_lookups: list[tuple[object, object, object]] = []
+    relationship_lookups: list[list[int]] = []
+    original_find_by_label = StatementIndexRepository.find_by_label
+    original_list_by_indices = StatementIndexRepository.list_by_indices
+
+    async def record_find_by_label(self, **kwargs):
+        label_lookups.append(
+            (kwargs["document_id"], kwargs["statement_type"], kwargs["label"])
+        )
+        return await original_find_by_label(self, **kwargs)
+
+    async def record_list_by_indices(self, **kwargs):
+        relationship_lookups.append(list(kwargs["statement_indices"]))
+        return await original_list_by_indices(self, **kwargs)
+
+    async def reject_full_document_scan(self, **kwargs):
+        del self, kwargs
+        raise AssertionError("exact statement search must not scan full document rows")
+
+    monkeypatch.setattr(
+        StatementIndexRepository,
+        "find_by_label",
+        record_find_by_label,
+    )
+    monkeypatch.setattr(
+        StatementIndexRepository,
+        "list_by_indices",
+        record_list_by_indices,
+    )
+    monkeypatch.setattr(
+        StatementIndexRepository,
+        "list_document_statement_records",
+        reject_full_document_scan,
+    )
 
     async with session_factory() as session:
         exact = await StatementIndexService(session).search_document_statement(
@@ -2461,6 +2564,9 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
     assert exact["used_by"] == ["Corollary 3"]
     assert "proof_pdf_regions" not in exact
     assert "citation_id" not in exact
+    assert label_lookups
+    assert all(lookup[:2] == (first_document_id, "theorem") for lookup in label_lookups)
+    assert relationship_lookups == [[0, 2]]
 
 
 async def test_statement_search_normalizes_case_whitespace_and_limited_type_typos(

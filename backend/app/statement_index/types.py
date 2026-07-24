@@ -141,6 +141,14 @@ class StatementContextResult(TypedDict):
     snippet: str | None
 
 
+class StatementRetrievalMetadataResult(TypedDict):
+    """Lean graph metadata nested under an ordinary retrieved chunk."""
+
+    name: str
+    references: list[str]
+    used_by: list[str]
+
+
 class StatementMarkdownLocation(TypedDict):
     """Nullable markdown span using persisted offsets and one-based lines."""
 

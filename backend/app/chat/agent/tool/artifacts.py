@@ -17,7 +17,7 @@ from app.chat.agent.tool.types import (
 )
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import line_regions_to_payload, pdf_regions_to_payload
-from app.statement_index.types import StatementContextResult
+from app.statement_index.types import StatementRetrievalMetadataResult
 
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
 
@@ -65,7 +65,7 @@ def retrieval_model_result(
     *,
     document_title: str,
     citation_ref: RetrievalCitationRef,
-    statements: list[StatementContextResult],
+    statements: list[StatementRetrievalMetadataResult],
 ) -> RetrievalModelResult:
     """Serialize one retrieval hit for model consumption."""
 
@@ -92,29 +92,14 @@ def retrieval_model_result(
 
 
 def retrieval_model_statement_context(
-    statement: StatementContextResult,
+    statement: StatementRetrievalMetadataResult,
 ) -> RetrievalModelStatementContextResult:
-    """Expose statement context without the full UI highlight payload."""
+    """Expose names and direct graph links as statement-search follow-up keys."""
 
     return {
         "name": statement["name"],
-        "statement_type": statement["statement_type"],
-        "author_label": statement["author_label"],
-        "system_number": statement["system_number"],
-        "statement": statement["statement"],
-        "proof": statement["proof"],
-        "reference_names": statement.get("reference_names", []),
-        "used_by_names": statement.get("used_by_names", []),
-        "markdown_location": {
-            "start_line": statement["markdown_start_line"],
-            "end_line": statement["markdown_end_line"],
-        },
-        "proof_markdown_location": {
-            "start_line": statement["proof_markdown_start_line"],
-            "end_line": statement["proof_markdown_end_line"],
-            "start_offset": statement["proof_markdown_start_offset"],
-            "end_offset": statement["proof_markdown_end_offset"],
-        },
+        "references": statement["references"],
+        "used_by": statement["used_by"],
     }
 
 

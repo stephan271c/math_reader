@@ -305,35 +305,13 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_artifact["sources"][0]["markdownStartLine"] == 2
     assert project_artifact["sources"][0]["markdownEndLine"] == 3
     assert project_artifact["sources"][0]["snippet"] == "Second document context."
-    assert project_results[0]["statements"][0]["name"] == "Theorem 9"
-    assert "canonicalName" not in project_results[0]["statements"][0]
-    assert "document_id" not in project_results[0]["statements"][0]
-    assert "document_title" not in project_results[0]["statements"][0]
-    assert "statement_index" not in project_results[0]["statements"][0]
-    assert "snippet" not in project_results[0]["statements"][0]
-    assert project_results[0]["statements"][0]["markdown_location"] == {
-        "start_line": 11,
-        "end_line": 13,
-    }
-    assert project_results[0]["statements"][0]["statement"] == (
-        "Theorem 9. Retrieval metadata."
-    )
-    assert project_results[0]["statements"][0]["proof"] == (
-        "Proof of Theorem 9 retrieval metadata."
-    )
-    assert project_results[0]["statements"][0]["proof_markdown_location"] == {
-        "start_line": 14,
-        "end_line": 16,
-        "start_offset": 81,
-        "end_offset": 120,
-    }
-    assert "page_indices" not in project_results[0]["statements"][0]
-    assert "line_regions" not in project_results[0]["statements"][0]
-    assert "pdf_regions" not in project_results[0]["statements"][0]
-    assert "references" not in project_results[0]["statements"][0]
-    assert "used_by" not in project_results[0]["statements"][0]
-    assert project_results[0]["statements"][0]["reference_names"] == ["Lemma 8"]
-    assert project_results[0]["statements"][0]["used_by_names"] == ["Corollary 10"]
+    assert project_results[0]["statements"] == [
+        {
+            "name": "Theorem 9",
+            "references": ["Lemma 8"],
+            "used_by": ["Corollary 10"],
+        }
+    ]
     assert "metadata" not in project_results[0]
 
     with pytest.raises(ValueError, match="not linked"):
@@ -438,11 +416,11 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     )
 
     statement = results[0]["statements"][0]
-    assert statement["name"] == "Lemma 4.5"
-    assert statement["reference_names"] == ["Lemma 4.1", "Proposition 4.3"]
-    assert statement["used_by_names"] == ["Theorem 4.7"]
-    assert "references" not in statement
-    assert "used_by" not in statement
+    assert statement == {
+        "name": "Lemma 4.5",
+        "references": ["Lemma 4.1", "Proposition 4.3"],
+        "used_by": ["Theorem 4.7"],
+    }
     assert artifact["sources"][0]["chunkId"] == "relationship-chunk"
 
 

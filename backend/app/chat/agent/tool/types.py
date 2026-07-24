@@ -6,7 +6,7 @@ artifacts. Model-facing line numbers are one-indexed unless named otherwise.
 
 from __future__ import annotations
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
@@ -50,28 +50,12 @@ class RetrievalMarkdownLocation(TypedDict):
     end_offset: int | None
 
 
-class RetrievalStatementMarkdownLocation(TypedDict):
-    """Statement span embedded in retrieval context; offsets may be omitted."""
-
-    start_line: int | None
-    end_line: int | None
-    start_offset: NotRequired[int | None]
-    end_offset: NotRequired[int | None]
-
-
 class RetrievalModelStatementContextResult(TypedDict):
     """Compact statement context nested under a retrieved chunk."""
 
     name: str
-    statement_type: str | None
-    author_label: str | None
-    system_number: str | None
-    statement: str
-    proof: str | None
-    reference_names: list[str]
-    used_by_names: list[str]
-    markdown_location: RetrievalStatementMarkdownLocation
-    proof_markdown_location: RetrievalStatementMarkdownLocation
+    references: list[str]
+    used_by: list[str]
 
 
 class RetrievalModelResult(TypedDict):
@@ -127,6 +111,5 @@ __all__ = [
     "RetrievalModelResult",
     "RetrievalModelStatementContextResult",
     "RetrievalSourceArtifact",
-    "RetrievalStatementMarkdownLocation",
     "ToolArtifact",
 ]

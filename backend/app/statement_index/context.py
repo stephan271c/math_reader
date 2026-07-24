@@ -16,13 +16,13 @@ from app.documents.regions import (
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
-    StatementCatalogRecord,
     StatementIndexRecord,
     StatementSearchRecord,
 )
 from app.statement_index.types import (
     StatementContextResult,
     StatementRelationshipResult,
+    StatementRetrievalMetadataResult,
     StatementSearchResult,
     StatementSearchSourceArtifact,
     StatementSearchSourceTarget,
@@ -112,16 +112,16 @@ def statement_context(
     return payload
 
 
-async def statement_contexts_for_retrieval_results(
+async def statement_metadata_for_retrieval_results(
     *,
     service: StatementIndexService,
     results: Sequence[RetrievalResult],
-    document_titles: Mapping[UUID, str],
-) -> dict[tuple[UUID, str], list[StatementContextResult]]:
-    """Attach app-visible statement contexts to retrieval chunks.
+) -> dict[tuple[UUID, str], list[StatementRetrievalMetadataResult]]:
+    """Attach lean canonical statement graph metadata to retrieval chunks.
 
-    Relationship pointers are converted to canonical statement names here so
-    retrieval metadata does not expose internal integer graph edges.
+    Only statements named by selected chunks and their direct relationship
+    endpoints are read. Full statement bodies, labels, and regions stay owned by
+    explicit statement lookup.
     """
 
     indices_by_document: dict[UUID, list[int]] = {}
@@ -131,20 +131,22 @@ async def statement_contexts_for_retrieval_results(
             if statement_index not in indices:
                 indices.append(statement_index)
 
-    cache: dict[tuple[UUID, int], StatementContextResult] = {}
+    cache: dict[tuple[UUID, int], StatementRetrievalMetadataResult] = {}
     for document_id, statement_indices in indices_by_document.items():
         if not statement_indices:
             continue
-        statements = await service.get_statements_by_indices(
+        statements = await service.get_retrieval_graph_by_indices(
             document_id=document_id,
             statement_indices=statement_indices,
         )
-        resolved_indices = {statement.statement_index for statement in statements}
+        statements_by_index = {
+            statement.statement_index: statement for statement in statements
+        }
         for item in results:
             if item.document_id != document_id:
                 continue
             for statement_index in item.statement_indices:
-                if statement_index not in resolved_indices:
+                if statement_index not in statements_by_index:
                     raise StatementIndexContractError(
                         "RetrievalResult statement index does not resolve to an "
                         "app-visible statement for "
@@ -152,35 +154,48 @@ async def statement_contexts_for_retrieval_results(
                         f"chunk_id={item.chunk_id!r}, "
                         f"statement_index={statement_index}."
                     )
-        statement_names_by_index = _statement_names_by_index(
-            await service.list_catalog_by_document(document_id=document_id)
-        )
-        for statement in statements:
-            context = statement_context(
-                statement,
-                document_title=document_titles.get(document_id),
-            )
-            context["reference_names"] = _relationship_names_by_index(
-                statement.references,
-                statement_names_by_index=statement_names_by_index,
-                document_id=statement.document_id,
-                source_statement_index=statement.statement_index,
-                field_name="references",
-            )
-            context["used_by_names"] = _relationship_names_by_index(
-                statement.used_by,
-                statement_names_by_index=statement_names_by_index,
-                document_id=statement.document_id,
-                source_statement_index=statement.statement_index,
-                field_name="used_by",
-            )
-            context.pop("references", None)
-            context.pop("used_by", None)
-            cache[(document_id, statement.statement_index)] = context
 
-    output: dict[tuple[UUID, str], list[StatementContextResult]] = {}
+        statement_names_by_index = {
+            statement.statement_index: statement.name for statement in statements
+        }
+        relationship_target_indices: list[int] = []
+        for statement in statements:
+            for pointer in (*statement.references, *statement.used_by):
+                if (
+                    pointer not in statement_names_by_index
+                    and pointer not in relationship_target_indices
+                ):
+                    relationship_target_indices.append(pointer)
+        target_names = await service.get_display_names_by_indices(
+            document_id=document_id,
+            statement_indices=relationship_target_indices,
+        )
+        statement_names_by_index.update(
+            {target.statement_index: target.name for target in target_names}
+        )
+
+        for statement in statements:
+            cache[(document_id, statement.statement_index)] = {
+                "name": statement.name,
+                "references": _relationship_names_by_index(
+                    statement.references,
+                    statement_names_by_index=statement_names_by_index,
+                    document_id=statement.document_id,
+                    source_statement_index=statement.statement_index,
+                    field_name="references",
+                ),
+                "used_by": _relationship_names_by_index(
+                    statement.used_by,
+                    statement_names_by_index=statement_names_by_index,
+                    document_id=statement.document_id,
+                    source_statement_index=statement.statement_index,
+                    field_name="used_by",
+                ),
+            }
+
+    output: dict[tuple[UUID, str], list[StatementRetrievalMetadataResult]] = {}
     for item in results:
-        contexts: list[StatementContextResult] = []
+        contexts: list[StatementRetrievalMetadataResult] = []
         for statement_index in item.statement_indices:
             key = (item.document_id, statement_index)
             context = cache.get(key)
@@ -188,16 +203,6 @@ async def statement_contexts_for_retrieval_results(
                 contexts.append(context)
         output[(item.document_id, item.chunk_id)] = contexts
     return output
-
-
-def _statement_names_by_index(
-    catalog: Sequence[StatementCatalogRecord],
-) -> dict[int, str]:
-    return {
-        statement.statement_index: statement.name
-        for statement in catalog
-        if statement.name
-    }
 
 
 def _relationship_names_by_index(

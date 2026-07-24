@@ -298,12 +298,7 @@ class RagChunkingTests(unittest.TestCase):
         statement_chunk = next(
             chunk for chunk in chunks if 7 in chunk["statement_indices"]
         )
-        self.assertEqual(statement_chunk["statements"][0]["name"], "Theorem 2.1")
-        self.assertEqual(
-            statement_chunk["statements"][0]["references"],
-            [6],
-        )
-        self.assertEqual(statement_chunk["statements"][0]["used_by"], [8])
+        self.assertNotIn("statements", statement_chunk)
         self.assertEqual(statement_chunk["page_indices"], [2])
         self.assertEqual(statement_chunk["page_start_index"], 2)
         self.assertEqual(statement_chunk["page_end_index"], 2)
@@ -451,51 +446,7 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(statement_chunk["statement_indices"], [12])
         self.assertEqual(statement_chunk["page_indices"], [0, 1])
         self.assertEqual(len(statement_chunk["pdf_regions"]), 2)
-        context = statement_chunk["statements"][0]
-        self.assertEqual(context["statement_index"], 12)
-        self.assertEqual(context["name"], "Theorem 2.1")
-        self.assertEqual(context["statement"], statement)
-        self.assertEqual(context["markdown_start_offset"], statement_start)
-        self.assertEqual(
-            context["markdown_end_offset"], statement_start + len(statement)
-        )
-        self.assertEqual(context["markdown_start_line"], 5)
-        self.assertEqual(context["markdown_end_line"], 5)
-        self.assertEqual(
-            context["pdf_regions"],
-            [
-                {
-                    "page_index": 0,
-                    "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-                    "coordinate_space": "pdf_page",
-                }
-            ],
-        )
-        self.assertEqual(
-            context["line_regions"],
-            [{"page_index": 0, "global_line_index": 4}],
-        )
-        self.assertEqual(context["proof"], proof)
-        self.assertEqual(context["proof_markdown_start_offset"], proof_start)
-        self.assertEqual(context["proof_markdown_end_offset"], proof_start + len(proof))
-        self.assertEqual(context["proof_markdown_start_line"], 7)
-        self.assertEqual(context["proof_markdown_end_line"], 7)
-        self.assertEqual(
-            context["proof_pdf_regions"],
-            [
-                {
-                    "page_index": 1,
-                    "bbox_2d": [10.0, 20.0, 30.0, 40.0],
-                    "coordinate_space": "pdf_page",
-                }
-            ],
-        )
-        self.assertEqual(
-            context["proof_line_regions"],
-            [{"page_index": 1, "global_line_index": 6}],
-        )
-        self.assertEqual(context["references"], [2])
-        self.assertEqual(context["used_by"], [14])
+        self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_emits_oversized_statement_proof_atomic_unit(
         self,
@@ -528,10 +479,9 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(chunks[0]["text"], markdown)
         self.assertEqual(chunks[0]["statement_indices"], [5])
         self.assertTrue(chunks[0]["oversized"])
-        self.assertEqual(chunks[0]["statements"][0]["statement"], statement)
-        self.assertEqual(chunks[0]["statements"][0]["proof"], proof)
+        self.assertNotIn("statements", chunks[0])
 
-    def test_build_rag_chunks_preserves_strict_statement_metadata_lists(self) -> None:
+    def test_build_rag_chunks_does_not_emit_discarded_statement_graph(self) -> None:
         statement = "Proposition 3.4. The statement metadata is strict."
         proof = "Proof. The proof metadata is strict too."
         markdown = "\n\n".join([statement, proof])
@@ -562,19 +512,8 @@ class RagChunkingTests(unittest.TestCase):
         statement_chunk = next(
             chunk for chunk in chunks if 34 in chunk["statement_indices"]
         )
-        context = statement_chunk["statements"][0]
-        self.assertEqual(context["references"], [1, 2])
-        self.assertEqual(context["used_by"], [5])
-        self.assertEqual(context["page_indices"], [0, 1])
-        self.assertEqual(context["proof_page_indices"], [1])
-        self.assertIsInstance(context["references"], list)
-        self.assertIsInstance(context["used_by"], list)
-        self.assertIsInstance(context["page_indices"], list)
-        self.assertIsInstance(context["proof_page_indices"], list)
-        self.assertNotIn("page_start_index", context)
-        self.assertNotIn("page_end_index", context)
-        self.assertNotIn("proof_page_start_index", context)
-        self.assertNotIn("proof_page_end_index", context)
+        self.assertEqual(statement_chunk["statement_indices"], [34])
+        self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_defaults_missing_statement_metadata_lists(
         self,
@@ -593,13 +532,8 @@ class RagChunkingTests(unittest.TestCase):
         statement_chunk = next(
             chunk for chunk in chunks if 6 in chunk["statement_indices"]
         )
-        context = statement_chunk["statements"][0]
-        self.assertEqual(context["references"], [])
-        self.assertEqual(context["used_by"], [])
-        self.assertEqual(context["page_indices"], [])
-        self.assertEqual(context["proof_page_indices"], [])
-        self.assertIsNone(context["proof_markdown_start_offset"])
-        self.assertIsNone(context["proof_markdown_end_offset"])
+        self.assertEqual(statement_chunk["statement_indices"], [6])
+        self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_rejects_invalid_statement_page_indices(self) -> None:
         cases = [
@@ -807,9 +741,8 @@ class RagChunkingTests(unittest.TestCase):
                 statement_chunk = next(
                     chunk for chunk in chunks if 35 in chunk["statement_indices"]
                 )
-                context = statement_chunk["statements"][0]
-                self.assertIsNone(context["proof_markdown_start_offset"])
-                self.assertIsNone(context["proof_markdown_end_offset"])
+                self.assertEqual(statement_chunk["statement_indices"], [35])
+                self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_accepts_compact_whitespace_statement_span(self) -> None:
         ocr_statement = "Lemma 1. Let x be fixed.\n\n$$\nx=1\n$$"

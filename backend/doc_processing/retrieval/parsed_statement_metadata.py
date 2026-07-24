@@ -1,19 +1,17 @@
-"""Validate statement-index records before they become RAG chunk metadata.
+"""Validate statement-index records for RAG chunk planning and geometry.
 
 Statement records are app-owned inputs. This module preserves stored markdown
-offsets exactly when validation accepts them, normalizes app geometry into the
-RAG payload shape, and treats markdown line numbers as one-based citation hints.
+offsets exactly when validation accepts them and retains only the PDF geometry
+needed for statement-aware chunk citation fallback.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
-
-from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
-from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+from doc_processing.layout.layout_region_types import PdfRegion
 from doc_processing.statement_span_validation import (
     StatementSpanValidation,
     classify_statement_span_offsets,
@@ -22,88 +20,18 @@ from doc_processing.text_spans import TextSpan
 
 
 @dataclass(frozen=True, slots=True)
-class OneBasedLineRange:
-    """Optional inclusive one-based markdown line hints for citations."""
-
-    start: int | None
-    end: int | None
-
-    @classmethod
-    def from_values(
-        cls,
-        start: object,
-        end: object,
-        *,
-        start_field_name: str,
-        end_field_name: str,
-        statement_index: int,
-    ) -> OneBasedLineRange:
-        start_line = _one_based_line_hint(
-            start,
-            field_name=start_field_name,
-            statement_index=statement_index,
-        )
-        end_line = _one_based_line_hint(
-            end,
-            field_name=end_field_name,
-            statement_index=statement_index,
-        )
-        if start_line is not None and end_line is not None and start_line > end_line:
-            raise ValueError(
-                f"RAG statement {statement_index} line hints must satisfy "
-                f"{start_field_name} <= {end_field_name}"
-            )
-        return cls(start=start_line, end=end_line)
-
-
-@dataclass(frozen=True, slots=True)
 class ParsedStatementMetadata:
-    """Validated statement/proof metadata embedded in overlapping chunks."""
+    """Validated spans and PDF geometry used while planning chunks."""
 
-    position: int
     index: int
     name: str
-    statement_type: str | None
-    author_label: str | None
-    system_number: str | None
-    labels: Sequence[Any]
-    statement_text: str
     statement_span: TextSpan | None
     statement_span_validation: StatementSpanValidation
-    markdown_start_line: int | None
-    markdown_end_line: int | None
     pdf_regions: tuple[PdfRegion, ...]
-    line_regions: tuple[LineRegion, ...]
-    proof_text: str | None
     proof_span: TextSpan | None
-    proof_markdown_start_line: int | None
-    proof_markdown_end_line: int | None
     proof_pdf_regions: tuple[PdfRegion, ...]
-    proof_line_regions: tuple[LineRegion, ...]
-    references: Sequence[int]
-    used_by: Sequence[int]
-    page_indices: Sequence[int]
-    proof_page_indices: Sequence[int]
 
     def __post_init__(self) -> None:
-        statement_line_range = OneBasedLineRange.from_values(
-            self.markdown_start_line,
-            self.markdown_end_line,
-            start_field_name="markdown_start_line",
-            end_field_name="markdown_end_line",
-            statement_index=self.index,
-        )
-        proof_line_range = OneBasedLineRange.from_values(
-            self.proof_markdown_start_line,
-            self.proof_markdown_end_line,
-            start_field_name="proof_markdown_start_line",
-            end_field_name="proof_markdown_end_line",
-            statement_index=self.index,
-        )
-        object.__setattr__(self, "markdown_start_line", statement_line_range.start)
-        object.__setattr__(self, "markdown_end_line", statement_line_range.end)
-        object.__setattr__(self, "proof_markdown_start_line", proof_line_range.start)
-        object.__setattr__(self, "proof_markdown_end_line", proof_line_range.end)
         object.__setattr__(
             self,
             "statement_span",
@@ -122,38 +50,14 @@ class ParsedStatementMetadata:
                 statement_index=self.index,
             ),
         )
-        object.__setattr__(self, "labels", tuple(self.labels))
         object.__setattr__(self, "pdf_regions", tuple(self.pdf_regions))
-        object.__setattr__(self, "line_regions", tuple(self.line_regions))
         object.__setattr__(self, "proof_pdf_regions", tuple(self.proof_pdf_regions))
-        object.__setattr__(self, "proof_line_regions", tuple(self.proof_line_regions))
-        object.__setattr__(self, "references", tuple(self.references))
-        object.__setattr__(self, "used_by", tuple(self.used_by))
-        object.__setattr__(
-            self,
-            "page_indices",
-            _non_negative_page_indices(
-                self.page_indices,
-                field_name="page_indices",
-                statement_index=self.index,
-            ),
-        )
-        object.__setattr__(
-            self,
-            "proof_page_indices",
-            _non_negative_page_indices(
-                self.proof_page_indices,
-                field_name="proof_page_indices",
-                statement_index=self.index,
-            ),
-        )
 
     @classmethod
     def from_record(
         cls,
         statement: StatementIndexRecord,
         *,
-        position: int,
         document_markdown: str,
     ) -> ParsedStatementMetadata:
         """Parse one app statement record without repairing persisted offsets."""
@@ -192,9 +96,32 @@ class ParsedStatementMetadata:
             end_field_name="proof_page_end_index",
             statement_index=statement_index,
         )
+        _validate_one_based_line_range(
+            statement.markdown_start_line,
+            statement.markdown_end_line,
+            start_field_name="markdown_start_line",
+            end_field_name="markdown_end_line",
+            statement_index=statement_index,
+        )
+        _validate_one_based_line_range(
+            statement.proof_markdown_start_line,
+            statement.proof_markdown_end_line,
+            start_field_name="proof_markdown_start_line",
+            end_field_name="proof_markdown_end_line",
+            statement_index=statement_index,
+        )
+        _non_negative_page_indices(
+            statement.page_indices,
+            field_name="page_indices",
+            statement_index=statement_index,
+        )
+        _non_negative_page_indices(
+            statement.proof_page_indices,
+            field_name="proof_page_indices",
+            statement_index=statement_index,
+        )
 
         return cls(
-            position=position,
             index=statement_index,
             name=_statement_display_name(
                 statement_type=statement_type,
@@ -202,35 +129,17 @@ class ParsedStatementMetadata:
                 system_number=system_number,
                 fallback_index=statement_index,
             ),
-            statement_type=statement_type,
-            author_label=author_label,
-            system_number=system_number,
-            labels=statement.labels,
-            statement_text=statement_text,
             statement_span=statement_span,
             statement_span_validation=span_validation,
-            markdown_start_line=statement.markdown_start_line,
-            markdown_end_line=statement.markdown_end_line,
             pdf_regions=_rag_pdf_regions_from_app_regions(statement.pdf_regions),
-            line_regions=_rag_line_regions_from_app_regions(statement.line_regions),
-            proof_text=statement.proof_text,
             proof_span=_proof_span_from_record_offsets(
                 statement,
                 statement_index=statement_index,
                 text_length=len(document_markdown),
             ),
-            proof_markdown_start_line=statement.proof_markdown_start_line,
-            proof_markdown_end_line=statement.proof_markdown_end_line,
             proof_pdf_regions=_rag_pdf_regions_from_app_regions(
                 statement.proof_pdf_regions
             ),
-            proof_line_regions=_rag_line_regions_from_app_regions(
-                statement.proof_line_regions
-            ),
-            references=statement.references,
-            used_by=statement.used_by,
-            page_indices=statement.page_indices,
-            proof_page_indices=statement.proof_page_indices,
         )
 
 
@@ -244,10 +153,9 @@ def parse_statement_metadata_from_records(
     return [
         ParsedStatementMetadata.from_record(
             statement,
-            position=position,
             document_markdown=document_markdown,
         )
-        for position, statement in enumerate(statement_records)
+        for statement in statement_records
     ]
 
 
@@ -284,28 +192,6 @@ def _rag_pdf_regions_from_app_regions(
     )
 
 
-def _rag_line_regions_from_app_regions(
-    regions: Sequence[AppLineRegion],
-) -> tuple[LineRegion, ...]:
-    """Translate app line regions while preserving optional line identifiers."""
-
-    output: list[LineRegion] = []
-    for region in regions:
-        payload: LineRegion = {
-            "page_index": region.page_index,
-        }
-        if region.bbox_2d is not None:
-            payload["bbox_2d"] = list(region.bbox_2d)
-        if region.global_line_index is not None:
-            payload["global_line_index"] = region.global_line_index
-        if region.block_index is not None:
-            payload["block_index"] = region.block_index
-        if region.line_index is not None:
-            payload["line_index"] = region.line_index
-        output.append(payload)
-    return tuple(output)
-
-
 def _one_based_line_hint(
     value: object, *, field_name: str, statement_index: int
 ) -> int | None:
@@ -320,6 +206,31 @@ def _one_based_line_hint(
             f"RAG statement {statement_index} {field_name} must be a one-based line"
         )
     return value
+
+
+def _validate_one_based_line_range(
+    start: object,
+    end: object,
+    *,
+    start_field_name: str,
+    end_field_name: str,
+    statement_index: int,
+) -> None:
+    start_line = _one_based_line_hint(
+        start,
+        field_name=start_field_name,
+        statement_index=statement_index,
+    )
+    end_line = _one_based_line_hint(
+        end,
+        field_name=end_field_name,
+        statement_index=statement_index,
+    )
+    if start_line is not None and end_line is not None and start_line > end_line:
+        raise ValueError(
+            f"RAG statement {statement_index} line hints must satisfy "
+            f"{start_field_name} <= {end_field_name}"
+        )
 
 
 def _validate_page_index_range(

@@ -745,6 +745,8 @@ explicit `null`; the frontend keeps no last-sent map or delta ledger.
 
 Retrieval path:
 - Statement-aware chunks are created at index time from OCR markdown plus the normalized statement index.
+- Chunks persist only ordered statement indices; rich statement bodies and graph metadata are not duplicated in chunk payloads.
+- Ordinary retrieval resolves only selected statement names and their direct `references`/`used_by` target names through narrow SQL projections. Full statement/proof detail remains behind indexed exact-name statement search.
 - Chunks are embedded at index time.
 - Query embeddings are generated at retrieval time.
 - PostgreSQL uses pgvector cosine distance; SQLite/test mode loads embeddings and ranks with numpy cosine similarity.

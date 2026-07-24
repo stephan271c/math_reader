@@ -26,9 +26,10 @@ from app.statement_index.repository import (
 )
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
-    DocumentStatementIndexRecord,
     StatementCatalogRecord,
+    StatementDisplayNameRecord,
     StatementIndexRecord,
+    StatementRetrievalGraphRecord,
     StatementSearchRecord,
 )
 from app.statement_index.types import (
@@ -83,6 +84,28 @@ class StatementIndexService:
         document_id: UUID,
     ) -> list[StatementCatalogRecord]:
         return await self.repository.list_catalog_by_document(document_id=document_id)
+
+    async def get_retrieval_graph_by_indices(
+        self,
+        *,
+        document_id: UUID,
+        statement_indices: Sequence[int],
+    ) -> list[StatementRetrievalGraphRecord]:
+        return await self.repository.list_retrieval_graph_by_indices(
+            document_id=document_id,
+            statement_indices=statement_indices,
+        )
+
+    async def get_display_names_by_indices(
+        self,
+        *,
+        document_id: UUID,
+        statement_indices: Sequence[int],
+    ) -> list[StatementDisplayNameRecord]:
+        return await self.repository.list_display_names_by_indices(
+            document_id=document_id,
+            statement_indices=statement_indices,
+        )
 
     async def get_statements_by_indices(
         self,
@@ -211,45 +234,58 @@ class StatementIndexService:
         if named_query is None:
             return None
 
-        records = await self.repository.list_document_statement_records(
-            document_id=document_id,
-        )
-        if not records:
+        normalized_type, normalized_labels = named_query
+        matches_by_index = {}
+        for normalized_label in normalized_labels:
+            matches = await self.repository.find_by_label(
+                document_id=document_id,
+                statement_type=normalized_type,
+                label=normalized_label,
+            )
+            for statement in matches:
+                matches_by_index.setdefault(statement.statement_index, statement)
+        if not matches_by_index:
             return None
 
-        matched_record = next(
-            (
-                record
-                for record in records
-                if _is_exact_label_match(record.statement, named_query)
-            ),
-            None,
+        matched = matches_by_index[min(matches_by_index)]
+        statement = serialize_statement_index_record(matched)
+        target_indices = list(
+            dict.fromkeys((*statement.references, *statement.used_by))
         )
-        if matched_record is None:
-            return None
-        relationship_records = _relationship_records(
-            [matched_record],
-            records,
+        relationship_statements = await self.repository.list_by_indices(
+            document_id=document_id,
+            statement_indices=target_indices,
         )
-        statement = matched_record.statement
+        relationship_records = serialize_statement_index_records(
+            relationship_statements
+        )
+        by_key = {
+            (record.document_id, record.statement_index): record
+            for record in relationship_records
+        }
+        document_title = await self.repository.get_document_title(
+            document_id=document_id
+        )
+        if document_title is None:
+            raise StatementIndexContractError(
+                "Matched statement document title does not resolve for "
+                f"document_id={document_id!s}, "
+                f"statement_index={statement.statement_index}."
+            )
         return StatementSearchRecord(
-            document_title=matched_record.document_title,
+            document_title=document_title,
             statement=statement,
-            references=relationship_records.get(
-                (
-                    statement.document_id,
-                    "references",
-                    statement.statement_index,
-                ),
-                [],
+            references=_resolved_relationship_records(
+                statement=statement,
+                field_name="references",
+                pointers=statement.references,
+                by_key=by_key,
             ),
-            used_by=relationship_records.get(
-                (
-                    statement.document_id,
-                    "used_by",
-                    statement.statement_index,
-                ),
-                [],
+            used_by=_resolved_relationship_records(
+                statement=statement,
+                field_name="used_by",
+                pointers=statement.used_by,
+                by_key=by_key,
             ),
             match_score=100.0,
             matched_fields=["label"],
@@ -267,53 +303,6 @@ def _parse_statement_name_query(query: str) -> tuple[str, tuple[str, ...]] | Non
     if not normalized_type or not normalized_labels:
         return None
     return normalized_type, normalized_labels
-
-
-def _is_exact_label_match(
-    statement: StatementIndexRecord,
-    named_query: tuple[str, tuple[str, ...]],
-) -> bool:
-    normalized_type, normalized_labels = named_query
-    for label in statement.labels:
-        if (
-            label.get("type") == normalized_type
-            and label.get("label") in normalized_labels
-        ):
-            return True
-    return False
-
-
-def _relationship_records(
-    selected: list[DocumentStatementIndexRecord],
-    all_records: list[DocumentStatementIndexRecord],
-) -> dict[tuple[UUID, str, int], list[StatementIndexRecord]]:
-    by_key = {
-        (
-            record.statement.document_id,
-            record.statement.statement_index,
-        ): record.statement
-        for record in all_records
-    }
-    output: dict[tuple[UUID, str, int], list[StatementIndexRecord]] = {}
-    for record in selected:
-        statement = record.statement
-        output[(statement.document_id, "references", statement.statement_index)] = (
-            _resolved_relationship_records(
-                statement=statement,
-                field_name="references",
-                pointers=statement.references,
-                by_key=by_key,
-            )
-        )
-        output[(statement.document_id, "used_by", statement.statement_index)] = (
-            _resolved_relationship_records(
-                statement=statement,
-                field_name="used_by",
-                pointers=statement.used_by,
-                by_key=by_key,
-            )
-        )
-    return output
 
 
 def _resolved_relationship_records(

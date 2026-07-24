@@ -20,7 +20,7 @@ from app.chat.agent.tool.types import (
 from app.documents.models import Document
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import RetrievalResult
-from app.statement_index.context import statement_contexts_for_retrieval_results
+from app.statement_index.context import statement_metadata_for_retrieval_results
 from app.statement_index.service import StatementIndexService
 
 
@@ -57,10 +57,9 @@ async def retrieve_project_context_impl(
             session=session,
             results=retrieval_results,
         )
-        statement_contexts = await statement_contexts_for_retrieval_results(
+        statement_contexts = await statement_metadata_for_retrieval_results(
             service=StatementIndexService(session),
             results=retrieval_results,
-            document_titles=document_titles,
         )
         # Statement context enriches retrieved chunks for follow-up lookup; it
         # does not affect ranking, chunk identity, or citation ids.
