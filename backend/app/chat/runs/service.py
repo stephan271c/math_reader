@@ -66,10 +66,7 @@ from app.chat.runs.turn_context import (
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
-from app.chat.thread_workspace_state import (
-    ThreadWorkspaceState,
-    workspace_state_from_input,
-)
+from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -250,50 +247,45 @@ class ChatRunService:
             project_id=thread.project_id,
         )
         valid_document_ids = await document_loader.document_ids()
-        workspace_state = workspace_state_from_input(
-            open_document_ids=payload.workspace_state.open_document_ids,
-            active_document_id=payload.workspace_state.active_document_id,
-            page_by_document_id=payload.workspace_state.page_by_document_id,
-            valid_document_ids=valid_document_ids,
-        )
-        latest_visible = await self.repository.get_latest_visible_message(thread_id)
-        canonical_base = await self._base_after_visible_message(
-            thread_id=thread_id,
-            message=latest_visible,
-            missing_checkpoint_detail=(
-                "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
-            ),
-        )
-        human_message_id = payload.message_id
-        turn_id = uuid4()
-        selections = await admit_chat_selections(
-            requests=payload.selections,
-            document_loader=document_loader,
-        )
-        _log_selection_debug_metrics(
-            selections=payload.selections,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-        )
-        is_initial_turn = latest_visible is None
-        resolved_context = await _resolve_new_turn_context(
-            session=self.session,
-            repository=self.repository,
-            thread=thread,
-            project_id=thread.project_id,
-            payload=payload,
-            human_message_id=human_message_id,
-            selections=selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
-        )
-        await self.repository.replace_thread_workspace_state(
+        workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
+        with self.session.no_autoflush:
+            latest_visible = await self.repository.get_latest_visible_message(thread_id)
+            canonical_base = await self._base_after_visible_message(
+                thread_id=thread_id,
+                message=latest_visible,
+                missing_checkpoint_detail=(
+                    "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
+                ),
+            )
+            human_message_id = payload.message_id
+            turn_id = uuid4()
+            selections = await admit_chat_selections(
+                requests=payload.selections,
+                document_loader=document_loader,
+            )
+            _log_selection_debug_metrics(
+                selections=payload.selections,
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
+            is_initial_turn = latest_visible is None
+            resolved_context = await _resolve_new_turn_context(
+                session=self.session,
+                repository=self.repository,
+                thread=thread,
+                project_id=thread.project_id,
+                payload=payload,
+                human_message_id=human_message_id,
+                selections=selections,
+                document_loader=document_loader,
+                workspace_state=workspace_state,
+            )
         human_message = await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
@@ -433,59 +425,53 @@ class ChatRunService:
             project_id=thread.project_id,
         )
         valid_document_ids = await document_loader.document_ids()
-        workspace_state = workspace_state_from_input(
-            open_document_ids=payload.workspace_state.open_document_ids,
-            active_document_id=payload.workspace_state.active_document_id,
-            page_by_document_id=payload.workspace_state.page_by_document_id,
-            valid_document_ids=valid_document_ids,
-        )
-
-        selection_intent = await _admit_edit_selection_intent(
-            payload.selection_intent,
-            document_loader=document_loader,
-        )
-        resolved_selections = _resolve_edit_selections(
-            selection_intent=selection_intent,
-            human_message=human_message,
-        )
-        if (
-            isinstance(payload.selection_intent, ExplicitEditSelections)
-            and payload.selection_intent.selections
-        ):
-            _log_selection_debug_metrics(
-                selections=payload.selection_intent.selections,
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-            )
-        following_messages = await self.repository.list_visible_messages_after(
-            thread_id=thread_id,
-            message=human_message,
-        )
-        replay = await self._prepare_replay(
-            thread=thread,
-            thread_id=thread_id,
-            human_message=human_message,
-            payload=payload,
-            selections=resolved_selections.selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
-            missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
-            canonical_assistant=next(
-                (
-                    message
-                    for message in following_messages
-                    if message.role == ChatMessageRole.ai
-                ),
-                None,
-            ),
-        )
-        await self.repository.replace_thread_workspace_state(
+        workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
+        with self.session.no_autoflush:
+            selection_intent = await _admit_edit_selection_intent(
+                payload.selection_intent,
+                document_loader=document_loader,
+            )
+            resolved_selections = _resolve_edit_selections(
+                selection_intent=selection_intent,
+                human_message=human_message,
+            )
+            if (
+                isinstance(payload.selection_intent, ExplicitEditSelections)
+                and payload.selection_intent.selections
+            ):
+                _log_selection_debug_metrics(
+                    selections=payload.selection_intent.selections,
+                    thread_id=thread_id,
+                    human_message_id=human_message_id,
+                )
+            following_messages = await self.repository.list_visible_messages_after(
+                thread_id=thread_id,
+                message=human_message,
+            )
+            replay = await self._prepare_replay(
+                thread=thread,
+                thread_id=thread_id,
+                human_message=human_message,
+                payload=payload,
+                selections=resolved_selections.selections,
+                document_loader=document_loader,
+                workspace_state=workspace_state,
+                missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
+                canonical_assistant=next(
+                    (
+                        message
+                        for message in following_messages
+                        if message.role == ChatMessageRole.ai
+                    ),
+                    None,
+                ),
+            )
         agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
             human_content=payload.message,

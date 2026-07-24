@@ -15,19 +15,6 @@ import { MarkdownText } from "../markdown-text";
 
 const emptyProjectDocuments: SelectionDocumentTitleSource[] = [];
 
-function keyedSentSelections(selections: ChatMessageSelection[]) {
-  const occurrences = new Map<string, number>();
-  return selections.map((selection) => {
-    const fingerprint = JSON.stringify(selection);
-    const occurrence = (occurrences.get(fingerprint) ?? 0) + 1;
-    occurrences.set(fingerprint, occurrence);
-    return {
-      key: `sent-selection:${fingerprint}:${occurrence}`,
-      selection,
-    };
-  });
-}
-
 function SentSelectionCard({
   projectDocuments,
   selection,
@@ -95,7 +82,6 @@ export const HumanMessage = memo(function HumanMessage({
 }: HumanMessageProps) {
   const contentString = contentToString(message);
   const selections = message.metadata?.selections ?? [];
-  const sentSelections = keyedSentSelections(selections);
 
   return (
     <MessagePrimitive.Root
@@ -108,9 +94,9 @@ export const HumanMessage = memo(function HumanMessage({
         <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
           {contentString}
         </p>
-        {sentSelections.map(({ key, selection }) => (
+        {selections.map((selection, index) => (
           <SentSelectionCard
-            key={key}
+            key={`${messageId}:sent-selection:${index}`}
             projectDocuments={projectDocuments}
             selection={selection}
           />

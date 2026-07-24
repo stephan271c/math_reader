@@ -168,25 +168,28 @@ function candidateTypeBefore(
   labelStart: number,
   expectedType: string,
 ) {
-  const prefix = text.slice(0, labelStart);
-  const match = /([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*)*)\s*$/.exec(
-    prefix,
-  );
-  if (!match?.[1]) return null;
-
-  const words = Array.from(match[1].matchAll(/[A-Za-z][A-Za-z-]*/g));
   const expectedWordCount = expectedType.split(/\s+/).length;
-  if (words.length < expectedWordCount) return null;
+  let cursor = labelStart - 1;
+  while (cursor >= 0 && /\s/.test(text[cursor])) cursor -= 1;
 
-  const selectedWords = words.slice(words.length - expectedWordCount);
-  const firstWord = selectedWords[0];
-  const lastWord = selectedWords[selectedWords.length - 1];
-  if (firstWord.index === undefined || lastWord.index === undefined)
-    return null;
+  const end = cursor + 1;
+  let start = end;
+  for (let wordIndex = 0; wordIndex < expectedWordCount; wordIndex += 1) {
+    const wordEnd = cursor + 1;
+    while (cursor >= 0 && /[A-Za-z-]/.test(text[cursor])) cursor -= 1;
 
-  const matchStart = labelStart - match[0].length;
-  const start = matchStart + firstWord.index;
-  const end = matchStart + lastWord.index + lastWord[0].length;
+    const rawWordStart = cursor + 1;
+    start = rawWordStart;
+    while (start < wordEnd && text[start] === "-") start += 1;
+    if (start === wordEnd || !/[A-Za-z]/.test(text[start])) return null;
+    if (start > rawWordStart && wordIndex < expectedWordCount - 1) return null;
+    if (wordIndex === expectedWordCount - 1) break;
+
+    const whitespaceEnd = cursor + 1;
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor -= 1;
+    if (cursor + 1 === whitespaceEnd) return null;
+  }
+
   return {
     text: text.slice(start, end),
     start,

@@ -365,20 +365,21 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
   ) as unknown as PendingSelection;
 }
 
-function toPendingSelectionInput(
-  selection: PendingSelection,
-): PendingSelectionInput {
-  return { ...selection };
-}
-
 export function reidentifyPendingSelection(
   selection: PendingSelection,
   identity: PendingSelectionDocumentIdentity,
 ): PendingSelection {
-  return createPendingSelection({
-    ...toPendingSelectionInput(selection),
-    identity,
-  });
+  return Object.defineProperty(
+    {
+      ...selection,
+      identity: canonicalizePendingSelectionIdentity(identity),
+    },
+    pendingSelectionBrand,
+    {
+      enumerable: false,
+      value: true,
+    },
+  ) as unknown as PendingSelection;
 }
 
 export interface SelectionDocumentTitleSource {

@@ -10,9 +10,12 @@ import {
   useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
-import { useChatRuntime } from "@assistant-ui/react-ai-sdk";
+import {
+  useChatRuntime,
+  type UseChatRuntimeOptions,
+} from "@assistant-ui/react-ai-sdk";
 import { useQueryClient } from "@tanstack/react-query";
-import type { CreateUIMessage } from "@ai-sdk/react";
+import type { CreateUIMessage, UseChatOptions } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import {
   createContext,
@@ -139,6 +142,7 @@ type RegisterStopHandler = (
 ) => () => void;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
+const CHAT_UI_THROTTLE_MS = 50;
 
 function coordinatorRuntimePort(
   runtime: AssistantRuntime,
@@ -890,12 +894,17 @@ function useMathReaderThreadRuntime(
     settleCanonicalHistory,
   });
 
-  const runtime = useChatRuntime<PdfChatMessage>({
+  // The pinned adapter forwards unclaimed options to useChat, but its public
+  // option alias has not yet included useChat's stable throttle field.
+  const chatRuntimeOptions = {
     transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
     onFinish: resumableSession.handleSettlement,
-  });
+    throttle: CHAT_UI_THROTTLE_MS,
+  } satisfies UseChatRuntimeOptions<PdfChatMessage> &
+    Pick<UseChatOptions<PdfChatMessage>, "throttle">;
+  const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
 
   const stopActiveRun = useCallback(
     () => resumableSession.stop(() => runtime.thread.cancelRun()),

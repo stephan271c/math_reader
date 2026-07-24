@@ -205,15 +205,16 @@ function annotateStatementNames(
 
   if (!insertions.length) return { text, citedIds: [] };
 
-  insertions.sort((left, right) => right.index - left.index);
-  let output = text;
+  insertions.sort((left, right) => left.index - right.index);
+  const output: string[] = [];
+  let cursor = 0;
   for (const insertion of insertions) {
-    output = `${output.slice(0, insertion.index)} ${insertion.markdown}${output.slice(
-      insertion.index,
-    )}`;
+    output.push(text.slice(cursor, insertion.index), ` ${insertion.markdown}`);
+    cursor = insertion.index;
   }
+  output.push(text.slice(cursor));
   return {
-    text: output,
+    text: output.join(""),
     citedIds: insertions.map((item) => item.targetId),
   };
 }

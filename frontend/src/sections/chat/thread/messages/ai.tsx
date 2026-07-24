@@ -7,7 +7,6 @@ import {
 import { Copy, GitFork, RefreshCcw } from "lucide-react";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 import { isToolUIPart } from "ai";
-import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { toast } from "sonner";
@@ -202,8 +201,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   hydrateCitationTarget,
 }: AssistantMessageProps) {
   const handleFork = onFork ? () => onFork(messageId) : undefined;
-  const contentString = contentToString(message);
-  const showActions = !isLoading && Boolean(handleFork || contentString.length);
+  const hasCopyableText =
+    !isLoading &&
+    message.parts.some((part) => part.type === "text" && Boolean(part.text));
+  const showActions =
+    !isLoading && Boolean(hasCopyableText || handleFork || canReload);
 
   if (
     isLoading &&
@@ -232,7 +234,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <AssistantMessageError />
         {showActions ? (
           <ActionBarPrimitive.Root className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
-            {contentString ? (
+            {hasCopyableText ? (
               <ActionBarPrimitive.Copy
                 render={
                   <TooltipIconButton variant="ghost" tooltip="Copy content" />

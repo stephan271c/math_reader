@@ -14,6 +14,7 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatWorkspaceStateInvalidError
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.chat.thread_workspace_state import ThreadWorkspaceStateInvariantError
@@ -178,6 +179,47 @@ async def test_update_thread_workspace_state_merges_only_workspace_metadata(
             "page_by_document_id": {str(document_id): 7},
         },
     }
+
+
+@pytest.mark.parametrize("inconsistency", ["duplicate", "active", "page", "project"])
+async def test_update_thread_workspace_state_keeps_raw_input_validation_boundary(
+    inconsistency: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    other_document_id = await app_factory.create_document(title="Other document")
+    await app_factory.link_document(project_id, other_document_id)
+    foreign_document_id = await app_factory.create_document(title="Foreign document")
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    open_document_ids = [document_id]
+    active_document_id = document_id
+    page_by_document_id = {document_id: 2}
+    if inconsistency == "duplicate":
+        open_document_ids.append(document_id)
+    elif inconsistency == "active":
+        active_document_id = other_document_id
+    elif inconsistency == "page":
+        page_by_document_id = {other_document_id: 2}
+    else:
+        open_document_ids = [foreign_document_id]
+        active_document_id = foreign_document_id
+        page_by_document_id = {foreign_document_id: 2}
+
+    async with session_factory() as session:
+        with pytest.raises(ChatWorkspaceStateInvalidError):
+            await ChatRepository(session).update_thread_workspace_state(
+                thread_id,
+                open_document_ids=open_document_ids,
+                active_document_id=active_document_id,
+                page_by_document_id=page_by_document_id,
+            )
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is None
 
 
 async def test_unchanged_workspace_updates_only_recency_without_json_rewrite(

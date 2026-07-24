@@ -97,5 +97,55 @@ test("persisted human messages render one immutable sent card per plural selecti
 
   await userEvent.setup().click(sentCards[1]!);
   assert.equal(sentCards[1]?.getAttribute("aria-expanded"), "true");
-  assert.match(view.container.textContent ?? "", /Selection B/);
+  assert.ok(await view.findByText("Selection B", { selector: "p" }));
+});
+
+test("identical sent selections render without serializing their content", async (t) => {
+  const selection = {
+    document_id: "doc-a",
+    document_title: "Paper A",
+    pages: [{ page_index: 0, rects: [] }],
+    text: "Repeated selection",
+  };
+  Object.defineProperty(selection, "toJSON", {
+    value() {
+      throw new Error(
+        "selection content must not be serialized while rendering",
+      );
+    },
+  });
+  const duplicateKeyWarnings: unknown[][] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    if (args.some((arg) => String(arg).includes("same key"))) {
+      duplicateKeyWarnings.push(args);
+    }
+    originalConsoleError(...args);
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  const message: HumanChatMessage = {
+    id: "human-duplicates",
+    role: "user",
+    parts: [{ type: "text", text: "Compare these" }],
+    metadata: { selections: [selection, selection] },
+  };
+
+  const view = render(createElement(HumanMessageHarness, { message }));
+  const sentCards = await view.findAllByRole("button", {
+    name: /Selection sent/,
+  });
+
+  assert.equal(sentCards.length, 2);
+  assert.equal(duplicateKeyWarnings.length, 0);
+  assert.deepEqual(
+    sentCards.map((card) => card.textContent),
+    ["Selection sentPaper A, page 1", "Selection sentPaper A, page 1"],
+  );
+  assert.equal(
+    (await view.findAllByText("Repeated selection", { selector: "p" })).length,
+    2,
+  );
+  view.unmount();
 });

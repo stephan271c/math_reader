@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 import app.chat.runs.turn_context as chat_turn_context_module
+import app.chat.repository as chat_repository_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.context.selection_types import ChatSelectionSnapshot
@@ -617,6 +618,30 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     }
     admission_calls: list[object] = []
     admit_chat_selections = chat_run_service_module.admit_chat_selections
+    workspace_admissions: list[object] = []
+    context_workspace_states: list[object] = []
+    workspace_state_from_input = chat_repository_module.workspace_state_from_input
+    resolve_new_turn_context = chat_run_service_module._resolve_new_turn_context
+
+    def count_workspace_admission(**kwargs: Any):
+        workspace_state = workspace_state_from_input(**kwargs)
+        workspace_admissions.append(workspace_state)
+        return workspace_state
+
+    async def record_context_workspace(**kwargs: Any):
+        context_workspace_states.append(kwargs["workspace_state"])
+        return await resolve_new_turn_context(**kwargs)
+
+    monkeypatch.setattr(
+        chat_repository_module,
+        "workspace_state_from_input",
+        count_workspace_admission,
+    )
+    monkeypatch.setattr(
+        chat_run_service_module,
+        "_resolve_new_turn_context",
+        record_context_workspace,
+    )
 
     async def count_admission(**kwargs: Any) -> tuple[ChatSelectionSnapshot, ...]:
         admission_calls.append(kwargs["requests"])
@@ -720,6 +745,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     assert prepared.thread_id == thread_id
     assert len(admission_calls) == 1
+    assert len(workspace_admissions) == 1
+    assert context_workspace_states == [workspace_admissions[0]]
+    assert context_workspace_states[0] is workspace_admissions[0]
     thread_updates = [
         statement for statement in statements if "UPDATE chat_threads" in statement
     ]
@@ -818,7 +846,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert submitted_anchor.selected_text == "selected text"
 
 
-async def test_prepare_new_run_rolls_back_staged_context_on_post_resolution_failure(
+async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution_failure(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -826,22 +854,18 @@ async def test_prepare_new_run_rolls_back_staged_context_on_post_resolution_fail
     _, thread_id = await app_factory.create_thread()
     flushes: list[None] = []
 
-    async def fail_after_context_resolution(
-        _self: ChatRepository,
-        thread,
-        **_kwargs: object,
-    ) -> None:
-        assert "context_baseline" in thread.metadata_json
-        assert "project_document_snapshot_ledger" in thread.metadata_json
-        raise RuntimeError("injected post-context failure")
+    async def fail_after_workspace_staging(**kwargs: Any) -> None:
+        thread = kwargs["thread"]
+        assert "thread_workspace_state" in thread.metadata_json
+        raise RuntimeError("injected context resolution failure")
 
     monkeypatch.setattr(
-        ChatRepository,
-        "replace_thread_workspace_state",
-        fail_after_context_resolution,
+        chat_run_service_module,
+        "_resolve_new_turn_context",
+        fail_after_workspace_staging,
     )
 
-    with pytest.raises(RuntimeError, match="injected post-context failure"):
+    with pytest.raises(RuntimeError, match="injected context resolution failure"):
         async with session_factory() as session:
             event.listen(
                 session.sync_session,

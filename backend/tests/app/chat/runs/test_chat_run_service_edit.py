@@ -491,6 +491,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
 async def test_edit_admission_atomically_replaces_workspace_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -500,6 +501,30 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
+    )
+    workspace_admissions: list[object] = []
+    context_workspace_states: list[object] = []
+    workspace_state_from_input = chat_repository_module.workspace_state_from_input
+    resolve_replay_turn_context = chat_run_service_module._resolve_replay_turn_context
+
+    def count_workspace_admission(**kwargs: Any):
+        workspace_state = workspace_state_from_input(**kwargs)
+        workspace_admissions.append(workspace_state)
+        return workspace_state
+
+    async def record_context_workspace(**kwargs: Any):
+        context_workspace_states.append(kwargs["workspace_state"])
+        return await resolve_replay_turn_context(**kwargs)
+
+    monkeypatch.setattr(
+        chat_repository_module,
+        "workspace_state_from_input",
+        count_workspace_admission,
+    )
+    monkeypatch.setattr(
+        chat_run_service_module,
+        "_resolve_replay_turn_context",
+        record_context_workspace,
     )
 
     async with session_factory() as session:
@@ -534,6 +559,9 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 6}
+    assert len(workspace_admissions) == 1
+    assert context_workspace_states == [workspace_admissions[0]]
+    assert context_workspace_states[0] is workspace_admissions[0]
     assert [(message.id, message.role, message.content) for message in messages] == [
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
