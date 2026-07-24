@@ -12,7 +12,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
 from .contracts import (
@@ -22,10 +22,7 @@ from .contracts import (
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
-from doc_processing.layout.document_layout import (
-    PdfBackedDocumentLayoutContext,
-    resolve_span_regions,
-)
+from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.layout.layout_region_types import (
     PdfRegion,
     merge_pdf_regions,
@@ -50,6 +47,7 @@ from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overla
 CHUNKER_VERSION = "1"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
+_IntervalT = TypeVar("_IntervalT")
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +174,40 @@ def _statement_intervals(
     return intervals
 
 
+def _sweep_overlaps(
+    spans: Sequence[SupportsSpanBounds],
+    intervals: Sequence[_IntervalT],
+    *,
+    span_for_interval: Callable[[_IntervalT], SupportsSpanBounds],
+) -> list[list[_IntervalT]]:
+    """Return half-open overlaps for ordered output spans in bounded passes."""
+
+    ordered = sorted(
+        ((span_for_interval(interval), interval) for interval in intervals),
+        key=lambda item: (item[0].start, item[0].end),
+    )
+    active: list[tuple[SupportsSpanBounds, _IntervalT]] = []
+    cursor = 0
+    overlaps_by_span: list[list[_IntervalT]] = []
+    for span in spans:
+        active = [item for item in active if item[0].end > span.start]
+        while cursor < len(ordered):
+            interval_span, interval = ordered[cursor]
+            if interval_span.start >= span.end:
+                break
+            if interval_span.end > span.start:
+                active.append((interval_span, interval))
+            cursor += 1
+        overlaps_by_span.append(
+            [
+                interval
+                for interval_span, interval in active
+                if interval_span.start < span.end and interval_span.end > span.start
+            ]
+        )
+    return overlaps_by_span
+
+
 def run_rag_chunking(
     *,
     markdown_text: str,
@@ -192,6 +224,13 @@ def run_rag_chunking(
         document_markdown=text,
     )
     statement_intervals = _statement_intervals(statement_metadata)
+    statement_intervals.sort(
+        key=lambda interval: (
+            interval.protected_span.start,
+            interval.protected_span.end,
+            interval.statement_index,
+        )
+    )
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
         return RAGChunkBuildResult(
@@ -225,6 +264,16 @@ def run_rag_chunking(
         if interval.kind in {"inline_math", "display_math"}
     ]
     line_starts = _line_starts(text)
+    statement_overlaps_by_chunk = _sweep_overlaps(
+        spans,
+        statement_intervals,
+        span_for_interval=lambda interval: interval.protected_span,
+    )
+    math_overlaps_by_chunk = _sweep_overlaps(
+        spans,
+        math_intervals,
+        span_for_interval=lambda interval: interval,
+    )
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[PdfRegion]] = {}
@@ -234,64 +283,49 @@ def run_rag_chunking(
         statement_regions_by_index[index] = list(metadata.pdf_regions)
         proof_regions_by_index[index] = list(metadata.proof_pdf_regions)
 
-    for idx, span in enumerate(spans, start=1):
+    for idx, (
+        span,
+        overlapping_statement_intervals,
+        overlapping_math_intervals,
+    ) in enumerate(
+        zip(spans, statement_overlaps_by_chunk, math_overlaps_by_chunk, strict=True),
+        start=1,
+    ):
         chunk_text = text[span.start : span.end]
         markdown_start_line, markdown_end_line = _span_line_numbers(line_starts, span)
-        overlapping_statement_intervals = [
-            interval
-            for interval in statement_intervals
-            if spans_overlap(interval.protected_span, span)
-            or spans_overlap(interval.statement_span, span)
-            or (
-                interval.proof_span is not None
-                and spans_overlap(interval.proof_span, span)
-            )
-        ]
-        overlapping_math = [
-            interval.kind
-            for interval in math_intervals
-            if spans_overlap(interval, span)
-        ]
+        overlapping_math = [interval.kind for interval in overlapping_math_intervals]
         statement_indices = sorted(
             {interval.statement_index for interval in overlapping_statement_intervals}
         )
-        bbox_regions = layout_context.region_resolver.regions_for_span(
+        fallback_region_groups: list[list[PdfRegion]] = []
+        for interval in overlapping_statement_intervals:
+            if spans_overlap(interval.statement_span, span):
+                fallback_region_groups.append(
+                    statement_regions_by_index.get(interval.statement_index, [])
+                )
+            if interval.proof_span is not None and spans_overlap(
+                interval.proof_span, span
+            ):
+                fallback_region_groups.append(
+                    proof_regions_by_index.get(interval.statement_index, [])
+                )
+        fallback_pdf_regions = merge_pdf_regions(
+            region_group for region_group in fallback_region_groups
+        )
+        resolved_regions = layout_context.region_resolver.resolve_regions_for_span(
             span.start,
             span.end,
             fallback_text=chunk_text,
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
+            fallback_pdf_regions=fallback_pdf_regions,
         )
-        pdf_region_source = "ocr_block"
-        if not bbox_regions:
-            # Statement highlights are an explicit geometry fallback for chunks
-            # that cannot be resolved through OCR block/alignment span lookup.
-            fallback_region_groups: list[list[PdfRegion]] = []
-            for interval in overlapping_statement_intervals:
-                if spans_overlap(interval.statement_span, span):
-                    fallback_region_groups.append(
-                        statement_regions_by_index.get(interval.statement_index, [])
-                    )
-                if interval.proof_span is not None and spans_overlap(
-                    interval.proof_span, span
-                ):
-                    fallback_region_groups.append(
-                        proof_regions_by_index.get(interval.statement_index, [])
-                    )
-            pdf_regions_for_chunk = merge_pdf_regions(
-                region_group for region_group in fallback_region_groups
-            )
-            pdf_region_source = "statement_highlight"
-        else:
-            pdf_regions_for_chunk = bbox_regions
-        pdf_regions_for_chunk, line_regions = resolve_span_regions(
-            layout_context,
-            start=span.start,
-            end=span.end,
-            fallback_text=chunk_text,
-            max_block_span=max(1, len(statement_indices) or 1),
-            topk=1,
-            bbox_regions=pdf_regions_for_chunk,
+        pdf_regions_for_chunk = list(resolved_regions.pdf_regions)
+        line_regions = list(resolved_regions.line_regions)
+        pdf_region_source = (
+            "statement_highlight"
+            if resolved_regions.used_fallback_pdf_regions
+            else "ocr_block"
         )
         pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
         normalized_line_regions = normalize_regions(line_regions, source="alignment")

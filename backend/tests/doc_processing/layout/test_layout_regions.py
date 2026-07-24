@@ -399,6 +399,83 @@ def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() ->
     assert regions[0]["page_index"] == target_line.page_index
 
 
+def test_combined_span_resolution_queries_fragment_index_once() -> None:
+    markdown = "First theorem sentence.\nSecond theorem sentence."
+    line_index = _build_pdf(markdown.splitlines())
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(
+                    index=7,
+                    content=markdown,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        _union_bbox(
+                            line_index.lines[0].bbox_2d,
+                            line_index.lines[1].bbox_2d,
+                        ),
+                    ),
+                )
+            ]
+        ],
+    )
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    class CountingIndex:
+        def __init__(self, delegate: object) -> None:
+            self.delegate = delegate
+            self.calls = 0
+
+        def overlapping(self, start: object, end: object) -> tuple:
+            self.calls += 1
+            return self.delegate.overlapping(start, end)  # type: ignore[attr-defined, no-any-return]
+
+    counting_index = CountingIndex(resolver.fragment_span_index)
+    resolver.fragment_span_index = counting_index  # type: ignore[assignment]
+
+    resolved = resolver.resolve_regions_for_span(
+        0,
+        len(markdown),
+        fallback_text=markdown,
+        max_block_span=1,
+        topk=1,
+    )
+
+    assert resolved.pdf_regions
+    assert resolved.line_regions
+    assert counting_index.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(-1, 2), (2, 2), (3, 2), (0, 1000), (True, 2)],
+)
+def test_fragment_span_lookup_rejects_invalid_document_offsets(
+    start: int | bool, end: int
+) -> None:
+    markdown = "Short theorem."
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=None,
+        pdf_line_index=_build_pdf([markdown]),
+    )
+
+    assert (
+        resolver.resolve_regions_for_span(
+            start,
+            end,
+            max_block_span=1,
+            topk=1,
+        ).pdf_regions
+        == ()
+    )
+
+
 def test_line_matching_accepts_minimal_pdf_regions() -> None:
     text = "Theorem statement with a PDF-only fallback region"
     line_index = _build_pdf(["Opening line", text, "Closing line"])

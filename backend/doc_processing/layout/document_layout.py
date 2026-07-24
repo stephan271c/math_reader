@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -111,22 +110,12 @@ def resolve_span_regions(
     fallback_text: str,
     max_block_span: int,
     topk: int,
-    bbox_regions: Sequence[PdfRegion] | None = None,
 ) -> tuple[list[PdfRegion], list[LineRegion]]:
-    if bbox_regions is None:
-        bbox_regions = layout_context.region_resolver.regions_for_span(
-            start,
-            end,
-            fallback_text=fallback_text,
-            max_block_span=max_block_span,
-            topk=topk,
-        )
-    pdf_regions = list(bbox_regions)
-    line_regions = layout_context.region_resolver.line_regions_for_span(
+    resolved = layout_context.region_resolver.resolve_regions_for_span(
         start,
         end,
         fallback_text=fallback_text,
-        bbox_regions=pdf_regions,
+        max_block_span=max_block_span,
         topk=topk,
     )
-    return pdf_regions, line_regions
+    return list(resolved.pdf_regions), list(resolved.line_regions)

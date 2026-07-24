@@ -13,7 +13,12 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chunking
+from doc_processing.retrieval.rag_chunking import (
+    _sweep_overlaps,
+    build_rag_chunks,
+    run_rag_chunking,
+)
+from doc_processing.text_spans import TextSpan
 
 
 class RagChunkingTests(unittest.TestCase):
@@ -1011,6 +1016,90 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(chunks[0]["page_indices"], [])
         self.assertEqual(chunks[0]["pdf_regions"], [])
         self.assertEqual(chunks[0]["line_regions"], [])
+
+    def test_statement_record_order_does_not_change_rag_output(self) -> None:
+        statements = [
+            "Theorem one has a short conclusion.",
+            "Lemma two supplies the supporting fact.",
+            "Corollary three finishes the argument.",
+        ]
+        markdown = "\n\n".join(statements)
+        records = []
+        for statement_index, statement in zip((30, 10, 20), statements, strict=True):
+            start = markdown.index(statement)
+            records.append(
+                self.make_statement_record(
+                    statement_index=statement_index,
+                    statement_text=statement,
+                    markdown_start_offset=start,
+                    markdown_end_offset=start + len(statement),
+                )
+            )
+        layout_context = self._layout_context(markdown)
+
+        forward = build_rag_chunks(
+            markdown,
+            records,
+            layout_context=layout_context,
+            max_chars=55,
+            min_chunk_chars=0,
+        )
+        shuffled = build_rag_chunks(
+            markdown,
+            [records[2], records[0], records[1]],
+            layout_context=layout_context,
+            max_chars=55,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(shuffled, forward)
+
+    def test_overlap_sweep_is_half_open_and_handles_nested_duplicates(self) -> None:
+        chunks = [TextSpan(0, 5), TextSpan(5, 10), TextSpan(10, 15)]
+        intervals = [
+            TextSpan(5, 10),
+            TextSpan(2, 13),
+            TextSpan(6, 8),
+            TextSpan(6, 8),
+            TextSpan(15, 20),
+        ]
+
+        overlaps = _sweep_overlaps(
+            chunks,
+            intervals,
+            span_for_interval=lambda interval: interval,
+        )
+
+        self.assertEqual(overlaps[0], [TextSpan(2, 13)])
+        self.assertEqual(
+            overlaps[1],
+            [TextSpan(2, 13), TextSpan(5, 10), TextSpan(6, 8), TextSpan(6, 8)],
+        )
+        self.assertEqual(overlaps[2], [TextSpan(2, 13)])
+
+    def test_overlap_sweep_query_work_scales_near_linearly(self) -> None:
+        def query_count(size: int) -> int:
+            chunks = [TextSpan(index * 4, index * 4 + 2) for index in range(size)]
+            intervals = list(reversed(chunks))
+            calls = 0
+
+            def counted_span(interval: TextSpan) -> TextSpan:
+                nonlocal calls
+                calls += 1
+                return interval
+
+            overlaps = _sweep_overlaps(
+                chunks,
+                intervals,
+                span_for_interval=counted_span,
+            )
+            self.assertTrue(all(len(items) == 1 for items in overlaps))
+            return calls
+
+        small = query_count(200)
+        large = query_count(400)
+
+        self.assertLess(large, small * 2.6)
 
 
 if __name__ == "__main__":

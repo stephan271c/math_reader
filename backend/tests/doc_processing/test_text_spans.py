@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import pytest
 
 from doc_processing.text_spans import (
+    SpanOverlapIndex,
     TextSpan,
     clamp_span,
     spans_overlap,
@@ -16,6 +17,14 @@ from doc_processing.text_spans import (
 class OtherSpan:
     start: int
     end: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaggedSpan:
+    start: int
+    end: int
+    tag: str
+    page_indices: tuple[int, ...]
 
 
 def test_text_span_try_from_offsets_accepts_valid_half_open_range() -> None:
@@ -87,3 +96,32 @@ def test_spans_overlap_uses_half_open_ranges_and_structural_bounds(
     expected: bool,
 ) -> None:
     assert spans_overlap(left, right) is expected
+
+
+def test_span_overlap_index_matches_sorted_reference_scan() -> None:
+    spans = [
+        TaggedSpan(10, 20, "right", (1,)),
+        TaggedSpan(2, 14, "cross-page", (0, 1)),
+        TaggedSpan(4, 8, "nested", (0,)),
+        TaggedSpan(2, 14, "duplicate", (1,)),
+        TaggedSpan(0, 2, "touching-left", (0,)),
+        TaggedSpan(20, 24, "touching-right", (1,)),
+    ]
+    index = SpanOverlapIndex.build(spans)
+    ordered = sorted(spans, key=lambda span: (span.start, span.end))
+
+    for start, end in [(0, 2), (2, 4), (4, 8), (8, 10), (10, 20), (14, 20)]:
+        expected = tuple(
+            span for span in ordered if span.start < end and span.end > start
+        )
+        assert index.overlapping(start, end) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(-1, 2), (2, 2), (3, 2), (True, 2), (0, False), ("0", 2)],
+)
+def test_span_overlap_index_rejects_invalid_queries(start: object, end: object) -> None:
+    index = SpanOverlapIndex.build([OtherSpan(0, 4)])
+
+    assert index.overlapping(start, end) == ()

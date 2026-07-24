@@ -7,8 +7,9 @@ excluded.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Generic, Protocol, TypeVar
 
 
 class SupportsSpanBounds(Protocol):
@@ -19,6 +20,54 @@ class SupportsSpanBounds(Protocol):
 
     @property
     def end(self) -> int: ...
+
+
+_SpanT = TypeVar("_SpanT", bound=SupportsSpanBounds)
+
+
+@dataclass(frozen=True, slots=True)
+class SpanOverlapIndex(Generic[_SpanT]):
+    """Immutable half-open overlap index for possibly nested ordered spans."""
+
+    spans: tuple[_SpanT, ...]
+    starts: tuple[int, ...]
+    prefix_max_ends: tuple[int, ...]
+
+    @classmethod
+    def build(
+        cls, spans: list[_SpanT] | tuple[_SpanT, ...]
+    ) -> SpanOverlapIndex[_SpanT]:
+        ordered = tuple(sorted(spans, key=lambda span: (span.start, span.end)))
+        starts: list[int] = []
+        prefix_max_ends: list[int] = []
+        maximum_end = -1
+        for span in ordered:
+            starts.append(span.start)
+            maximum_end = max(maximum_end, span.end)
+            prefix_max_ends.append(maximum_end)
+        return cls(
+            spans=ordered,
+            starts=tuple(starts),
+            prefix_max_ends=tuple(prefix_max_ends),
+        )
+
+    def overlapping(self, start: object, end: object) -> tuple[_SpanT, ...]:
+        if (
+            not isinstance(start, int)
+            or isinstance(start, bool)
+            or not isinstance(end, int)
+            or isinstance(end, bool)
+            or start < 0
+            or start >= end
+        ):
+            return ()
+        first_candidate = bisect_right(self.prefix_max_ends, start)
+        candidate_end = bisect_left(self.starts, end, lo=first_candidate)
+        return tuple(
+            span
+            for span in self.spans[first_candidate:candidate_end]
+            if span.end > start
+        )
 
 
 @dataclass(frozen=True, slots=True)
