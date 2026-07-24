@@ -27,6 +27,11 @@ class DocumentOcrNotReadyError(ConflictError):
     message = "Document OCR artifacts are not yet available."
 
 
+class DocumentOcrRetryNotAllowedError(ConflictError):
+    code = "document_ocr_retry_not_allowed"
+    message = "Document OCR cannot be retried from its current state."
+
+
 class DocumentStatementExtractionNotResumableError(ConflictError):
     code = "document_statement_extraction_not_resumable"
     message = "Document statement extraction cannot be resumed from its current status."

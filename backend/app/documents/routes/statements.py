@@ -51,6 +51,7 @@ async def resume_document_statements(
     """Start or resume statement extraction with explicit current settings.
 
     OCR-ready and failed documents atomically enter pending state.
+    Enqueue-capable attempts require current persisted PDF-line-index metadata.
     Already-pending documents are returned without a second enqueue. When a
     worker dispatch is needed, pending state is committed before queuing and
     dispatch failures are translated to a service-unavailable API error.

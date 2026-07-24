@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import assert_never
 
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
+    EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
     ExtractionTaskReference,
+    parse_extraction_config_reference,
 )
 
 
@@ -14,9 +17,16 @@ def _database_config_id(
 ) -> str | None:
     if isinstance(reference, DatabaseExtractionConfigReference):
         return str(reference.config_id)
-    if reference is None or reference.get("kind") != "database":
+    if isinstance(reference, EnvironmentExtractionConfigReference):
         return None
-    return reference.get("config_id")
+    if reference is None:
+        return None
+    parsed = parse_extraction_config_reference(reference)
+    if isinstance(parsed, DatabaseExtractionConfigReference):
+        return str(parsed.config_id)
+    if isinstance(parsed, EnvironmentExtractionConfigReference):
+        return None
+    assert_never(parsed)
 
 
 @dataclass(frozen=True, slots=True)

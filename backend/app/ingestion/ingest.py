@@ -14,6 +14,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
     DocumentNotFoundError,
     DocumentOcrNotReadyError,
+    DocumentOcrRetryNotAllowedError,
     DocumentPdfNotFoundError,
     DocumentRagRetryNotAllowedError,
     DocumentStatementExtractionNotResumableError,
@@ -22,6 +23,7 @@ from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf, ValidatedSourcePdfUpload
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
+    require_current_pdf_line_index_metadata,
     require_ocr_source_artifact,
 )
 from app.documents.repositories.documents import DocumentsRepository
@@ -35,6 +37,12 @@ from app.projects.repository import ProjectsRepository
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class OcrRetryPreparation:
+    document: Document
+    should_enqueue: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,18 +139,26 @@ class DocumentIngestService:
     async def mark_ocr_pending_for_retry(
         self,
         document_id: UUID,
-    ) -> Document:
-        document = await self.documents.get_for_pdf_read(document_id)
-        if document is None:
-            raise DocumentNotFoundError()
-        if document.artifact is None or document.artifact.source_pdf is None:
-            raise DocumentPdfNotFoundError()
+    ) -> OcrRetryPreparation:
+        """Prepare one failed retry or legacy repair without republishing work."""
 
-        document = await self.document_state.update_status(
-            document_id,
-            DocumentStatus.ocr_pending,
+        document = await self.document_state.mark_ocr_pending_if_retryable(document_id)
+        if document is not None:
+            return OcrRetryPreparation(document=document, should_enqueue=True)
+
+        current = await self.documents.get_for_pdf_read(document_id)
+        if current is None:
+            raise DocumentNotFoundError()
+        if current.artifact is None or current.artifact.source_pdf is None:
+            raise DocumentPdfNotFoundError()
+        if current.status == DocumentStatus.ocr_pending:
+            return OcrRetryPreparation(document=current, should_enqueue=False)
+        raise DocumentOcrRetryNotAllowedError(
+            details={
+                "document_id": str(document_id),
+                "status": str(current.status),
+            }
         )
-        return document
 
     async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
         # Domain failure recording: update document state and write a normal log.
@@ -160,11 +176,16 @@ class DocumentIngestService:
         self,
         document_id: UUID,
     ) -> StatementExtractionResumePreparation:
+        """Admit statement work only from current OCR and line-index artifacts."""
+
         document = await self.documents.get(document_id)
         if document is None:
             raise DocumentNotFoundError()
         try:
-            require_ocr_source_artifact(document.artifact, document_id=document_id)
+            artifact = require_ocr_source_artifact(
+                document.artifact,
+                document_id=document_id,
+            )
         except ValueError as exc:
             raise DocumentOcrNotReadyError() from exc
 
@@ -183,6 +204,14 @@ class DocumentIngestService:
                     "status": str(document.status),
                 }
             )
+
+        try:
+            require_current_pdf_line_index_metadata(
+                artifact,
+                document_id=document_id,
+            )
+        except ValueError as exc:
+            raise DocumentOcrNotReadyError() from exc
 
         document = (
             await self.document_state.mark_statement_extraction_pending_if_resumable(

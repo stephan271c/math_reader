@@ -28,6 +28,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory,
     ) -> None:
         captured.update(
             {
@@ -35,6 +36,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
                 "document_id": document_id,
                 "extraction_config_reference": extraction_config_reference,
                 "parent_request_id": parent_request_id,
+                "session_factory": session_factory,
             }
         )
 
@@ -58,6 +60,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
         "document_id": document_id,
         "extraction_config_reference": reference,
         "parent_request_id": "req_parent",
+        "session_factory": session_factory,
     }
 
 
@@ -91,6 +94,7 @@ async def test_continue_after_terminal_or_ineligible_phase_completes_without_enq
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory,
     ) -> None:
         captured["phase"] = phase
 
@@ -122,6 +126,7 @@ async def test_continue_after_statement_success_enqueues_rag_phase(
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory,
     ) -> None:
         captured.update(
             {
@@ -129,6 +134,7 @@ async def test_continue_after_statement_success_enqueues_rag_phase(
                 "document_id": document_id,
                 "extraction_config_reference": extraction_config_reference,
                 "parent_request_id": parent_request_id,
+                "session_factory": session_factory,
             }
         )
 
@@ -150,6 +156,7 @@ async def test_continue_after_statement_success_enqueues_rag_phase(
         "document_id": document_id,
         "extraction_config_reference": None,
         "parent_request_id": "req_parent",
+        "session_factory": session_factory,
     }
 
 
@@ -195,6 +202,7 @@ async def test_continue_after_enqueue_failure_marks_transition_failure_status(
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory,
     ) -> None:
         raise ConnectionError("Redis is unavailable.")
 
@@ -230,6 +238,7 @@ async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
         document_id,
         extraction_config_reference,
         parent_request_id,
+        session_factory,
     ) -> None:
         raise ConnectionError("Redis is unavailable.")
 

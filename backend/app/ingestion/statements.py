@@ -139,16 +139,17 @@ class StatementExtractionService:
             # commit independently of final storage, while ordinary database
             # failures remain best effort so a durable cache part is not paid
             # for twice. A deleted document is still a typed task failure.
+            progress = statement_extraction_progress(
+                completed=completed,
+                total=total,
+            )
             try:
                 async with self.session_factory() as progress_session:
                     await DocumentPipelineStateService(
                         progress_session
                     ).update_statement_progress(
                         document_id=document_id,
-                        progress=statement_extraction_progress(
-                            completed=completed,
-                            total=total,
-                        ),
+                        progress=progress,
                     )
                     await progress_session.commit()
             except DocumentPipelineDocumentMissing:

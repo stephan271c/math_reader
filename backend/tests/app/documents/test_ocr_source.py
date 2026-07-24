@@ -4,6 +4,7 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import null, update
 
 import doc_processing.layout.ocr_content as ocr_content_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
@@ -234,34 +235,39 @@ async def _seed_document(
                 status=DocumentStatus.ocr_ready,
             )
         )
-        session.add(
-            DocumentArtifact(
-                document_id=document_id,
-                source_pdf=stored_source_pdf,
-                ocr_markdown=markdown,
-                ocr_blocks_json=blocks
-                if blocks is not None
-                else [[canonical_ocr_block(markdown)]],
-                ocr_markdown_sha256=ocr_markdown_sha256,
-                ocr_blocks_sha256=ocr_blocks_sha256,
-                source_pdf_sha256=stored_source_pdf_sha256,
-                pdf_line_index_json=(
-                    line_index.to_payload() if include_pdf_line_index else None
-                ),
-                pdf_line_index_version=(
-                    pdf_line_index_version
-                    if pdf_line_index_version is not None
-                    else PDF_LINE_INDEX_VERSION
-                )
-                if include_pdf_line_index
-                else None,
-                pdf_line_index_source_pdf_sha256=(
-                    pdf_line_index_source_pdf_sha256 or stored_source_pdf_sha256
-                )
-                if include_pdf_line_index
-                else None,
-            )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=stored_source_pdf,
+            ocr_markdown=markdown,
+            ocr_blocks_json=blocks
+            if blocks is not None
+            else [[canonical_ocr_block(markdown)]],
+            ocr_markdown_sha256=ocr_markdown_sha256,
+            ocr_blocks_sha256=ocr_blocks_sha256,
+            source_pdf_sha256=stored_source_pdf_sha256,
         )
+        if include_pdf_line_index:
+            artifact.pdf_line_index_json = line_index.to_payload()
+            artifact.pdf_line_index_version = (
+                pdf_line_index_version
+                if pdf_line_index_version is not None
+                else PDF_LINE_INDEX_VERSION
+            )
+            artifact.pdf_line_index_source_pdf_sha256 = (
+                pdf_line_index_source_pdf_sha256 or stored_source_pdf_sha256
+            )
+        session.add(artifact)
+        await session.flush()
+        if not include_pdf_line_index:
+            await session.execute(
+                update(DocumentArtifact)
+                .where(DocumentArtifact.document_id == document_id)
+                .values(
+                    pdf_line_index_json=null(),
+                    pdf_line_index_version=null(),
+                    pdf_line_index_source_pdf_sha256=null(),
+                )
+            )
         await session.commit()
 
 

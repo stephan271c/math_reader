@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from uuid import uuid4
 
 import pytest
@@ -8,14 +9,20 @@ from sqlalchemy import select
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
-    statement_extraction_progress,
 )
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentArtifact,
+    DocumentStatementExtractionPart,
+)
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.models import DocumentStatement
-from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.contracts import (
+    ExtractionConfig,
+    StatementPipelineConfig,
+)
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
@@ -83,10 +90,26 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     async def fail_update_statement_progress(self, *, document_id, progress):
         raise RuntimeError("progress persistence failed")
 
-    async def fake_run_statement_pipeline_async(**kwargs):
-        await kwargs["progress_callback"](0, 1)
-        await kwargs["progress_callback"](1, 1)
-        return _empty_pipeline_result()
+    async def fake_acompletion(**kwargs):
+        class _Completion:
+            def model_dump(self) -> dict:
+                return {
+                    "id": "completion-id",
+                    "model": "test-model",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"response": []}'},
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }
+
+        return _Completion()
 
     monkeypatch.setattr(
         DocumentPipelineStateService,
@@ -94,15 +117,22 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         fail_update_statement_progress,
     )
     monkeypatch.setattr(
-        "app.ingestion.statements.run_statement_pipeline_async",
-        fake_run_statement_pipeline_async,
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
     )
 
     statement_count = await StatementExtractionService(
         session_factory
     ).run_statement_extraction(
         document_id=document_id,
-        config=StatementPipelineConfig(),
+        config=StatementPipelineConfig(
+            extraction=ExtractionConfig(
+                api_key="test-key",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            )
+        ),
     )
 
     async with session_factory() as session:
@@ -119,14 +149,80 @@ async def test_statement_progress_persistence_failure_is_best_effort(
             )
         ).all()
         assert statements == []
-
-
-async def test_statement_progress_update_missing_document_raises_typed_error(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(DocumentPipelineDocumentMissing):
-            await DocumentPipelineStateService(session).update_statement_progress(
-                document_id=uuid4(),
-                progress=statement_extraction_progress(completed=0, total=1),
+        cached_parts = (
+            await session.scalars(
+                select(DocumentStatementExtractionPart).where(
+                    DocumentStatementExtractionPart.document_id == document_id
+                )
             )
+        ).all()
+        assert len(cached_parts) == 1
+        assert cached_parts[0].payload_json["response"] == []
+
+
+async def test_statement_progress_construction_error_is_not_best_effort(
+    session_factory,
+    monkeypatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    document_id = uuid4()
+    await _seed_ocr_ready_document(session_factory, document_id)
+    sentinel = RuntimeError("progress construction failed")
+
+    def fail_progress_construction(*, completed, total):
+        del completed, total
+        raise sentinel
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        await kwargs["progress_callback"](0, 1)
+        return _empty_pipeline_result()
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.statement_extraction_progress",
+        fail_progress_construction,
+    )
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+    caplog.set_level(logging.WARNING, logger="app.ingestion.statements")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    assert exc_info.value is sentinel
+    assert not any(
+        record.message == "Failed to persist statement extraction progress milestone."
+        for record in caplog.records
+    )
+
+
+async def test_statement_progress_deleted_document_raises_typed_error(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_ocr_ready_document(session_factory, document_id)
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            assert document is not None
+            await session.delete(document)
+            await session.commit()
+        await kwargs["progress_callback"](0, 1)
+        return _empty_pipeline_result()
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    with pytest.raises(DocumentPipelineDocumentMissing):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )

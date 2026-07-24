@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import JSON, delete, exists, update
+from sqlalchemy import JSON, and_, delete, exists, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
@@ -18,10 +18,9 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION, PdfLineIndex
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
-from doc_processing.layout.pdf_line_index import PdfLineIndex
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -30,6 +29,15 @@ class DocumentPipelineDocumentMissing(ValueError):
 
 class DocumentPipelineStateInvariantError(RuntimeError):
     """Raised when an internal document pipeline state invariant is violated."""
+
+
+_PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES = (
+    DocumentStatus.ocr_ready,
+    DocumentStatus.statements_ready,
+    DocumentStatus.statement_failed,
+    DocumentStatus.indexing_failed,
+    DocumentStatus.indexed,
+)
 
 
 def statement_extraction_progress(
@@ -123,6 +131,48 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
+    async def mark_ocr_pending_if_retryable(self, document_id: UUID) -> Document | None:
+        """Atomically admit one failed retry or pre-line-index OCR repair."""
+
+        source_pdf_exists = exists().where(
+            DocumentArtifact.document_id == document_id,
+            DocumentArtifact.source_pdf.is_not(None),
+        )
+        legacy_pdf_line_index_is_fully_absent = exists().where(
+            DocumentArtifact.document_id == document_id,
+            DocumentArtifact.pdf_line_index_json.is_(None),
+            DocumentArtifact.pdf_line_index_version.is_(None),
+            DocumentArtifact.pdf_line_index_source_pdf_sha256.is_(None),
+        )
+        result = await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                source_pdf_exists,
+                or_(
+                    Document.status == DocumentStatus.failed,
+                    and_(
+                        Document.status.in_(_PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES),
+                        legacy_pdf_line_index_is_fully_absent,
+                    ),
+                ),
+            )
+            .values(
+                status=DocumentStatus.ocr_pending,
+                processing_progress_json=None,
+            )
+        )
+        if dml_rowcount(result) == 0:
+            return None
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise DocumentPipelineStateInvariantError(
+                f"Document {document_id} was updated from an OCR-retryable state "
+                "to ocr_pending but could not be reloaded."
+            )
+        await self.session.refresh(document)
+        return document
+
     async def mark_rag_pending_if_retryable(self, document_id: UUID) -> Document | None:
         """Atomically reopen fully prepared failed RAG indexing.
 
@@ -140,19 +190,17 @@ class DocumentPipelineStateService:
             DocumentArtifact.ocr_blocks_json != JSON.NULL,
             DocumentArtifact.pdf_line_index_json.is_not(None),
             DocumentArtifact.pdf_line_index_json != JSON.NULL,
-            DocumentArtifact.pdf_line_index_version.is_not(None),
+            DocumentArtifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION,
             DocumentArtifact.pdf_line_index_source_pdf_sha256.is_not(None),
             DocumentArtifact.pdf_line_index_source_pdf_sha256
             == DocumentArtifact.source_pdf_sha256,
         )
-        statements_exist = exists().where(DocumentStatement.document_id == document_id)
         result = await self.session.execute(
             update(Document)
             .where(
                 Document.id == document_id,
                 Document.status == DocumentStatus.indexing_failed,
                 artifact_is_ready,
-                statements_exist,
             )
             .values(
                 status=DocumentStatus.chunks_pending,

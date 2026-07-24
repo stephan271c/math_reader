@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.db.models  # noqa: F401
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
@@ -204,29 +205,6 @@ def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
                 "source_pdf_sha256": None,
             },
         )
-
-
-def test_selection_read_source_trusts_persisted_markdown_hash_without_rehashing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_markdown_hash(_: str) -> str:
-        raise AssertionError("trusted alignment reads must not rehash OCR markdown")
-
-    monkeypatch.setattr(
-        "doc_processing.selection.source_hashes.compute_ocr_markdown_sha256",
-        fail_markdown_hash,
-    )
-    source = AlignmentReadSource(
-        document_id=uuid4(),
-        ocr_markdown="Mapped markdown.",
-        source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256="a" * 64,
-            ocr_blocks_sha256="b" * 64,
-            source_pdf_sha256="c" * 64,
-        ),
-    )
-
-    assert source.source_hashes.ocr_markdown_sha256 == "a" * 64
 
 
 def test_page_summary_read_source_rejects_raw_source_hash_dict() -> None:
@@ -459,6 +437,7 @@ async def test_repository_selection_read_source_returns_none_for_missing_documen
 
 async def test_repository_selection_read_source_returns_loaded_dto(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
@@ -480,12 +459,22 @@ async def test_repository_selection_read_source_returns_loaded_dto(
         set_artifact_source_hashes(artifact)
         session.add(artifact)
         document_id = document.id
+        expected_markdown_sha256 = artifact.ocr_markdown_sha256
+        assert expected_markdown_sha256 is not None
         expected_hashes = {
-            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+            "ocr_markdown_sha256": expected_markdown_sha256,
             "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
             "source_pdf_sha256": artifact.source_pdf_sha256,
         }
         await session.commit()
+
+    def fail_rehash(_: bytes | str) -> str:
+        raise AssertionError("trusted alignment reads must not rehash OCR markdown")
+
+    monkeypatch.setattr(
+        "doc_processing.selection.source_hashes.sha256_hex",
+        fail_rehash,
+    )
 
     async with session_factory() as session:
         source = await DocumentsRepository(session).get_alignment_read_source(
@@ -496,6 +485,7 @@ async def test_repository_selection_read_source_returns_loaded_dto(
     assert source.document_id == document_id
     assert source.ocr_markdown == "Mapped markdown."
     assert source.source_hashes.as_alignment_json() == expected_hashes
+    assert source.source_hashes.ocr_markdown_sha256 == expected_markdown_sha256
 
 
 async def test_repository_selection_read_source_raises_for_missing_artifact(

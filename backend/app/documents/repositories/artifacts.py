@@ -111,12 +111,12 @@ class DocumentPdfLineIndexInvariantError(ValueError):
     """Current application-written PDF geometry cannot be mechanically hydrated."""
 
 
-def require_pdf_line_index_artifact(
+def require_current_pdf_line_index_metadata(
     artifact: DocumentArtifact,
     *,
     document_id: UUID,
-) -> PdfLineIndex:
-    """Hydrate the canonical index or require an explicit OCR repair boundary."""
+) -> None:
+    """Require complete, current PDF-line-index provenance without hydration."""
 
     payload = artifact.pdf_line_index_json
     version = artifact.pdf_line_index_version
@@ -148,6 +148,18 @@ def require_pdf_line_index_artifact(
             f"Document {document_id} PDF line index does not match the current "
             "source PDF digest."
         )
+
+
+def require_pdf_line_index_artifact(
+    artifact: DocumentArtifact,
+    *,
+    document_id: UUID,
+) -> PdfLineIndex:
+    """Hydrate the canonical index or require an explicit OCR repair boundary."""
+
+    require_current_pdf_line_index_metadata(artifact, document_id=document_id)
+    payload = artifact.pdf_line_index_json
+    assert payload is not None
     try:
         return PdfLineIndex.from_payload(payload)
     except (KeyError, TypeError, ValueError) as exc:

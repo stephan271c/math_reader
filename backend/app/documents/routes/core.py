@@ -62,11 +62,12 @@ async def retry_document_ocr(
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
-    """Move a saved document back to OCR pending and dispatch a worker retry.
+    """Atomically admit one failed OCR retry or legacy repair and dispatch it.
 
     The pending state is committed before dispatch because OCR workers read
     artifacts through a separate session; dispatch failures are recorded on the
-    document and translated to a service-unavailable API error.
+    document and translated to a service-unavailable API error. A concurrent
+    caller that observes the committed pending state does not publish twice.
     """
     resolved_extraction_config = resolve_request_extraction_config(
         extraction_config,
@@ -74,18 +75,20 @@ async def retry_document_ocr(
     )
 
     ingest = DocumentIngestService(session)
-    document = await ingest.mark_ocr_pending_for_retry(document_id)
-    await session.commit()
-    try:
-        await ingest.enqueue_ocr_task(
-            document_id,
-            extraction_config=resolved_extraction_config,
-            parent_request_id=get_request_id(request),
-        )
-    except DocumentPipelineDispatchError as exc:
-        document = await ingest.record_ocr_enqueue_failure(document_id)
+    preparation = await ingest.mark_ocr_pending_for_retry(document_id)
+    document = preparation.document
+    if preparation.should_enqueue:
         await session.commit()
-        raise DocumentOcrEnqueueError(document_id) from exc
+        try:
+            await ingest.enqueue_ocr_task(
+                document_id,
+                extraction_config=resolved_extraction_config,
+                parent_request_id=get_request_id(request),
+            )
+        except DocumentPipelineDispatchError as exc:
+            document = await ingest.record_ocr_enqueue_failure(document_id)
+            await session.commit()
+            raise DocumentOcrEnqueueError(document_id) from exc
 
     project_ids = await DocumentsRepository(session).list_project_ids(document_id)
     return serialize_document(document, project_ids)
