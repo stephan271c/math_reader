@@ -275,13 +275,22 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"source")
     calls = 0
-    repository_reads = 0
-    original_get = ArxivDocumentSourceRepository.get
+    identity_reads = 0
+    archive_reads = 0
+    original_identity_get = ArxivDocumentSourceRepository.get_source_identity
+    original_archive_get = ArxivDocumentSourceRepository.get_source_archive
 
-    async def counted_get(self, requested_document_id):
-        nonlocal repository_reads
-        repository_reads += 1
-        return await original_get(self, requested_document_id)
+    async def counted_identity_get(self, requested_document_id):
+        nonlocal identity_reads
+        identity_reads += 1
+        return await original_identity_get(self, requested_document_id)
+
+    async def counted_archive_get(self, identity):
+        nonlocal archive_reads
+        archive_reads += 1
+        if archive_reads > 1:
+            raise AssertionError("warm TeX result cache loaded source_archive")
+        return await original_archive_get(self, identity)
 
     def fake_extract(*args, **kwargs):
         nonlocal calls
@@ -291,13 +300,23 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
     monkeypatch.setattr(
         "app.ingestion.tex_source._extract_source_archive", fake_extract
     )
-    monkeypatch.setattr(ArxivDocumentSourceRepository, "get", counted_get)
+    monkeypatch.setattr(
+        ArxivDocumentSourceRepository,
+        "get_source_identity",
+        counted_identity_get,
+    )
+    monkeypatch.setattr(
+        ArxivDocumentSourceRepository,
+        "get_source_archive",
+        counted_archive_get,
+    )
 
     await load_document_tex_result(session_factory, document_id=document_id)
     await load_document_tex_result(session_factory, document_id=document_id)
 
     assert calls == 1
-    assert repository_reads == 2
+    assert identity_reads == 2
+    assert archive_reads == 1
 
 
 @pytest.mark.parametrize(
@@ -476,8 +495,16 @@ async def test_aux_disabled_reuses_prepared_analysis_without_materializing_or_ru
     def forbidden_work(*args, **kwargs):
         raise AssertionError("AUX-disabled prepared finalization rematerialized source")
 
+    async def forbidden_archive_load(*args, **kwargs):
+        raise AssertionError("prepared TeX cache loaded source_archive")
+
     monkeypatch.setattr(tex_source_module, "compile_aux", forbidden_work)
     monkeypatch.setattr(tex_source_module, "prepare_tex_source", forbidden_work)
+    monkeypatch.setattr(
+        ArxivDocumentSourceRepository,
+        "get_source_archive",
+        forbidden_archive_load,
+    )
     second = await load_document_tex_result(
         session_factory,
         document_id=document_id,
@@ -496,6 +523,45 @@ async def test_aux_disabled_reuses_prepared_analysis_without_materializing_or_ru
     assert first.statements == second.statements
     assert second.aux == AuxCompilationResult()
     assert aux_calls == 1
+
+
+async def test_source_revision_change_during_blob_load_is_rejected(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"first source")
+    original_archive_get = ArxivDocumentSourceRepository.get_source_archive
+    replacement = ArxivSourceFetch.downloaded(
+        b"second source",
+        magic_type=ArxivSourceMagicType.tex,
+    )
+
+    async def replace_before_archive_get(self, identity):
+        async with session_factory() as session:
+            source = await session.get(ArxivDocumentSource, document_id)
+            assert source is not None
+            source.source_archive = replacement.payload
+            source.source_size = replacement.size_bytes
+            source.source_sha256 = replacement.sha256
+            await session.commit()
+        return await original_archive_get(self, identity)
+
+    monkeypatch.setattr(
+        ArxivDocumentSourceRepository,
+        "get_source_archive",
+        replace_before_archive_get,
+    )
+
+    with pytest.raises(
+        tex_source_module.PersistedTexSourceInvariantError,
+        match="changed during exact archive hydration",
+    ):
+        await load_document_tex_result(session_factory, document_id=document_id)
 
 
 def test_tex_result_cache_is_bounded_and_retains_only_typed_results(

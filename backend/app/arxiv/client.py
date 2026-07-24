@@ -71,7 +71,7 @@ async def _observe_best_effort(
 
 
 class ArxivClient:
-    """Perform one bounded metadata, PDF, and source request sequence."""
+    """Resolve metadata, then own concurrent bounded PDF and source requests."""
 
     def __init__(self, http_client: httpx.AsyncClient, settings: Settings) -> None:
         self.http_client = http_client
@@ -107,6 +107,41 @@ class ArxivClient:
             payload_json={"canonical_arxiv_id": exact.requested_id},
         )
 
+        pdf_task = asyncio.create_task(
+            self._download_observed_pdf(exact, observer=observer)
+        )
+        source_task = asyncio.create_task(
+            self._fetch_observed_source(exact, observer=observer)
+        )
+        try:
+            # Await the required artifact first so a PDF failure remains the
+            # deterministic import failure even if optional source work also fails.
+            pdf_bytes, pdf_byte_count, pdf_sha256 = await pdf_task
+            source = await source_task
+        finally:
+            # Acquisition directly owns both tasks. A failed/cancelled required
+            # download cannot leave the optional request running in the background.
+            for task in (pdf_task, source_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(pdf_task, source_task, return_exceptions=True)
+
+        return AcquiredArxivDocument(
+            metadata=metadata,
+            pdf_bytes=pdf_bytes,
+            pdf_byte_count=pdf_byte_count,
+            pdf_sha256=pdf_sha256,
+            source=source,
+        )
+
+    async def _download_observed_pdf(
+        self,
+        exact: ArxivReference,
+        *,
+        observer: ArxivAcquisitionObserver | None,
+    ) -> tuple[bytes, int, str]:
+        """Download and observe the required exact-version PDF."""
+
         pdf_started_at = perf_counter()
         try:
             pdf_bytes = await self._download_pdf(exact)
@@ -138,8 +173,31 @@ class ArxivClient:
                 ),
             },
         )
+        return pdf_bytes, pdf_byte_count, pdf_sha256
 
-        source = await self._fetch_source(exact)
+    async def _fetch_observed_source(
+        self,
+        exact: ArxivReference,
+        *,
+        observer: ArxivAcquisitionObserver | None,
+    ) -> ArxivSourceFetch:
+        """Fetch and observe optional source without masking typed outcomes."""
+
+        source_started_at = perf_counter()
+        try:
+            source = await self._fetch_source(exact)
+        except Exception as exc:
+            await _observe_best_effort(
+                observer,
+                stage="tex_source",
+                status="failed",
+                message="arXiv TeX source acquisition failed.",
+                level="error",
+                duration_ms=duration_ms_since(source_started_at),
+                error_type=type(exc).__name__,
+                payload_json={"canonical_arxiv_id": exact.requested_id},
+            )
+            raise
         source_status = source.status.value
         await _observe_best_effort(
             observer,
@@ -147,18 +205,13 @@ class ArxivClient:
             status=source_status,
             message=f"arXiv TeX source {source_status.replace('_', ' ')}.",
             level="info" if source_status == "downloaded" else "warning",
+            duration_ms=duration_ms_since(source_started_at),
             payload_json={
                 "canonical_arxiv_id": exact.requested_id,
                 **source_fetch_payload(source),
             },
         )
-        return AcquiredArxivDocument(
-            metadata=metadata,
-            pdf_bytes=pdf_bytes,
-            pdf_byte_count=pdf_byte_count,
-            pdf_sha256=pdf_sha256,
-            source=source,
-        )
+        return source
 
     async def resolve_metadata(
         self, requested: ArxivReference

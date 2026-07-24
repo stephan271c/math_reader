@@ -15,7 +15,14 @@ from app.arxiv.exceptions import (
     ArxivPdfUnavailableError,
 )
 from app.core.config import Settings
-from doc_processing.arxiv import ArxivSourceStatus, normalize_arxiv_reference
+from doc_processing.arxiv import (
+    ArxivReference,
+    ArxivSourceFetch,
+    ArxivSourceMagicType,
+    ArxivSourceStatus,
+    ResolvedArxivMetadata,
+    normalize_arxiv_reference,
+)
 
 
 class _TelemetryRecorder:
@@ -70,6 +77,147 @@ def _client(
         ArxivClient(http_client, settings or Settings(_env_file=None)),
         http_client,
     )
+
+
+def _resolved_metadata() -> ResolvedArxivMetadata:
+    return ResolvedArxivMetadata(
+        reference=ArxivReference("2012.40013", 2),
+        title="Resolved",
+        license_uri=None,
+    )
+
+
+async def test_acquire_starts_pdf_and_source_concurrently_after_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_started = asyncio.Event()
+    source_started = asyncio.Event()
+    release_artifacts = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected HTTP request {request.url}")
+
+    client, http_client = _client(handler)
+
+    async def resolve_metadata(_requested):
+        return _resolved_metadata()
+
+    async def download_pdf(_exact):
+        pdf_started.set()
+        await release_artifacts.wait()
+        return b"%PDF-1.7 exact"
+
+    async def fetch_source(_exact):
+        source_started.set()
+        await release_artifacts.wait()
+        return ArxivSourceFetch.downloaded(
+            b"\\documentclass{article}",
+            magic_type=ArxivSourceMagicType.tex,
+        )
+
+    monkeypatch.setattr(client, "resolve_metadata", resolve_metadata)
+    monkeypatch.setattr(client, "_download_pdf", download_pdf)
+    monkeypatch.setattr(client, "_fetch_source", fetch_source)
+    acquisition = asyncio.create_task(
+        client.acquire(normalize_arxiv_reference("2012.40013"))
+    )
+    try:
+        await asyncio.wait_for(pdf_started.wait(), timeout=1)
+        await asyncio.wait_for(source_started.wait(), timeout=1)
+        assert acquisition.done() is False
+        release_artifacts.set()
+        acquired = await acquisition
+    finally:
+        if not acquisition.done():
+            acquisition.cancel()
+            await asyncio.gather(acquisition, return_exceptions=True)
+        await http_client.aclose()
+
+    assert acquired.pdf_bytes == b"%PDF-1.7 exact"
+    assert acquired.source.status is ArxivSourceStatus.downloaded
+
+
+async def test_pdf_failure_is_primary_when_optional_source_also_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_started = asyncio.Event()
+    source_started = asyncio.Event()
+    release_artifacts = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected HTTP request {request.url}")
+
+    client, http_client = _client(handler)
+
+    async def resolve_metadata(_requested):
+        return _resolved_metadata()
+
+    async def fail_pdf(_exact):
+        pdf_started.set()
+        await release_artifacts.wait()
+        raise ArxivPdfUnavailableError(details={"reason": "pdf_failed"})
+
+    async def fail_source(_exact):
+        source_started.set()
+        await release_artifacts.wait()
+        raise RuntimeError("source failed")
+
+    monkeypatch.setattr(client, "resolve_metadata", resolve_metadata)
+    monkeypatch.setattr(client, "_download_pdf", fail_pdf)
+    monkeypatch.setattr(client, "_fetch_source", fail_source)
+    acquisition = asyncio.create_task(
+        client.acquire(normalize_arxiv_reference("2012.40013"))
+    )
+    try:
+        await asyncio.wait_for(pdf_started.wait(), timeout=1)
+        await asyncio.wait_for(source_started.wait(), timeout=1)
+        release_artifacts.set()
+        with pytest.raises(ArxivPdfUnavailableError) as exc_info:
+            await acquisition
+    finally:
+        if not acquisition.done():
+            acquisition.cancel()
+            await asyncio.gather(acquisition, return_exceptions=True)
+        await http_client.aclose()
+
+    assert exc_info.value.details == {"reason": "pdf_failed"}
+
+
+async def test_pdf_failure_cancels_and_settles_optional_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_started = asyncio.Event()
+    source_settled = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected HTTP request {request.url}")
+
+    client, http_client = _client(handler)
+
+    async def resolve_metadata(_requested):
+        return _resolved_metadata()
+
+    async def fail_pdf(_exact):
+        await source_started.wait()
+        raise ArxivPdfUnavailableError(details={"reason": "pdf_failed"})
+
+    async def blocked_source(_exact):
+        source_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            source_settled.set()
+
+    monkeypatch.setattr(client, "resolve_metadata", resolve_metadata)
+    monkeypatch.setattr(client, "_download_pdf", fail_pdf)
+    monkeypatch.setattr(client, "_fetch_source", blocked_source)
+    try:
+        with pytest.raises(ArxivPdfUnavailableError):
+            await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert source_settled.is_set()
 
 
 async def test_acquire_pins_latest_and_requests_one_exact_sequence() -> None:
@@ -263,10 +411,13 @@ async def test_acquire_rejects_unsafe_pdf_redirect_before_following(
         await http_client.aclose()
 
     assert exc_info.value.details == {"reason": "unsafe_redirect"}
-    assert requested_urls == [
-        "https://export.arxiv.org/api/query?id_list=2012.40013",
+    assert requested_urls[0] == (
+        "https://export.arxiv.org/api/query?id_list=2012.40013"
+    )
+    assert set(requested_urls[1:]) == {
         "https://arxiv.org/pdf/2012.40013v2.pdf",
-    ]
+        "https://arxiv.org/e-print/2012.40013v2",
+    }
 
 
 async def test_metadata_redirect_can_pin_exact_version() -> None:

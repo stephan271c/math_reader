@@ -14,8 +14,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.arxiv.repository import ArxivDocumentSourceRepository, ArxivSourceIdentity
 from doc_processing.tex_source import (
     AuxCompilationResult,
     PreparedTexAnalysis,
@@ -123,10 +122,10 @@ def _remember_prepared_tex(
         _PREPARED_TEX_CACHE.popitem(last=False)
 
 
-def _canonical_downloaded_source_archive(
-    source: ArxivDocumentSource,
-) -> tuple[bytes, str] | None:
-    """Return canonical bytes and their persisted digest for complete provenance."""
+def _canonical_downloaded_source_digest(
+    source: ArxivSourceIdentity,
+) -> str | None:
+    """Return a cache digest for canonical lightweight source provenance."""
 
     if source.source_fetch_status in {"unavailable", "transient_failure"}:
         return None
@@ -156,10 +155,9 @@ def _canonical_downloaded_source_archive(
             "Downloaded arXiv source provenance is not canonical and exact-versioned."
         )
 
-    payload = source.source_archive
     if (
-        payload is None
-        or source.source_size != len(payload)
+        not isinstance(source.source_size, int)
+        or source.source_size < 0
         or not isinstance(source.source_sha256, str)
         or len(source.source_sha256) != _SHA256_LENGTH
         or any(
@@ -170,7 +168,7 @@ def _canonical_downloaded_source_archive(
         raise PersistedTexSourceInvariantError(
             "Downloaded arXiv source provenance is incomplete or inconsistent."
         )
-    return payload, source.source_sha256
+    return source.source_sha256
 
 
 def _extract_source_archive(
@@ -225,13 +223,14 @@ async def load_document_tex_result(
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
     async with session_factory() as session:
-        source = await ArxivDocumentSourceRepository(session).get(document_id)
+        source = await ArxivDocumentSourceRepository(session).get_source_identity(
+            document_id
+        )
         if source is None:
             return None
-        canonical_source = _canonical_downloaded_source_archive(source)
-        if canonical_source is None:
+        source_sha256 = _canonical_downloaded_source_digest(source)
+        if source_sha256 is None:
             return None
-        source_archive, source_sha256 = canonical_source
 
     key = _cache_key(
         document_id,
@@ -249,6 +248,15 @@ async def load_document_tex_result(
         result = finalize_tex_analysis(prepared, AuxCompilationResult())
         _remember_tex_result(key, result)
         return result
+
+    async with session_factory() as session:
+        source_archive = await ArxivDocumentSourceRepository(
+            session
+        ).get_source_archive(source)
+    if source_archive is None or len(source_archive) != source.source_size:
+        raise PersistedTexSourceInvariantError(
+            "Downloaded arXiv source changed during exact archive hydration."
+        )
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
     # A shielded worker plus an explicit event lets task cancellation reach the
