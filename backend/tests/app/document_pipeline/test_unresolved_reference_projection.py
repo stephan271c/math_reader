@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import select
-
 from app.ingestion.statements import StatementExtractionService
-from app.statement_index.models import DocumentStatement
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
@@ -74,12 +71,3 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
             (0, "Statement text.", [0]),
             (1, "Unresolved reference statement.", []),
         ]
-
-        statement_hashes = (
-            await session.scalars(
-                select(DocumentStatement.source_resolved_statements_sha256)
-                .where(DocumentStatement.document_id == document_id)
-                .order_by(DocumentStatement.statement_index)
-            )
-        ).all()
-        assert statement_hashes == [None, None]

@@ -1,3 +1,4 @@
+import json
 import math
 import unittest
 from uuid import UUID
@@ -916,6 +917,76 @@ class RagChunkingTests(unittest.TestCase):
             & set(result.chunks[0])
         )
 
+    def test_statement_span_validation_examples_are_deterministic_and_bounded(
+        self,
+    ) -> None:
+        markdown = "Lemma 99. This statement has valid persisted offsets."
+        accepted_record = self.make_statement_record(
+            statement_index=99,
+            statement_text=markdown,
+            markdown_start_offset=0,
+            markdown_end_offset=len(markdown),
+        )
+        rejected_records = [
+            self.make_statement_record(
+                statement_index=index,
+                statement_type="Lemma",
+                author_label=str(index),
+                statement_text=f"Lemma {index}. Missing offsets are rejected.",
+            )
+            for index in range(9)
+        ]
+        rejected_records.extend(
+            [
+                self.make_statement_record(
+                    statement_index=9,
+                    statement_type="Lemma",
+                    author_label=label,
+                    statement_text=f"Lemma {label}. Missing offsets are rejected.",
+                )
+                for label in ("A", "B")
+            ]
+        )
+        rejected_records.append(
+            self.make_statement_record(
+                statement_index=10,
+                statement_type="Lemma",
+                author_label="10",
+                statement_text="Lemma 10. Missing offsets are rejected.",
+            )
+        )
+        layout_context = self._layout_context(markdown)
+        config = RAGChunkingConfig(max_chars=500, min_chunk_chars=0)
+
+        def manifest_for(records: list[StatementIndexRecord]) -> dict:
+            return run_rag_chunking(
+                markdown_text=markdown,
+                statement_records=records,
+                layout_context=layout_context,
+                config=config,
+            ).statement_span_validation.to_manifest_metadata()
+
+        forward = manifest_for([accepted_record, *rejected_records])
+        reordered = manifest_for([*reversed(rejected_records), accepted_record])
+
+        self.assertEqual(
+            json.dumps(reordered, separators=(",", ":")),
+            json.dumps(forward, separators=(",", ":")),
+        )
+        self.assertEqual(forward["accepted_count"], 1)
+        self.assertEqual(forward["skipped_count"], 12)
+        self.assertEqual(len(forward["skipped_examples"]), 10)
+        self.assertEqual(
+            [
+                (item["statement_index"], item["name"])
+                for item in forward["skipped_examples"]
+            ],
+            [
+                *((index, f"Lemma {index}") for index in range(9)),
+                (9, "Lemma A"),
+            ],
+        )
+
     def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:
         self.assertEqual(
             build_rag_chunks(
@@ -1144,26 +1215,46 @@ class RagChunkingTests(unittest.TestCase):
 
     def test_overlap_sweep_query_work_scales_near_linearly(self) -> None:
         def query_count(size: int) -> int:
-            chunks = [TextSpan(index * 4, index * 4 + 2) for index in range(size)]
-            intervals = list(reversed(chunks))
-            calls = 0
+            bound_reads = 0
 
-            def counted_span(interval: TextSpan) -> TextSpan:
-                nonlocal calls
-                calls += 1
-                return interval
+            class CountedSpan:
+                def __init__(self, start: int, end: int) -> None:
+                    self._start = start
+                    self._end = end
+
+                @property
+                def start(self) -> int:
+                    nonlocal bound_reads
+                    bound_reads += 1
+                    return self._start
+
+                @property
+                def end(self) -> int:
+                    nonlocal bound_reads
+                    bound_reads += 1
+                    return self._end
+
+            chunks = [CountedSpan(index * 4, index * 4 + 2) for index in range(size)]
+            intervals = list(
+                reversed(
+                    [CountedSpan(index * 4, index * 4 + 2) for index in range(size)]
+                )
+            )
 
             overlaps = _sweep_overlaps(
                 chunks,
                 intervals,
-                span_for_interval=counted_span,
+                span_for_interval=lambda interval: interval,
             )
             self.assertTrue(all(len(items) == 1 for items in overlaps))
-            return calls
+            return bound_reads
 
         small = query_count(200)
         large = query_count(400)
 
+        # A full scan would query size * size pairs, so doubling both dimensions
+        # would grow these bound reads by about 4x. The sweep stays near 2x; 2.6
+        # also leaves room for O(n log n) ordering work at these input sizes.
         self.assertLess(large, small * 2.6)
 
 

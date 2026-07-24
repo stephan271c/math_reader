@@ -716,162 +716,31 @@ def test_app_resolved_statements_rejects_malformed_region_fields(
         _app_resolved(payload)
 
 
-async def test_statement_index_omits_unused_source_projection_hash(
+async def test_statement_index_omits_unused_source_resolved_hash(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    base_payload = {
-        "statements": [
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
             {
                 "index": 0,
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
-                "references": [{"resolved_index": 1}],
-                "page_start_index": 99,
-                "page_end_index": 100,
-                "page_indices": [99, 100],
-                "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                "line_regions": [{"page_index": 0, "block_index": 0, "line_index": 1}],
-                "proof_page_start_index": 77,
-                "proof_page_end_index": 78,
-                "proof_page_indices": [77, 78],
-                "proof_pdf_regions": [{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
-                "proof_line_regions": [{"page_index": 1, "global_line_index": 2}],
-            },
-            {
-                "index": 1,
-                "type": "Theorem",
-                "author_label": "2",
-                "statement": "Theorem 2.",
             },
         ],
-    }
-    transient_payload = {
-        **base_payload,
-        "statements": [
-            {
-                **base_payload["statements"][0],
-                "part_file": "part_001.json",
-                "part_statement_index": 0,
-                "source_chunk": "chunk_001",
-                "source_offsets": {"start": 0, "end": 8},
-                "proof_source_offsets": {"start": 9, "end": 10},
-                "debug_note": "first",
-                "page_start_index": "bad",
-                "page_end_index": -2,
-                "page_indices": [99, True, "bad"],
-                "proof_page_start_index": 4,
-                "proof_page_end_index": 3,
-                "proof_page_indices": {"bad": 1},
-                "pdf_regions": [
-                    {
-                        **base_payload["statements"][0]["pdf_regions"][0],
-                        "text_excerpt": "first",
-                    }
-                ],
-                "line_regions": [
-                    {
-                        **base_payload["statements"][0]["line_regions"][0],
-                        "text_excerpt": "first",
-                    }
-                ],
-                "proof_pdf_regions": [
-                    {
-                        **base_payload["statements"][0]["proof_pdf_regions"][0],
-                        "text_excerpt": "first",
-                    }
-                ],
-                "proof_line_regions": [
-                    {
-                        **base_payload["statements"][0]["proof_line_regions"][0],
-                        "text_excerpt": "first",
-                    }
-                ],
-            },
-            {
-                **base_payload["statements"][1],
-                "debug_note": "second",
-            },
-        ],
-        "summary": {"statements_total": 2},
-    }
-    changed_transient_payload = {
-        **transient_payload,
-        "statements": [
-            {
-                **transient_payload["statements"][0],
-                "part_file": "part_999.json",
-                "source_chunk": "chunk_999",
-                "source_offsets": {"start": 100, "end": 200},
-                "debug_note": "changed",
-                "page_start_index": 101,
-                "page_end_index": 102,
-                "page_indices": [101, 102],
-                "proof_page_start_index": 103,
-                "proof_page_end_index": 104,
-                "proof_page_indices": [103, 104],
-                "pdf_regions": [
-                    {
-                        **transient_payload["statements"][0]["pdf_regions"][0],
-                        "text_excerpt": "changed",
-                    }
-                ],
-                "line_regions": [
-                    {
-                        **transient_payload["statements"][0]["line_regions"][0],
-                        "text_excerpt": "changed",
-                    }
-                ],
-                "proof_pdf_regions": [
-                    {
-                        **transient_payload["statements"][0]["proof_pdf_regions"][0],
-                        "text_excerpt": "changed",
-                    }
-                ],
-                "proof_line_regions": [
-                    {
-                        **transient_payload["statements"][0]["proof_line_regions"][0],
-                        "text_excerpt": "changed",
-                    }
-                ],
-            },
-            {
-                **transient_payload["statements"][1],
-                "debug_note": "changed",
-            },
-        ],
-    }
+    )
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(transient_payload),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        first_hash = await session.scalar(
+        source_hash = await session.scalar(
             select(DocumentStatement.source_resolved_statements_sha256).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
+                DocumentStatement.document_id == document_id
             )
         )
-        await repository.replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(changed_transient_payload),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        second_hash = await session.scalar(
-            select(DocumentStatement.source_resolved_statements_sha256).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        await session.commit()
 
-    assert first_hash is None
-    assert second_hash is None
+    assert source_hash is None
 
 
 def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
@@ -2782,7 +2651,6 @@ async def test_statement_index_persists_sanitized_payload_without_exporting_it(
         "summary": {"note": "bad\x00char"},
     }
     app_resolved_statements = _app_resolved(payload)
-    exported_projection = app_resolved_statements.as_dict()
 
     def reject_mutable_export(self):
         del self
@@ -2805,7 +2673,6 @@ async def test_statement_index_persists_sanitized_payload_without_exporting_it(
             )
         )
         assert row is not None
-        assert row.source_resolved_statements_sha256 is None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
         assert row.proof_pdf_regions_json == [
@@ -2813,23 +2680,6 @@ async def test_statement_index_persists_sanitized_payload_without_exporting_it(
         ]
         assert row.references == []
         assert row.used_by == []
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(exported_projection),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id
-            )
-        )
-        assert row is not None
-        assert row.source_resolved_statements_sha256 is None
 
 
 async def test_statement_index_rows_are_deleted_with_document(session_factory) -> None:

@@ -102,9 +102,6 @@ def _statement_span_validation_manifest(
                 continue
             case "partial" | "mismatch" | "invalid_offsets":
                 rejected_kind = match.kind
-        if len(skipped_examples) >= _SKIPPED_EXAMPLE_LIMIT:
-            continue
-
         skipped_examples.append(
             RagSkippedStatementSpanExample(
                 statement_index=metadata.index,
@@ -134,9 +131,10 @@ def _statement_span_validation_manifest(
             )
         )
 
+    skipped_examples.sort(key=lambda example: (example.statement_index, example.name))
     return RagStatementSpanValidationSnapshot(
         match_kind_counts=RagStatementSpanMatchCounts(**match_kind_counts),
-        skipped_examples=tuple(skipped_examples),
+        skipped_examples=tuple(skipped_examples[:_SKIPPED_EXAMPLE_LIMIT]),
     )
 
 

@@ -411,13 +411,6 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored[0].used_by == [0]
         assert not hasattr(stored[0], "source_offsets")
         assert not hasattr(stored[0], "debug_note")
-        statement_row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id
-            )
-        )
-        assert statement_row is not None
-        assert statement_row.source_resolved_statements_sha256 is None
 
 
 async def test_document_pipeline_service_reports_and_clears_statement_progress(
