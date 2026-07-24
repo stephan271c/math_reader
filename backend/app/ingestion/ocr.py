@@ -149,14 +149,14 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> None:
         stage = "runtime_ensure"
-        payload = self.provider.runtime_observability_payload(verify_generation=True)
+        payload = self.provider.runtime_observability_payload(verify_generation=False)
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
             started_message="OCR runtime ensure started.",
             completed_status="ready",
             completed_message="OCR runtime ready.",
-            operation=self.provider.ensure_ready,
+            operation=lambda: self.provider.ensure_ready(verify_generation=False),
             started_payload=payload,
             completed_payload=payload,
             failed_message=f"OCR {stage} failed.",

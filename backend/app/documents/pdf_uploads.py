@@ -77,7 +77,11 @@ class ValidatedSourcePdfUpload(ValidatedSourcePdf):
         title: str,
         max_size_bytes: int,
     ) -> "ValidatedSourcePdfUpload":
-        payload = await upload.read()
+        payload = await _read_bounded_upload(
+            upload,
+            max_size_bytes=max_size_bytes,
+            purpose="Source",
+        )
         return cls.from_bytes(
             payload,
             filename=_normalized_filename(upload.filename),
@@ -115,7 +119,11 @@ async def _validated_upload(
     max_size_bytes: int,
     purpose: str,
 ) -> ValidatedPdfUpload:
-    payload = await upload.read()
+    payload = await _read_bounded_upload(
+        upload,
+        max_size_bytes=max_size_bytes,
+        purpose=purpose,
+    )
     filename = _normalized_filename(upload.filename)
     page_count = _validated_page_count(
         payload,
@@ -127,6 +135,22 @@ async def _validated_upload(
         payload=payload,
         page_count=page_count,
     )
+
+
+async def _read_bounded_upload(
+    upload: UploadFile,
+    *,
+    max_size_bytes: int,
+    purpose: str,
+) -> bytes:
+    payload = await upload.read(max_size_bytes + 1)
+    if len(payload) > max_size_bytes:
+        raise InvalidPdfUploadError(
+            f"{purpose} PDF upload exceeds the maximum allowed size.",
+            reason="pdf_upload_too_large",
+            status_code=int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
+        )
+    return payload
 
 
 def _normalized_filename(filename: str | None) -> str:

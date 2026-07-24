@@ -157,7 +157,7 @@ class _FakeProvider:
         self.parse_calls = 0
 
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
-        assert verify_generation is True
+        assert verify_generation is False
         self.ready_calls += 1
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
@@ -213,7 +213,7 @@ class _FakeGlmRuntimeManager:
         self.calls = 0
 
     async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
-        assert verify_generation is True
+        assert verify_generation is False
         self.calls += 1
 
 
@@ -277,7 +277,7 @@ class FakeProvider:
         self.parse_calls = 0
 
     async def ensure_ready(self, *, verify_generation=True):
-        assert verify_generation is True
+        assert verify_generation is False
         self.ready_calls += 1
 
     async def parse_pdf(self, source_pdf):
@@ -643,7 +643,7 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
         "ocr_api_host": "127.0.0.1",
         "ocr_api_port": 8080,
         "ocr_manage_container": True,
-        "verify_generation": True,
+        "verify_generation": False,
     }
     assert runtime_events[
         "document_pipeline.ocr.runtime_ensure.started"
@@ -1059,7 +1059,7 @@ async def test_document_ocr_service_records_success_stage_events(
     assert runtime_ready.payload_json["ocr_api_host"] == "127.0.0.1"
     assert runtime_ready.payload_json["ocr_api_port"] == 8080
     assert runtime_ready.payload_json["ocr_manage_container"] is True
-    assert runtime_ready.payload_json["verify_generation"] is True
+    assert runtime_ready.payload_json["verify_generation"] is False
 
     expected_summary_payload = {
         "markdown_char_count": len("# Parsed OCR"),

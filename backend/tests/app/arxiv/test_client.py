@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import asyncio
 import hashlib
+import threading
 
 import httpx
 import pytest
@@ -23,6 +24,7 @@ from doc_processing.arxiv import (
     ResolvedArxivMetadata,
     normalize_arxiv_reference,
 )
+from doc_processing.arxiv.source_inspection import SourceInspection
 
 
 class _TelemetryRecorder:
@@ -519,6 +521,48 @@ async def test_source_byte_limit_is_enforced_as_unavailable() -> None:
 
     assert acquired.source.status is ArxivSourceStatus.unavailable
     assert acquired.source.diagnostic == "source_download_too_large"
+
+
+async def test_source_inspection_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inspection_started = threading.Event()
+    release_inspection = threading.Event()
+    loop_progressed = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"source archive bytes",
+            request=request,
+        )
+
+    def blocking_inspection(payload: bytes, *, max_expanded_bytes: int):
+        assert payload == b"source archive bytes"
+        assert max_expanded_bytes > 0
+        inspection_started.set()
+        assert release_inspection.wait(timeout=1)
+        return SourceInspection(ArxivSourceMagicType.tex, True)
+
+    async def prove_loop_progress() -> None:
+        while not inspection_started.is_set():
+            await asyncio.sleep(0)
+        loop_progressed.set()
+        release_inspection.set()
+
+    monkeypatch.setattr("app.arxiv.client.inspect_source_payload", blocking_inspection)
+    client, http_client = _client(handler)
+    try:
+        source, _ = await asyncio.gather(
+            client._fetch_source(normalize_arxiv_reference("2012.40013v2")),
+            prove_loop_progress(),
+        )
+    finally:
+        release_inspection.set()
+        await http_client.aclose()
+
+    assert loop_progressed.is_set()
+    assert source.status is ArxivSourceStatus.downloaded
 
 
 async def test_corrupt_gzip_source_is_a_typed_unavailable_outcome() -> None:

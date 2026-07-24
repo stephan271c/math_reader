@@ -1095,7 +1095,7 @@ async def test_unavailable_provider_fails_through_service_runtime_recorder(
         "ocr_method": "auto",
         "ocr_backend": "hybrid-engine",
         "ocr_effort": "medium",
-        "verify_generation": True,
+        "verify_generation": False,
     }
     assert records[1].payload_json == {
         "stage": "runtime_ensure",
@@ -1142,7 +1142,7 @@ async def test_ready_provider_reaches_parse_through_service_runtime_recorder(
         "ocr_method": "auto",
         "ocr_backend": "hybrid-engine",
         "ocr_effort": "medium",
-        "verify_generation": True,
+        "verify_generation": False,
     }
     assert records[0].payload_json == {
         "stage": "runtime_ensure",

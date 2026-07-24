@@ -207,6 +207,35 @@ def test_ocr_runtime_probe_can_skip_generation_probe(monkeypatch) -> None:
     assert probe.is_runtime_ready(verify_generation=False)
 
 
+def test_ocr_runtime_generation_probe_can_be_explicitly_enabled(monkeypatch) -> None:
+    probe = GlmOcrRuntimeProbe(_settings())
+    post_calls: list[tuple[str, dict, int]] = []
+
+    def fake_get(url: str, timeout: int):
+        if url.endswith("/health"):
+            return _FakeResponse(200)
+        return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
+
+    def fake_post(url: str, *, json: dict, timeout: int):
+        post_calls.append((url, json, timeout))
+        return _FakeResponse(200)
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm_runtime.requests.get", fake_get
+    )
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm_runtime.requests.post", fake_post
+    )
+
+    assert probe.is_runtime_ready(verify_generation=True)
+    assert len(post_calls) == 1
+    url, payload, timeout = post_calls[0]
+    assert url == "http://127.0.0.1:8080/v1/chat/completions"
+    assert payload["model"] == "glm-ocr"
+    assert payload["max_tokens"] == 1
+    assert timeout == 30
+
+
 def test_ocr_runtime_docker_builds_runs_and_preserves_port_and_gpu(
     monkeypatch,
 ) -> None:

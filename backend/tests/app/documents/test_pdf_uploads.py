@@ -63,6 +63,30 @@ def _upload(
     )
 
 
+class _ReadSizeRecordingStream(BytesIO):
+    def __init__(self, payload: bytes) -> None:
+        super().__init__(payload)
+        self.read_sizes: list[int] = []
+
+    def read(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        if size < 0:
+            raise AssertionError("PDF uploads must never use an unbounded read.")
+        return super().read(size)
+
+
+def _instrumented_upload(payload: bytes) -> tuple[UploadFile, _ReadSizeRecordingStream]:
+    stream = _ReadSizeRecordingStream(payload)
+    return (
+        UploadFile(
+            file=stream,
+            filename="paper.pdf",
+            headers=Headers({"content-type": "application/pdf"}),
+        ),
+        stream,
+    )
+
+
 async def test_source_pdf_upload_accepts_valid_pdf() -> None:
     payload = _one_page_pdf()
 
@@ -211,3 +235,51 @@ async def test_pdf_upload_rejects_oversized_payload() -> None:
 
     assert exc_info.value.details == {"reason": "pdf_upload_too_large"}
     assert exc_info.value.status_code == int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+
+
+@pytest.mark.parametrize("upload_kind", ["source", "annotated"])
+async def test_pdf_upload_reads_exact_limit_with_one_bounded_request(
+    upload_kind: str,
+) -> None:
+    payload = _one_page_pdf()
+    upload, stream = _instrumented_upload(payload)
+
+    if upload_kind == "source":
+        validated = await ValidatedSourcePdfUpload.from_upload(
+            upload,
+            title="Paper",
+            max_size_bytes=len(payload),
+        )
+    else:
+        validated = await ValidatedAnnotatedPdfUpload.from_upload(
+            upload,
+            max_size_bytes=len(payload),
+        )
+
+    assert validated.payload == payload
+    assert stream.read_sizes == [len(payload) + 1]
+
+
+@pytest.mark.parametrize("upload_kind", ["source", "annotated"])
+async def test_pdf_upload_rejects_limit_plus_one_after_one_bounded_request(
+    upload_kind: str,
+) -> None:
+    valid_pdf = _one_page_pdf()
+    upload, stream = _instrumented_upload(valid_pdf + b"x")
+
+    with pytest.raises(InvalidPdfUploadError) as exc_info:
+        if upload_kind == "source":
+            await ValidatedSourcePdfUpload.from_upload(
+                upload,
+                title="Paper",
+                max_size_bytes=len(valid_pdf),
+            )
+        else:
+            await ValidatedAnnotatedPdfUpload.from_upload(
+                upload,
+                max_size_bytes=len(valid_pdf),
+            )
+
+    assert exc_info.value.details == {"reason": "pdf_upload_too_large"}
+    assert exc_info.value.status_code == int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+    assert stream.read_sizes == [len(valid_pdf) + 1]

@@ -287,7 +287,8 @@ class ArxivClient:
         if result.status_code != 200 or result.payload is None:
             return ArxivSourceFetch.transient(f"source_http_{result.status_code}")
         try:
-            inspection = inspect_source_payload(
+            inspection = await asyncio.to_thread(
+                inspect_source_payload,
                 result.payload,
                 max_expanded_bytes=(
                     self.settings.arxiv_source_expanded_inspection_max_bytes
