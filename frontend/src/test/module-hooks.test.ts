@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type {
-  LoadFnOutput,
-  LoadHookContext,
-  ResolveFnOutput,
-  ResolveHookContext,
-} from "node:module";
+import type { ResolveFnOutput, ResolveHookContext } from "node:module";
 
 import {
+  createCssModuleHooks,
   createTestModuleHooks,
   ensureCssModuleHooks,
   registerTestModuleStubs,
@@ -19,33 +15,28 @@ const resolveContext: ResolveHookContext = {
   importAttributes: {},
   parentURL: import.meta.url,
 };
-const loadContext: LoadHookContext = {
-  conditions: [],
-  format: "module",
-  importAttributes: {},
-};
 
 test("test module hooks stub CSS without delegating", () => {
-  const hooks = createTestModuleHooks();
+  const hooks = createCssModuleHooks();
   let nextCalls = 0;
-  const result = hooks.load?.(
+  const result = hooks.resolve?.(
     "file:///tmp/component.css?theme=test",
-    loadContext,
+    resolveContext,
     () => {
       nextCalls += 1;
-      return { format: "module", source: "unexpected" };
+      return { url: "file:///unexpected" };
     },
   );
 
   assert.deepEqual(result, {
     format: "module",
     shortCircuit: true,
-    source: "export default {};",
+    url: testModuleStubUrls.css,
   });
   assert.equal(nextCalls, 0);
 });
 
-test("test module hooks resolve and load the next/image stub", () => {
+test("test module hooks resolve the next/image stub", () => {
   const hooks = createTestModuleHooks({ nextImage: true });
   let resolveCalls = 0;
   const resolved = hooks.resolve?.("next/image", resolveContext, () => {
@@ -58,18 +49,6 @@ test("test module hooks resolve and load the next/image stub", () => {
     url: testModuleStubUrls.nextImage,
   });
   assert.equal(resolveCalls, 0);
-
-  let loadCalls = 0;
-  const loaded = hooks.load?.(testModuleStubUrls.nextImage, loadContext, () => {
-    loadCalls += 1;
-    return { format: "module", source: "unexpected" };
-  });
-  assert.deepEqual(loaded, {
-    format: "module",
-    shortCircuit: true,
-    source: "export default function TestImage() { return null; }",
-  });
-  assert.equal(loadCalls, 0);
 });
 
 test("test module hooks resolve the scoped syntax-highlighter stub", () => {
@@ -92,7 +71,7 @@ test("test module hooks resolve the scoped syntax-highlighter stub", () => {
   assert.equal(nextCalls, 0);
 });
 
-test("test module hooks delegate unmatched resolve and load exactly once", () => {
+test("test module hooks delegate unmatched resolves exactly once", () => {
   const hooks = createTestModuleHooks({
     nextImage: true,
     syntaxHighlighter: true,
@@ -101,12 +80,7 @@ test("test module hooks delegate unmatched resolve and load exactly once", () =>
     format: "module",
     url: "file:///delegated.ts",
   } satisfies ResolveFnOutput;
-  const delegatedLoad = {
-    format: "module",
-    source: "export const delegated = true;",
-  } satisfies LoadFnOutput;
   let resolveCalls = 0;
-  let loadCalls = 0;
 
   assert.equal(
     hooks.resolve?.("react", resolveContext, (specifier, context) => {
@@ -117,17 +91,28 @@ test("test module hooks delegate unmatched resolve and load exactly once", () =>
     }),
     delegatedResolve,
   );
-  assert.equal(
-    hooks.load?.("file:///delegated.ts", loadContext, (url, context) => {
-      loadCalls += 1;
-      assert.equal(url, "file:///delegated.ts");
-      assert.equal(context, loadContext);
-      return delegatedLoad;
-    }),
-    delegatedLoad,
-  );
   assert.equal(resolveCalls, 1);
-  assert.equal(loadCalls, 1);
+});
+
+test("specialized hooks delegate CSS to the permanent hook", () => {
+  const hooks = createTestModuleHooks({ nextImage: true });
+  const delegated = {
+    format: "module",
+    shortCircuit: true,
+    url: testModuleStubUrls.css,
+  } satisfies ResolveFnOutput;
+  let nextCalls = 0;
+
+  assert.equal(
+    hooks.resolve?.("./component.css", resolveContext, (specifier, context) => {
+      nextCalls += 1;
+      assert.equal(specifier, "./component.css");
+      assert.equal(context, resolveContext);
+      return delegated;
+    }),
+    delegated,
+  );
+  assert.equal(nextCalls, 1);
 });
 
 test("registered test stubs stack over CSS hooks and deregister cleanly", async (t) => {
