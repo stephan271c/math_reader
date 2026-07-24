@@ -565,6 +565,61 @@ async def test_source_inspection_runs_off_the_event_loop(
     assert source.status is ArxivSourceStatus.downloaded
 
 
+async def test_source_cancellation_waits_for_started_inspection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inspection_started = asyncio.Event()
+    inspection_running = threading.Event()
+    release_inspection = threading.Event()
+    inspection_finished = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"source archive bytes",
+            request=request,
+        )
+
+    def blocking_inspection(payload: bytes, *, max_expanded_bytes: int):
+        assert payload == b"source archive bytes"
+        assert max_expanded_bytes > 0
+        inspection_running.set()
+        loop.call_soon_threadsafe(inspection_started.set)
+        try:
+            assert release_inspection.wait(timeout=1)
+            raise RuntimeError("inspection failed while cancellation was settling")
+        finally:
+            inspection_running.clear()
+            inspection_finished.set()
+
+    monkeypatch.setattr("app.arxiv.client.inspect_source_payload", blocking_inspection)
+    client, http_client = _client(handler)
+    source_task = asyncio.create_task(
+        client._fetch_source(normalize_arxiv_reference("2012.40013v2"))
+    )
+    try:
+        await asyncio.wait_for(inspection_started.wait(), timeout=1)
+        source_task.cancel()
+
+        cancellation_delivered = asyncio.Event()
+        loop.call_soon(cancellation_delivered.set)
+        await cancellation_delivered.wait()
+
+        assert source_task.done() is False
+        assert inspection_running.is_set()
+        release_inspection.set()
+        with pytest.raises(asyncio.CancelledError):
+            await source_task
+    finally:
+        release_inspection.set()
+        await asyncio.gather(source_task, return_exceptions=True)
+        await http_client.aclose()
+
+    assert inspection_finished.is_set()
+    assert inspection_running.is_set() is False
+
+
 async def test_corrupt_gzip_source_is_a_typed_unavailable_outcome() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "export.arxiv.org":

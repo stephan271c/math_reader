@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import logging
 from time import perf_counter
 from typing import Any
@@ -286,14 +287,27 @@ class ArxivClient:
             return ArxivSourceFetch.unavailable(f"source_http_{result.status_code}")
         if result.status_code != 200 or result.payload is None:
             return ArxivSourceFetch.transient(f"source_http_{result.status_code}")
-        try:
-            inspection = await asyncio.to_thread(
+        # Keep the bounded thread work owned through cancellation; cancelling the
+        # shielded await must not discard the only handle to the running inspector.
+        inspection_task = asyncio.create_task(
+            asyncio.to_thread(
                 inspect_source_payload,
                 result.payload,
                 max_expanded_bytes=(
                     self.settings.arxiv_source_expanded_inspection_max_bytes
                 ),
             )
+        )
+        try:
+            inspection = await asyncio.shield(inspection_task)
+        except asyncio.CancelledError:
+            while not inspection_task.done():
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(inspection_task)
+            if not inspection_task.cancelled():
+                with suppress(Exception):
+                    inspection_task.result()
+            raise
         except ValueError:
             return ArxivSourceFetch.unavailable("source_archive_invalid_or_oversized")
         if not inspection.contains_tex:
