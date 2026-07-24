@@ -107,8 +107,38 @@ class DocumentChatAnchorService:
         collection can be committed or rolled back together.
         """
 
-        await self.chat_anchors.reconcile_submitted_selection_anchors(
-            message=human_message,
+        existing = await self.load_submitted_selection_anchors(
+            human_message=human_message,
+        )
+        self.stage_submitted_selection_anchor_reconciliation(
+            human_message=human_message,
+            selections=selections,
+            existing=existing,
+        )
+
+    async def load_submitted_selection_anchors(
+        self,
+        *,
+        human_message: ChatMessage,
+    ) -> list[DocumentChatAnchor]:
+        """Read existing submitted anchors before a caller stages mutations."""
+
+        return await self.chat_anchors.list_submitted_selection_anchors_for_message(
+            thread_id=human_message.thread_id,
+            message_id=human_message.id,
+        )
+
+    def stage_submitted_selection_anchor_reconciliation(
+        self,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+        existing: Sequence[DocumentChatAnchor],
+    ) -> None:
+        """Stage an anchor replacement after all settlement reads complete."""
+
+        self.chat_anchors.stage_reconciled_submitted_selection_anchors(
+            existing=existing,
             desired=_submitted_selection_anchors(human_message, selections),
         )
 

@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import {
   chunkCitationTarget,
   messageWithRagSources,
+  statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage } from "@/lib/chat/types";
@@ -35,7 +36,14 @@ function renderAssistantMessages(
   highlightContext: HighlightContextValue,
   messages: AssistantMessageTestProps[],
 ) {
-  return render(
+  return render(assistantMessagesElement(highlightContext, messages));
+}
+
+function assistantMessagesElement(
+  highlightContext: HighlightContextValue,
+  messages: AssistantMessageTestProps[],
+) {
+  return (
     <PdfViewerHighlightContext.Provider value={highlightContext}>
       {messages.map((message, index) => (
         <AssistantMessageContent
@@ -43,7 +51,7 @@ function renderAssistantMessages(
           {...message}
         />
       ))}
-    </PdfViewerHighlightContext.Provider>,
+    </PdfViewerHighlightContext.Provider>
   );
 }
 
@@ -74,13 +82,88 @@ test("narrowed persisted tool parts remain renderable", async () => {
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
-    [{ message }],
+    [{ isLoading: true, message }],
   );
 
   await userEvent.setup().click(await view.findByText("Listing documents"));
 
   assert.match(view.container.textContent ?? "", /Topology Notes/);
   assert.match(view.container.textContent ?? "", /fully_indexed/);
+});
+
+test("running prefixes keep explicit sources live and defer full citation annotation until settlement", async () => {
+  const chunkTarget = chunkCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_001",
+    sourceRef: "chunk_001",
+    pageIndices: [0],
+    snippet: "Chunk source",
+  });
+  const statementTarget = statementCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    statementIndex: 4,
+    name: "Theorem 4.5",
+    statementType: "Theorem",
+    authorLabel: "4.5",
+    pageIndices: [1],
+    snippet: "Statement source",
+  });
+  const targetsByDocument = { "doc-1": [statementTarget] };
+  const highlightContext: HighlightContextValue = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const messageAt = (text: string): AssistantChatMessage => ({
+    ...messageWithRagSources(text, [chunkTarget]),
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+  });
+  const propsAt = (
+    text: string,
+    isLoading: boolean,
+  ): AssistantMessageTestProps => ({
+    isLoading,
+    message: messageAt(text),
+    statementCitationTargetsByDocument: targetsByDocument,
+  });
+  const view = render(
+    assistantMessagesElement(highlightContext, [propsAt("Use Theorem", true)]),
+  );
+
+  for (const prefix of [
+    "Use Theorem 4.5",
+    "Use Theorem 4.5 with [source:chunk_001].",
+  ]) {
+    view.rerender(
+      assistantMessagesElement(highlightContext, [propsAt(prefix, true)]),
+    );
+    await waitFor(() => {
+      assert.equal((view.container.textContent ?? "").includes(prefix), true);
+    });
+    assert.equal(view.queryByTitle("Statement source"), null);
+  }
+
+  assert.ok(await view.findByTitle("Chunk source"));
+  assert.match(view.container.textContent ?? "", /\[source:chunk_001\]/);
+
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      propsAt("Use Theorem 4.5 with [source:chunk_001].", false),
+    ]),
+  );
+
+  assert.ok(await view.findByTitle("Statement source"));
+  assert.ok(await view.findByTitle("Chunk source"));
+  await waitFor(() => {
+    assert.doesNotMatch(
+      view.container.textContent ?? "",
+      /\[source:chunk_001\]/,
+    );
+  });
 });
 
 test("older citation hydration cannot focus after a newer click", async () => {

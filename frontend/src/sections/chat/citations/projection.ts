@@ -96,6 +96,33 @@ export function buildAssistantCitationProjection(
   };
 }
 
+/**
+ * Keeps typed source affordances live without parsing accumulated markdown or
+ * loading statement-catalog candidates while the assistant is streaming.
+ */
+export function buildStreamingAssistantCitationProjection(
+  message: AssistantChatMessage,
+): AssistantCitationProjection {
+  const citationIndex = new CitationIndex(
+    citationTargetsFromMessageParts(message.parts),
+  );
+  const sourceRow = fallbackSourceRow(citationIndex.targets, {
+    explicitChunkTargetIds: [],
+  });
+  const statementSearchSourcesByToolCallId =
+    statementSearchSourcePartsByToolCallId(message.parts);
+
+  return {
+    annotations: [],
+    citationTargets: citationIndex.targets,
+    sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
+    statementSearchHighlightTargetsByToolCallId:
+      statementSearchHighlightTargetsByToolCallId(
+        statementSearchSourcesByToolCallId,
+      ),
+  };
+}
+
 function statementSearchSourcePartsByToolCallId(
   parts: AssistantChatMessage["parts"],
 ): Record<string, StatementSearchSourceData> {

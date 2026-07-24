@@ -30,6 +30,8 @@ async def ensure_context_baseline(
         return PdfChatContextBaseline.from_metadata(stored_metadata["context_baseline"])
 
     documents = await document_loader.list()
+    if not isinstance(thread.metadata_json, dict):
+        thread.metadata_json = None
     baseline = PdfChatContextBaseline(
         schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=tuple(documents),
@@ -39,5 +41,8 @@ async def ensure_context_baseline(
         thread,
         baseline=baseline,
     )
-    await document_loader.session.flush()
+    repository.set_thread_project_document_snapshot_ledger(
+        thread,
+        snapshots=documents,
+    )
     return baseline

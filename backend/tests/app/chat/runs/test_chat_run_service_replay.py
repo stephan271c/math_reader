@@ -14,7 +14,6 @@ from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
 )
-from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import EditReplacementPlan
@@ -175,7 +174,7 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
     )
 
 
-async def test_prepare_edit_rejects_malformed_persisted_reading_position(
+async def test_prepare_edit_does_not_hydrate_persisted_reading_position(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -193,16 +192,24 @@ async def test_prepare_edit_rejects_malformed_persisted_reading_position(
     )
 
     async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="metadata is undecodable",
-        ):
-            await _prepare_replay(
-                session=session,
-                thread_id=thread_id,
-                human_id=human_id,
-                assistant_id=assistant_id,
-            )
+        prepared = await _prepare_replay(
+            session=session,
+            thread_id=thread_id,
+            human_id=human_id,
+            assistant_id=assistant_id,
+        )
+
+    assert prepared.context.current_pdf.to_metadata() == {
+        "name": None,
+        "document_id": None,
+        "page": None,
+    }
+    assert isinstance(prepared.replacement_plan, EditReplacementPlan)
+    assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
+    assert all(
+        draft.event != "reading_position"
+        for draft in prepared.replacement_plan.generated_context_drafts
+    )
 
 
 async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(

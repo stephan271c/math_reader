@@ -11,6 +11,7 @@ from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import (
+    latest_project_document_snapshots,
     project_document_context_diff,
     project_documents_context_from_snapshots,
 )
@@ -180,43 +181,20 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
         ocr_markdown_sha256="ocr-markdown",
     )
     added = _snapshot("added", title="Added.pdf")
-    loader = CountingProjectDocumentLoader([added, changed_after, unchanged])
-    baseline = _baseline([changed_before, unchanged])
-
-    diff = await project_document_context_diff(
-        baseline=baseline,
-        generated_context_records=(),
-        human_message_id=uuid4(),
-        document_loader=loader,
+    diff = project_document_context_diff(
+        known_snapshots=(changed_before, unchanged),
+        documents=(added, changed_after, unchanged),
     )
 
-    assert loader.list_calls == 1
     assert [event.snapshot.id for event in diff.added] == ["added"]
     assert [event.snapshot.id for event in diff.changed] == ["changed"]
 
 
-async def test_project_document_context_diff_excludes_current_human_records() -> None:
-    human_message_id = uuid4()
+def test_project_document_context_diff_uses_only_bounded_known_snapshots() -> None:
     document = _snapshot("current-turn-added", title="Current Turn.pdf")
-    event = ProjectDocumentContextEvent(
-        snapshot=document,
-        model_status="no_ocr_markdown",
-    )
-    generated_record = GeneratedContextRecord(
-        human_message_id=human_message_id,
-        snapshot=ProjectDocumentsContextSnapshot(
-            event="project_document_added",
-            project_document_events=(event,),
-        ),
-    )
-    loader = CountingProjectDocumentLoader([document])
-    baseline = _baseline()
-
-    diff = await project_document_context_diff(
-        baseline=baseline,
-        generated_context_records=(generated_record,),
-        human_message_id=human_message_id,
-        document_loader=loader,
+    diff = project_document_context_diff(
+        known_snapshots=(),
+        documents=(document,),
     )
 
     assert [event.snapshot.id for event in diff.added] == [document.id]
@@ -245,13 +223,13 @@ async def test_project_document_context_diff_uses_latest_generated_snapshots() -
             ),
         ),
     )
-    loader = CountingProjectDocumentLoader([baseline_unchanged, generated_after, added])
-
-    diff = await project_document_context_diff(
+    known_snapshots = latest_project_document_snapshots(
         baseline=_baseline([baseline_unchanged]),
         generated_context_records=(prior_record,),
-        human_message_id=uuid4(),
-        document_loader=loader,
+    )
+    diff = project_document_context_diff(
+        known_snapshots=tuple(known_snapshots.values()),
+        documents=(baseline_unchanged, generated_after, added),
     )
 
     assert [event.snapshot.id for event in diff.added] == ["added"]

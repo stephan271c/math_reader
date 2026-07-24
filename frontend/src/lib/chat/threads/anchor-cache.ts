@@ -4,6 +4,13 @@ import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
+export type ChatAnchorMutationScope =
+  | Readonly<{
+      documentIds: readonly string[];
+      kind: "exact";
+    }>
+  | Readonly<{ kind: "unknown" }>;
+
 export function upsertChatAnchorInDocument(
   anchors: DocumentChatAnchorRead[] | undefined,
   anchor: DocumentChatAnchorRead,
@@ -31,5 +38,27 @@ export function removeChatAnchorsForThreadFromCachedDocuments(
   queryClient.setQueriesData<DocumentChatAnchorRead[]>(
     { queryKey: queryKeys.documentChatAnchorsRoot(apiUrl) },
     (anchors) => removeChatAnchorsForThreadFromDocument(anchors, threadId),
+  );
+}
+
+export async function invalidateChatAnchorMutationScope(
+  queryClient: QueryClient,
+  apiUrl: string,
+  scope: ChatAnchorMutationScope,
+): Promise<void> {
+  if (scope.kind === "unknown") {
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
+    });
+    return;
+  }
+
+  await Promise.all(
+    [...new Set(scope.documentIds)].map((documentId) =>
+      queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+      }),
+    ),
   );
 }

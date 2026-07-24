@@ -9,6 +9,7 @@ import type {
 import type { AgentReasoningEffort } from "@/lib/chat/scope";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { ChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
 
 export interface AgentSettingsInput {
   agentModel?: string | null;
@@ -230,6 +231,20 @@ export function canonicalHistoryTailCursor(
     throw new Error("Chat regeneration parent is missing.");
   }
   return { fromMessageId: parentId, requireExistingMessage: true };
+}
+
+export function chatAnchorMutationScope(
+  action: MathReaderStreamAction,
+): ChatAnchorMutationScope {
+  if (action.kind !== "submit") {
+    return { documentIds: [], kind: "exact" };
+  }
+  return {
+    documentIds: [
+      ...new Set(action.selections.map(({ document_id }) => document_id)),
+    ],
+    kind: "exact",
+  };
 }
 
 export function regenerationRunConfig(targetMessageId: string) {

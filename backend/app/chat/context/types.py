@@ -125,9 +125,7 @@ class PdfChatContext(TypedDict):
     """LangGraph/model/tool boundary payload for prepared PDF context."""
 
     project_id: str
-    selections: list[ChatSelectionSnapshot]
     currentPdf: CurrentPdfContextMetadata
-    contextBaseline: PdfChatContextBaselineMetadata
     agentRuntimeOverride: AgentRuntimeOverride
 
 
@@ -190,8 +188,6 @@ def project_pdf_chat_context(context: PreparedPdfChatContext) -> PdfChatContext:
 
     return {
         "project_id": str(context.project_id),
-        "selections": list(context.selections),
         "currentPdf": context.current_pdf.to_metadata(),
-        "contextBaseline": context.baseline.to_metadata(),
         "agentRuntimeOverride": context.agent_runtime_override,
     }

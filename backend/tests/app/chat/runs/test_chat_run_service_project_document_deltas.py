@@ -7,7 +7,6 @@ import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -77,7 +76,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     assert str(added_id) in context_message.content
 
 
-async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
+async def test_ledger_backed_new_run_does_not_hydrate_malformed_historical_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -118,22 +117,21 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="metadata is undecodable",
-        ):
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_submit_command(message="What changed?"),
-            )
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="What changed?"),
+        )
+
+    assert all(
+        "<project_document_" not in str(message.content)
+        for message in prepared.agent_input["messages"]
+    )
 
 
-async def test_prepare_new_run_rejects_prior_project_document_context_without_human_id(
+async def test_new_baseline_does_not_hydrate_orphaned_historical_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -180,16 +178,17 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="generated context human message id is missing",
-        ):
-            await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_submit_command(message="What changed?"),
-            )
+        prepared = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="What changed?"),
+        )
+
+    assert all(
+        "<project_document_" not in str(message.content)
+        for message in prepared.agent_input["messages"]
+    )
 
 
 async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(

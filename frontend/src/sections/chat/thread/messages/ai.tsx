@@ -48,10 +48,13 @@ type AssistantMessageContentProps = Pick<
   | "hideToolCalls"
   | "statementCitationTargetsByDocument"
   | "hydrateCitationTarget"
->;
+> & {
+  isLoading?: boolean;
+};
 
 export function AssistantMessageContent({
   message,
+  isLoading = false,
   showReasoning = false,
   hideToolCalls = false,
   statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
@@ -67,7 +70,11 @@ export function AssistantMessageContent({
     citationTargets,
     sourceRow,
     statementSearchHighlightTargetsByToolCallId,
-  } = useAssistantCitations(message, statementCitationTargetsByDocument);
+  } = useAssistantCitations(
+    message,
+    statementCitationTargetsByDocument,
+    isLoading,
+  );
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
@@ -184,6 +191,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       <div className="flex min-w-0 max-w-full flex-col gap-2">
         <AssistantMessageContent
           message={message}
+          isLoading={isLoading}
           showReasoning={showReasoning}
           hideToolCalls={hideToolCalls}
           statementCitationTargetsByDocument={

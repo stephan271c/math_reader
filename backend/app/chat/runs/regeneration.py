@@ -102,48 +102,8 @@ async def resolve_regeneration_eligibility(
     )
 
 
-async def require_current_regeneration_target(
-    *,
-    repository: ChatRepository,
-    thread_id: UUID,
-    human_message_id: UUID,
-    expected_assistant_message_id: UUID | None,
-    turn_id: UUID,
-) -> None:
-    """Require the prepared regeneration target and turn to remain current."""
-
-    latest = await repository.get_latest_visible_message(thread_id)
-    if latest is None:
-        raise InvalidChatRegenerationError("The regeneration user target is stale.")
-
-    if latest.role == ChatMessageRole.human:
-        current_human = latest
-        current_assistant = None
-    elif latest.role == ChatMessageRole.ai:
-        current_human = await repository.get_latest_human_message(thread_id)
-        current_assistant = latest
-    else:
-        current_human = None
-        current_assistant = None
-
-    if current_human is None or current_human.id != human_message_id:
-        raise InvalidChatRegenerationError("The regeneration user target is stale.")
-
-    current_assistant_id = None if current_assistant is None else current_assistant.id
-    if current_assistant_id != expected_assistant_message_id:
-        raise InvalidChatRegenerationError(
-            "The regeneration answer state or assistant target is stale."
-        )
-
-    if current_human.turn_id != turn_id or (
-        current_assistant is not None and current_assistant.turn_id != turn_id
-    ):
-        raise RuntimeError("Regeneration settlement turn is stale.")
-
-
 __all__ = [
     "RegenerationEligibility",
     "RegenerationTarget",
-    "require_current_regeneration_target",
     "resolve_regeneration_eligibility",
 ]

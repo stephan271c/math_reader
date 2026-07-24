@@ -14,8 +14,12 @@ from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
 )
-from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.generated_types import (
+    FrozenGeneratedContextMessage,
+    PersistableGeneratedContextMessageDraft,
+)
 from app.chat.context.project_documents import (
+    latest_project_document_snapshots,
     project_document_context_diff,
     project_documents_from_turn,
 )
@@ -44,13 +48,13 @@ from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
 class RegenerationContextRepository(Protocol):
-    async def list_generated_context_drafts_for_human_turn(
+    async def list_frozen_generated_context_for_human_turn(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> tuple[GeneratedContextMessageDraft, ...]: ...
+    ) -> tuple[FrozenGeneratedContextMessage, ...]: ...
 
     async def get_latest_reading_position_context_through_human(
         self,
@@ -64,7 +68,15 @@ class RegenerationContextRepository(Protocol):
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
-    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
+    generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...]
+    chat_context: PreparedPdfChatContext
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRegenerationTurnContext:
+    """A replay context whose prompt sidecars are frozen content projections."""
+
+    generated_context_drafts: tuple[FrozenGeneratedContextMessage, ...]
     chat_context: PreparedPdfChatContext
 
 
@@ -113,21 +125,43 @@ async def resolve_new_turn_context(
         current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
-    project_document_context_records = (
-        await repository.list_project_document_generated_context_records(
-            thread_id=thread_id,
-        )
+    known_document_snapshots = repository.get_thread_project_document_snapshot_ledger(
+        thread
     )
-    document_context_diff = await project_document_context_diff(
-        baseline=baseline,
-        generated_context_records=project_document_context_records,
-        human_message_id=human_message_id,
-        document_loader=document_loader,
+    if known_document_snapshots is None:
+        # Compatibility for pre-ledger threads: compact the historical rows once.
+        # Every subsequent read transfers only O(P) latest document snapshots.
+        historical_records = (
+            await repository.list_project_document_generated_context_records(
+                thread_id=thread_id,
+            )
+        )
+        known_document_snapshots = tuple(
+            latest_project_document_snapshots(
+                baseline=baseline,
+                generated_context_records=historical_records,
+            ).values()
+        )
+        repository.set_thread_project_document_snapshot_ledger(
+            thread,
+            snapshots=known_document_snapshots,
+        )
+    current_document_snapshots = tuple(await document_loader.list())
+    document_context_diff = project_document_context_diff(
+        known_snapshots=known_document_snapshots,
+        documents=current_document_snapshots,
     )
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
         current_pdf=resolved_current_pdf,
         human_content=payload.message,
+    )
+    latest_reading_position = await repository.get_latest_reading_position_context(
+        thread_id
+    )
+    repository.set_thread_project_document_snapshot_ledger(
+        thread,
+        snapshots=current_document_snapshots,
     )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
@@ -136,9 +170,7 @@ async def resolve_new_turn_context(
             include_reading_position=should_add_new_reading_position(
                 current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
-                latest_reading_position=await repository.get_latest_reading_position_context(
-                    thread_id
-                ),
+                latest_reading_position=latest_reading_position,
             ),
             project_documents_added=document_context_diff.added,
             project_documents_changed=document_context_diff.changed,
@@ -174,7 +206,7 @@ async def resolve_replay_turn_context(
     """Rebuild context for an edit using persisted turn records as input."""
 
     persisted_context_records = (
-        await repository.list_generated_context_records_for_human_turn(
+        await repository.list_project_document_context_for_human_turn(
             thread_id=thread.id,
             human_message_id=human_message_id,
             turn_id=source_turn_id,
@@ -191,6 +223,21 @@ async def resolve_replay_turn_context(
         current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
+    if repository.get_thread_project_document_snapshot_ledger(thread) is None:
+        historical_records = (
+            await repository.list_project_document_generated_context_records(
+                thread_id=thread.id,
+            )
+        )
+        repository.set_thread_project_document_snapshot_ledger(
+            thread,
+            snapshots=tuple(
+                latest_project_document_snapshots(
+                    baseline=baseline,
+                    generated_context_records=historical_records,
+                ).values()
+            ),
+        )
     # Edits change user text, so statement mentions must be recomputed.
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
@@ -240,7 +287,7 @@ async def resolve_regeneration_turn_context(
     human_message_id: UUID,
     source_turn_id: UUID,
     selections: Sequence[ChatSelectionSnapshot],
-) -> ResolvedTurnContext:
+) -> ResolvedRegenerationTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
@@ -257,12 +304,12 @@ async def resolve_regeneration_turn_context(
         )
         or baseline.initial_current_pdf
     )
-    drafts = await repository.list_generated_context_drafts_for_human_turn(
+    drafts = await repository.list_frozen_generated_context_for_human_turn(
         thread_id=thread.id,
         human_message_id=human_message_id,
         turn_id=source_turn_id,
     )
-    return ResolvedTurnContext(
+    return ResolvedRegenerationTurnContext(
         generated_context_drafts=drafts,
         chat_context=chat_context(
             project_id=project_id,

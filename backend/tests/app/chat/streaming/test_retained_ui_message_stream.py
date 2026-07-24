@@ -208,8 +208,13 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "selections": [selection],
             "project_document_events": [{"internal": True}],
         }
+        legacy_assistant_metadata = {
+            key: value
+            for key, value in assistant.metadata_json.items()
+            if key != "message_schema_version"
+        }
         assistant.metadata_json = {
-            **assistant.metadata_json,
+            **legacy_assistant_metadata,
             "ui_parts": [
                 {"type": "step-start"},
                 {

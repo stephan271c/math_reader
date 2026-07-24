@@ -341,7 +341,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     async with session_factory() as session:
         repository = ChatRepository(session)
         persisted_drafts = (
-            await repository.list_generated_context_drafts_for_human_turn(
+            await repository.list_frozen_generated_context_for_human_turn(
                 thread_id=thread_id,
                 human_message_id=admitted.prepared.human_message_id,
                 turn_id=admitted.prepared.turn_id,
@@ -384,9 +384,12 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         for anchor in admitted_anchors
     ]
 
-    assert persisted_drafts == frozen_drafts
+    assert [(draft.event, draft.content) for draft in persisted_drafts] == [
+        (draft.event, draft.content) for draft in frozen_drafts
+    ]
     assert admitted_metadata == {
-        "selections": [frozen_selection, second_frozen_selection]
+        "message_schema_version": 1,
+        "selections": [frozen_selection, second_frozen_selection],
     }
     assert [
         (document_id, selection_index, selected_text)

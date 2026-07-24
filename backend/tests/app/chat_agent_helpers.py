@@ -44,6 +44,7 @@ def _pdf_chat_context(
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
 ) -> PdfChatContext:
+    del selections, context_baseline
     route_values = (agent_model, agent_provider, agent_base_url)
     if all(value is None for value in route_values):
         route = None
@@ -57,12 +58,7 @@ def _pdf_chat_context(
         )
     return {
         "project_id": project_id,
-        "selections": [] if selections is None else selections,
         "currentPdf": current_pdf.to_metadata(),
-        "contextBaseline": context_baseline
-        or _pdf_chat_context_baseline(
-            current_pdf=current_pdf,
-        ),
         "agentRuntimeOverride": AgentRuntimeOverride(
             route=route,
             api_key=agent_api_key,

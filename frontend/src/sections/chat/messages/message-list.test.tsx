@@ -7,6 +7,7 @@ import {
   useExternalStoreRuntime,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useState } from "react";
@@ -49,6 +50,9 @@ function RuntimeHarness({
 }) {
   const [messages, setMessages] = useState(initialMessages);
   const [isRunning, setIsRunning] = useState(initialRunning);
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
   useLayoutEffect(() => {
     onControls?.({
       updateMessages: setMessages,
@@ -84,29 +88,30 @@ function RuntimeHarness({
   });
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <PdfViewerHighlightContext.Provider
-        value={{
-          clearTransientHighlightOwner: () => true,
-          highlightBackendDocumentRegions: async () => true,
-          reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-        }}
-      >
-        <MessageList
-          assistantRendering={{
-            hideToolCalls: false,
-            hydrateCitationTarget: async (target) => target,
-            showReasoning: true,
-            statementCitationTargetsByDocument: {},
+    <QueryClientProvider client={queryClient}>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <PdfViewerHighlightContext.Provider
+          value={{
+            clearTransientHighlightOwner: () => true,
+            highlightBackendDocumentRegions: async () => true,
+            reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
           }}
-          chatStarted
-          createEditRunContext={() => null}
-          footer={null}
-          onFork={() => undefined}
-          projectDocuments={[]}
-        />
-      </PdfViewerHighlightContext.Provider>
-    </AssistantRuntimeProvider>
+        >
+          <MessageList
+            assistantRendering={{
+              apiUrl: "http://api.test",
+              hideToolCalls: false,
+              showReasoning: true,
+            }}
+            chatStarted
+            createEditRunContext={() => null}
+            footer={null}
+            onFork={() => undefined}
+            projectDocuments={[]}
+          />
+        </PdfViewerHighlightContext.Provider>
+      </AssistantRuntimeProvider>
+    </QueryClientProvider>
   );
 }
 

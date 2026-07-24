@@ -9,14 +9,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from app.chat.enums import ChatMessageRole
-from app.chat.context.generated_records import (
-    GeneratedContextRecord,
-    generated_context_record_order_key,
-)
+from app.chat.context.events.registry import context_event_order, is_context_event
+from app.chat.context.generated_context_event_types import ContextEvent
+from app.chat.context.generated_records import GeneratedContextInvariantError
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class _GeneratedContextMessage:
     message: ChatMessage
-    record: GeneratedContextRecord
+    event: ContextEvent
+    human_message_id: UUID
 
 
 if TYPE_CHECKING:
@@ -50,19 +51,19 @@ def _sorted_persisted_chat_message_entries(
     context_by_human: dict[str, list[_GeneratedContextMessage]] = {}
     passthrough: list[ChatMessage] = []
     for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is not None:
-            context_by_human.setdefault(str(record.human_message_id), []).append(
-                _GeneratedContextMessage(message=message, record=record)
+        generated = _project_generated_context_message(message)
+        if generated is not None:
+            context_by_human.setdefault(str(generated.human_message_id), []).append(
+                generated
             )
         else:
             passthrough.append(message)
 
     for grouped_context in context_by_human.values():
         grouped_context.sort(
-            key=lambda entry: generated_context_record_order_key(
-                entry.record,
-                message_id=entry.message.id,
+            key=lambda entry: (
+                context_event_order(entry.event),
+                str(entry.message.id),
             )
         )
 
@@ -77,6 +78,35 @@ def _sorted_persisted_chat_message_entries(
     for orphaned_context in context_by_human.values():
         ordered.extend(orphaned_context)
     return ordered
+
+
+def _project_generated_context_message(
+    message: ChatMessage,
+) -> _GeneratedContextMessage | None:
+    """Order canonical sidecars from projected columns, not nested metadata."""
+
+    if getattr(message, "is_generated_context", False) is not True:
+        return None
+    if message.role != ChatMessageRole.context:
+        raise GeneratedContextInvariantError(
+            f"Malformed generated context message {message.id}: "
+            "generated context rows must use context role."
+        )
+    if not is_context_event(message.context_event):
+        raise GeneratedContextInvariantError(
+            f"Malformed generated context message {message.id}: "
+            f"unknown generated context event {message.context_event!r}."
+        )
+    if message.context_human_message_id is None:
+        raise GeneratedContextInvariantError(
+            f"Malformed generated context message {message.id}: "
+            "generated context human message id is missing."
+        )
+    return _GeneratedContextMessage(
+        message=message,
+        event=message.context_event,
+        human_message_id=message.context_human_message_id,
+    )
 
 
 def persisted_chat_messages_to_langchain_messages(

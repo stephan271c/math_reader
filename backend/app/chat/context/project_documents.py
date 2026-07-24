@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
 from uuid import UUID
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
@@ -30,18 +27,96 @@ from app.projects.snapshots import (
 # API/tool listings that can return the complete project inventory.
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
+PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY = "project_document_snapshot_ledger"
+PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION = 1
 
 
-class _ProjectDocumentLoader(Protocol):
-    session: AsyncSession
-
-    async def list(self) -> list[ProjectDocumentSnapshot]: ...
+class ProjectDocumentSnapshotLedgerInvalidError(RuntimeError):
+    """Raised when the current bounded document ledger cannot be hydrated."""
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentContextDiff:
     added: tuple[ProjectDocumentContextEvent, ...] = ()
     changed: tuple[ProjectDocumentContextEvent, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentContextRecord:
+    """Narrow Edit projection for one persisted project-document context row."""
+
+    message_id: UUID
+    human_message_id: UUID
+    snapshot: ProjectDocumentsContextSnapshot
+
+    @property
+    def event(self) -> ContextEvent:
+        return self.snapshot.event
+
+
+def project_document_snapshot_ledger_from_metadata(
+    raw_ledger: object,
+) -> tuple[ProjectDocumentSnapshot, ...]:
+    """Hydrate the exact current bounded ledger stored with the thread."""
+
+    if not isinstance(raw_ledger, Mapping) or frozenset(raw_ledger) != {
+        "schema_version",
+        "snapshots",
+    }:
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger has an invalid shape."
+        )
+    if raw_ledger["schema_version"] != PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION:
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger has an unsupported version."
+        )
+    raw_snapshots = raw_ledger["snapshots"]
+    if not isinstance(raw_snapshots, list):
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger must contain an array."
+        )
+    snapshots: list[ProjectDocumentSnapshot] = []
+    seen_ids: set[str] = set()
+    for raw_snapshot in raw_snapshots:
+        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
+        if snapshot is None or snapshot.id in seen_ids:
+            raise ProjectDocumentSnapshotLedgerInvalidError(
+                "Persisted project document snapshot ledger contains an invalid entry."
+            )
+        snapshots.append(snapshot)
+        seen_ids.add(snapshot.id)
+    return tuple(snapshots)
+
+
+def project_document_snapshot_ledger_to_metadata(
+    snapshots: Sequence[ProjectDocumentSnapshot],
+) -> dict[str, object]:
+    """Serialize one latest-per-document ledger whose size is bounded by P."""
+
+    return {
+        "schema_version": PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION,
+        "snapshots": [snapshot.to_metadata() for snapshot in snapshots],
+    }
+
+
+def update_project_document_snapshot_ledger(
+    known_snapshots: Sequence[ProjectDocumentSnapshot],
+    generated_context_drafts: Sequence[object],
+) -> tuple[ProjectDocumentSnapshot, ...]:
+    """Apply replacement project-document rows to an existing bounded ledger."""
+
+    snapshots_by_id = {snapshot.id: snapshot for snapshot in known_snapshots}
+    ordered_ids = [snapshot.id for snapshot in known_snapshots]
+    for draft in generated_context_drafts:
+        snapshot = getattr(draft, "snapshot", None)
+        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
+            continue
+        for event in snapshot.project_document_events:
+            document_id = event.snapshot.id
+            if document_id not in snapshots_by_id:
+                ordered_ids.append(document_id)
+            snapshots_by_id[document_id] = event.snapshot
+    return tuple(snapshots_by_id[document_id] for document_id in ordered_ids)
 
 
 def project_documents_context_from_snapshots(
@@ -98,28 +173,18 @@ def project_documents_context_from_snapshots(
     }
 
 
-async def project_document_context_diff(
+def project_document_context_diff(
     *,
-    baseline: PdfChatContextBaseline,
-    generated_context_records: Sequence[GeneratedContextRecord],
-    human_message_id: UUID,
-    document_loader: _ProjectDocumentLoader,
+    known_snapshots: Sequence[ProjectDocumentSnapshot],
+    documents: Sequence[ProjectDocumentSnapshot],
 ) -> ProjectDocumentContextDiff:
-    """Compare current snapshots with the baseline plus prior context events."""
-    prior_generated_context_records = tuple(
-        record
-        for record in generated_context_records
-        if record.human_message_id != human_message_id
-    )
-    known_snapshots = _latest_project_document_snapshots(
-        baseline=baseline,
-        generated_context_records=prior_generated_context_records,
-    )
-    documents = await document_loader.list()
+    """Compare current documents with one latest-per-document bounded ledger."""
+
+    known_snapshots_by_id = {snapshot.id: snapshot for snapshot in known_snapshots}
     added: list[ProjectDocumentContextEvent] = []
     changed: list[ProjectDocumentContextEvent] = []
     for document in documents:
-        known_snapshot = known_snapshots.get(document.id)
+        known_snapshot = known_snapshots_by_id.get(document.id)
         if known_snapshot is None:
             events = added
         elif document.changed_from(known_snapshot):
@@ -136,7 +201,9 @@ async def project_document_context_diff(
 
 
 def project_documents_from_turn(
-    generated_context_records: Sequence[GeneratedContextRecord],
+    generated_context_records: Sequence[
+        GeneratedContextRecord | ProjectDocumentContextRecord
+    ],
     human_message_id: UUID,
     *,
     event: ContextEvent,
@@ -154,11 +221,13 @@ def project_documents_from_turn(
     return tuple(events)
 
 
-def _latest_project_document_snapshots(
+def latest_project_document_snapshots(
     *,
     baseline: PdfChatContextBaseline,
     generated_context_records: Sequence[GeneratedContextRecord],
 ) -> dict[str, ProjectDocumentSnapshot]:
+    """Build a ledger once for pre-ledger threads, then persist the result."""
+
     snapshots = {
         snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
     }

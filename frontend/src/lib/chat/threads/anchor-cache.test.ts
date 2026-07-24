@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
+  invalidateChatAnchorMutationScope,
   removeChatAnchorsForThreadFromCachedDocuments,
   removeChatAnchorsForThreadFromDocument,
   upsertChatAnchorInDocument,
@@ -114,4 +115,81 @@ test("removeChatAnchorsForThreadFromCachedDocuments patches only matching docume
     ),
     [anchor("other-api-anchor", "thread-delete")],
   );
+});
+
+test("exact anchor mutation scope refetches only active affected document queries", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const apiUrl = "http://api.test";
+  const requests: string[] = [];
+  const targets = [
+    [apiUrl, "doc-1"],
+    [apiUrl, "doc-2"],
+    [apiUrl, "doc-unaffected"],
+    ["http://other-api.test", "doc-1"],
+  ] as const;
+  const observers = targets.map(([targetApiUrl, documentId]) => {
+    const observer = new QueryObserver<DocumentChatAnchorRead[]>(queryClient, {
+      queryFn: async () => {
+        requests.push(`${targetApiUrl}:${documentId}`);
+        return [];
+      },
+      queryKey: queryKeys.documentChatAnchors(targetApiUrl, documentId),
+    });
+    return { observer, unsubscribe: observer.subscribe(() => undefined) };
+  });
+
+  try {
+    await Promise.all(observers.map(({ observer }) => observer.refetch()));
+    requests.length = 0;
+
+    await invalidateChatAnchorMutationScope(queryClient, apiUrl, {
+      documentIds: ["doc-1", "doc-2", "doc-1"],
+      kind: "exact",
+    });
+
+    assert.deepEqual(requests, [`${apiUrl}:doc-1`, `${apiUrl}:doc-2`]);
+  } finally {
+    observers.forEach(({ unsubscribe }) => unsubscribe());
+    queryClient.clear();
+  }
+});
+
+test("empty and unknown anchor mutation scopes retain distinct invalidation behavior", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const apiUrl = "http://api.test";
+  const requests: string[] = [];
+  const documentIds = ["doc-1", "doc-2"] as const;
+  const observers = documentIds.map((documentId) => {
+    const observer = new QueryObserver<DocumentChatAnchorRead[]>(queryClient, {
+      queryFn: async () => {
+        requests.push(documentId);
+        return [];
+      },
+      queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+    });
+    return { observer, unsubscribe: observer.subscribe(() => undefined) };
+  });
+
+  try {
+    await Promise.all(observers.map(({ observer }) => observer.refetch()));
+    requests.length = 0;
+
+    await invalidateChatAnchorMutationScope(queryClient, apiUrl, {
+      documentIds: [],
+      kind: "exact",
+    });
+    assert.deepEqual(requests, []);
+
+    await invalidateChatAnchorMutationScope(queryClient, apiUrl, {
+      kind: "unknown",
+    });
+    assert.deepEqual(requests, ["doc-1", "doc-2"]);
+  } finally {
+    observers.forEach(({ unsubscribe }) => unsubscribe());
+    queryClient.clear();
+  }
 });

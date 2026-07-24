@@ -9,6 +9,7 @@ import { useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { ChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { sanitizeChatTransportResponse } from "./stream-request";
@@ -33,14 +34,19 @@ export type ChatStopOutcome = "stopped" | "unconfirmed";
 
 export type CanonicalHistorySettlement =
   | Readonly<{
+      anchorMutationScope: ChatAnchorMutationScope;
       completedAssistantMessageId: string;
       fromMessageId: string;
       kind: "clean";
       requireExistingMessage: boolean;
     }>
-  | Readonly<{ kind: "reconcile" }>;
+  | Readonly<{
+      anchorMutationScope: ChatAnchorMutationScope;
+      kind: "reconcile";
+    }>;
 
 type PreparedChatSubmission = Readonly<{
+  anchorMutationScope: ChatAnchorMutationScope;
   request: PreparedSendRequest;
   tailCursor: CanonicalHistoryTailCursor;
 }>;
@@ -69,6 +75,9 @@ type ActiveTerminalObservation = Readonly<{
 }>;
 
 const RESUME_ERROR_TITLE = "Unable to resume the assistant response.";
+const UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE = {
+  kind: "unknown",
+} as const satisfies ChatAnchorMutationScope;
 
 export class ResumableChatSession {
   readonly transport: AssistantChatTransport<PdfChatMessage>;
@@ -78,6 +87,7 @@ export class ResumableChatSession {
   readonly #stopTimeoutMs: number;
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
+  #settlementAnchorMutationScope: ChatAnchorMutationScope | null = null;
   #settlementScope: ResumableChatScope | null = null;
   #settlementTailCursor: CanonicalHistoryTailCursor | null = null;
   #settlementRequiresCanonicalReload = false;
@@ -106,11 +116,13 @@ export class ResumableChatSession {
             requestOptions,
             scope,
           );
+          this.#settlementAnchorMutationScope = prepared.anchorMutationScope;
           this.#settlementTailCursor = prepared.tailCursor;
           this.#settlementRequiresCanonicalReload = false;
           return prepared.request;
         } catch (error) {
           this.#storage.clear();
+          this.#settlementAnchorMutationScope = null;
           this.#settlementScope = null;
           this.#settlementTailCursor = null;
           throw error;
@@ -128,6 +140,8 @@ export class ResumableChatSession {
             );
           }
           this.#settlementScope = active.scope;
+          this.#settlementAnchorMutationScope ??=
+            UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE;
           this.#settlementRequiresCanonicalReload = true;
           return this.#streamUrl(active.scope, streamId);
         },
@@ -161,6 +175,8 @@ export class ResumableChatSession {
   handleSettlement: ChatOnFinishCallback<PdfChatMessage> = (outcome): void => {
     const scope = this.#settlementScope;
     const tailCursor = this.#settlementTailCursor;
+    const anchorMutationScope =
+      this.#settlementAnchorMutationScope ?? UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE;
     const completedAssistantMessageId =
       outcome.message.role === "assistant"
         ? outcome.message.metadata?.backend_message_id?.trim()
@@ -177,14 +193,17 @@ export class ResumableChatSession {
     ) {
       this.#ports.settleCanonicalHistory(scope.threadId, {
         ...tailCursor,
+        anchorMutationScope,
         completedAssistantMessageId,
         kind: "clean",
       });
     } else if (scope) {
       this.#ports.settleCanonicalHistory(scope.threadId, {
+        anchorMutationScope,
         kind: "reconcile",
       });
     }
+    this.#settlementAnchorMutationScope = null;
     this.#settlementScope = null;
     this.#settlementTailCursor = null;
     this.#settlementRequiresCanonicalReload = false;
@@ -251,6 +270,7 @@ export class ResumableChatSession {
       this.#cancelTerminalObservation();
       this.#storage.getActiveStream();
       this.#storage.clear();
+      this.#settlementAnchorMutationScope = null;
       this.#settlementScope = null;
       this.#settlementTailCursor = null;
       this.#settlementRequiresCanonicalReload = false;
@@ -397,9 +417,13 @@ export class ResumableChatSession {
     this.#storage.clear();
     if (scope) {
       this.#ports.settleCanonicalHistory(scope.threadId, {
+        anchorMutationScope:
+          this.#settlementAnchorMutationScope ??
+          UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE,
         kind: "reconcile",
       });
     }
+    this.#settlementAnchorMutationScope = null;
     this.#settlementScope = null;
     this.#settlementTailCursor = null;
     this.#settlementRequiresCanonicalReload = false;

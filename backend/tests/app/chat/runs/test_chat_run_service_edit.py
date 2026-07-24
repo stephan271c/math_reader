@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.repository as chat_repository_module
 import app.chat.runs.message_metadata as message_metadata_module
 import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
@@ -35,6 +36,7 @@ from app.chat.context.selection_types import (
 )
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
+from app.chat.runs.replacement import apply_replacement_plan
 from app.chat.schemas import ActiveSelectionRequest, ChatStreamRequest
 from app.projects.models import ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -139,7 +141,7 @@ def test_explicit_edit_selection_intent_is_immutable_and_distinct_from_omission(
     assert ExplicitEditSelections([]).selections == ()
 
 
-def test_edit_selection_intent_controls_resolved_collection_and_metadata(
+def test_edit_selection_intent_resolves_once_without_serializing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     selection_metadata = {
@@ -210,20 +212,13 @@ def test_edit_selection_intent_controls_resolved_collection_and_metadata(
     )
 
     assert omitted.selections == (selection,)
-    assert omitted.message_metadata == {
-        "other": "metadata",
-        "selections": [selection.to_metadata()],
-    }
+    assert omitted.selection_was_explicit is False
     assert explicit_empty.selections == ()
-    assert explicit_empty.message_metadata == {"other": "metadata"}
+    assert explicit_empty.selection_was_explicit is True
     assert explicit.selections == (explicit_selection,)
-    assert explicit.message_metadata == {
-        "other": "metadata",
-        "selections": [explicit_selection.to_metadata()],
-    }
+    assert explicit.selection_was_explicit is True
     assert hydration_payloads == [[selection.to_metadata()]]
-    assert serialized_collections[0] is omitted.selections
-    assert serialized_collections[1] is explicit.selections
+    assert serialized_collections == []
 
 
 @pytest.mark.parametrize(
@@ -477,7 +472,14 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     assert prepared.replacement_plan.turn_id == prepared.turn_id
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
     assert prepared.replacement_plan.human_message_update.content == "new question"
-    assert prepared.replacement_plan.human_message_update.metadata_json is None
+    assert (
+        prepared.replacement_plan.human_message_update.resolved_selections.selections
+        == ()
+    )
+    assert (
+        prepared.replacement_plan.human_message_update.resolved_selections.selection_was_explicit
+        is False
+    )
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
@@ -958,10 +960,69 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
         )
 
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.human_message_update.metadata_json == {
-        "selections": [expected_selection]
-    }
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    assert [selection.to_metadata() for selection in resolved.selections] == [
+        expected_selection
+    ]
+    assert resolved.selection_was_explicit is False
     assert prepared.replacement_plan.human_message_update.content == "new question"
+
+
+async def test_large_omitted_edit_serializes_once_at_settlement(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    selection = {
+        **_selection(document_id),
+        "text": "x" * MAX_SELECTION_TEXT_CHARS,
+    }
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: {"selections": [selection]}},
+    )
+    serialization_calls: list[Sequence[ChatSelectionSnapshot]] = []
+    serialize = chat_repository_module.chat_selection_snapshots_to_metadata
+
+    def record_serialization(
+        selections: Sequence[ChatSelectionSnapshot],
+    ) -> Any:
+        serialization_calls.append(selections)
+        return serialize(selections)
+
+    monkeypatch.setattr(
+        chat_repository_module,
+        "chat_selection_snapshots_to_metadata",
+        record_serialization,
+    )
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=chat_edit_command(message="new question"),
+        )
+
+    assert serialization_calls == []
+    assert prepared.replacement_plan is not None
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=prepared.replacement_plan,
+        )
+
+    assert serialization_calls == [resolved.selections]
+    assert serialization_calls[0] is resolved.selections
 
 
 async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
@@ -1007,10 +1068,11 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         "second historical excerpt",
     ]
     assert prepared.replacement_plan is not None
-    assert isinstance(prepared.replacement_plan.selection_intent, OmittedEditSelections)
-    assert prepared.replacement_plan.human_message_update.metadata_json == {
-        "selections": historical_selections
-    }
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    assert resolved.selection_was_explicit is False
+    assert [selection.to_metadata() for selection in resolved.selections] == (
+        historical_selections
+    )
 
 
 async def test_prepare_edit_clears_selection_in_human_update(
@@ -1042,7 +1104,9 @@ async def test_prepare_edit_clears_selection_in_human_update(
         )
 
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.human_message_update.metadata_json is None
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    assert resolved.selections == ()
+    assert resolved.selection_was_explicit is True
 
 
 async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
@@ -1103,18 +1167,30 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
         item.to_metadata() for item in prepared.context.selections
     ] == admitted_replacement_selections
     assert prepared.replacement_plan is not None
-    assert isinstance(
-        prepared.replacement_plan.selection_intent, ExplicitEditSelections
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    assert resolved.selection_was_explicit is True
+    assert [selection.to_metadata() for selection in resolved.selections] == (
+        admitted_replacement_selections
     )
-    assert prepared.replacement_plan.human_message_update.metadata_json == {
-        "empty_response": False,
-        "selections": admitted_replacement_selections,
-    }
     assert [
         draft.event for draft in prepared.replacement_plan.generated_context_drafts
     ] == ["active_selections"]
-    assert prepared.replacement_plan.generated_context_drafts[0].metadata_json == {
-        "selections": admitted_replacement_selections
+    assert prepared.replacement_plan.generated_context_drafts[0].metadata_json is None
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=prepared.replacement_plan,
+        )
+        await session.commit()
+    async with session_factory() as session:
+        persisted_human = await session.get(ChatMessage, human_id)
+    assert persisted_human is not None
+    assert persisted_human.metadata_json == {
+        "empty_response": False,
+        "message_schema_version": 1,
+        "selections": admitted_replacement_selections,
     }
 
 
@@ -1149,7 +1225,9 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
 
     assert prepared.context.selections == ()
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.human_message_update.metadata_json is None
+    resolved = prepared.replacement_plan.human_message_update.resolved_selections
+    assert resolved.selections == ()
+    assert resolved.selection_was_explicit is True
     assert prepared.replacement_plan.generated_context_drafts == ()
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<active_selections" not in prepared.agent_input["messages"][0].content

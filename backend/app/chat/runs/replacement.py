@@ -6,15 +6,9 @@ from dataclasses import dataclass
 from typing import TypeAlias
 from uuid import UUID
 
-from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.generated_types import PersistableGeneratedContextMessageDraft
+from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.chat.repository import ChatRepository
-from app.chat.runs.commands import (
-    EditSelectionIntent,
-    ExplicitEditSelections,
-)
-from app.chat.context.selection_types import ChatSelectionSnapshot
-from app.chat.runs.regeneration import require_current_regeneration_target
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -22,10 +16,10 @@ from app.documents.repositories.documents import DocumentsRepository
 
 @dataclass(frozen=True, slots=True)
 class ChatMessageUpdatePlan:
-    """Content and metadata for the human message changed by an edit."""
+    """Content plus the single immutable selection owner for an Edit."""
 
     content: str
-    metadata_json: ChatMessageMetadata | None
+    resolved_selections: ResolvedEditSelections
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +47,7 @@ class EditReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...]
     human_message_update: ChatMessageUpdatePlan
-    selection_intent: EditSelectionIntent[ChatSelectionSnapshot]
-    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
+    generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...] = ()
 
 
 RegenerationReplacementPlan: TypeAlias = (
@@ -75,63 +68,64 @@ async def apply_replacement_plan(
         return
 
     if isinstance(replacement_plan, EditReplacementPlan):
-        await repository.replace_context_messages_for_human(
+        loaded_messages = await repository.list_messages_by_ids(
+            thread_id=thread_id,
+            message_ids=(
+                replacement_plan.human_message_id,
+                *replacement_plan.delete_message_ids,
+            ),
+        )
+        message = loaded_messages[0]
+        delete_messages = loaded_messages[1:]
+        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
+        anchor_service = DocumentChatAnchorService(
+            DocumentsRepository(repository.session),
+            DocumentChatAnchorRepository(repository.session),
+        )
+        resolved_selections = replacement_plan.human_message_update.resolved_selections
+        existing_anchors = (
+            await anchor_service.load_submitted_selection_anchors(
+                human_message=message,
+            )
+            if resolved_selections.selection_was_explicit
+            else ()
+        )
+
+        await repository.delete_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=replacement_plan.human_message_id,
+        )
+        repository.stage_context_replacement_document_ledger(
+            thread=thread,
+            generated_context_drafts=replacement_plan.generated_context_drafts,
+        )
+        repository.stage_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=replacement_plan.human_message_id,
             turn_id=replacement_plan.turn_id,
             generated_context_drafts=replacement_plan.generated_context_drafts,
         )
-        message = await repository.get_message(
-            thread_id=thread_id,
-            message_id=replacement_plan.human_message_id,
-        )
-        if message is None:
-            raise RuntimeError(
-                "Cannot apply chat edit; message "
-                f"{replacement_plan.human_message_id} not found."
-            )
-        message = await repository.update_message(
+        message = await repository.update_human_message_for_edit(
             message,
             content=replacement_plan.human_message_update.content,
-            metadata_json=replacement_plan.human_message_update.metadata_json,
+            selections=resolved_selections.selections,
             turn_id=replacement_plan.turn_id,
         )
-        if isinstance(replacement_plan.selection_intent, ExplicitEditSelections):
-            await DocumentChatAnchorService(
-                DocumentsRepository(repository.session),
-                DocumentChatAnchorRepository(repository.session),
-            ).reconcile_for_submitted_message_selections(
+        if resolved_selections.selection_was_explicit:
+            anchor_service.stage_submitted_selection_anchor_reconciliation(
                 human_message=message,
-                selections=replacement_plan.selection_intent.selections,
+                selections=resolved_selections.selections,
+                existing=existing_anchors,
             )
-        delete_message_ids = replacement_plan.delete_message_ids
-    elif isinstance(
-        replacement_plan,
-        (AnsweredRegenerationReplacementPlan, UnansweredRegenerationReplacementPlan),
-    ):
-        expected_assistant_message_id = (
-            replacement_plan.expected_assistant_message_id
-            if isinstance(replacement_plan, AnsweredRegenerationReplacementPlan)
-            else None
-        )
-        await require_current_regeneration_target(
-            repository=repository,
+    elif isinstance(replacement_plan, AnsweredRegenerationReplacementPlan):
+        delete_messages = await repository.list_messages_by_ids(
             thread_id=thread_id,
-            human_message_id=replacement_plan.human_message_id,
-            expected_assistant_message_id=expected_assistant_message_id,
-            turn_id=replacement_plan.turn_id,
+            message_ids=(replacement_plan.expected_assistant_message_id,),
         )
-        delete_message_ids = (
-            ()
-            if expected_assistant_message_id is None
-            else (expected_assistant_message_id,)
-        )
+    elif isinstance(replacement_plan, UnansweredRegenerationReplacementPlan):
+        delete_messages = []
     else:
         raise TypeError("Unsupported chat replacement plan.")
 
-    delete_messages = await repository.list_messages_by_ids(
-        thread_id=thread_id,
-        message_ids=delete_message_ids,
-    )
     if delete_messages:
         await repository.delete_messages(delete_messages)

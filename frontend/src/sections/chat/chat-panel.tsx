@@ -1,6 +1,6 @@
 "use client";
 
-import { getExternalStoreMessages, useAuiState } from "@assistant-ui/react";
+import { useAuiState } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { useCallback, useMemo, useRef } from "react";
@@ -10,7 +10,6 @@ import { setChatThreadDetailCache } from "@/hooks/use-server-state";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { pendingSelectionDocumentTitle } from "@/lib/chat/scope";
 import { forkChatThreadAtMessageForApi } from "@/lib/api/chat";
-import type { PdfChatMessage } from "@/lib/chat/types";
 import { upsertProjectThread } from "@/lib/chat/threads/list-cache";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
@@ -20,7 +19,6 @@ import {
 } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
-import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import {
   MessageList,
   ScrollToBottom,
@@ -64,18 +62,19 @@ export function ChatPanel() {
   const agentSettings = useAgentSettingsSnapshot();
   const agentSettingsRef = useLatestRef(agentSettings);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const threadMessages = useAuiState((state) => state.thread.messages);
-  const runtimeMessages = useMemo(
-    () =>
-      getExternalStoreMessages<PdfChatMessage>({ messages: threadMessages }),
-    [threadMessages],
-  );
-  const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
-    useStatementCitationTargets({ apiUrl, messages: runtimeMessages });
+  const threadIsEmpty = useAuiState((state) => state.thread.isEmpty);
   const hasResolvingSelection = pendingSelections.some(
     (entry) => entry.status === "resolving",
   );
-  const chatStarted = Boolean(threadId || runtimeMessages.length);
+  const chatStarted = Boolean(threadId || !threadIsEmpty);
+  const assistantRendering = useMemo(
+    () => ({
+      apiUrl,
+      hideToolCalls: hideToolCalls ?? false,
+      showReasoning: showReasoning ?? false,
+    }),
+    [apiUrl, hideToolCalls, showReasoning],
+  );
 
   const captureRunContext = useCallback(
     (
@@ -249,12 +248,7 @@ export function ChatPanel() {
       <ChatHeader onNewThread={handleNewThread} />
 
       <MessageList
-        assistantRendering={{
-          hideToolCalls: hideToolCalls ?? false,
-          hydrateCitationTarget: hydrateStatementCitationTarget,
-          showReasoning: showReasoning ?? false,
-          statementCitationTargetsByDocument,
-        }}
+        assistantRendering={assistantRendering}
         chatStarted={chatStarted}
         createEditRunContext={createEditRunContext}
         onFork={handleFork}

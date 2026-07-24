@@ -7,33 +7,29 @@ import {
   documentStatementCatalogQueryOptions,
   documentStatementDetailQueryOptions,
 } from "@/hooks/use-server-state";
-import { citationDocumentIdsFromMessages } from "@/sections/chat/citations/documents";
 import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
   type CitationTarget,
   type StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
-import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 
 interface UseStatementCitationTargetsOptions {
   apiUrl: string;
-  messages: PdfChatMessage[];
+  documentId: string | null;
 }
 
 export function useStatementCitationTargets(
   options: UseStatementCitationTargetsOptions,
 ) {
-  const { apiUrl, messages } = options;
+  const { apiUrl } = options;
   const queryClient = useQueryClient();
-
-  const nextDocumentIds = citationDocumentIdsFromMessages(messages);
-  const documentIdsKey = JSON.stringify(nextDocumentIds);
-  // The primitive key represents the sorted array's value, so retaining the
-  // previous array when the key is unchanged is intentional.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const documentIds = useMemo(() => nextDocumentIds, [documentIdsKey]);
+  const normalizedDocumentId = options.documentId?.trim() || null;
+  const documentIds = useMemo(
+    () => (normalizedDocumentId ? [normalizedDocumentId] : []),
+    [normalizedDocumentId],
+  );
 
   const combineCatalogQueries = useCallback(
     (results: Array<{ data: unknown }>) => {

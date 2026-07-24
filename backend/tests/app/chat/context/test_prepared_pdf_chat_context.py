@@ -104,15 +104,13 @@ def test_projector_preserves_exact_langgraph_payload_shape() -> None:
 
     assert payload == {
         "project_id": str(project_id),
-        "selections": [selection],
         "currentPdf": current_pdf.to_metadata(),
-        "contextBaseline": baseline.to_metadata(),
         "agentRuntimeOverride": runtime_override,
     }
     assert tuple(payload) == (
         "project_id",
-        "selections",
         "currentPdf",
-        "contextBaseline",
         "agentRuntimeOverride",
     )
+    assert "selections" not in payload
+    assert "contextBaseline" not in payload

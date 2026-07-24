@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
-from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.message_metadata_types import (
+    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
+    ChatMessageMetadata,
+)
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
     ChatSelectionSnapshotDecodeError,
@@ -34,10 +37,10 @@ class ChatSelectionsMetadataInvalidError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedEditSelections:
-    """One admitted edit collection and its durable metadata projection."""
+    """The one immutable selection value retained by an admitted Edit."""
 
     selections: tuple[ChatSelectionSnapshot, ...]
-    message_metadata: ChatMessageMetadata | None
+    selection_was_explicit: bool
 
 
 def message_metadata_from_selections(
@@ -46,7 +49,10 @@ def message_metadata_from_selections(
     """Persist ordered human selections without observability details."""
 
     return (
-        {"selections": chat_selection_snapshots_to_metadata(selections)}
+        {
+            "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
+            "selections": chat_selection_snapshots_to_metadata(selections),
+        }
         if selections
         else None
     )
@@ -84,14 +90,9 @@ def resolve_edit_selections(
     selection_intent: EditSelectionIntent[ChatSelectionSnapshot],
     human_message: ChatMessage,
 ) -> ResolvedEditSelections:
-    """Resolve stored selections once and project the admitted edit metadata."""
+    """Hydrate or admit selections once without serializing the replacement."""
 
     stored_metadata = _stored_message_metadata(human_message)
-    metadata = (
-        {key: value for key, value in stored_metadata.items() if key != "selections"}
-        if stored_metadata is not None
-        else {}
-    )
     if isinstance(selection_intent, OmittedEditSelections):
         selections = (
             tuple(
@@ -105,11 +106,12 @@ def resolve_edit_selections(
         )
     else:
         selections = selection_intent.selections
-    if selections:
-        metadata["selections"] = chat_selection_snapshots_to_metadata(selections)
     return ResolvedEditSelections(
         selections=selections,
-        message_metadata=cast(ChatMessageMetadata, metadata) if metadata else None,
+        selection_was_explicit=not isinstance(
+            selection_intent,
+            OmittedEditSelections,
+        ),
     )
 
 
@@ -137,7 +139,9 @@ def coerce_chat_message_metadata(
         return None
 
     clean: dict[str, Any] = {
-        key: value for key, value in metadata_json.items() if key != "selections"
+        key: value
+        for key, value in metadata_json.items()
+        if key not in {"selections", "message_schema_version"}
     }
     if "selections" in metadata_json:
         clean["selections"] = chat_selection_snapshots_to_metadata(
@@ -146,6 +150,7 @@ def coerce_chat_message_metadata(
                 message_id=message.id,
             )
         )
+        clean["message_schema_version"] = CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
     if not clean:
         return None
     return cast(ChatMessageMetadata, clean)

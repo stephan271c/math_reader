@@ -46,6 +46,7 @@ import {
 } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
+import { invalidateChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
 import { reconcileCleanChatHistory } from "@/lib/chat/threads/history-cache";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import {
@@ -61,6 +62,7 @@ import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   buildMathReaderStreamAction,
   canonicalHistoryTailCursor,
+  chatAnchorMutationScope,
   canonicalMessageRepository,
   mathReaderRunContext,
   prepareMathReaderStreamRequest,
@@ -800,9 +802,11 @@ function useMathReaderThreadRuntime(
       );
       const targetApiUrl = owner?.apiUrl ?? ownedApiUrl;
       const targetProjectId = owner?.projectId ?? ownedProjectId;
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.documentChatAnchorsRoot(targetApiUrl),
-      });
+      void invalidateChatAnchorMutationScope(
+        queryClient,
+        targetApiUrl,
+        settlement.anchorMutationScope,
+      );
       if (targetProjectId) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.projectThreadsRoot(targetApiUrl, targetProjectId),
@@ -871,6 +875,7 @@ function useMathReaderThreadRuntime(
         trigger: options.trigger,
       });
       return {
+        anchorMutationScope: chatAnchorMutationScope(action),
         request: prepareMathReaderStreamRequest({
           action,
           apiUrl: scope.apiUrl,

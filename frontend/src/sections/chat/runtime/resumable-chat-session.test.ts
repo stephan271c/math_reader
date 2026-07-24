@@ -23,6 +23,11 @@ const threadId = canonicalThreadId("11111111-1111-4111-8111-111111111111");
 const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
 const scope = { apiUrl, threadId } satisfies ResumableChatScope;
 const scopeB = { apiUrl, threadId: threadB } satisfies ResumableChatScope;
+const exactEmptyAnchorMutationScope = {
+  documentIds: [],
+  kind: "exact",
+} as const;
+const unknownAnchorMutationScope = { kind: "unknown" } as const;
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -98,6 +103,7 @@ function createSession(
       },
       prepareSendMessagesRequest(_options, submissionScope) {
         return {
+          anchorMutationScope: exactEmptyAnchorMutationScope,
           request: {
             api: `${submissionScope.apiUrl}/api/v1/chat/threads/${submissionScope.threadId}/stream`,
             body: { id: submissionScope.threadId },
@@ -336,7 +342,12 @@ test("POST parser error settles before delayed fragmented DONE clears identity",
   await failure.sourceCancelled;
   await sending;
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
-  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
 
   const retry = await sendMessage(session);
   await drain(retry);
@@ -382,7 +393,12 @@ test("active resume parser error drains delayed fragmented DONE", async () => {
   await failure.sourceCancelled;
   await resuming;
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
-  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: unknownAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
 });
 
 test("disposing a partial response retains identity and reconciles", async () => {
@@ -470,7 +486,12 @@ test("disposing a partial response retains identity and reconciles", async () =>
   assert.equal(finish.isAbort, false);
   assert.equal(finish.isDisconnect, false);
   assert.equal(finish.isError, false);
-  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
   assert.equal(window.sessionStorage.getItem(storageKey()), "partial-stream");
   assert.deepEqual(requests, ["POST"]);
   assert.equal(cancelReasons.length, 1);
@@ -619,7 +640,12 @@ test("transport failure without DONE retains identity and reconciles", async () 
     window.sessionStorage.getItem(storageKey()),
     "disconnected-stream",
   );
-  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
   session.detachAfterDeletion(() => undefined);
 });
 
@@ -648,6 +674,7 @@ test("clean completion publishes a bounded-tail settlement", async () => {
   assert.deepEqual(settled, [threadId]);
   assert.deepEqual(settlements, [
     {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
       completedAssistantMessageId: "assistant-1",
       fromMessageId: "human-1",
       kind: "clean",
@@ -687,7 +714,16 @@ test("abort and stream errors require canonical reconciliation", async () => {
     }),
   );
 
-  assert.deepEqual(settlements, [{ kind: "reconcile" }, { kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
+      kind: "reconcile",
+    },
+    {
+      anchorMutationScope: exactEmptyAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
 });
 
 test("successful resume remains a canonical reconciliation boundary", async () => {
@@ -714,7 +750,12 @@ test("successful resume remains a canonical reconciliation boundary", async () =
   assert.ok(await session.transport.reconnectToStream({ chatId: threadId }));
   session.handleSettlement(finishOutcome(completedAssistant()));
 
-  assert.deepEqual(settlements, [{ kind: "reconcile" }]);
+  assert.deepEqual(settlements, [
+    {
+      anchorMutationScope: unknownAnchorMutationScope,
+      kind: "reconcile",
+    },
+  ]);
 });
 
 test("resume and ordinary POST failures expose only sanitized errors", async (t) => {

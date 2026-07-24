@@ -1191,10 +1191,9 @@ export function renderRuntimeHarness(
                   options.renderMessages
                     ? createElement(MessageList, {
                         assistantRendering: {
+                          apiUrl,
                           hideToolCalls: false,
-                          hydrateCitationTarget: async (target) => target,
                           showReasoning: true,
-                          statementCitationTargetsByDocument: {},
                         },
                         chatStarted: true,
                         createEditRunContext: () => runConfig.custom.mathReader,

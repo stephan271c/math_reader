@@ -426,9 +426,12 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     assert len(selection_context) == 1
     context_message = selection_context[0]
     assert context_message.context_human_message_id == message_id
-    assert context_message.metadata_json is not None
-    assert set(context_message.metadata_json) == {"selections"}
-    stored_selections = context_message.metadata_json["selections"]
+    assert context_message.metadata_json is None
+    human_message = next(
+        message for message in stored_messages if message.role is ChatMessageRole.human
+    )
+    assert human_message.metadata_json is not None
+    stored_selections = human_message.metadata_json["selections"]
     assert [selection["document_id"] for selection in stored_selections] == [
         str(document_a_id),
         str(document_b_id),

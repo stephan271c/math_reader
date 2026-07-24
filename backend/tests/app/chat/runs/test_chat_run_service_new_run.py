@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
-from sqlalchemy import event, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
@@ -36,7 +36,7 @@ from app.chat.schemas import (
     ChatStreamRequest,
     ChatStreamSubmitRequest,
 )
-from app.documents.models import DocumentChatAnchor
+from app.documents.models import Document, DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -645,6 +645,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     )
 
     statements: list[str] = []
+    flushes: list[None] = []
     engine = session_factory.kw["bind"]
 
     def capture_sql(
@@ -660,6 +661,11 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
     try:
         async with session_factory() as session:
+            event.listen(
+                session.sync_session,
+                "after_flush",
+                lambda *_args: flushes.append(None),
+            )
             prepared = await ChatRunService(
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
@@ -684,7 +690,8 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     thread_updates = [
         statement for statement in statements if "UPDATE chat_threads" in statement
     ]
-    assert len(thread_updates) <= 2
+    assert len(flushes) == 2
+    assert len(thread_updates) == 2
     assert all("metadata_json" in statement for statement in thread_updates)
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
@@ -758,16 +765,102 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         (messages[0].id, ChatMessageRole.context),
         (message_id, ChatMessageRole.human),
     ]
-    assert messages[0].metadata_json == {"selections": [enriched_selection]}
+    assert messages[0].metadata_json is None
     assert messages[0].is_generated_context is True
     assert messages[0].context_event == "active_selections"
     assert UUID(str(messages[0].context_human_message_id)) == message_id
-    assert messages[1].metadata_json == {"selections": [enriched_selection]}
+    assert messages[1].metadata_json == {
+        "message_schema_version": 1,
+        "selections": [enriched_selection],
+    }
     assert messages[1].turn_id == prepared.turn_id
     assert submitted_anchor is not None
     assert submitted_anchor.document_id == document_id
     assert submitted_anchor.selection_index == 0
     assert submitted_anchor.selected_text == "selected text"
+
+
+async def test_later_submit_edit_and_regenerate_use_only_final_commit_flush(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    checkpoint_history = _FakeCheckpointHistory()
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="first question"),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="first answer",
+            turn_id=first.turn_id,
+        )
+        await session.commit()
+
+    later_flushes: list[None] = []
+    async with session_factory() as session:
+        event.listen(
+            session.sync_session,
+            "after_flush",
+            lambda *_args: later_flushes.append(None),
+        )
+        later = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="follow-up"),
+        )
+        await session.commit()
+
+    assert len(later_flushes) == 1
+
+    edit_flushes: list[None] = []
+    async with session_factory() as session:
+        event.listen(
+            session.sync_session,
+            "after_flush",
+            lambda *_args: edit_flushes.append(None),
+        )
+        await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=later.human_message_id,
+            payload=chat_edit_command(message="edited follow-up"),
+        )
+        await session.commit()
+
+    assert len(edit_flushes) == 1
+
+    regenerate_flushes: list[None] = []
+    async with session_factory() as session:
+        event.listen(
+            session.sync_session,
+            "after_flush",
+            lambda *_args: regenerate_flushes.append(None),
+        )
+        await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        ).prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=later.human_message_id,
+            payload=chat_regenerate_command(),
+        )
+        await session.commit()
+
+    assert regenerate_flushes == []
 
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
@@ -852,15 +945,12 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     assert [message.context_event for message in context_messages] == [
         "active_selections"
     ]
-    assert context_messages[0].metadata_json == {
-        "selections": [
-            selection.to_metadata() for selection in prepared.context.selections
-        ]
-    }
+    assert context_messages[0].metadata_json is None
     assert human_messages[0].metadata_json == {
+        "message_schema_version": 1,
         "selections": [
             selection.to_metadata() for selection in prepared.context.selections
-        ]
+        ],
     }
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
     assert [anchor.document_id for anchor in anchors] == document_ids
@@ -953,18 +1043,133 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     }
     assert baseline_ids == {str(initial_document_id)}
     assert human is not None
-    assert human.metadata_json == {"selections": [admitted.to_metadata()]}
+    assert human.metadata_json == {
+        "message_schema_version": 1,
+        "selections": [admitted.to_metadata()],
+    }
     active_context = next(
         message
         for message in messages
         if message.context_human_message_id == prepared.human_message_id
         and message.context_event == "active_selections"
     )
-    assert active_context.metadata_json == {"selections": [admitted.to_metadata()]}
+    assert active_context.metadata_json is None
     assert "Document title: Later Document" in active_context.content
     assert [(anchor.document_id, anchor.selected_text) for anchor in anchors] == [
         (later_document_id, "later selected text")
     ]
+
+
+async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Original.pdf"
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        initial = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="Create bounded document state"),
+        )
+        await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Initial answer",
+            turn_id=initial.turn_id,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+        assert thread is not None and isinstance(thread.metadata_json, dict)
+        ledger = thread.metadata_json["project_document_snapshot_ledger"]
+        assert isinstance(ledger, dict)
+        snapshots = ledger["snapshots"]
+        assert isinstance(snapshots, list) and len(snapshots) == 1
+        snapshot_metadata = snapshots[0]
+        assert isinstance(snapshot_metadata, dict)
+        session.add_all(
+            [
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content=f"historical document change {index}",
+                    metadata_json={
+                        "project_document_events": [
+                            {
+                                "snapshot": dict(snapshot_metadata),
+                                "model_status": "no_ocr_markdown",
+                            }
+                        ]
+                    },
+                    turn_id=initial.turn_id,
+                    is_generated_context=True,
+                    context_event="project_document_changed",
+                    context_human_message_id=initial.human_message_id,
+                )
+                for index in range(100)
+            ]
+        )
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.title = "Renamed.pdf"
+        await session.commit()
+
+    async def fail_historical_replay(
+        *_args: object,
+        **_kwargs: object,
+    ) -> None:
+        raise AssertionError("ledger-backed turns must not replay document history")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "list_project_document_generated_context_records",
+        fail_historical_replay,
+    )
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="Notice the rename"),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        records = await ChatRepository(
+            session
+        ).list_project_document_context_for_human_turn(
+            thread_id=thread_id,
+            human_message_id=prepared.human_message_id,
+            turn_id=prepared.turn_id,
+        )
+        historical_count = await session.scalar(
+            select(func.count())
+            .select_from(ChatMessage)
+            .where(ChatMessage.content.like("historical document change %"))
+        )
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+
+    assert [record.event for record in records] == ["project_document_changed"]
+    assert records[0].snapshot.project_document_events[0].snapshot.title == (
+        "Renamed.pdf"
+    )
+    assert historical_count == 100
+    assert thread is not None and isinstance(thread.metadata_json, dict)
+    assert (
+        thread.metadata_json["project_document_snapshot_ledger"]["snapshots"][0][
+            "title"
+        ]
+        == "Renamed.pdf"
+    )
 
 
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
@@ -1137,13 +1342,10 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
 
-    assert messages[0].metadata_json is not None
-    assert messages[0].metadata_json["selections"] == [
-        expected_selection,
-        expected_second_selection,
-    ]
+    assert messages[0].metadata_json is None
     assert messages[1].metadata_json == {
-        "selections": [expected_selection, expected_second_selection]
+        "message_schema_version": 1,
+        "selections": [expected_selection, expected_second_selection],
     }
 
     records = [

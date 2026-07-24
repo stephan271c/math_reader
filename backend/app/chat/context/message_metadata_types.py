@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Final, Literal, NotRequired, TypedDict
 
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshotMetadata
 from app.statement_index.types import MentionedStatementSnapshotMetadata
+
+
+CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION: Final = 1
+CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: Final = "message_schema_version"
 
 
 class PersistedStepStartPart(TypedDict):
@@ -69,6 +73,7 @@ class CanonicalCheckpointRefMetadata(TypedDict):
 
 
 class ChatMessageMetadata(TypedDict, total=False):
+    message_schema_version: Literal[1]
     selections: list[ChatSelectionSnapshotMetadata]
     ui_parts: list[PersistedUiPart]
     empty_response: bool

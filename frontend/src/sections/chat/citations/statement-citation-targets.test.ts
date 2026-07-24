@@ -8,24 +8,10 @@ import { render, waitFor } from "@testing-library/react";
 
 import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import { chunkCitationTarget } from "@/sections/chat/citations/test-fixtures";
-import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";
-
-function assistantMessage(documentId: string): AssistantChatMessage {
-  return {
-    id: `assistant-${documentId}`,
-    role: "assistant",
-    parts: [],
-    metadata: {
-      citation_context: {
-        current_pdf_document_id: documentId,
-      },
-    },
-  };
-}
 
 function statementCatalogItem(name: string) {
   return {
@@ -96,19 +82,19 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     return controls;
   }
 
-  function Harness({ messages }: { messages: PdfChatMessage[] }) {
+  function Harness({ documentId }: { documentId: string | null }) {
     controls = useStatementCitationTargets({
       apiUrl,
-      messages,
+      documentId,
     });
     return null;
   }
 
-  function renderHarness(messages: PdfChatMessage[]) {
+  function renderHarness(documentId: string | null) {
     return createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(Harness, { messages }),
+      createElement(Harness, { documentId }),
     );
   }
 
@@ -116,8 +102,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     queryClient.clear();
   });
 
-  const messages = [assistantMessage("doc-1")];
-  const view = render(renderHarness(messages));
+  const view = render(renderHarness("doc-1"));
 
   await waitFor(() => {
     assert.equal(
@@ -150,7 +135,7 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
     currentControls().statementCitationTargetsByDocument;
   assert.notEqual(updatedTargetsByDocument, initialTargetsByDocument);
 
-  view.rerender(renderHarness([assistantMessage("doc-2")]));
+  view.rerender(renderHarness("doc-2"));
   await waitFor(() => {
     assert.deepEqual(
       Object.keys(currentControls().statementCitationTargetsByDocument),

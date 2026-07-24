@@ -5,12 +5,27 @@ from copy import deepcopy
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
+import app.chat.public_metadata as public_metadata_module
+from app.chat.context.message_metadata_types import (
+    CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
+    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import (
+    CurrentChatMessageMetadataInvalidError,
     PublicChatMessageMetadata,
     PublicUiPart,
     project_public_chat_message_metadata,
 )
+
+
+def _current_metadata(metadata: dict[str, object]) -> dict[str, object]:
+    return {
+        CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: (
+            CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
+        ),
+        **metadata,
+    }
 
 
 def _public_dump(metadata: object) -> dict[str, object]:
@@ -413,3 +428,117 @@ def test_public_defaults_serialize_when_persisted_fields_are_missing() -> None:
     assert isinstance(rag_sources, list)
     assert isinstance(rag_sources[0], dict)
     assert rag_sources[0]["snippet"] is None
+
+
+def test_current_metadata_projects_mechanically_without_legacy_validation(
+    monkeypatch,
+) -> None:
+    def fail_legacy_validation(_value: object):
+        raise AssertionError("current metadata must not enter legacy validation")
+
+    monkeypatch.setattr(
+        public_metadata_module._public_ui_part_adapter,
+        "validate_python",
+        fail_legacy_validation,
+    )
+    rag_part = {
+        "type": "data-rag-sources",
+        "id": "retrieve-current",
+        "data": {
+            "toolCallId": "retrieve-current",
+            "sources": [_rag_source()],
+        },
+    }
+
+    dumped = _public_dump(
+        _current_metadata(
+            {
+                "ui_parts": [rag_part],
+                "citation_context": {"current_pdf_document_id": "doc-1"},
+                "canonical_checkpoint": {"private": "checkpoint"},
+            }
+        )
+    )
+
+    assert dumped == {
+        "ui_parts": [rag_part],
+        "citation_context": {"current_pdf_document_id": "doc-1"},
+    }
+    assert CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY not in repr(dumped)
+    assert "checkpoint" not in repr(dumped)
+
+
+def test_current_human_selection_uses_closed_mechanical_allowlist() -> None:
+    stored = _current_metadata(
+        {
+            "selections": [
+                {
+                    "document_id": "1689de38-b1a8-4a53-9d0f-26ff4ab3c25c",
+                    "document_title": "Notes",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                        }
+                    ],
+                    "text": "Selected theorem",
+                    "raw_pdf_text": "private source",
+                    "source_offsets": {"start": 0, "end": 16},
+                }
+            ]
+        }
+    )
+
+    projected = project_public_chat_message_metadata(
+        role=ChatMessageRole.human,
+        metadata=stored,
+    )
+
+    assert projected is not None
+    assert projected.model_dump(mode="json") == {
+        "selections": [
+            {
+                "document_id": "1689de38-b1a8-4a53-9d0f-26ff4ab3c25c",
+                "document_title": "Notes",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                    }
+                ],
+                "text": "Selected theorem",
+            }
+        ]
+    }
+
+
+def test_malformed_current_metadata_fails_instead_of_entering_legacy_salvage() -> None:
+    rag_source = {**_rag_source(), "private_checkpoint": "must not leak"}
+
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError,
+        match="unexpected keys",
+    ):
+        _public_dump(
+            _current_metadata(
+                {
+                    "ui_parts": [
+                        {
+                            "type": "data-rag-sources",
+                            "data": {
+                                "toolCallId": "retrieve-current",
+                                "sources": [rag_source],
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+
+
+def test_unknown_current_metadata_version_fails_directly() -> None:
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError,
+        match="Unsupported chat message metadata schema version",
+    ):
+        _public_dump({CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: 2})

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.context.message_metadata_types import (
+    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
     ChatMessageMetadata,
     CitationContextMetadata,
     PersistedUiPart,
@@ -80,6 +81,7 @@ def _assistant_metadata(
     """Build canonical metadata before the repository detaches it for the ORM."""
 
     metadata: ChatMessageMetadata = {}
+    metadata["message_schema_version"] = CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
     if persisted_ui_parts:
         metadata["ui_parts"] = list(persisted_ui_parts)
     if citation_context is not None:

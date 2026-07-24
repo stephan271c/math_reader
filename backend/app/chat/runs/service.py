@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -67,7 +66,10 @@ from app.chat.runs.turn_context import (
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
-from app.chat.thread_workspace_state import ThreadWorkspaceState
+from app.chat.thread_workspace_state import (
+    ThreadWorkspaceState,
+    workspace_state_from_input,
+)
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
@@ -190,11 +192,7 @@ class PreparedChatRun:
             tuple(message.model_copy(deep=True) for message in agent_input["messages"]),
         )
         object.__setattr__(self, "_context", context)
-        object.__setattr__(
-            self,
-            "_replacement_plan",
-            _copy_replacement_plan(replacement_plan),
-        )
+        object.__setattr__(self, "_replacement_plan", replacement_plan)
 
     @property
     def agent_input(self) -> PdfTurnAgentInput:
@@ -206,34 +204,7 @@ class PreparedChatRun:
 
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
-        return _copy_replacement_plan(self._replacement_plan)
-
-
-def _copy_replacement_plan(
-    plan: ChatReplacementPlan | None,
-) -> ChatReplacementPlan | None:
-    """Detach editable metadata while retaining deeply immutable typed facts."""
-
-    if plan is None:
-        return None
-    if isinstance(
-        plan,
-        (AnsweredRegenerationReplacementPlan, UnansweredRegenerationReplacementPlan),
-    ):
-        return plan
-    if isinstance(plan, EditReplacementPlan):
-        return EditReplacementPlan(
-            human_message_id=plan.human_message_id,
-            turn_id=plan.turn_id,
-            delete_message_ids=plan.delete_message_ids,
-            selection_intent=plan.selection_intent,
-            human_message_update=ChatMessageUpdatePlan(
-                content=plan.human_message_update.content,
-                metadata_json=deepcopy(plan.human_message_update.metadata_json),
-            ),
-            generated_context_drafts=plan.generated_context_drafts,
-        )
-    raise RuntimeError("Prepared chat replacement plan type is invalid.")
+        return self._replacement_plan
 
 
 @dataclass(slots=True)
@@ -278,12 +249,12 @@ class ChatRunService:
             session=self.session,
             project_id=thread.project_id,
         )
-        workspace_state = await self.repository.replace_thread_workspace_state(
-            thread,
+        valid_document_ids = await document_loader.document_ids()
+        workspace_state = workspace_state_from_input(
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
-            valid_document_ids=await document_loader.document_ids(),
+            valid_document_ids=valid_document_ids,
         )
         latest_visible = await self.repository.get_latest_visible_message(thread_id)
         canonical_base = await self._base_after_visible_message(
@@ -305,6 +276,24 @@ class ChatRunService:
             human_message_id=human_message_id,
         )
         is_initial_turn = latest_visible is None
+        resolved_context = await _resolve_new_turn_context(
+            session=self.session,
+            repository=self.repository,
+            thread=thread,
+            project_id=thread.project_id,
+            payload=payload,
+            human_message_id=human_message_id,
+            selections=selections,
+            document_loader=document_loader,
+            workspace_state=workspace_state,
+        )
+        await self.repository.replace_thread_workspace_state(
+            thread,
+            open_document_ids=payload.workspace_state.open_document_ids,
+            active_document_id=payload.workspace_state.active_document_id,
+            page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=valid_document_ids,
+        )
         human_message = await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
@@ -319,17 +308,6 @@ class ChatRunService:
         ).create_for_submitted_message_selections(
             human_message=human_message,
             selections=selections,
-        )
-        resolved_context = await _resolve_new_turn_context(
-            session=self.session,
-            repository=self.repository,
-            thread=thread,
-            project_id=thread.project_id,
-            payload=payload,
-            human_message_id=human_message_id,
-            selections=selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
         )
         await self.repository.create_context_messages_for_human(
             thread_id=thread_id,
@@ -454,12 +432,12 @@ class ChatRunService:
             session=self.session,
             project_id=thread.project_id,
         )
-        workspace_state = await self.repository.replace_thread_workspace_state(
-            thread,
+        valid_document_ids = await document_loader.document_ids()
+        workspace_state = workspace_state_from_input(
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
-            valid_document_ids=await document_loader.document_ids(),
+            valid_document_ids=valid_document_ids,
         )
 
         selection_intent = await _admit_edit_selection_intent(
@@ -501,6 +479,13 @@ class ChatRunService:
                 None,
             ),
         )
+        await self.repository.replace_thread_workspace_state(
+            thread,
+            open_document_ids=payload.workspace_state.open_document_ids,
+            active_document_id=payload.workspace_state.active_document_id,
+            page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=valid_document_ids,
+        )
         agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
             human_content=payload.message,
@@ -521,10 +506,9 @@ class ChatRunService:
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
-                selection_intent=selection_intent,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
-                    metadata_json=resolved_selections.message_metadata,
+                    resolved_selections=resolved_selections,
                 ),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),

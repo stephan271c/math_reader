@@ -100,10 +100,15 @@ function expectedSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
   threadId: CanonicalThreadId,
+  affectedDocumentIds: readonly string[] | "unknown" = "unknown",
 ): unknown[][] {
   return [
     [...queryKeys.threadMessages(targetApiUrl, threadId)],
-    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
+    ...(affectedDocumentIds === "unknown"
+      ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
+      : affectedDocumentIds.map((documentId) => [
+          ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
+        ])),
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
   ];
 }
@@ -111,9 +116,12 @@ function expectedSettlementInvalidations(
 function expectedCleanSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
+  affectedDocumentIds: readonly string[] = [],
 ): unknown[][] {
   return [
-    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
+    ...affectedDocumentIds.map((documentId) => [
+      ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
+    ]),
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
   ];
 }
@@ -466,6 +474,60 @@ test(
 );
 
 test(
+  "selected submit invalidates each affected document anchor query once",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialDocumentAnchors: [
+        { anchors: [], documentId: "doc-1" },
+        { anchors: [], documentId: "doc-2" },
+        { anchors: [], documentId: "doc-unaffected" },
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+
+    await act(async () => {
+      runtime.actions.appendRunToSelected("Question with selections", {
+        selections: [
+          { document_id: "doc-1", pages: [], text: "First" },
+          { document_id: "doc-2", pages: [], text: "Second" },
+          { document_id: "doc-1", pages: [], text: "Same document again" },
+        ],
+        settings: {},
+        workspaceState: {
+          activeDocumentId: null,
+          openDocumentIds: [],
+          pageByDocumentId: {},
+        },
+      });
+    });
+    await waitForStream(harness, threadA);
+    const request = harness.streamBodies.at(-1);
+    assert.ok(request && request.trigger === "submit-message");
+    assert.ok(request.selections);
+    assert.deepEqual(
+      request.selections.map(({ document_id }) => document_id),
+      ["doc-1", "doc-2", "doc-1"],
+    );
+    const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
+        expectedCleanSettlementInvalidations(apiUrl, projectA, [
+          "doc-1",
+          "doc-2",
+        ]),
+      );
+    }, boundedWait);
+  },
+);
+
+test(
   "overlapping clean completions immediately request canonical history",
   { timeout: 5_000 },
   async (t) => {
@@ -544,7 +606,7 @@ test(
       ]);
       assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeOverlap),
-        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
       );
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map((message) => message.id),
@@ -613,6 +675,7 @@ test(
       targetMessageId: humanId,
     });
     assert.equal(editRequest.message.id, humanId);
+    const invalidationsBeforeEditFinish = harness.invalidatedQueryKeys.length;
 
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
@@ -639,6 +702,10 @@ test(
           [threadA, "assistant"],
         ],
       );
+      assert.deepEqual(
+        harness.invalidatedQueryKeys.slice(invalidationsBeforeEditFinish),
+        expectedCleanSettlementInvalidations(apiUrl, projectA),
+      );
     }, boundedWait);
 
     await act(async () => {
@@ -651,6 +718,8 @@ test(
         regenerationRequest.trigger === "regenerate-message",
     );
     assert.equal(regenerationRequest.messageId, threadA);
+    const invalidationsBeforeRegenerationFinish =
+      harness.invalidatedQueryKeys.length;
 
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
@@ -681,6 +750,12 @@ test(
       assert.equal(
         new Set(runtimeMessages.map((message) => message.id)).size,
         2,
+      );
+      assert.deepEqual(
+        harness.invalidatedQueryKeys.slice(
+          invalidationsBeforeRegenerationFinish,
+        ),
+        expectedCleanSettlementInvalidations(apiUrl, projectA),
       );
     }, boundedWait);
   },
@@ -932,7 +1007,12 @@ test(
       harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
-    const expected = expectedSettlementInvalidations(apiUrl, projectA, threadA);
+    const expected = expectedSettlementInvalidations(
+      apiUrl,
+      projectA,
+      threadA,
+      [],
+    );
     await waitFor(() => {
       assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
@@ -1024,7 +1104,7 @@ test(
     await waitFor(() => {
       assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
-        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
       );
     }, boundedWait);
   },
@@ -2159,6 +2239,7 @@ for (const failure of [
           apiUrl,
           projectA,
           threadA,
+          [],
         );
         assertCanonicalHistoryEventuallyRefreshed(
           harness.invalidatedQueryKeys.slice(invalidationsBeforeError),

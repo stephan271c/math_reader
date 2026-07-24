@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import {
   buildAssistantCitationProjection,
+  buildStreamingAssistantCitationProjection,
   type AssistantCitationProjection,
 } from "@/sections/chat/citations/projection";
 import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
@@ -18,13 +19,16 @@ export function useAssistantCitations(
     string,
     StatementCitationTarget[]
   > = emptyStatementCitationTargetsByDocument,
+  isRunning = false,
 ): AssistantCitationProjection {
   return useMemo(
     () =>
-      buildAssistantCitationProjection(
-        message,
-        statementCitationTargetsByDocument,
-      ),
-    [message, statementCitationTargetsByDocument],
+      isRunning
+        ? buildStreamingAssistantCitationProjection(message)
+        : buildAssistantCitationProjection(
+            message,
+            statementCitationTargetsByDocument,
+          ),
+    [isRunning, message, statementCitationTargetsByDocument],
   );
 }

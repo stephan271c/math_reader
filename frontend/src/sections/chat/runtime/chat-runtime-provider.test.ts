@@ -6,6 +6,7 @@ import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonic
 import {
   buildMathReaderStreamAction,
   canonicalHistoryTailCursor,
+  chatAnchorMutationScope,
   canonicalMessageRepository,
   prepareMathReaderStreamRequest,
   sanitizeChatTransportResponse,
@@ -251,6 +252,63 @@ test("clean settlement cursors address the canonical replacement boundary", () =
   assert.deepEqual(canonicalHistoryTailCursor(regenerated, [historicalHuman]), {
     fromMessageId: "canonical-human-id",
     requireExistingMessage: true,
+  });
+});
+
+test("actions expose their exact chat-anchor mutation scope", () => {
+  const selectionFreeSubmit = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("selection-free-human-id", "Question")],
+    requestMetadata: { custom: { mathReader: runContext } },
+    trigger: "submit-message",
+  });
+  const selectedSubmit = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("new-human-id", "Question")],
+    requestMetadata: {
+      custom: {
+        mathReader: {
+          ...runContext,
+          selections: [
+            { document_id: "doc-1", pages: [], text: "First" },
+            { document_id: "doc-2", pages: [], text: "Second" },
+            { document_id: "doc-1", pages: [], text: "Duplicate document" },
+          ],
+        },
+      },
+    },
+    trigger: "submit-message",
+  });
+  const edited = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("local-edit-id", "Edited", "human-1")],
+    requestMetadata: { custom: { mathReader: runContext } },
+    trigger: "submit-message",
+  });
+  const regenerated = buildMathReaderStreamAction({
+    fallbackSettings: {},
+    messages: [userMessage("human-1", "Question")],
+    requestMetadata: {
+      custom: { mathReaderRegeneration: { targetMessageId: "assistant-1" } },
+    },
+    trigger: "regenerate-message",
+  });
+
+  assert.deepEqual(chatAnchorMutationScope(selectedSubmit), {
+    documentIds: ["doc-1", "doc-2"],
+    kind: "exact",
+  });
+  assert.deepEqual(chatAnchorMutationScope(selectionFreeSubmit), {
+    documentIds: [],
+    kind: "exact",
+  });
+  assert.deepEqual(chatAnchorMutationScope(edited), {
+    documentIds: [],
+    kind: "exact",
+  });
+  assert.deepEqual(chatAnchorMutationScope(regenerated), {
+    documentIds: [],
+    kind: "exact",
   });
 });
 

@@ -19,10 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import type { DocumentRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import type {
-  CitationTarget,
-  StatementCitationTarget,
-} from "@/sections/chat/citations/targets";
+import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import {
   AssistantMessage,
   AssistantMessageErrorFallback,
@@ -39,13 +36,9 @@ import {
 
 type MessageListContextValue = Readonly<{
   assistantRendering: Readonly<{
+    apiUrl: string;
     hideToolCalls: boolean;
-    hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
     showReasoning: boolean;
-    statementCitationTargetsByDocument: Record<
-      string,
-      StatementCitationTarget[]
-    >;
   }>;
   createEditRunContext: () => MathReaderRunContext | null;
   onFork: (assistantMessageId: string) => void;
@@ -156,6 +149,15 @@ function RuntimeAssistantMessage() {
   const message = usePdfChatMessage();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
+  const statementDocumentId =
+    message?.role === "assistant"
+      ? (message.metadata?.citation_context?.current_pdf_document_id ?? null)
+      : null;
+  const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
+    useStatementCitationTargets({
+      apiUrl: context.assistantRendering.apiUrl,
+      documentId: statementDocumentId,
+    });
   if (!message || message.role !== "assistant") {
     return <RuntimeAssistantMessageErrorFallback />;
   }
@@ -171,14 +173,12 @@ function RuntimeAssistantMessage() {
       }}
       messageId={message.id}
       message={message}
-      isLoading={isRunning}
+      isLoading={isLast && isRunning}
       onFork={context.onFork}
       hideToolCalls={context.assistantRendering.hideToolCalls}
       showReasoning={context.assistantRendering.showReasoning}
-      statementCitationTargetsByDocument={
-        context.assistantRendering.statementCitationTargetsByDocument
-      }
-      hydrateCitationTarget={context.assistantRendering.hydrateCitationTarget}
+      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
+      hydrateCitationTarget={hydrateStatementCitationTarget}
     />
   );
 }
