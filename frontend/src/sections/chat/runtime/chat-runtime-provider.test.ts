@@ -103,7 +103,7 @@ test("ordinary edit targets the original user message and omits historical selec
     agentModel: "test-model",
     id: canonicalThreadId,
     message: {
-      id: "a2959d2a-1993-47a1-aa28-2f0e416a6570",
+      id: targetMessageId,
       parts: [{ text: "Edited", type: "text" }],
       role: "user",
     },

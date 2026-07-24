@@ -192,7 +192,7 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "edit",
-      message,
+      message: { ...message, id: targetMessageId },
       settings: runContext.settings,
       targetMessageId,
       workspaceState: runContext.workspaceState,

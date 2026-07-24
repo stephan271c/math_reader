@@ -7,7 +7,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -37,6 +37,16 @@ function threadFixture(title: string): ChatThread {
       pageByDocumentId: {},
       schemaVersion: 1,
     },
+  };
+}
+
+function threadSummaryFixture(thread: ChatThread): ChatThreadSummary {
+  return {
+    created_at: thread.created_at,
+    id: thread.id,
+    project_id: thread.project_id,
+    title: thread.title,
+    updated_at: thread.updated_at,
   };
 }
 
@@ -95,7 +105,7 @@ test("useThreadRename updates thread caches after a successful rename", async ()
   assert.deepEqual(calls[0].jsonBody, { title: "My fork" });
   assert.deepEqual(
     queryClient.getQueryData(queryKeys.projectThreads(apiUrl, projectId)),
-    [renamedThread],
+    [threadSummaryFixture(renamedThread)],
   );
   assert.deepEqual(
     queryClient.getQueryData(

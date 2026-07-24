@@ -31,7 +31,9 @@ class PaperArtifactBuilder:
             "source_file": source_file,
             "model": model,
             "usage": usage or {},
+            "finish_reason": "stop",
             "reasoning": [],
+            "raw_response_chars": 0,
             "response": self._normalize_response(response)
             if normalize_response
             else response,

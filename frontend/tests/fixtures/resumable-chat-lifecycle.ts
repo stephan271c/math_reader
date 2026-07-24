@@ -261,6 +261,8 @@ export async function setupResumableChatLifecycleMocks(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/.exec(
         url.pathname,
       );
+    const activeStreamMatch =
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/active-stream$/.exec(url.pathname);
 
     try {
       if (request.method === "POST" && streamMatch) {
@@ -330,18 +332,23 @@ export async function setupResumableChatLifecycleMocks(
           attach(run, response);
           return;
         }
-        if (request.method === "DELETE") {
-          log.stopRequests.push({ streamId, threadId });
-          // Production Stop may lose to a canonical commit. This controlled
-          // active branch fixes the Stop-wins outcome for browser assertions.
-          if (run && run.threadId === threadId && run.state === "active") {
-            run.state = "stopped";
-            endConsumers(run);
-          }
-          response.writeHead(204, { "access-control-allow-origin": "*" });
-          response.end();
-          return;
+      }
+
+      if (request.method === "DELETE" && activeStreamMatch) {
+        const threadId = decodeURIComponent(activeStreamMatch[1]!);
+        const run = runsByThread.get(threadId);
+        if (run) {
+          log.stopRequests.push({ streamId: run.streamId, threadId });
         }
+        // Production Stop is addressed by thread, not by a browser-retained
+        // stream ID. This controlled active branch fixes the Stop-wins outcome.
+        if (run?.state === "active") {
+          run.state = "stopped";
+          endConsumers(run);
+        }
+        response.writeHead(204, { "access-control-allow-origin": "*" });
+        response.end();
+        return;
       }
 
       response.writeHead(404, { "content-type": "text/plain" });

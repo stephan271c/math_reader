@@ -518,7 +518,9 @@ def test_resolve_directory_projects_shared_statement_fields(tmp_path) -> None:
                 "source_file": "paper_part_001.md",
                 "model": "glm-5",
                 "usage": {},
+                "finish_reason": "stop",
                 "reasoning": [],
+                "raw_response_chars": 0,
                 "response": [
                     {
                         "type": "Lemma",
@@ -555,7 +557,9 @@ def test_resolve_directory_print_unresolved_omits_part_metadata(
                 "source_file": "paper_part_001.md",
                 "model": "glm-5",
                 "usage": {},
+                "finish_reason": "stop",
                 "reasoning": [],
+                "raw_response_chars": 0,
                 "response": [
                     {
                         "type": "Theorem",

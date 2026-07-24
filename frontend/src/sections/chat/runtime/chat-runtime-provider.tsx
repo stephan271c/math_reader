@@ -843,8 +843,10 @@ function useMathReaderThreadRuntime(
       )
         .then(() => {
           if (settlementAttemptRef.current !== settlementAttempt) return;
-          hydratedAtRef.current =
-            queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
+          if (!settlement.requireExistingMessage) {
+            hydratedAtRef.current =
+              queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
+          }
         })
         .catch((error: unknown) => {
           logApiError("Failed to reconcile completed chat history", error);
@@ -976,7 +978,7 @@ function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
   const context = mathReaderRunContext(message.runConfig);
   const sourceId = message.sourceId?.trim();
   return {
-    id: sourceId || uuidv4(),
+    id: uuidv4(),
     role: message.role,
     parts: message.content
       .filter((part) => part.type === "text")

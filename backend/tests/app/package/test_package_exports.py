@@ -241,14 +241,12 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.rag.indexing": {"RAGIndexingService"},
         "app.rag.models": {"DocumentChunk"},
         "app.rag.retrieval": {"RetrievalService"},
-        "app.rag.retrieval_results": {
-            "RAGChunkContractError",
-            "RetrievalResult",
-        },
+        "app.rag.retrieval_results": {"RetrievalResult"},
     }
     expected_exceptions = {
         "app.ingestion.exceptions": {"DocumentOcrEnqueueError"},
         "app.ingestion.runtime": {"OcrRuntimeError"},
+        "app.rag.chunk_contracts": {"RAGChunkContractError"},
     }
     expected_functions = {
         "app.rag.embeddings": {"embed_query", "embed_texts"},

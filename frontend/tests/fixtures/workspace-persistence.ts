@@ -586,6 +586,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         headers: {
           ...corsHeaders,
           "content-type": "text/event-stream",
+          "x-resumable-stream-id": `stream-${assistantId}`,
           "x-vercel-ai-ui-message-stream": "v1",
         },
         status: 200,

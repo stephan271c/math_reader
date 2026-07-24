@@ -1108,5 +1108,18 @@ test(
       harness.stream(threadA).finish();
     });
     await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.deepEqual(harness.messageRequests, [
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: userMessageId, threadId: threadA },
+      ]);
+    }, boundedWait);
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 75));
+    });
   },
 );
