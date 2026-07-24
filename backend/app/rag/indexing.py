@@ -38,8 +38,8 @@ from app.observability.stage_recorder import (
 )
 from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
-from app.statement_index.service import StatementIndexService
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.schemas import RAGStatementSourceRecord
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -100,20 +100,20 @@ class RAGIndexingService:
         *,
         document_id: UUID,
         recorder: PipelineStageRecorder,
-    ) -> tuple[PdfBackedOcrLayoutSource, list[StatementIndexRecord]]:
+    ) -> tuple[PdfBackedOcrLayoutSource, list[RAGStatementSourceRecord]]:
         """Load OCR layout and statement index records as one observed stage."""
 
         async def load_indexing_input() -> tuple[
-            PdfBackedOcrLayoutSource, list[StatementIndexRecord]
+            PdfBackedOcrLayoutSource, list[RAGStatementSourceRecord]
         ]:
             async with self.session_factory() as session:
                 ocr_source = await load_document_ocr_source(
                     session,
                     document_id=document_id,
                 )
-                statement_records = await StatementIndexService(
+                statement_records = await StatementIndexRepository(
                     session
-                ).list_by_document(document_id=document_id)
+                ).list_rag_sources_by_document(document_id=document_id)
 
             return build_pdf_backed_ocr_layout_source(ocr_source), statement_records
 
@@ -138,7 +138,7 @@ class RAGIndexingService:
         self,
         *,
         ocr_layout_source: PdfBackedOcrLayoutSource,
-        statement_records: list[StatementIndexRecord],
+        statement_records: list[RAGStatementSourceRecord],
         config: RAGChunkingConfig,
         recorder: PipelineStageRecorder,
     ) -> RagIndexingResult:

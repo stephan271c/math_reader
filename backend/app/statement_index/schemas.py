@@ -45,6 +45,23 @@ class StatementIndexRecord:
 
 
 @dataclass(slots=True, frozen=True)
+class RAGStatementSourceRecord:
+    """Focused statement projection used only for RAG chunk planning."""
+
+    statement_index: int
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    statement_text: str
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    pdf_regions: list[AppPdfRegion]
+    proof_markdown_start_offset: int | None
+    proof_markdown_end_offset: int | None
+    proof_pdf_regions: list[AppPdfRegion]
+
+
+@dataclass(slots=True, frozen=True)
 class StatementCatalogRecord:
     """Name and alias projection used by lookup, mention, and graph context."""
 

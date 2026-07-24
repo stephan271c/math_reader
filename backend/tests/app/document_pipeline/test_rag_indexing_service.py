@@ -4,7 +4,7 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
@@ -18,6 +18,7 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.models import DocumentStatement
+from app.statement_index.repository import StatementIndexRepository
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
@@ -358,6 +359,110 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
     assert document.status == DocumentStatus.indexed
     assert artifact.rag_manifest_json == result.to_manifest_metadata()
     assert chunk.text == "Persisted chunk text."
+
+
+async def test_rag_statement_source_query_selects_only_consumed_columns(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.statements_ready,
+            )
+        )
+        session.add_all(
+            [
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=0,
+                    statement_type="Theorem",
+                    author_label="2",
+                    statement_text="Later theorem.",
+                    markdown_start_offset=20,
+                    markdown_end_offset=34,
+                    page_indices_json=[9],
+                    pdf_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
+                    line_regions_json=[
+                        {"page_index": 1, "block_index": 2, "line_index": 3}
+                    ],
+                    proof_markdown_start_offset=35,
+                    proof_markdown_end_offset=40,
+                    proof_page_indices_json=[9],
+                    proof_pdf_regions_json=[{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
+                    proof_line_regions_json=[
+                        {"page_index": 1, "block_index": 2, "line_index": 4}
+                    ],
+                    equations=["unused"],
+                    references=[1],
+                    used_by=[3],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=1,
+                    statement_type="Lemma",
+                    author_label=None,
+                    system_number="1",
+                    statement_text="Earlier lemma.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=14,
+                    pdf_regions_json=[],
+                    proof_pdf_regions_json=[],
+                ),
+            ]
+        )
+        await session.commit()
+
+    statements: list[str] = []
+
+    def capture_statement(
+        connection, cursor, statement, parameters, context, executemany
+    ) -> None:
+        del connection, cursor, parameters, context, executemany
+        if statement.lstrip().upper().startswith("SELECT") and (
+            "FROM document_statements" in statement
+        ):
+            statements.append(statement)
+
+    async with session_factory() as session:
+        assert session.bind is not None
+        event.listen(
+            session.bind.sync_engine, "before_cursor_execute", capture_statement
+        )
+        try:
+            records = await StatementIndexRepository(
+                session
+            ).list_rag_sources_by_document(document_id=document_id)
+        finally:
+            event.remove(
+                session.bind.sync_engine,
+                "before_cursor_execute",
+                capture_statement,
+            )
+
+    assert [record.statement_index for record in records] == [1, 0]
+    assert records[1].proof_markdown_start_offset == 35
+    assert records[1].proof_pdf_regions[0].bbox_2d == (5.0, 6.0, 7.0, 8.0)
+    assert len(statements) == 1
+    selected_sql = statements[0]
+    assert "document_statement_labels" not in selected_sql
+    for unused_column in (
+        "proof_text",
+        "markdown_start_line",
+        "page_indices_json",
+        "line_regions_json",
+        "proof_page_indices_json",
+        "proof_line_regions_json",
+        "equations",
+        "references",
+        "used_by",
+    ):
+        assert unused_column not in selected_sql
 
 
 async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_result(

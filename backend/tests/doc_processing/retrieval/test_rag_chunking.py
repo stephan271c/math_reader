@@ -535,113 +535,36 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(statement_chunk["statement_indices"], [6])
         self.assertNotIn("statements", statement_chunk)
 
-    def test_build_rag_chunks_rejects_invalid_statement_page_indices(self) -> None:
-        cases = [
-            ("page_indices", [-1], r"page_indices\[0\] must be non-negative"),
-        ]
-        for field_name, value, expected_message in cases:
-            with self.subTest(field_name=field_name, value=value):
-                statement = f"Lemma 8. {field_name} metadata must be valid."
-                with self.assertRaisesRegex(ValueError, expected_message):
-                    self._build_single_statement_chunks(
-                        self.make_statement_record(
-                            statement_index=8,
-                            statement_text=statement,
-                            markdown_start_offset=0,
-                            markdown_end_offset=len(statement),
-                            **{field_name: value},
-                        ),
-                        statement,
-                    )
+    def test_build_rag_chunks_ignores_unconsumed_statement_hints(self) -> None:
+        statement = "Lemma 8. Exact offsets are the RAG overlap authority."
+        expected = self._build_single_statement_chunks(
+            self.make_statement_record(
+                statement_index=8,
+                statement_text=statement,
+                markdown_start_offset=0,
+                markdown_end_offset=len(statement),
+            ),
+            statement,
+        )
+        actual = self._build_single_statement_chunks(
+            self.make_statement_record(
+                statement_index=8,
+                statement_text=statement,
+                markdown_start_offset=0,
+                markdown_end_offset=len(statement),
+                markdown_start_line=True,
+                markdown_end_line=-1,
+                page_start_index=True,
+                page_end_index=-2,
+                page_indices=[-1],
+                proof_markdown_start_line=0,
+                proof_markdown_end_line="7",
+                proof_page_indices=[-1],
+            ),
+            statement,
+        )
 
-    def test_build_rag_chunks_rejects_invalid_statement_page_bound_hints(
-        self,
-    ) -> None:
-        cases = [
-            (
-                {"page_start_index": True},
-                r"RAG statement 9 page_start_index must be an integer or null",
-            ),
-            (
-                {"page_end_index": -2},
-                r"RAG statement 9 page_end_index must be non-negative",
-            ),
-            (
-                {"page_start_index": 3, "page_end_index": 2},
-                r"RAG statement 9 page hints must satisfy "
-                r"page_start_index <= page_end_index",
-            ),
-        ]
-        for extra_fields, expected_message in cases:
-            with self.subTest(extra_fields=extra_fields):
-                statement = "Lemma 9. Page boundary metadata must be strict."
-                with self.assertRaisesRegex(ValueError, expected_message):
-                    self._build_single_statement_chunks(
-                        self.make_statement_record(
-                            statement_index=9,
-                            statement_text=statement,
-                            markdown_start_offset=0,
-                            markdown_end_offset=len(statement),
-                            **extra_fields,
-                        ),
-                        statement,
-                    )
-
-    def test_build_rag_chunks_rejects_malformed_statement_boundary_fields(
-        self,
-    ) -> None:
-        statement = "Lemma 8. Boundary fields should be typed once."
-        cases = [
-            ("markdown_start_line", True, r"markdown_start_line must be an integer"),
-            (
-                "proof_markdown_end_line",
-                "7",
-                r"proof_markdown_end_line must be an integer",
-            ),
-        ]
-        for field_name, value, expected_message in cases:
-            with self.subTest(field_name=field_name):
-                with self.assertRaisesRegex(ValueError, expected_message):
-                    self._build_single_statement_chunks(
-                        self.make_statement_record(
-                            statement_index=8,
-                            statement_text=statement,
-                            markdown_start_offset=0,
-                            markdown_end_offset=len(statement),
-                            **{field_name: value},
-                        ),
-                        statement,
-                    )
-
-    def test_build_rag_chunks_rejects_invalid_statement_line_hints(self) -> None:
-        statement = "Lemma 81. Line hints are one-based and ordered."
-        cases = [
-            (
-                {"markdown_start_line": 0},
-                r"markdown_start_line must be a one-based line",
-            ),
-            (
-                {"markdown_start_line": 3, "markdown_end_line": 2},
-                r"line hints must satisfy markdown_start_line <= markdown_end_line",
-            ),
-            (
-                {"proof_markdown_start_line": 0},
-                r"proof_markdown_start_line must be a one-based line",
-            ),
-        ]
-        for extra_fields, expected_message in cases:
-            with self.subTest(extra_fields=extra_fields):
-                with self.assertRaisesRegex(ValueError, expected_message):
-                    self._build_single_statement_chunks(
-                        self.make_statement_record(
-                            statement_index=81,
-                            statement_text=statement,
-                            markdown_start_offset=0,
-                            markdown_end_offset=len(statement),
-                            **extra_fields,
-                        ),
-                        statement,
-                    )
+        self.assertEqual(actual, expected)
 
     def test_build_rag_chunks_rejects_invalid_proof_offsets(self) -> None:
         statement = "Proposition 3.4. The statement is still atomic."

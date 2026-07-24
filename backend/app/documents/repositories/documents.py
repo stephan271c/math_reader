@@ -92,9 +92,8 @@ class DocumentsRepository:
         return await self.session.scalar(
             select(Document)
             .options(
-                load_only(Document.id),
+                load_only(Document.id, Document.file_size, raiseload=True),
                 selectinload(Document.artifact).load_only(
-                    DocumentArtifact.source_pdf,
                     DocumentArtifact.ocr_markdown,
                     DocumentArtifact.ocr_blocks_json,
                     DocumentArtifact.ocr_markdown_sha256,
@@ -103,6 +102,7 @@ class DocumentsRepository:
                     DocumentArtifact.pdf_line_index_json,
                     DocumentArtifact.pdf_line_index_version,
                     DocumentArtifact.pdf_line_index_source_pdf_sha256,
+                    raiseload=True,
                 ),
             )
             .where(Document.id == document_id)

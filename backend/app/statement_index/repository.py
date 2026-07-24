@@ -35,6 +35,7 @@ from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
+    RAGStatementSourceRecord,
     StatementCatalogRecord,
     StatementDisplayNameRecord,
     StatementIndexRecord,
@@ -319,6 +320,67 @@ class StatementIndexRepository:
             .order_by(DocumentStatement.statement_index.asc())
         )
         return list(result.all())
+
+    async def list_rag_sources_by_document(
+        self,
+        *,
+        document_id: UUID,
+    ) -> list[RAGStatementSourceRecord]:
+        """Load only statement fields consumed by RAG chunk planning."""
+
+        result = await self.session.execute(
+            select(
+                DocumentStatement.statement_index,
+                DocumentStatement.statement_type,
+                DocumentStatement.author_label,
+                DocumentStatement.system_number,
+                DocumentStatement.statement_text,
+                DocumentStatement.markdown_start_offset,
+                DocumentStatement.markdown_end_offset,
+                DocumentStatement.pdf_regions_json,
+                DocumentStatement.proof_markdown_start_offset,
+                DocumentStatement.proof_markdown_end_offset,
+                DocumentStatement.proof_pdf_regions_json,
+            )
+            .where(DocumentStatement.document_id == document_id)
+            .where(_app_named_statement_filter())
+            .order_by(
+                DocumentStatement.markdown_start_offset.asc().nulls_last(),
+                DocumentStatement.statement_index.asc(),
+            )
+        )
+        output: list[RAGStatementSourceRecord] = []
+        for row in result.all():
+            try:
+                pdf_regions = hydrate_pdf_regions_from_canonical_payload(
+                    _hydrate_canonical_list(row.pdf_regions_json)
+                )
+                proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
+                    _hydrate_canonical_list(row.proof_pdf_regions_json)
+                )
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise StatementIndexStorageInvariantError(
+                    "DocumentStatement durable invariant failed while hydrating "
+                    "RAG geometry for "
+                    f"document_id={document_id!s}, "
+                    f"statement_index={row.statement_index}."
+                ) from exc
+            output.append(
+                RAGStatementSourceRecord(
+                    statement_index=row.statement_index,
+                    statement_type=row.statement_type,
+                    author_label=row.author_label,
+                    system_number=row.system_number,
+                    statement_text=row.statement_text,
+                    markdown_start_offset=row.markdown_start_offset,
+                    markdown_end_offset=row.markdown_end_offset,
+                    pdf_regions=pdf_regions,
+                    proof_markdown_start_offset=row.proof_markdown_start_offset,
+                    proof_markdown_end_offset=row.proof_markdown_end_offset,
+                    proof_pdf_regions=proof_pdf_regions,
+                )
+            )
+        return output
 
     async def list_catalog_by_document(
         self,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
@@ -136,6 +136,53 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
 
     assert document is not None
     assert document.status == DocumentStatus.indexing_pending
+
+
+async def test_store_rag_result_updates_manifest_without_artifact_reload(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    statements: list[str] = []
+
+    def capture_statement(
+        connection, cursor, statement, parameters, context, executemany
+    ) -> None:
+        del connection, cursor, parameters, context, executemany
+        statements.append(statement)
+
+    async with session_factory() as session:
+        session.add(_document(document_id))
+        session.add(_ocr_artifact(document_id))
+        await session.commit()
+
+        assert session.bind is not None
+        event.listen(
+            session.bind.sync_engine, "before_cursor_execute", capture_statement
+        )
+        try:
+            stored = await RAGRepository(session).store_rag_result(
+                result=_indexing_result(document_id),
+            )
+        finally:
+            event.remove(
+                session.bind.sync_engine,
+                "before_cursor_execute",
+                capture_statement,
+            )
+
+    normalized = [statement.lower() for statement in statements]
+    artifact_updates = [
+        statement
+        for statement in normalized
+        if statement.startswith("update document_artifacts")
+    ]
+    assert stored is None
+    assert len(artifact_updates) == 1
+    assert "rag_manifest_json" in artifact_updates[0]
+    assert not any(
+        statement.startswith("select") and "document_artifacts" in statement
+        for statement in normalized
+    )
 
 
 async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(

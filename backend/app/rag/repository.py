@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, update
+from sqlalchemy import JSON, and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagEmbeddedIndexingResult,
@@ -85,7 +84,7 @@ class RAGRepository:
         self,
         *,
         result: RagEmbeddedIndexingResult,
-    ) -> DocumentArtifact:
+    ) -> None:
         """Persist a complete embedded RAG result and its artifact manifest."""
 
         source_claimed = await self._claim_current_source_snapshot(
@@ -95,47 +94,15 @@ class RAGRepository:
             # Preserve the existing missing/incomplete-artifact errors when the
             # source row cannot be claimed. A complete artifact here means the
             # conditional claim lost ownership because its hashes changed.
-            document = await self.session.get(Document, result.document_id)
-            if document is None:
-                raise DocumentPipelineDocumentMissing(
-                    f"Document {result.document_id} was not found."
-                )
-            await DocumentArtifactRepository(
-                self.session
-            ).get_required_ocr_source_artifact(result.document_id)
-            raise _source_stale_error(result.document_id)
-
-        document = await self.session.get(Document, result.document_id)
-        if document is None:
-            raise DocumentPipelineDocumentMissing(
-                f"Document {result.document_id} was not found."
-            )
-
-        artifact = await DocumentArtifactRepository(
-            self.session
-        ).get_required_ocr_source_artifact(result.document_id)
-        _require_current_source_snapshot(
-            result=result,
-            artifact=artifact,
-            document_id=result.document_id,
-        )
-        artifact.rag_manifest_json = result.to_manifest_metadata()
+            await self._raise_source_claim_failure(result.document_id)
         await self._replace_document_chunks(result=result)
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
 
     async def _claim_current_source_snapshot(
         self,
         *,
         result: RagEmbeddedIndexingResult,
     ) -> bool:
-        """Atomically claim a matching OCR source row for this transaction.
-
-        The conditional update is intentionally a semantic no-op. PostgreSQL
-        holds its row lock, and SQLite holds its writer lock, until the caller
-        commits or rolls back the surrounding manifest/chunk/status transaction.
-        """
+        """Atomically store the manifest on the matching OCR source row."""
 
         expected = result.source
         markdown_matches = (
@@ -157,34 +124,67 @@ class RAGRepository:
             update(DocumentArtifact)
             .where(
                 DocumentArtifact.document_id == result.document_id,
+                func.length(DocumentArtifact.source_pdf) > 0,
+                _non_blank_ocr_markdown(),
+                DocumentArtifact.ocr_blocks_json.is_not(None),
+                DocumentArtifact.ocr_blocks_json != JSON.NULL,
                 markdown_matches,
                 blocks_match,
                 pdf_matches,
             )
-            .values(updated_at=DocumentArtifact.updated_at)
+            .values(rag_manifest_json=result.to_manifest_metadata())
         )
         return dml_rowcount(claim) == 1
 
-
-def _require_current_source_snapshot(
-    *,
-    result: RagEmbeddedIndexingResult,
-    artifact: DocumentArtifact,
-    document_id: UUID,
-) -> None:
-    expected = result.source
-    expected_hashes = (
-        expected.ocr_markdown_sha256,
-        expected.ocr_blocks_sha256,
-        expected.source_pdf_sha256,
-    )
-    current_hashes = (
-        artifact.ocr_markdown_sha256,
-        artifact.ocr_blocks_sha256,
-        artifact.source_pdf_sha256,
-    )
-    if expected_hashes != current_hashes:
+    async def _raise_source_claim_failure(self, document_id: UUID) -> None:
+        document_exists = await self.session.scalar(
+            select(Document.id).where(Document.id == document_id)
+        )
+        if document_exists is None:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
+        source = (
+            await self.session.execute(
+                select(
+                    _non_blank_ocr_markdown().label("has_ocr_markdown"),
+                    and_(
+                        DocumentArtifact.ocr_blocks_json.is_not(None),
+                        DocumentArtifact.ocr_blocks_json != JSON.NULL,
+                    ).label("has_ocr_blocks"),
+                    (func.length(DocumentArtifact.source_pdf) > 0).label(
+                        "has_source_pdf"
+                    ),
+                ).where(DocumentArtifact.document_id == document_id)
+            )
+        ).one_or_none()
+        if source is None or not source.has_ocr_markdown:
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available "
+                "with OCR markdown."
+            )
+        if not source.has_ocr_blocks:
+            raise ValueError(
+                f"Document {document_id} does not have OCR blocks available."
+            )
+        if not source.has_source_pdf:
+            raise ValueError(
+                f"Document {document_id} does not have source PDF bytes available."
+            )
         raise _source_stale_error(document_id)
+
+
+def _non_blank_ocr_markdown():
+    without_line_whitespace = func.replace(
+        func.replace(
+            func.replace(DocumentArtifact.ocr_markdown, "\n", ""),
+            "\r",
+            "",
+        ),
+        "\t",
+        "",
+    )
+    return func.length(func.trim(without_line_whitespace)) > 0
 
 
 def _source_stale_error(document_id: UUID) -> RAGIndexingSourceStaleError:

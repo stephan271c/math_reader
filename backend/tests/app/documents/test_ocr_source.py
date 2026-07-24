@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import null, update
+from sqlalchemy.exc import InvalidRequestError
 
 import doc_processing.layout.ocr_content as ocr_content_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
@@ -15,6 +16,7 @@ from app.documents.repositories.artifacts import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repositories.documents import DocumentsRepository
 from app.documents.ocr_source import (
     build_pdf_backed_ocr_layout_source,
     load_document_ocr_source,
@@ -51,7 +53,6 @@ async def test_load_document_ocr_source_carries_canonical_content_and_hashes(
         source = await load_document_ocr_source(session, document_id=document_id)
 
     assert source.document_id == document_id
-    assert source.source_pdf == source_pdf
     assert source.content.markdown == "Theorem 1."
     assert source.content.copy_blocks() == blocks
     assert source.content.page_count == 2
@@ -66,6 +67,33 @@ async def test_load_document_ocr_source_carries_canonical_content_and_hashes(
     copied_blocks[0][0]["content"] = "mutated"
 
     assert source.content.copy_blocks() == blocks
+
+
+async def test_downstream_ocr_source_projection_raises_on_source_pdf_load(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    source_pdf = default_ocr_source_pdf()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        source_pdf=source_pdf,
+    )
+
+    async with session_factory() as session:
+        document = await DocumentsRepository(session).get_for_ocr_source_load(
+            document_id
+        )
+        assert document is not None
+        assert document.artifact is not None
+        with pytest.raises(InvalidRequestError, match="raiseload"):
+            _ = document.artifact.source_pdf
+
+    async with session_factory() as session:
+        source = await load_document_ocr_source(session, document_id=document_id)
+
+    assert source.source_pdf_byte_count == len(source_pdf)
+    assert not hasattr(source, "source_pdf")
 
 
 async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
@@ -230,7 +258,7 @@ async def _seed_document(
                 id=document_id,
                 title="Doc",
                 original_filename="doc.pdf",
-                file_size=15,
+                file_size=len(stored_source_pdf),
                 checksum_sha256="a" * 64,
                 status=DocumentStatus.ocr_ready,
             )

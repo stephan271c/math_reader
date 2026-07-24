@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from app.documents.regions import AppPdfRegion
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
 from doc_processing.layout.layout_region_types import PdfRegion
 from doc_processing.statement_span_validation import (
     StatementSpanValidation,
@@ -56,7 +56,7 @@ class ParsedStatementMetadata:
     @classmethod
     def from_record(
         cls,
-        statement: StatementIndexRecord,
+        statement: StatementIndexRecord | RAGStatementSourceRecord,
         *,
         document_markdown: str,
     ) -> ParsedStatementMetadata:
@@ -82,45 +82,6 @@ class ParsedStatementMetadata:
             if span_validation.accepted
             else None
         )
-        _validate_page_index_range(
-            statement.page_start_index,
-            statement.page_end_index,
-            start_field_name="page_start_index",
-            end_field_name="page_end_index",
-            statement_index=statement_index,
-        )
-        _validate_page_index_range(
-            statement.proof_page_start_index,
-            statement.proof_page_end_index,
-            start_field_name="proof_page_start_index",
-            end_field_name="proof_page_end_index",
-            statement_index=statement_index,
-        )
-        _validate_one_based_line_range(
-            statement.markdown_start_line,
-            statement.markdown_end_line,
-            start_field_name="markdown_start_line",
-            end_field_name="markdown_end_line",
-            statement_index=statement_index,
-        )
-        _validate_one_based_line_range(
-            statement.proof_markdown_start_line,
-            statement.proof_markdown_end_line,
-            start_field_name="proof_markdown_start_line",
-            end_field_name="proof_markdown_end_line",
-            statement_index=statement_index,
-        )
-        _non_negative_page_indices(
-            statement.page_indices,
-            field_name="page_indices",
-            statement_index=statement_index,
-        )
-        _non_negative_page_indices(
-            statement.proof_page_indices,
-            field_name="proof_page_indices",
-            statement_index=statement_index,
-        )
-
         return cls(
             index=statement_index,
             name=_statement_display_name(
@@ -144,7 +105,7 @@ class ParsedStatementMetadata:
 
 
 def parse_statement_metadata_from_records(
-    statement_records: Sequence[StatementIndexRecord],
+    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
     *,
     document_markdown: str,
 ) -> list[ParsedStatementMetadata]:
@@ -157,24 +118,6 @@ def parse_statement_metadata_from_records(
         )
         for statement in statement_records
     ]
-
-
-def _non_negative_page_indices(
-    values: Sequence[int], *, field_name: str, statement_index: int
-) -> tuple[int, ...]:
-    output = tuple(values)
-    for item_index, item in enumerate(output):
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise ValueError(
-                f"RAG statement {statement_index} "
-                f"{field_name}[{item_index}] must be an integer"
-            )
-        if item < 0:
-            raise ValueError(
-                f"RAG statement {statement_index} "
-                f"{field_name}[{item_index}] must be non-negative"
-            )
-    return output
 
 
 def _rag_pdf_regions_from_app_regions(
@@ -190,88 +133,6 @@ def _rag_pdf_regions_from_app_regions(
         }
         for region in regions
     )
-
-
-def _one_based_line_hint(
-    value: object, *, field_name: str, statement_index: int
-) -> int | None:
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError(
-            f"RAG statement {statement_index} {field_name} must be an integer or null"
-        )
-    if value < 1:
-        raise ValueError(
-            f"RAG statement {statement_index} {field_name} must be a one-based line"
-        )
-    return value
-
-
-def _validate_one_based_line_range(
-    start: object,
-    end: object,
-    *,
-    start_field_name: str,
-    end_field_name: str,
-    statement_index: int,
-) -> None:
-    start_line = _one_based_line_hint(
-        start,
-        field_name=start_field_name,
-        statement_index=statement_index,
-    )
-    end_line = _one_based_line_hint(
-        end,
-        field_name=end_field_name,
-        statement_index=statement_index,
-    )
-    if start_line is not None and end_line is not None and start_line > end_line:
-        raise ValueError(
-            f"RAG statement {statement_index} line hints must satisfy "
-            f"{start_field_name} <= {end_field_name}"
-        )
-
-
-def _validate_page_index_range(
-    start: object,
-    end: object,
-    *,
-    start_field_name: str,
-    end_field_name: str,
-    statement_index: int,
-) -> None:
-    start_page = _page_index_hint(
-        start,
-        field_name=start_field_name,
-        statement_index=statement_index,
-    )
-    end_page = _page_index_hint(
-        end,
-        field_name=end_field_name,
-        statement_index=statement_index,
-    )
-    if start_page is not None and end_page is not None and start_page > end_page:
-        raise ValueError(
-            f"RAG statement {statement_index} page hints must satisfy "
-            f"{start_field_name} <= {end_field_name}"
-        )
-
-
-def _page_index_hint(
-    value: object, *, field_name: str, statement_index: int
-) -> int | None:
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError(
-            f"RAG statement {statement_index} {field_name} must be an integer or null"
-        )
-    if value < 0:
-        raise ValueError(
-            f"RAG statement {statement_index} {field_name} must be non-negative"
-        )
-    return value
 
 
 def _validated_text_span(
@@ -336,7 +197,7 @@ def _validated_statement_span(
 
 
 def _proof_span_from_record_offsets(
-    statement: StatementIndexRecord,
+    statement: StatementIndexRecord | RAGStatementSourceRecord,
     *,
     statement_index: int,
     text_length: int | None,

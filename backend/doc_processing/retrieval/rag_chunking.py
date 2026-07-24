@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
 from .contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
@@ -179,7 +179,7 @@ def _statement_intervals(
 def run_rag_chunking(
     *,
     markdown_text: str,
-    statement_records: Sequence[StatementIndexRecord],
+    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
     layout_context: PdfBackedDocumentLayoutContext,
     config: RAGChunkingConfig,
 ) -> RAGChunkBuildResult:
@@ -326,7 +326,7 @@ def run_rag_chunking(
 
 def build_rag_chunks(
     text: str,
-    statement_records: Sequence[StatementIndexRecord],
+    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
     *,
     layout_context: PdfBackedDocumentLayoutContext,
     max_chars: int,

@@ -23,7 +23,7 @@ class DocumentOcrSource:
     """Hydrated canonical OCR content and its stored source provenance."""
 
     document_id: UUID
-    source_pdf: bytes
+    source_pdf_byte_count: int
     content: CanonicalOcrContent
     pdf_line_index: PdfLineIndex
     ocr_markdown_sha256: str | None
@@ -33,16 +33,18 @@ class DocumentOcrSource:
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
             raise TypeError("DocumentOcrSource.document_id must be UUID.")
-        if not isinstance(self.source_pdf, bytes) or not self.source_pdf:
-            raise ValueError("DocumentOcrSource.source_pdf must be non-empty bytes.")
+        if (
+            not isinstance(self.source_pdf_byte_count, int)
+            or isinstance(self.source_pdf_byte_count, bool)
+            or self.source_pdf_byte_count <= 0
+        ):
+            raise ValueError(
+                "DocumentOcrSource.source_pdf_byte_count must be a positive integer."
+            )
         if not isinstance(self.content, CanonicalOcrContent):
             raise TypeError("DocumentOcrSource.content must be CanonicalOcrContent.")
         if not isinstance(self.pdf_line_index, PdfLineIndex):
             raise TypeError("DocumentOcrSource.pdf_line_index must be PdfLineIndex.")
-
-    @property
-    def source_pdf_byte_count(self) -> int:
-        return len(self.source_pdf)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,11 +69,6 @@ async def load_document_ocr_source(
     artifact = document.artifact
     if artifact is None:
         raise ValueError(f"Document {document_id} does not have an OCR artifact.")
-    source_pdf = artifact.source_pdf
-    if not isinstance(source_pdf, bytes) or not source_pdf:
-        raise ValueError(
-            f"Document {document_id} does not have source PDF bytes available."
-        )
     content = CanonicalOcrContent.from_persisted(
         markdown=artifact.ocr_markdown,
         blocks=artifact.ocr_blocks_json,
@@ -83,7 +80,7 @@ async def load_document_ocr_source(
 
     return DocumentOcrSource(
         document_id=document_id,
-        source_pdf=source_pdf,
+        source_pdf_byte_count=document.file_size,
         content=content,
         pdf_line_index=pdf_line_index,
         ocr_markdown_sha256=artifact.ocr_markdown_sha256,
