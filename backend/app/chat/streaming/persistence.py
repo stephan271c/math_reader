@@ -66,6 +66,7 @@ async def persist_assistant_message(
             ),
             turn_id=turn_id,
         )
+        await repository.touch_thread(thread_id)
         await session.commit()
 
 

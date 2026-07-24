@@ -17,6 +17,7 @@ import type {
 import { queryKeys } from "@/lib/query-keys";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 import {
+  fetchChatThreadDetail,
   isSelectedThreadQueryAuthoritative,
   useChatThread,
   useProjectDocuments,
@@ -311,6 +312,61 @@ test("useChatThread waits for an after-mount update when detail data is already 
       true,
     );
   });
+});
+
+test("imperative thread detail fetch refreshes stale data and deduplicates", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
+  const queryKey = queryKeys.chatThread(
+    "http://api.test",
+    canonicalThreadId("thread-3"),
+  );
+  const staleThread = { ...threadFixture(3), title: "Stale detail" };
+  const freshThread = { ...staleThread, title: "Fresh detail" };
+  let fetchCount = 0;
+  let resolveFetch: (response: Response) => void = () => undefined;
+  const fetchResult = new Promise<Response>((resolve) => {
+    resolveFetch = resolve;
+  });
+
+  queryClient.setQueryData(queryKey, staleThread);
+  await queryClient.invalidateQueries({
+    exact: true,
+    queryKey,
+    refetchType: "none",
+  });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    queryClient.clear();
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    assert.equal(request.url, "http://api.test/api/v1/chat/threads/thread-3");
+    fetchCount += 1;
+    return fetchResult;
+  };
+
+  const first = fetchChatThreadDetail(
+    queryClient,
+    "http://api.test",
+    canonicalThreadId("thread-3"),
+  );
+  const second = fetchChatThreadDetail(
+    queryClient,
+    "http://api.test",
+    canonicalThreadId("thread-3"),
+  );
+  await waitFor(() => assert.equal(fetchCount, 1));
+  resolveFetch(Response.json(freshThread));
+
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.deepEqual(firstResult, freshThread);
+  assert.deepEqual(secondResult, freshThread);
+  assert.equal(
+    queryClient.getQueryData<ChatThread>(queryKey)?.title,
+    "Fresh detail",
+  );
+  assert.equal(fetchCount, 1);
 });
 
 test("useProjectThreadsInfinite folder profile fetches 6 then appends 10 from rendered offset", async (t) => {

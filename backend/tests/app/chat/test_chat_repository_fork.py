@@ -434,10 +434,6 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
                 context_human_message_id=None,
             ),
         )
-        assert tuple(
-            UUID(str(message.id)) for message in clone.canonical_assistants
-        ) == (clone.message_id_map[graph.fork_target_id],)
-
         fork_anchors = await _anchors_for_thread(session, fork_thread_id)
         assert len(fork_anchors) == 1
         copied_anchor = _anchor_fact(fork_anchors[0])

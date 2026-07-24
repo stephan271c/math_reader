@@ -81,6 +81,7 @@ async def _admit_turn(
 async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpoint_history = _FakeCheckpointHistory(
@@ -94,6 +95,15 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
         answer=True,
     )
     assert admitted.assistant_id is not None
+
+    async def fail_redundant_latest_human_query(*_args, **_kwargs):
+        raise AssertionError("eligibility already resolved the latest human turn")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_latest_human_message",
+        fail_redundant_latest_human_query,
+    )
 
     async with session_factory() as session:
         service = ChatRunService(
@@ -139,6 +149,7 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
 async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpoint_history = _FakeCheckpointHistory()
@@ -148,6 +159,15 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         checkpoint_history=checkpoint_history,
         payload=chat_submit_command(message="Try once"),
         answer=False,
+    )
+
+    async def fail_redundant_latest_human_query(*_args, **_kwargs):
+        raise AssertionError("eligibility already resolved the latest human turn")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_latest_human_message",
+        fail_redundant_latest_human_query,
     )
 
     async with session_factory() as session:

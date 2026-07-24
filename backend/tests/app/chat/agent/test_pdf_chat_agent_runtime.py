@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import warnings
 from typing import Any
@@ -31,6 +32,7 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatModelCallContext
 from app.rag.models import DocumentChunk
 
 from tests.app.chat_agent_helpers import (
@@ -1213,3 +1215,95 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         isinstance(message, AIMessage) and "first model" in message.content
         for message in second["messages"]
     )
+
+
+async def test_pdf_chat_agent_constructs_one_model_for_multiple_rounds(
+    monkeypatch,
+) -> None:
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up deterministic test data."""
+        return f"Found {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+    model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "custom_lookup",
+                        "args": {"query": "theorem"},
+                        "id": "call-custom-once",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Used the tool result."),
+        ]
+    )
+    factory_contexts: list[PdfChatModelCallContext] = []
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        factory_contexts.append(context)
+        return model
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+    )
+    agent = create_pdf_chat_agent(
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the lookup tool")]},
+        config={"configurable": {"thread_id": "one-model-multiple-rounds"}},
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+    )
+
+    assert result["messages"][-1].content == "Used the tool result."
+    assert len(factory_contexts) == 1
+    assert "runModel" not in factory_contexts[0]
+
+
+async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
+    monkeypatch,
+) -> None:
+    created_routes: list[str] = []
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        route = context["agentRuntimeOverride"].route
+        assert route is not None
+        created_routes.append(route.model)
+        return ScriptedToolChatModel(
+            responses=[AIMessage(content=f"Answered by {route.model}.")]
+        )
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+    )
+    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
+
+    async def invoke(route: str):
+        return await agent.ainvoke(
+            {"messages": [HumanMessage(content=f"Use {route}")]},
+            config={"configurable": {"thread_id": f"concurrent-{route}"}},
+            context=_pdf_chat_model_call_context(
+                project_id=str(uuid4()),
+                agent_model=route,
+                agent_api_key=f"secret-{route}",
+                agent_provider="openai",
+                agent_base_url="https://api.openai.com/v1",
+            ),
+        )
+
+    first, second = await asyncio.gather(invoke("first"), invoke("second"))
+
+    assert first["messages"][-1].content == "Answered by first."
+    assert second["messages"][-1].content == "Answered by second."
+    assert sorted(created_routes) == ["first", "second"]

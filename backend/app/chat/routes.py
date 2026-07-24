@@ -276,11 +276,12 @@ async def list_chat_thread_messages(
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatMessageRead]:
     repository = ChatRepository(session)
-    await require_thread(repository, thread_id)
     messages = await repository.list_visible_messages(
         thread_id,
         from_message_id=from_message_id,
     )
+    if not messages:
+        await require_thread(repository, thread_id)
     return [_serialize_public_message(message) for message in messages]
 
 

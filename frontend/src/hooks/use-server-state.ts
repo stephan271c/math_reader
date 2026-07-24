@@ -137,22 +137,38 @@ export function useChatThread(
   const queryClient = useQueryClient();
   return useQuery<ChatThread, Error>({
     ...options,
-    queryKey:
-      threadId === null
-        ? (["backend", apiUrl, "threads", null] as const)
-        : queryKeys.chatThread(apiUrl, threadId),
-    queryFn: ({ signal }) => {
-      if (threadId === null) {
-        throw new Error("No canonical chat thread is selected.");
-      }
-      return getChatThreadForApi(apiUrl, threadId, { signal });
-    },
+    ...(threadId === null
+      ? {
+          queryKey: ["backend", apiUrl, "threads", null] as const,
+          queryFn: () => {
+            throw new Error("No canonical chat thread is selected.");
+          },
+        }
+      : chatThreadQueryOptions(apiUrl, threadId)),
     enabled: threadId !== null && queryEnabled([apiUrl], options?.enabled),
     placeholderData: () =>
       threadId === null
         ? undefined
         : findCachedChatThread(queryClient, apiUrl, threadId),
   });
+}
+
+export function chatThreadQueryOptions(
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+) {
+  return queryOptions<ChatThread, Error, ChatThread, readonly unknown[]>({
+    queryKey: queryKeys.chatThread(apiUrl, threadId),
+    queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
+  });
+}
+
+export function fetchChatThreadDetail(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+): Promise<ChatThread> {
+  return queryClient.fetchQuery(chatThreadQueryOptions(apiUrl, threadId));
 }
 
 export function isSelectedThreadQueryAuthoritative(

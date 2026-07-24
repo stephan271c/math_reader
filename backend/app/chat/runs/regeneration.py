@@ -60,12 +60,7 @@ async def resolve_regeneration_eligibility(
             "The latest message is not a regeneratable turn."
         )
 
-    latest_human = await repository.get_latest_human_message(thread_id)
     human_message_id = human_message.id
-    if latest_human is None or latest_human.id != human_message_id:
-        raise InvalidChatRegenerationError(
-            "Only the latest user turn can be regenerated."
-        )
 
     raw_turn_id = human_message.turn_id
     if raw_turn_id is None:

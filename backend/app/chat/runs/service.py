@@ -316,7 +316,7 @@ class ChatRunService:
         await DocumentChatAnchorService(
             DocumentsRepository(self.session),
             DocumentChatAnchorRepository(self.session),
-        ).reconcile_for_submitted_message_selections(
+        ).create_for_submitted_message_selections(
             human_message=human_message,
             selections=selections,
         )
@@ -331,7 +331,7 @@ class ChatRunService:
             document_loader=document_loader,
             workspace_state=workspace_state,
         )
-        await self.repository.replace_context_messages_for_human(
+        await self.repository.create_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,

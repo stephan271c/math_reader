@@ -119,6 +119,15 @@ class DocumentChatAnchorRepository:
 
         await self.session.flush()
 
+    async def create_submitted_selection_anchors(
+        self,
+        anchors: Sequence[DocumentChatAnchor],
+    ) -> None:
+        """Insert the known-empty anchor collection for a new human message."""
+
+        self.session.add_all(anchors)
+        await self.session.flush()
+
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
         result = await self.session.scalars(
             select(DocumentChatAnchor)

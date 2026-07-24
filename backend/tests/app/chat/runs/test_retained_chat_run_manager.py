@@ -993,73 +993,7 @@ async def test_valid_append_updates_buffer_and_accounting_once() -> None:
     run.settled.cancel()
 
 
-@pytest.mark.parametrize("invalid_owner", ("phase", "task", "active_index"))
-async def test_invalid_append_fails_before_buffer_or_accounting_mutation(
-    invalid_owner: str,
-) -> None:
-    manager = RetainedChatRunManager(_PreparationAuthority())
-    current_task = cast(asyncio.Task[None], asyncio.current_task())
-
-    async def parked_producer() -> None:
-        await asyncio.Event().wait()
-
-    other_task = (
-        asyncio.create_task(parked_producer()) if invalid_owner == "task" else None
-    )
-    run = retained_module._RetainedChatRun(
-        stream_id=uuid4(),
-        thread_id=uuid4(),
-        project_id=uuid4(),
-        request_id=f"invalid-{invalid_owner}-append",
-        execution=RetainedChatRunExecution(),
-        settled=asyncio.get_running_loop().create_future(),
-        admission_task=None,
-        phase=(
-            retained_module._RetainedChatRunPhase.SCHEDULED
-            if invalid_owner == "phase"
-            else retained_module._RetainedChatRunPhase.PRODUCING
-        ),
-        task=other_task or current_task,
-    )
-    manager._runs_by_stream[run.stream_id] = run
-    if invalid_owner != "active_index":
-        manager._active_by_thread[run.thread_id] = run
-    manager._reserved_terminal_bytes = len(retained_module._FAILURE_BYTES)
-    snapshot = (
-        tuple(run.chunks),
-        run.byte_count,
-        run.execution.delivery_terminal,
-        manager._retained_bytes,
-        manager._reserved_terminal_bytes,
-        manager._runs_by_stream.copy(),
-        manager._active_by_thread.copy(),
-    )
-    error = (
-        "inactive retained chat run"
-        if invalid_owner == "active_index"
-        else "outside retained chat production"
-    )
-
-    with pytest.raises(RetainedChatRunInvariantError, match=error):
-        await manager._append(run, b"must not be retained")
-
-    assert (
-        tuple(run.chunks),
-        run.byte_count,
-        run.execution.delivery_terminal,
-        manager._retained_bytes,
-        manager._reserved_terminal_bytes,
-        manager._runs_by_stream,
-        manager._active_by_thread,
-    ) == snapshot
-    run.settled.cancel()
-    if other_task is not None:
-        other_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await other_task
-
-
-async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
+async def test_duplicate_settlement_fails_before_mutation(
     retained_caplog: pytest.LogCaptureFixture,
 ) -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
@@ -1099,11 +1033,6 @@ async def test_terminal_append_and_duplicate_settlement_fail_before_mutation(
         run.settled.result(),
     )
 
-    with pytest.raises(
-        RetainedChatRunInvariantError,
-        match="Cannot append to a settled retained chat run",
-    ):
-        await manager._append(run, b"late")
     with pytest.raises(RetainedChatRunInvariantError):
         await manager._settle(
             run,

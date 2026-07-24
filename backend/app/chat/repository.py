@@ -18,12 +18,11 @@ from typing import Any, cast
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.db.results import dml_rowcount
 from app.chat.models import (
     ChatMessage,
     ChatThread,
@@ -52,6 +51,7 @@ from app.chat.thread_workspace_state import (
     empty_thread_workspace_state,
     reconcile_project_documents,
     thread_metadata_dict,
+    thread_metadata_mapping,
     workspace_state_from_input,
     workspace_state_from_metadata,
     workspace_state_to_metadata,
@@ -106,7 +106,6 @@ class ChatThreadForkClone:
 
     thread: ChatThread
     message_id_map: Mapping[UUID, UUID]
-    canonical_assistants: tuple[ChatMessage, ...]
 
 
 _CHAT_METADATA_KEYS = frozenset(
@@ -310,18 +309,13 @@ class ChatRepository:
         return ChatThreadForkClone(
             thread=forked_thread,
             message_id_map=MappingProxyType(message_id_map),
-            canonical_assistants=tuple(
-                message
-                for message in visible_clones
-                if message.role == ChatMessageRole.ai
-            ),
         )
 
     async def _next_fork_identity(
         self,
         source_thread: ChatThread,
     ) -> tuple[str, int]:
-        source_metadata = thread_metadata_dict(source_thread.metadata_json)
+        source_metadata = thread_metadata_mapping(source_thread.metadata_json)
         stored_base = source_metadata.get(FORK_NAMING_BASE_TITLE_METADATA_KEY)
         if not isinstance(stored_base, str) or not stored_base.strip():
             stored_base = source_metadata.get(FORK_BASE_TITLE_METADATA_KEY)
@@ -337,7 +331,7 @@ class ChatRepository:
         )
         highest_index = 1
         for (metadata_json,) in result.all():
-            metadata = thread_metadata_dict(metadata_json)
+            metadata = thread_metadata_mapping(metadata_json)
             if metadata.get(FORK_BASE_TITLE_METADATA_KEY) != base_title:
                 continue
             index = metadata.get(FORK_INDEX_METADATA_KEY)
@@ -466,6 +460,9 @@ class ChatRepository:
     ) -> ThreadWorkspaceState:
         """Return a canonical workspace view without mutating stored metadata."""
 
+        metadata = thread_metadata_mapping(thread.metadata_json)
+        if THREAD_WORKSPACE_STATE_METADATA_KEY not in metadata:
+            return empty_thread_workspace_state()
         project_id = thread.project_id
         valid_document_ids = (
             set(project_document_ids)
@@ -476,10 +473,6 @@ class ChatRepository:
                 )
             )
         )
-        raw_metadata = thread.metadata_json
-        metadata = thread_metadata_dict(raw_metadata)
-        if THREAD_WORKSPACE_STATE_METADATA_KEY not in metadata:
-            return empty_thread_workspace_state()
         try:
             workspace_state = workspace_state_from_metadata(
                 metadata[THREAD_WORKSPACE_STATE_METADATA_KEY]
@@ -542,6 +535,7 @@ class ChatRepository:
                 )
             },
         )
+        thread.updated_at = datetime.now(UTC)
         await self.session.flush()
         return workspace_state
 
@@ -618,13 +612,24 @@ class ChatRepository:
 
         statement = _visible_messages_select(thread_id)
         if from_message_id is not None:
-            first_message = await self.get_message(thread_id, from_message_id)
-            if first_message is None or first_message.role not in VISIBLE_CHAT_ROLES:
-                return []
-            statement = statement.where(
+            tail_anchor = (
+                select(
+                    ChatMessage.id.label("message_id"),
+                    ChatMessage.created_at.label("created_at"),
+                    ChatMessage.turn_id.label("turn_id"),
+                )
+                .where(ChatMessage.thread_id == thread_id)
+                .where(ChatMessage.id == from_message_id)
+                .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+                .cte("visible_tail_anchor")
+            )
+            statement = statement.join(tail_anchor, true()).where(
                 or_(
-                    ChatMessage.id == first_message.id,
-                    _visible_after_message_filter(first_message),
+                    ChatMessage.id == tail_anchor.c.message_id,
+                    ChatMessage.created_at > tail_anchor.c.created_at,
+                    (tail_anchor.c.turn_id.is_not(None))
+                    & (ChatMessage.turn_id == tail_anchor.c.turn_id)
+                    & (ChatMessage.id != tail_anchor.c.message_id),
                 )
             )
         result = await self.session.scalars(
@@ -948,9 +953,7 @@ class ChatRepository:
             updated_at=now,
         )
         self.session.add(message)
-        await self._touch_thread(thread_id)
         await self.session.flush()
-        await self.session.refresh(message)
         return message
 
     async def update_message(
@@ -968,9 +971,7 @@ class ChatRepository:
         message.context_human_message_id = None
         if turn_id is not None:
             message.turn_id = turn_id
-        await self._touch_thread(message.thread_id)
         await self.session.flush()
-        await self.session.refresh(message)
         return message
 
     async def assign_message_turn_id(
@@ -980,17 +981,30 @@ class ChatRepository:
         turn_id: UUID,
     ) -> ChatMessage:
         message.turn_id = turn_id
-        await self._touch_thread(message.thread_id)
         await self.session.flush()
-        await self.session.refresh(message)
         return message
 
     async def delete_messages(self, messages: Sequence[ChatMessage]) -> None:
-        thread_ids = {message.thread_id for message in messages}
         for message in messages:
             await self.session.delete(message)
-        for thread_id in thread_ids:
-            await self._touch_thread(thread_id)
+        await self.session.flush()
+
+    async def create_context_messages_for_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    ) -> None:
+        """Insert derived context sidecars for a newly created human prompt."""
+
+        self._add_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            generated_context_drafts=generated_context_drafts,
+        )
         await self.session.flush()
 
     async def replace_context_messages_for_human(
@@ -1003,12 +1017,27 @@ class ChatRepository:
     ) -> None:
         """Replace derived context sidecars for one human prompt atomically in-session."""
 
-        result = await self.session.execute(
+        await self.session.execute(
             _generated_context_messages_delete(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
             .execution_options(synchronize_session=False)
         )
-        deleted_count = dml_rowcount(result)
+        self._add_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            generated_context_drafts=generated_context_drafts,
+        )
+        await self.session.flush()
+
+    def _add_context_messages_for_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    ) -> None:
         for draft in generated_context_drafts:
             self.session.add(
                 _new_generated_context_message(
@@ -1020,11 +1049,10 @@ class ChatRepository:
                     turn_id=turn_id,
                 )
             )
-        if deleted_count or generated_context_drafts:
-            await self._touch_thread(thread_id)
-        await self.session.flush()
 
-    async def _touch_thread(self, thread_id: UUID) -> None:
+    async def touch_thread(self, thread_id: UUID) -> None:
+        """Advance aggregate recency once after staging one logical mutation."""
+
         await self.session.execute(
             update(ChatThread)
             .where(ChatThread.id == thread_id)

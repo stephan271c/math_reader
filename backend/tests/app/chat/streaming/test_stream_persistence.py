@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -274,6 +275,59 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         stored_tool["output"][0]["title"] = "ORM mutation"
 
     assert completed_tool["output"][0]["title"] == "Completed-state mutation"
+
+
+async def test_assistant_persistence_touches_thread_once_without_refreshing_message(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None
+        assert human.turn_id is not None
+        turn_id = human.turn_id
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        statements.append(" ".join(statement.split()))
+
+    assistant_id = uuid4()
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        await persist_assistant_message(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            turn_id=turn_id,
+            emitted_text="answer",
+            persisted_ui_parts=[],
+            canonical_checkpoint=CanonicalCheckpointRef(
+                checkpoint_id="checkpoint-query-count",
+                turn_id=turn_id,
+                producer_assistant_run_id=assistant_id,
+            ),
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert sum("UPDATE chat_threads" in statement for statement in statements) == 1
+    assert not any(
+        statement.startswith("SELECT") and "FROM chat_messages" in statement
+        for statement in statements
+    )
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(

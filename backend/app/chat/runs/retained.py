@@ -229,25 +229,6 @@ class _RetainedChatRun:
             )
         self.phase = _RetainedChatRunPhase.PRODUCING
 
-    def validate_producer_append(self) -> None:
-        """Validate the producer-owned lifecycle boundary before buffer mutation."""
-
-        if (
-            self.phase is not _RetainedChatRunPhase.PRODUCING
-            or self.admission_task is not None
-            or self.task is not asyncio.current_task()
-            or self.delivery_outcome is not None
-            or self.settled_at is not None
-            or self.settled.done()
-        ):
-            if self.phase is _RetainedChatRunPhase.TERMINAL:
-                raise RetainedChatRunInvariantError(
-                    "Cannot append to a settled retained chat run."
-                )
-            raise RetainedChatRunInvariantError(
-                "Cannot append outside retained chat production."
-            )
-
     def begin_terminal_settlement(
         self,
         outcome: RetainedChatRunOutcome,
@@ -975,11 +956,6 @@ class RetainedChatRunManager:
 
     async def _append(self, run: _RetainedChatRun, chunk: bytes) -> None:
         async with self._changed:
-            run.validate_producer_append()
-            if self._active_by_thread.get(run.thread_id) is not run:
-                raise RetainedChatRunInvariantError(
-                    "Cannot append from an inactive retained chat run."
-                )
             if (
                 run.byte_count + len(chunk) + len(_FAILURE_BYTES)
                 > self._limits.max_stream_bytes

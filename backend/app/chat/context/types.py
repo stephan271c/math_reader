@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, TypedDict
+from typing import ClassVar, Literal, NotRequired, TypedDict
 from uuid import UUID
+
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
@@ -18,7 +20,6 @@ from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
 )
-
 
 _CONTEXT_BASELINE_V3_KEYS = frozenset(
     (
@@ -138,7 +139,10 @@ class PdfChatObservabilityContext(TypedDict):
 
 
 class PdfChatModelCallContext(PdfChatContext, PdfChatObservabilityContext):
-    pass
+    # Installed once by the app-owned agent adapter for the lifetime of one graph
+    # invocation. Runtime context is not graph state, so this process-owned model
+    # is never serialized into SQL or a LangGraph checkpoint.
+    runModel: NotRequired[BaseChatModel]
 
 
 @dataclass(frozen=True, slots=True)

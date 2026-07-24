@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
@@ -37,6 +37,7 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
 )
 from app.documents.models import DocumentChatAnchor
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -626,26 +627,65 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         count_admission,
     )
 
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Explain the proof",
-                message_id=message_id,
-                workspace_state=chat_workspace_input(
-                    open_document_ids=(document_id,),
-                    active_document_id=document_id,
-                    page_by_document_id={document_id: 4},
+    async def fail_fresh_anchor_lookup(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("new-message anchors must use insert semantics")
+
+    async def fail_fresh_context_delete(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("new-message context must use insert semantics")
+
+    monkeypatch.setattr(
+        DocumentChatAnchorRepository,
+        "list_submitted_selection_anchors_for_message",
+        fail_fresh_anchor_lookup,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "replace_context_messages_for_human",
+        fail_fresh_context_delete,
+    )
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        statements.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            prepared = await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(
+                    message="Explain the proof",
+                    message_id=message_id,
+                    workspace_state=chat_workspace_input(
+                        open_document_ids=(document_id,),
+                        active_document_id=document_id,
+                        page_by_document_id={document_id: 4},
+                    ),
+                    selections=selection_requests(selection),
                 ),
-                selections=selection_requests(selection),
-            ),
-        )
-        await session.commit()
+            )
+            await session.commit()
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
     assert prepared.thread_id == thread_id
     assert len(admission_calls) == 1
+    thread_updates = [
+        statement for statement in statements if "UPDATE chat_threads" in statement
+    ]
+    assert len(thread_updates) <= 2
+    assert all("metadata_json" in statement for statement in thread_updates)
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context.project_id == project_id

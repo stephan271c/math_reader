@@ -39,8 +39,12 @@ class _CheckpointReadProxy:
     ) -> None:
         self.delegate = delegate
         self.transform = transform
+        self.get_tuple_checkpoint_ids: list[str | None] = []
 
     async def aget_tuple(self, config) -> CheckpointTuple | None:
+        self.get_tuple_checkpoint_ids.append(
+            config.get("configurable", {}).get("checkpoint_id")
+        )
         checkpoint = await self.delegate.aget_tuple(config)
         return None if checkpoint is None else self.transform(checkpoint)
 
@@ -124,6 +128,23 @@ async def _checkpoint_messages(
     messages = checkpoint.checkpoint["channel_values"].get("messages", [])
     assert isinstance(messages, list)
     return [message for message in messages if isinstance(message, BaseMessage)]
+
+
+async def _checkpoint_parent_id(
+    checkpointer: BaseCheckpointSaver,
+    *,
+    thread_id: UUID,
+    checkpoint_id: str,
+) -> str:
+    checkpoint = await checkpointer.aget_tuple(
+        pdf_chat_agent_config(str(thread_id), checkpoint_id=checkpoint_id)
+    )
+    assert checkpoint is not None
+    parent_config = checkpoint.parent_config
+    assert parent_config is not None
+    parent_id = parent_config.get("configurable", {}).get("checkpoint_id")
+    assert isinstance(parent_id, str)
+    return parent_id
 
 
 def _pending_application_messages(checkpoint: CheckpointTuple) -> list[BaseMessage]:
@@ -213,7 +234,10 @@ async def test_checkpoint_before_turn_returns_input_checkpoint_for_first_turn() 
         assistant_run_id=assistant_id,
     )
 
-    checkpoint_ref = await history.checkpoint_before_turn(
+    tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
+    checkpoint_ref = await PdfChatCheckpointHistory(
+        checkpointer=tracking_checkpointer
+    ).checkpoint_before_turn(
         thread_id=thread_id,
         turn_id=turn_id,
         canonical_assistant=_assistant_row(
@@ -225,6 +249,7 @@ async def test_checkpoint_before_turn_returns_input_checkpoint_for_first_turn() 
     )
 
     assert checkpoint_ref is None
+    assert tracking_checkpointer.get_tuple_checkpoint_ids.count(ref.checkpoint_id) == 1
 
 
 async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_second_turn() -> (
@@ -285,6 +310,102 @@ async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_secon
         "First question",
         "Echo: First question",
     ]
+
+
+async def _latest_turn_rewind_reads(
+    turn_count: int,
+) -> tuple[list[str | None], CanonicalCheckpointRef]:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    refs: list[CanonicalCheckpointRef] = []
+    turn_ids: list[UUID] = []
+    assistant_ids: list[UUID] = []
+    checkpoint_id = None
+    for index in range(turn_count):
+        turn_id = uuid4()
+        assistant_id = uuid4()
+        await _run_turn(
+            checkpointer,
+            thread_id=str(thread_id),
+            turn_id=str(turn_id),
+            content=f"Question {index + 1}",
+            checkpoint_id=checkpoint_id,
+            assistant_run_id=str(assistant_id),
+        )
+        ref = await history.canonical_ref_for_completed_assistant(
+            thread_id=thread_id,
+            turn_id=turn_id,
+            assistant_run_id=assistant_id,
+        )
+        refs.append(ref)
+        turn_ids.append(turn_id)
+        assistant_ids.append(assistant_id)
+        checkpoint_id = ref.checkpoint_id
+
+    tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
+    predecessor = await PdfChatCheckpointHistory(
+        checkpointer=tracking_checkpointer
+    ).checkpoint_before_turn(
+        thread_id=thread_id,
+        turn_id=turn_ids[-1],
+        canonical_assistant=_assistant_row(
+            thread_id=thread_id,
+            turn_id=turn_ids[-1],
+            assistant_id=assistant_ids[-1],
+            checkpoint_id=refs[-1].checkpoint_id,
+        ),
+    )
+
+    assert predecessor == refs[-2]
+    return tracking_checkpointer.get_tuple_checkpoint_ids, refs[-2]
+
+
+async def test_checkpoint_before_turn_reads_only_latest_turn_suffix() -> None:
+    short_reads, short_predecessor = await _latest_turn_rewind_reads(2)
+    long_reads, long_predecessor = await _latest_turn_rewind_reads(8)
+
+    assert len(short_reads) > 2
+    assert len(long_reads) == len(short_reads)
+    assert short_reads[-1] == short_predecessor.checkpoint_id
+    assert long_reads[-1] == long_predecessor.checkpoint_id
+
+
+async def test_checkpoint_before_turn_rejects_requested_non_head_turn() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    turn_id = uuid4()
+    assistant_id = uuid4()
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(turn_id),
+        content="Canonical question",
+        assistant_run_id=str(assistant_id),
+    )
+    ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=turn_id,
+        assistant_run_id=assistant_id,
+    )
+    tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
+
+    with pytest.raises(CanonicalCheckpointError, match="canonical checkpoint head"):
+        await PdfChatCheckpointHistory(
+            checkpointer=tracking_checkpointer
+        ).checkpoint_before_turn(
+            thread_id=thread_id,
+            turn_id=uuid4(),
+            canonical_assistant=_assistant_row(
+                thread_id=thread_id,
+                turn_id=turn_id,
+                assistant_id=assistant_id,
+                checkpoint_id=ref.checkpoint_id,
+            ),
+        )
+
+    assert tracking_checkpointer.get_tuple_checkpoint_ids == [ref.checkpoint_id]
 
 
 async def test_canonical_head_rejects_missing_referenced_checkpoint() -> None:
@@ -980,10 +1101,16 @@ async def test_checkpoint_before_turn_rejects_invalid_internal_parent_metadata(
         refs.append(ref)
         checkpoint_id = ref.checkpoint_id
 
+    target_turn_parent_id = await _checkpoint_parent_id(
+        checkpointer,
+        thread_id=thread_id,
+        checkpoint_id=refs[-1].checkpoint_id,
+    )
+
     def corrupt_internal_parent(checkpoint: CheckpointTuple) -> CheckpointTuple:
         if (
             checkpoint.config["configurable"].get("checkpoint_id")
-            != refs[0].checkpoint_id
+            != target_turn_parent_id
         ):
             return checkpoint
         metadata = deepcopy(checkpoint.metadata)
@@ -1047,10 +1174,16 @@ async def test_checkpoint_before_turn_rejects_invalid_internal_parent_identity(
         refs.append(ref)
         checkpoint_id = ref.checkpoint_id
 
+    target_turn_parent_id = await _checkpoint_parent_id(
+        checkpointer,
+        thread_id=thread_id,
+        checkpoint_id=refs[-1].checkpoint_id,
+    )
+
     def corrupt_internal_parent(checkpoint: CheckpointTuple) -> CheckpointTuple:
         if (
             checkpoint.config["configurable"].get("checkpoint_id")
-            != refs[0].checkpoint_id
+            != target_turn_parent_id
         ):
             return checkpoint
         metadata = deepcopy(checkpoint.metadata)

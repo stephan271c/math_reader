@@ -30,13 +30,13 @@ import { v4 as uuidv4 } from "uuid";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
+  fetchChatThreadDetail,
   setChatThreadDetailCache,
   useThreadMessages,
 } from "@/hooks/use-server-state";
 import {
   deleteProjectChatThreadForApi,
   ensureProjectChatThreadForApi,
-  getChatThreadForApi,
   updateChatThreadTitleForApi,
 } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
@@ -449,7 +449,8 @@ function ChatRuntimeProviderImplementation<TController>({
       async fetch(remoteId) {
         const scope = { apiUrl, projectId };
         const requestedThreadId = canonicalThreadId(remoteId);
-        const thread = await getChatThreadForApi(
+        const thread = await fetchChatThreadDetail(
+          queryClient,
           scope.apiUrl,
           requestedThreadId,
         );

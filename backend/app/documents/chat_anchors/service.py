@@ -107,37 +107,21 @@ class DocumentChatAnchorService:
         collection can be committed or rolled back together.
         """
 
-        thread_id = human_message.thread_id
-        human_message_id = human_message.id
-        desired: list[DocumentChatAnchor] = []
-        for selection_index, selection in enumerate(selections):
-            source_offsets = selection.source_offsets
-            desired.append(
-                DocumentChatAnchor(
-                    document_id=selection.document_id,
-                    thread_id=thread_id,
-                    message_id=human_message_id,
-                    selection_index=selection_index,
-                    source=DocumentChatAnchorSource.submitted_selection,
-                    selected_text=selection.text,
-                    pages_json=[page.to_metadata() for page in selection.pages],
-                    source_offsets_json=(
-                        source_offsets.to_metadata()
-                        if source_offsets is not None
-                        and source_offsets.start is not None
-                        else None
-                    ),
-                    sentence_indices_json=(
-                        list(selection.sentence_indices)
-                        if selection.sentence_indices is not None
-                        else None
-                    ),
-                )
-            )
-
         await self.chat_anchors.reconcile_submitted_selection_anchors(
             message=human_message,
-            desired=desired,
+            desired=_submitted_selection_anchors(human_message, selections),
+        )
+
+    async def create_for_submitted_message_selections(
+        self,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+    ) -> None:
+        """Insert anchors for a human message created in the same transaction."""
+
+        await self.chat_anchors.create_submitted_selection_anchors(
+            _submitted_selection_anchors(human_message, selections)
         )
 
     async def require_anchor_for_document(
@@ -173,3 +157,36 @@ class DocumentChatAnchorService:
             document_id=document_id,
             anchor_id=anchor_id,
         )
+
+
+def _submitted_selection_anchors(
+    human_message: ChatMessage,
+    selections: Sequence[ChatSelectionSnapshot],
+) -> list[DocumentChatAnchor]:
+    thread_id = human_message.thread_id
+    human_message_id = human_message.id
+    desired: list[DocumentChatAnchor] = []
+    for selection_index, selection in enumerate(selections):
+        source_offsets = selection.source_offsets
+        desired.append(
+            DocumentChatAnchor(
+                document_id=selection.document_id,
+                thread_id=thread_id,
+                message_id=human_message_id,
+                selection_index=selection_index,
+                source=DocumentChatAnchorSource.submitted_selection,
+                selected_text=selection.text,
+                pages_json=[page.to_metadata() for page in selection.pages],
+                source_offsets_json=(
+                    source_offsets.to_metadata()
+                    if source_offsets is not None and source_offsets.start is not None
+                    else None
+                ),
+                sentence_indices_json=(
+                    list(selection.sentence_indices)
+                    if selection.sentence_indices is not None
+                    else None
+                ),
+            )
+        )
+    return desired

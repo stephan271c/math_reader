@@ -210,11 +210,31 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
         fail_context_hydration,
     )
 
-    history_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
-    tail_response = await client.get(
-        f"/api/v1/chat/threads/{thread_id}/messages",
-        params={"from_message_id": str(assistant_id)},
-    )
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        if "chat_messages" in statement or "chat_threads" in statement:
+            statements.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        history_response = await client.get(
+            f"/api/v1/chat/threads/{thread_id}/messages"
+        )
+        tail_response = await client.get(
+            f"/api/v1/chat/threads/{thread_id}/messages",
+            params={"from_message_id": str(assistant_id)},
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
     assert history_response.status_code == 200
     assert [message["id"] for message in history_response.json()] == [
@@ -227,6 +247,8 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
         str(assistant_id),
         str(later_human_id),
     ]
+    assert len(statements) == 2
+    assert all("chat_threads" not in statement for statement in statements)
 
 
 async def test_create_chat_thread_rejects_unknown_fields(client) -> None:

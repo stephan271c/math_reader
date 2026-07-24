@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from difflib import get_close_matches
 from typing import Any
 
@@ -254,6 +254,7 @@ class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         if not messages:
             return None
 
+        last_tool_message_positions = _last_tool_message_positions(messages)
         patched_messages = []
         changed = False
         for index, message in enumerate(messages):
@@ -267,16 +268,7 @@ class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
                 name = call.get("name")
                 if not isinstance(call_id, str) or not isinstance(name, str):
                     continue
-                corresponding_tool_message = next(
-                    (
-                        candidate
-                        for candidate in messages[index:]
-                        if isinstance(candidate, ToolMessage)
-                        and candidate.tool_call_id == call_id
-                    ),
-                    None,
-                )
-                if corresponding_tool_message is not None:
+                if last_tool_message_positions.get(call_id, -1) > index:
                     continue
 
                 changed = True
@@ -301,6 +293,21 @@ class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.before_agent(state, runtime)
+
+
+def _last_tool_message_positions(messages: Sequence[object]) -> dict[str, int]:
+    """Index the last result position for each tool-call id.
+
+    Duplicate ids intentionally use their last result. This preserves the
+    positional repair rule: one later result completes every earlier call with
+    that id, while a result before a repeated call does not complete it.
+    """
+
+    return {
+        message.tool_call_id: index
+        for index, message in enumerate(messages)
+        if isinstance(message, ToolMessage)
+    }
 
 
 class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
