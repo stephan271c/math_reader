@@ -148,6 +148,7 @@ class ProjectsRepository:
             self.session.add(
                 ProjectDocument(project_id=project_id, document_id=document_id)
             )
+            existing_ids.add(document_id)
         await self.session.flush()
 
     async def add_new_document(self, project_id: UUID, document_id: UUID) -> None:

@@ -30,6 +30,7 @@ from app.documents.serialization.documents import (
     _anchor_pages_from_persisted_json,
 )
 from app.documents.schemas import SelectionResolveRequest
+from app.ingestion.ingest import DocumentIngestService
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
@@ -524,11 +525,106 @@ async def test_link_existing_document_is_idempotent_when_already_linked(
     assert link_count == 1
 
 
+async def test_link_existing_document_deduplicates_one_request(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{first_project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{second_project['id']}/documents/link-existing",
+        json={"document_ids": [document["id"], document["id"]]},
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [document["id"]]
+    async with session_factory() as session:
+        link_count = await session.scalar(
+            select(func.count())
+            .select_from(ProjectDocument)
+            .where(
+                ProjectDocument.project_id == UUID(second_project["id"]),
+                ProjectDocument.document_id == UUID(document["id"]),
+            )
+        )
+    assert link_count == 1
+
+
+async def test_link_existing_documents_stages_only_missing_distinct_memberships(
+    session_factory,
+    app_factory,
+) -> None:
+    project_id, linked_document_id = await app_factory.create_project_with_document()
+    new_document_id = await app_factory.create_document(
+        title="New Link",
+        original_filename="new-link.pdf",
+        status=DocumentStatus.uploaded,
+    )
+
+    async with session_factory() as session:
+        documents = await DocumentIngestService(session).link_existing_documents(
+            project_id=project_id,
+            document_ids=[
+                linked_document_id,
+                new_document_id,
+                new_document_id,
+                linked_document_id,
+            ],
+        )
+        await session.commit()
+
+    assert {document.id for document in documents} == {
+        linked_document_id,
+        new_document_id,
+    }
+    async with session_factory() as session:
+        link_count = await session.scalar(
+            select(func.count())
+            .select_from(ProjectDocument)
+            .where(ProjectDocument.project_id == project_id)
+        )
+    assert link_count == 2
+
+
+async def test_link_existing_documents_missing_id_does_not_commit_valid_link(
+    client,
+    session_factory,
+    app_factory,
+) -> None:
+    source_project_id, document_id = await app_factory.create_project_with_document()
+    target_project_id = await app_factory.create_project()
+    missing_document_id = uuid4()
+
+    response = await client.post(
+        f"/api/v1/projects/{target_project_id}/documents/link-existing",
+        json={"document_ids": [str(document_id), str(missing_document_id)]},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "document_not_found"
+    async with session_factory() as session:
+        assert await ProjectsRepository(session).has_document(
+            source_project_id,
+            document_id,
+        )
+        assert not await ProjectsRepository(session).has_document(
+            target_project_id,
+            document_id,
+        )
+
+
 async def test_link_existing_documents_service_does_not_commit_caller_session(
     session_factory,
 ) -> None:
-    from app.ingestion.ingest import DocumentIngestService
-
     async with session_factory() as session:
         project = Project(name=f"Project {uuid4()}")
         document = Document(
