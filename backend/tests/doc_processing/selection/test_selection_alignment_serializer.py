@@ -16,6 +16,8 @@ from doc_processing.layout.pdf_line_index import (
 )
 from doc_processing.selection.alignment import (
     AlignmentBuildInvariantError,
+    _MarkdownLineNumberIndex,
+    _markdown_line_number_for_char_offset,
     build_alignment_page_shard_from_fragments,
 )
 from doc_processing.selection.shards import (
@@ -32,6 +34,51 @@ _SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
     ocr_blocks_sha256="b" * 64,
     source_pdf_sha256="c" * 64,
 )
+
+
+def _reference_markdown_line_number(
+    markdown_text: str,
+    offset: int,
+    *,
+    is_end_offset: bool,
+) -> int:
+    if not markdown_text:
+        return 1
+    clamped = max(0, min(offset, len(markdown_text)))
+    if is_end_offset and clamped > 0:
+        clamped -= 1
+        while clamped > 0 and markdown_text[clamped] == "\n":
+            clamped -= 1
+    return markdown_text.count("\n", 0, clamped) + 1
+
+
+@pytest.mark.parametrize(
+    "markdown_text",
+    [
+        "",
+        "a",
+        "a\nb",
+        "\nfirst\nsecond\n",
+        "first\nsecond\n\n\n",
+        "".join(f"page {page}\n\n" for page in range(200)),
+    ],
+)
+def test_markdown_line_number_index_matches_prefix_scan_semantics(
+    markdown_text: str,
+) -> None:
+    index = _MarkdownLineNumberIndex.build(markdown_text)
+
+    for offset in range(-1, len(markdown_text) + 2):
+        for is_end_offset in (False, True):
+            assert _markdown_line_number_for_char_offset(
+                index,
+                offset,
+                is_end_offset=is_end_offset,
+            ) == _reference_markdown_line_number(
+                markdown_text,
+                offset,
+                is_end_offset=is_end_offset,
+            )
 
 
 def _line_region(global_line_index: Any, text: str) -> LineRegion:

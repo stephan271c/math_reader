@@ -24,7 +24,6 @@ from doc_processing.tex_source import (
     finalize_tex_directory,
     prepare_tex_source,
 )
-from doc_processing.arxiv import normalize_arxiv_reference
 
 
 class PersistedTexSourceInvariantError(RuntimeError):
@@ -35,8 +34,6 @@ class OptionalTexSourceFailure(RuntimeError):
     """Expected malformed-source or optional-tool failure at the app boundary."""
 
 
-_COMPILABLE_SOURCE_MAGIC_TYPES = frozenset({"gzip_tar", "tar", "gzip_tex", "tex"})
-_SHA256_LENGTH = 64
 _TEX_RESULT_CACHE_MAX_ENTRIES = 32
 
 
@@ -125,7 +122,7 @@ def _remember_prepared_tex(
 def _canonical_downloaded_source_digest(
     source: ArxivSourceIdentity,
 ) -> str | None:
-    """Return a cache digest for canonical lightweight source provenance."""
+    """Mechanically hydrate a cache digest from canonical persisted provenance."""
 
     if source.source_fetch_status in {"unavailable", "transient_failure"}:
         return None
@@ -133,40 +130,9 @@ def _canonical_downloaded_source_digest(
         raise PersistedTexSourceInvariantError(
             "Persisted arXiv source has an unsupported fetch status."
         )
-
-    try:
-        exact = normalize_arxiv_reference(f"{source.base_id}v{source.resolved_version}")
-    except ValueError as exc:
+    if source.source_sha256 is None or source.source_size is None:
         raise PersistedTexSourceInvariantError(
-            "Downloaded arXiv source provenance has an invalid exact identity."
-        ) from exc
-    if (
-        exact.requested_version is None
-        or source.resolved_arxiv_id != exact.requested_id
-        or source.abstract_url != exact.abstract_url
-        or source.pdf_url != exact.pdf_url
-        or source.source_url != exact.source_url
-        or (
-            source.requested_version is not None
-            and source.requested_version != exact.requested_version
-        )
-    ):
-        raise PersistedTexSourceInvariantError(
-            "Downloaded arXiv source provenance is not canonical and exact-versioned."
-        )
-
-    if (
-        not isinstance(source.source_size, int)
-        or source.source_size < 0
-        or not isinstance(source.source_sha256, str)
-        or len(source.source_sha256) != _SHA256_LENGTH
-        or any(
-            character not in "0123456789abcdef" for character in source.source_sha256
-        )
-        or source.source_magic_type not in _COMPILABLE_SOURCE_MAGIC_TYPES
-    ):
-        raise PersistedTexSourceInvariantError(
-            "Downloaded arXiv source provenance is incomplete or inconsistent."
+            "Downloaded arXiv source provenance is missing required source fields."
         )
     return source.source_sha256
 

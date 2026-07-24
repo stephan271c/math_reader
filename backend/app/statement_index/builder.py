@@ -67,7 +67,6 @@ class StatementRowDraft:
     equations: list[str] | None
     references: list[int]
     used_by: list[int]
-    source_resolved_statements_sha256: str | None
 
 
 @dataclass(slots=True, frozen=True)
@@ -92,7 +91,6 @@ def build_statement_row_drafts(
             statement=row,
             line_starts=line_starts,
             ocr_markdown=statement_input.ocr_markdown,
-            source_payload_hash=statement_input.app_resolved_statements.canonical_sha256,
         )
         drafts.append(draft)
     return drafts
@@ -161,7 +159,6 @@ def _build_statement_row_draft(
     statement: AppStatementRow,
     line_starts: list[int],
     ocr_markdown: str,
-    source_payload_hash: str | None,
 ) -> StatementRowDraft:
     (
         markdown_start_offset,
@@ -234,7 +231,6 @@ def _build_statement_row_draft(
         else None,
         references=list(statement.references),
         used_by=[],
-        source_resolved_statements_sha256=source_payload_hash,
     )
 
 

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from types import SimpleNamespace
 from typing import Any, cast
@@ -255,11 +253,6 @@ def test_statement_display_name_normalizes_prechange_rows_idempotently() -> None
     assert (
         statement_display_name_from_parts(expected_type, expected_author, None) == name
     )
-
-
-def _canonical_json_sha256(payload: Any) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 async def _seed_statement_index(
@@ -723,7 +716,7 @@ def test_app_resolved_statements_rejects_malformed_region_fields(
         _app_resolved(payload)
 
 
-async def test_statement_index_source_hash_uses_projected_app_payload(
+async def test_statement_index_omits_unused_source_projection_hash(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -877,9 +870,8 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
         )
         await session.commit()
 
-    assert first_hash == second_hash
-    assert first_hash == _canonical_json_sha256(_app_resolved(base_payload).as_dict())
-    assert first_hash != _canonical_json_sha256(transient_payload)
+    assert first_hash is None
+    assert second_hash is None
 
 
 def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
@@ -2762,7 +2754,7 @@ async def test_statement_search_rejects_dangling_relationship_pointers(
             )
 
 
-async def test_statement_index_hash_uses_sanitized_payload(
+async def test_statement_index_persists_sanitized_payload_without_exporting_it(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -2791,8 +2783,6 @@ async def test_statement_index_hash_uses_sanitized_payload(
     }
     app_resolved_statements = _app_resolved(payload)
     exported_projection = app_resolved_statements.as_dict()
-    expected_hash = _canonical_json_sha256(exported_projection)
-    assert app_resolved_statements.canonical_sha256 == expected_hash
 
     def reject_mutable_export(self):
         del self
@@ -2815,8 +2805,7 @@ async def test_statement_index_hash_uses_sanitized_payload(
             )
         )
         assert row is not None
-        original_hash = row.source_resolved_statements_sha256
-        assert original_hash == expected_hash
+        assert row.source_resolved_statements_sha256 is None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
         assert row.proof_pdf_regions_json == [
@@ -2840,8 +2829,7 @@ async def test_statement_index_hash_uses_sanitized_payload(
             )
         )
         assert row is not None
-        assert row.source_resolved_statements_sha256 == original_hash
-        assert row.source_resolved_statements_sha256 == expected_hash
+        assert row.source_resolved_statements_sha256 is None
 
 
 async def test_statement_index_rows_are_deleted_with_document(session_factory) -> None:

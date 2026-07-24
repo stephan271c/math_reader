@@ -28,7 +28,6 @@ from app.documents.alignment.sources import (
 )
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.db.sanitization import strip_nul_chars
 from doc_processing.layout.pdf_line_index import PdfLineIndex
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
@@ -555,9 +554,7 @@ class _PageShardProducer:
             ):
                 if self._stop.is_set():
                     break
-                # Preserve the shard JSON shape while removing DB-invalid NULs
-                # from strings at the app persistence boundary.
-                self._put(strip_nul_chars(shard))
+                self._put(shard)
         except BaseException as exc:  # pragma: no cover - defensive producer bridge
             self._put(exc)
         finally:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -48,11 +47,6 @@ from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_doc
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
-
-
-def _canonical_json_sha256(payload: object) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 class _RejectDeepcopy:
@@ -423,22 +417,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
             )
         )
         assert statement_row is not None
-        assert (
-            statement_row.source_resolved_statements_sha256
-            == _canonical_json_sha256(
-                {
-                    "statements": [
-                        {
-                            "index": 0,
-                            "type": "Theorem",
-                            "author_label": "1",
-                            "statement": "Statement text.",
-                            "references": [0],
-                        },
-                    ],
-                }
-            )
-        )
+        assert statement_row.source_resolved_statements_sha256 is None
 
 
 async def test_document_pipeline_service_reports_and_clears_statement_progress(

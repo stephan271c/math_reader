@@ -13,7 +13,7 @@ from sqlalchemy import select
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.arxiv.repository import ArxivDocumentSourceRepository, ArxivSourceIdentity
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
@@ -193,7 +193,7 @@ async def test_ordinary_pdf_document_never_constructs_aux_runner(
     )
 
 
-async def test_noncanonical_downloaded_source_never_constructs_aux_runner(
+async def test_noncanonical_downloaded_source_urls_are_mechanically_hydrated(
     session_factory,
     app_factory,
     monkeypatch,
@@ -209,19 +209,61 @@ async def test_noncanonical_downloaded_source_never_constructs_aux_runner(
         source.source_url = "https://arxiv.org/e-print/2012.40012v2"
         await session.commit()
 
-    def forbidden_compiler(*args, **kwargs):
-        raise AssertionError("noncanonical provenance reached the AUX runner")
+    expected = _tex_result()
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.compile_aux",
-        forbidden_compiler,
+        "app.ingestion.tex_source._extract_source_archive",
+        lambda *args, **kwargs: expected,
     )
 
-    with pytest.raises(
-        RuntimeError,
-        match="not canonical and exact-versioned",
-    ):
+    assert (
         await load_document_tex_result(session_factory, document_id=document_id)
+        is expected
+    )
+
+
+def _source_identity() -> ArxivSourceIdentity:
+    return ArxivSourceIdentity(
+        document_id=UUID(int=1),
+        base_id="2012.40011",
+        requested_version=None,
+        resolved_arxiv_id="2012.40011v1",
+        resolved_version=1,
+        abstract_url="https://arxiv.org/abs/2012.40011v1",
+        pdf_url="https://arxiv.org/pdf/2012.40011v1",
+        source_url="https://arxiv.org/e-print/2012.40011v1",
+        source_fetch_status="downloaded",
+        source_size=13,
+        source_magic_type="tex",
+        source_sha256="a" * 64,
+    )
+
+
+@pytest.mark.parametrize("missing_field", ["source_sha256", "source_size"])
+def test_downloaded_source_digest_requires_cache_and_currentness_fields(
+    missing_field: str,
+) -> None:
+    identity = _source_identity()
+    identity = (
+        replace(identity, source_sha256=None)
+        if missing_field == "source_sha256"
+        else replace(identity, source_size=None)
+    )
+    with pytest.raises(
+        tex_source_module.PersistedTexSourceInvariantError,
+        match="missing required source fields",
+    ):
+        tex_source_module._canonical_downloaded_source_digest(identity)
+
+
+def test_downloaded_source_digest_rejects_unsupported_status() -> None:
+    with pytest.raises(
+        tex_source_module.PersistedTexSourceInvariantError,
+        match="unsupported fetch status",
+    ):
+        tex_source_module._canonical_downloaded_source_digest(
+            replace(_source_identity(), source_fetch_status="unexpected")
+        )
 
 
 async def test_valid_exact_arxiv_source_uses_trusted_local_profile(

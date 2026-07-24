@@ -269,6 +269,7 @@ class PdfLineIndex:
     pages: list[PdfPageMeta]
     lines: list[PdfLine]
     page_to_lines: dict[int, list[int]] = field(init=False)
+    _page_by_index: dict[int, PdfPageMeta] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         page_to_lines = _validate_pdf_line_index_parts(
@@ -276,6 +277,11 @@ class PdfLineIndex:
             lines=self.lines,
         )
         object.__setattr__(self, "page_to_lines", page_to_lines)
+        object.__setattr__(
+            self,
+            "_page_by_index",
+            {page.page_index: page for page in self.pages},
+        )
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> PdfLineIndex:
@@ -311,7 +317,7 @@ class PdfLineIndex:
         positions = self.page_to_lines.get(page_index)
         if positions is None:
             raise KeyError(page_index)
-        page_meta = next(page for page in self.pages if page.page_index == page_index)
+        page_meta = self._page_by_index[page_index]
         return PdfLineIndex(
             pages=[page_meta],
             lines=[self.lines[position] for position in positions],

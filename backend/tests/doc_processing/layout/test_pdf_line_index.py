@@ -298,6 +298,40 @@ def test_pdf_line_index_direct_constructor_derives_page_to_lines() -> None:
     assert line_index.page_to_lines == {0: [0]}
 
 
+def test_pdf_line_index_page_view_preserves_multi_page_payload() -> None:
+    pages = [
+        PdfPageMeta(page_index=2, width=200.0, height=300.0),
+        PdfPageMeta(page_index=7, width=700.0, height=800.0),
+    ]
+    lines = [
+        _pdf_line(page_index=7, global_line_index=11, text="Page seven."),
+        _pdf_line(page_index=2, global_line_index=4, text="Page two."),
+    ]
+    line_index = PdfLineIndex(pages=pages, lines=lines)
+
+    assert line_index.page_view(7).to_payload() == {
+        "pages": [pages[1].to_dict()],
+        "lines": [lines[0].to_payload()],
+    }
+    assert line_index.page_view(2).to_payload() == {
+        "pages": [pages[0].to_dict()],
+        "lines": [lines[1].to_payload()],
+    }
+
+
+def test_pdf_line_index_page_view_rejects_unknown_noncontiguous_page() -> None:
+    line_index = PdfLineIndex(
+        pages=[
+            PdfPageMeta(page_index=2, width=200.0, height=300.0),
+            PdfPageMeta(page_index=7, width=700.0, height=800.0),
+        ],
+        lines=[],
+    )
+
+    with pytest.raises(KeyError, match="4"):
+        line_index.page_view(4)
+
+
 def test_pdf_line_index_payload_boundary_rejects_line_with_unknown_page() -> None:
     payload = _line_index_payload()
     payload["lines"] = [

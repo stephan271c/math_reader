@@ -9,6 +9,7 @@ unmapped lines.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -98,21 +99,56 @@ class _LineMarkdownSlice:
     sort_key: tuple[int, int, int, int]
 
 
+@dataclass(frozen=True, slots=True)
+class _MarkdownLineNumberIndex:
+    """One-pass newline index for repeated one-based line-number lookups."""
+
+    text_length: int
+    newline_offsets: tuple[int, ...]
+    newline_run_starts: tuple[int, ...]
+    newline_run_ends: tuple[int, ...]
+
+    @classmethod
+    def build(cls, markdown_text: str) -> _MarkdownLineNumberIndex:
+        newline_offsets: list[int] = []
+        newline_run_starts: list[int] = []
+        newline_run_ends: list[int] = []
+        in_newline_run = False
+        for offset, character in enumerate(markdown_text):
+            if character != "\n":
+                in_newline_run = False
+                continue
+            newline_offsets.append(offset)
+            if not in_newline_run:
+                newline_run_starts.append(offset)
+                newline_run_ends.append(offset + 1)
+                in_newline_run = True
+            else:
+                newline_run_ends[-1] = offset + 1
+        return cls(
+            text_length=len(markdown_text),
+            newline_offsets=tuple(newline_offsets),
+            newline_run_starts=tuple(newline_run_starts),
+            newline_run_ends=tuple(newline_run_ends),
+        )
+
+
 def _markdown_line_number_for_char_offset(
-    markdown_text: str,
+    line_number_index: _MarkdownLineNumberIndex,
     offset: int,
     *,
     is_end_offset: bool = False,
 ) -> int:
-    if not markdown_text:
+    if line_number_index.text_length == 0:
         return 1
 
-    clamped = max(0, min(offset, len(markdown_text)))
+    clamped = max(0, min(offset, line_number_index.text_length))
     if is_end_offset and clamped > 0:
         clamped -= 1
-        while clamped > 0 and markdown_text[clamped] == "\n":
-            clamped -= 1
-    return markdown_text.count("\n", 0, clamped) + 1
+        run_index = bisect_right(line_number_index.newline_run_starts, clamped) - 1
+        if run_index >= 0 and clamped < line_number_index.newline_run_ends[run_index]:
+            clamped = max(0, line_number_index.newline_run_starts[run_index] - 1)
+    return bisect_left(line_number_index.newline_offsets, clamped) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +552,7 @@ def _finalize_line_records(
 def _page_summary_from_lines(
     *,
     page_index: int,
-    markdown_text: str,
+    line_number_index: _MarkdownLineNumberIndex,
     lines: list[AlignmentLineJson],
 ) -> AlignmentPageSummary:
     starts: list[int] = []
@@ -567,12 +603,12 @@ def _page_summary_from_lines(
         markdown_start_offset=start_offset,
         markdown_end_offset=end_offset,
         markdown_start_line=_markdown_line_number_for_char_offset(
-            markdown_text,
+            line_number_index,
             start_offset,
             is_end_offset=False,
         ),
         markdown_end_line=_markdown_line_number_for_char_offset(
-            markdown_text,
+            line_number_index,
             end_offset,
             is_end_offset=True,
         ),
@@ -661,6 +697,7 @@ def _build_alignment_shard_for_page(
     *,
     document_id: str,
     markdown_text: str,
+    line_number_index: _MarkdownLineNumberIndex,
     ocr_blocks: OcrBlocksView,
     page_index: int,
     global_block_start: int,
@@ -707,6 +744,7 @@ def _build_alignment_shard_for_page(
             page_index=page_index,
             source_hashes=source_hashes,
             markdown_text=markdown_text,
+            line_number_index=line_number_index,
             pdf_line_index=pdf_line_index,
             fragment_spans=fragment_spans,
         ),
@@ -730,6 +768,7 @@ def iter_alignment_page_shards(
     5. attach fragment offsets to line records and emit shard JSON.
     """
     markdown_text = source.content.markdown
+    line_number_index = _MarkdownLineNumberIndex.build(markdown_text)
     ocr_blocks = source.content.borrow_blocks()
     source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
@@ -762,6 +801,7 @@ def iter_alignment_page_shards(
         shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
             markdown_text=markdown_text,
+            line_number_index=line_number_index,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
             global_block_start=_global_block_start_for_page(
@@ -785,6 +825,7 @@ def build_alignment_page_shard_from_fragments(
     markdown_text: str,
     pdf_line_index: PdfLineIndex,
     fragment_spans: list[DocumentFragmentSpan],
+    line_number_index: _MarkdownLineNumberIndex | None = None,
 ) -> AlignmentPageShard:
     """Serialize fragment spans into the stable selection page-shard contract."""
     line_records_by_index: dict[int, _BuiltAlignmentLineJson] = {}
@@ -807,9 +848,11 @@ def build_alignment_page_shard_from_fragments(
         page_index=page_index,
     )
     lines = _finalize_line_records(line_records_by_index)
+    if line_number_index is None:
+        line_number_index = _MarkdownLineNumberIndex.build(markdown_text)
     page_summary = _page_summary_from_lines(
         page_index=page_index,
-        markdown_text=markdown_text,
+        line_number_index=line_number_index,
         lines=lines,
     )
     page_meta = _required_pdf_page_meta(

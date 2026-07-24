@@ -148,7 +148,6 @@ def _document_statement_from_draft(
         equations=draft.equations,
         references=draft.references,
         used_by=draft.used_by,
-        source_resolved_statements_sha256=draft.source_resolved_statements_sha256,
     )
     statement.labels = [
         DocumentStatementLabel(

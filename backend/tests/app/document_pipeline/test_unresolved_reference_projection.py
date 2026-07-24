@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
-
 from sqlalchemy import select
 
 from app.ingestion.statements import StatementExtractionService
@@ -11,11 +8,6 @@ from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
-
-
-def _canonical_json_sha256(payload: object) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 async def test_statement_extraction_projects_unresolved_reference_losses(
@@ -71,26 +63,6 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
         config=StatementPipelineConfig(),
     )
 
-    expected_resolved_payload = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Theorem",
-                "author_label": "1",
-                "statement": "Statement text.",
-                "references": [0],
-            },
-            {
-                "index": 1,
-                "type": "Lemma",
-                "author_label": "2",
-                "statement": "Unresolved reference statement.",
-                "references": [],
-            },
-        ]
-    }
-    expected_hash = _canonical_json_sha256(expected_resolved_payload)
-
     async with session_factory() as session:
         stored = await StatementIndexService(session).list_by_document(
             document_id=document_id
@@ -110,4 +82,4 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
                 .order_by(DocumentStatement.statement_index)
             )
         ).all()
-        assert statement_hashes == [expected_hash, expected_hash]
+        assert statement_hashes == [None, None]

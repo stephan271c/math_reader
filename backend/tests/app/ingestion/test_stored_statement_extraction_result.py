@@ -78,7 +78,6 @@ def test_app_resolved_statements_detaches_from_original_pipeline_payload() -> No
         ]
     }
     result = AppResolvedStatements.from_pipeline_payload(pipeline_payload)
-    admitted_hash = result.canonical_sha256
     admitted_export = result.as_dict()
 
     statement = pipeline_payload["statements"][0]
@@ -88,7 +87,6 @@ def test_app_resolved_statements_detaches_from_original_pipeline_payload() -> No
     statement["equations"].append("y = 2")
     statement["references"][0]["resolved_index"] = 999
 
-    assert result.canonical_sha256 == admitted_hash
     assert result.as_dict() == admitted_export
     assert result.statement_rows()[0].statement_text == "Original statement."
 

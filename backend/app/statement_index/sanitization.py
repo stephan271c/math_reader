@@ -11,7 +11,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from core.digests import canonical_json_sha256
 from app.db.sanitization import strip_nul_chars
 from app.documents.regions import (
     AppLineRegion,
@@ -571,10 +570,9 @@ def _canonical_projection(
 
 @dataclass(frozen=True, slots=True, init=False)
 class AppResolvedStatements:
-    """Canonical admitted statement collection and its stable source identity."""
+    """Canonical admitted statement collection."""
 
     _statement_rows: tuple[AppStatementRow, ...]
-    _canonical_sha256: str
 
     def __init__(self) -> None:
         raise TypeError(
@@ -587,12 +585,8 @@ class AppResolvedStatements:
         """Create the app projection from raw pipeline/resolver JSON."""
 
         rows = _sanitize_resolved_statements_for_app(raw_payload)
-        projection = _canonical_projection(rows)
         instance = object.__new__(cls)
         object.__setattr__(instance, "_statement_rows", rows)
-        object.__setattr__(
-            instance, "_canonical_sha256", canonical_json_sha256(projection)
-        )
         return instance
 
     def as_dict(self) -> dict[str, Any]:
@@ -602,9 +596,3 @@ class AppResolvedStatements:
 
     def statement_rows(self) -> tuple[AppStatementRow, ...]:
         return self._statement_rows
-
-    @property
-    def canonical_sha256(self) -> str:
-        """Return the canonical identity of this sanitized app projection."""
-
-        return self._canonical_sha256

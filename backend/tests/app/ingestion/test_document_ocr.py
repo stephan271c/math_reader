@@ -940,18 +940,15 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     caller_blocks[0][0]["content"] = "mutated caller copy"
     caller_blocks.clear()
 
-    persistence_exports: list[OcrBlocksPayload] = []
     real_copy_blocks = CanonicalOcrContent.copy_blocks
 
-    def capture_persistence_export(
-        canonical_content: CanonicalOcrContent,
+    def unexpected_persistence_copy(
+        _canonical_content: CanonicalOcrContent,
     ) -> OcrBlocksPayload:
-        exported = real_copy_blocks(canonical_content)
-        persistence_exports.append(exported)
-        return exported
+        raise AssertionError("OCR persistence copied the canonical block graph")
 
     with monkeypatch.context() as context:
-        context.setattr(CanonicalOcrContent, "copy_blocks", capture_persistence_export)
+        context.setattr(CanonicalOcrContent, "copy_blocks", unexpected_persistence_copy)
         async with session_factory() as session:
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
@@ -960,8 +957,6 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
             )
             await session.commit()
 
-    assert len(persistence_exports) == 1
-    persistence_exports[0][0][0]["content"] = "mutated persistence export"
     assert real_copy_blocks(content) == expected_blocks
 
     async with session_factory() as session:

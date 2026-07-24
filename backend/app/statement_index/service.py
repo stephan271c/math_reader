@@ -24,7 +24,6 @@ from app.statement_index.repository import (
     serialize_statement_index_record,
     serialize_statement_index_records,
 )
-from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     StatementCatalogRecord,
     StatementDisplayNameRecord,
@@ -45,24 +44,6 @@ class StatementIndexService:
 
     def __init__(self, session: AsyncSession) -> None:
         self.repository = StatementIndexRepository(session)
-
-    async def replace_for_document(
-        self,
-        *,
-        document_id: UUID,
-        app_resolved_statements: AppResolvedStatements,
-        ocr_markdown: str,
-    ) -> None:
-        """Persist a sanitized statement-index projection for one document."""
-
-        await self.repository.replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=app_resolved_statements,
-            ocr_markdown=ocr_markdown,
-        )
-
-    async def delete_for_document(self, *, document_id: UUID) -> None:
-        await self.repository.delete_for_document(document_id=document_id)
 
     async def get_statement(
         self,

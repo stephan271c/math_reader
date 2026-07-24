@@ -32,6 +32,7 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
 )
+from doc_processing.selection.shards import AlignmentLineJson
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
@@ -151,7 +152,22 @@ async def _create_document_artifact_with_stale_alignment_page(
 def _test_alignment_shard(
     *,
     source_hashes: AlignmentSourceHashes,
+    generated_text: str | None = None,
 ) -> AlignmentPageShard:
+    lines: list[AlignmentLineJson] = []
+    if generated_text is not None:
+        lines.append(
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0.0, 0.0, 100.0, 20.0],
+                "text": generated_text,
+                "markdown_fragments": [],
+                "match_modes": [],
+            }
+        )
     return AlignmentPageShard(
         page_index=0,
         alignment_json={
@@ -159,10 +175,10 @@ def _test_alignment_shard(
             "source_hashes": source_hashes.as_alignment_json(),
             "page_index": 0,
             "page": {"page_index": 0, "width": 360.0, "height": 400.0},
-            "lines": [],
+            "lines": lines,
         },
         source_hashes=source_hashes,
-        pdf_line_count=0,
+        pdf_line_count=len(lines),
         mapped_line_count=0,
         markdown_start_offset=None,
         markdown_end_offset=None,
@@ -200,7 +216,10 @@ def _failing_page_shard_producer_factory(
     return Producer, instances
 
 
-def _single_shard_page_shard_producer_factory() -> Any:
+def _single_shard_page_shard_producer_factory(
+    *,
+    generated_text: str | None = None,
+) -> Any:
     class Producer:
         def __init__(self, **kwargs: Any) -> None:
             self.source = kwargs["source"]
@@ -213,7 +232,10 @@ def _single_shard_page_shard_producer_factory() -> Any:
             if self.sent:
                 return None
             self.sent = True
-            return _test_alignment_shard(source_hashes=self.source.source_hashes)
+            return _test_alignment_shard(
+                source_hashes=self.source.source_hashes,
+                generated_text=generated_text,
+            )
 
         def stop(self) -> None:
             return None
@@ -446,6 +468,54 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
             markdown_text=markdown_text,
             source_hashes=source_hashes,
         )
+
+
+async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_fixture = alignment_source_fixture("Generated text.")
+    source = AlignmentSourceSnapshot(
+        content=CanonicalOcrContent.from_admitted(
+            markdown=source_fixture.markdown_text,
+            blocks=source_fixture.ocr_blocks,
+        ),
+        source_pdf=source_fixture.source_pdf,
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="NUL boundary",
+            original_filename="nul-boundary.pdf",
+            file_size=len(source_fixture.source_pdf),
+            checksum_sha256="9" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.commit()
+        document_id = document.id
+
+    _patch_page_shard_producer(
+        monkeypatch,
+        _single_shard_page_shard_producer_factory(generated_text="Generated\x00 text"),
+    )
+    async with session_factory() as session:
+        await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            source=AlignmentPageBuildSource(
+                document_id=document_id,
+                source=source,
+                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
+            ),
+            session=session,
+        )
+
+    async with session_factory() as session:
+        page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+
+    assert page is not None
+    assert page.alignment_json["lines"][0]["text"] == "Generated text"
 
 
 async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_source(

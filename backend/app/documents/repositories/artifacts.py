@@ -265,7 +265,7 @@ class DocumentArtifactRepository:
         values = {
             "source_pdf": source.source_pdf,
             "ocr_markdown": source.content.markdown,
-            "ocr_blocks_json": source.content.copy_blocks(),
+            "ocr_blocks_json": source.content.borrow_blocks(),
             "pdf_line_index_json": pdf_line_index.to_payload(),
             "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
             "pdf_line_index_source_pdf_sha256": (source_hashes.source_pdf_sha256),
