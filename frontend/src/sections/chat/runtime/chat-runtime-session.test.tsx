@@ -1059,7 +1059,7 @@ test(
 );
 
 test(
-  "explicit Stop reaches the exact backend stream before detaching locally",
+  "explicit Stop reaches the thread-owned backend lifecycle before detaching locally",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -1087,13 +1087,11 @@ test(
     );
     await waitForStopped(runtime, [threadA]);
 
-    assert.deepEqual(harness.stopRequests, [
-      { streamId: `stream-${threadA}`, threadId: threadA },
-    ]);
+    assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
     assert.ok(harness.aborted.has(threadA));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.ok(
-      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+      harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
     const expected = expectedSettlementInvalidations(
@@ -1112,7 +1110,7 @@ test(
 );
 
 test(
-  "explicit Stop waits for delayed POST headers before server cancellation",
+  "explicit Stop reaches the backend before delayed POST headers",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -1131,20 +1129,16 @@ test(
     fireEvent.click(
       within(harness.container).getByRole("button", { name: "Stop" }),
     );
-    assert.deepEqual(harness.stopRequests, []);
-    assert.equal(runtime.observation.getThread(threadA).isRunning, true);
-
-    await act(async () => harness.releaseStreamResponse());
     await waitFor(
       () => assert.equal(harness.stopRequests.length, 1),
       boundedWait,
     );
+    assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
+    await act(async () => harness.releaseStreamResponse());
     await waitForStopped(runtime, [threadA]);
-    assert.deepEqual(harness.stopRequests, [
-      { streamId: `stream-${threadA}`, threadId: threadA },
-    ]);
+    await waitFor(() => assert.ok(harness.aborted.has(threadA)), boundedWait);
     assert.ok(
-      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+      harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
   },
@@ -1181,13 +1175,11 @@ test(
       /may still be running on the server/i,
     );
     await waitForStopped(runtime, [threadA]);
-    assert.deepEqual(harness.stopRequests, [
-      { streamId: `stream-${threadA}`, threadId: threadA },
-    ]);
+    assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
     assert.ok(harness.aborted.has(threadA));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.ok(
-      harness.events.indexOf(`stop:${threadA}:stream-${threadA}`) <
+      harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
     await waitFor(() => {

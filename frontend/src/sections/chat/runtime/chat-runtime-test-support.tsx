@@ -569,7 +569,7 @@ export type RuntimeHarness = Readonly<{
   stream: (threadId: string) => ControlledStream;
   streamBodies: ChatStreamRequest[];
   streams: Map<string, ControlledStream>;
-  stopRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
+  stopRequests: Array<Readonly<{ threadId: string }>>;
   workspaceCaptureCount: () => number;
 }>;
 
@@ -658,8 +658,7 @@ export function renderRuntimeHarness(
       threadId: string;
     }>
   > = [];
-  const stopRequests: Array<Readonly<{ streamId: string; threadId: string }>> =
-    [];
+  const stopRequests: Array<Readonly<{ threadId: string }>> = [];
   const streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   > = [];
@@ -814,6 +813,9 @@ export function renderRuntimeHarness(
     );
     const retainedStreamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/streams\/([^/]+)$/,
+    );
+    const activeStreamMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/active-stream$/,
     );
     const threadMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)$/,
@@ -1012,10 +1014,10 @@ export function renderRuntimeHarness(
       }
       return response;
     }
-    if (request.method === "DELETE" && retainedStreamMatch) {
-      const [, threadId, streamId] = retainedStreamMatch;
-      stopRequests.push({ streamId, threadId });
-      events.push(`stop:${threadId}:${streamId}`);
+    if (request.method === "DELETE" && activeStreamMatch) {
+      const [, threadId] = activeStreamMatch;
+      stopRequests.push({ threadId });
+      events.push(`stop:${threadId}`);
       const configured = options.stopResponse ?? { status: 204 };
       return new Response(configured.body ?? null, {
         headers: configured.headers,

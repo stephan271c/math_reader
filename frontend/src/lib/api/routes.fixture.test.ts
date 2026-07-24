@@ -82,25 +82,34 @@ test("fixture matcher keeps thread list and ensure routes explicit", () => {
   );
 });
 
-test("fixture matcher disambiguates resume and stop for one stream URL", () => {
-  const path = buildApiPath(apiRoutes.resumeChatResponseStream, {
+test("fixture matcher keeps exact resume and thread-owned Stop distinct", () => {
+  const resumePath = buildApiPath(apiRoutes.resumeChatResponseStream, {
     thread_id: "thread-1",
     stream_id: "stream-1",
   });
+  const stopPath = buildApiPath(apiRoutes.stopActiveChatResponseStream, {
+    thread_id: "thread-1",
+  });
 
   assert.deepEqual(
-    matchApiRoute(mockContext("GET", path), apiRoutes.resumeChatResponseStream),
+    matchApiRoute(
+      mockContext("GET", resumePath),
+      apiRoutes.resumeChatResponseStream,
+    ),
     { threadId: "thread-1", streamId: "stream-1" },
   );
   assert.equal(
-    matchApiRoute(mockContext("GET", path), apiRoutes.stopChatResponseStream),
+    matchApiRoute(
+      mockContext("GET", stopPath),
+      apiRoutes.stopActiveChatResponseStream,
+    ),
     null,
   );
   assert.deepEqual(
     matchApiRoute(
-      mockContext("DELETE", path),
-      apiRoutes.stopChatResponseStream,
+      mockContext("DELETE", stopPath),
+      apiRoutes.stopActiveChatResponseStream,
     ),
-    { threadId: "thread-1", streamId: "stream-1" },
+    { threadId: "thread-1" },
   );
 });

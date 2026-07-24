@@ -415,20 +415,18 @@ async def resume_chat_response_stream(
 
 
 @router.delete(
-    "/chat/threads/{thread_id}/streams/{stream_id}",
-    operation_id="stopChatResponseStream",
+    "/chat/threads/{thread_id}/active-stream",
+    operation_id="stopActiveChatResponseStream",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def stop_chat_response_stream(
+async def stop_active_chat_response_stream(
     thread_id: UUID,
-    stream_id: UUID,
     request: Request,
 ) -> Response:
-    """Cancel and await only the exact active producer addressed by the user."""
+    """Cancel and await the lifecycle active when this request is handled."""
 
-    await get_retained_chat_run_manager(request).cancel(
+    await get_retained_chat_run_manager(request).cancel_active(
         thread_id=thread_id,
-        stream_id=stream_id,
         request_id=require_request_id(request),
     )
     # Stop deliberately exposes no race winner: canonical history answers whether

@@ -3376,6 +3376,60 @@ export type UpdateChatThreadResponses = {
 
 export type UpdateChatThreadResponse = UpdateChatThreadResponses[keyof UpdateChatThreadResponses];
 
+export type StopActiveChatResponseStreamData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/active-stream';
+};
+
+export type StopActiveChatResponseStreamErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type StopActiveChatResponseStreamError = StopActiveChatResponseStreamErrors[keyof StopActiveChatResponseStreamErrors];
+
+export type StopActiveChatResponseStreamResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type StopActiveChatResponseStreamResponse = StopActiveChatResponseStreamResponses[keyof StopActiveChatResponseStreamResponses];
+
 export type ListChatThreadMessagesData = {
     body?: never;
     path: {
@@ -3546,64 +3600,6 @@ export type StreamChatResponseResponses = {
      */
     200: unknown;
 };
-
-export type StopChatResponseStreamData = {
-    body?: never;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-        /**
-         * Stream Id
-         */
-        stream_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}';
-};
-
-export type StopChatResponseStreamErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type StopChatResponseStreamError = StopChatResponseStreamErrors[keyof StopChatResponseStreamErrors];
-
-export type StopChatResponseStreamResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type StopChatResponseStreamResponse = StopChatResponseStreamResponses[keyof StopChatResponseStreamResponses];
 
 export type ResumeChatResponseStreamData = {
     body?: never;

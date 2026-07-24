@@ -630,31 +630,24 @@ class RetainedChatRunManager:
         )
         return reader
 
-    async def cancel(
+    async def cancel_active(
         self,
         *,
         thread_id: UUID,
-        stream_id: UUID,
         request_id: str | None = None,
     ) -> RetainedChatRunOutcome | None:
-        """Cancel the exact producer and return its retained-delivery outcome."""
+        """Cancel and await the lifecycle active for a canonical thread."""
 
         async with self._changed:
-            run = self._runs_by_stream.get(stream_id)
-            if run is None or run.thread_id != thread_id:
-                run = None
-                outcome = None
-            elif run.phase is _RetainedChatRunPhase.TERMINAL:
-                outcome = run.delivery_outcome
+            run = self._active_by_thread.get(thread_id)
+            if run is None:
+                settlement = None
             else:
-                outcome = None
                 run.request_cancellation(
                     RetainedChatRunSettlementReason.EXPLICIT_STOP,
-                    include_preparation=False,
+                    include_preparation=True,
                 )
                 settlement = run.settled
-            if run is None or outcome is not None:
-                settlement = None
             lifecycle_metrics = self._lifecycle_metrics_locked()
 
         _log_retained_lifecycle(
@@ -663,7 +656,7 @@ class RetainedChatRunManager:
             request_id=request_id,
             parent_request_id=run.request_id if run is not None else None,
             thread_id=thread_id,
-            stream_id=stream_id,
+            stream_id=run.stream_id if run is not None else None,
             lifecycle_metrics=lifecycle_metrics,
         )
 
@@ -675,13 +668,15 @@ class RetainedChatRunManager:
             outcome = await asyncio.shield(settlement)
             async with self._changed:
                 lifecycle_metrics = self._lifecycle_metrics_locked()
+        else:
+            outcome = None
         _log_retained_lifecycle(
             event="stop_settled",
             run=run,
             request_id=request_id,
             parent_request_id=run.request_id if run is not None else None,
             thread_id=thread_id,
-            stream_id=stream_id,
+            stream_id=run.stream_id if run is not None else None,
             lifecycle_metrics=lifecycle_metrics,
             delivery_outcome=outcome.value if outcome is not None else "absent",
         )

@@ -258,9 +258,8 @@ async def test_cancelled_lifecycle_logs_identify_the_owner_action(
     admitted = await _start(manager, prepared, blocked)
     await anext(admitted.reader)
     if action == "stop":
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
             request_id="req-stop",
         )
     elif action == "delete":
@@ -360,11 +359,10 @@ async def test_completion_failure_and_cancellation_wake_readers() -> None:
         ).encode()
     )
     assert (
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=complete_prepared.thread_id,
-            stream_id=complete.stream_id,
         )
-        is RetainedChatRunOutcome.COMPLETED
+        is None
     )
 
     async def failed(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
@@ -402,9 +400,8 @@ async def test_completion_failure_and_cancellation_wake_readers() -> None:
         stream_id=cancelled.stream_id,
     )
     assert attached is not None
-    outcome = await manager.cancel(
+    outcome = await manager.cancel_active(
         thread_id=cancelled_prepared.thread_id,
-        stream_id=cancelled.stream_id,
     )
     assert outcome is RetainedChatRunOutcome.CANCELLED
     assert await _bytes(cancelled.reader) == b""
@@ -444,9 +441,8 @@ async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
     reader_task = asyncio.create_task(_bytes(admitted.reader))
     await asyncio.wait_for(settlement_entered.wait(), timeout=1)
     stop_task = asyncio.create_task(
-        manager.cancel(
+        manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
     )
 
@@ -477,9 +473,8 @@ async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
         await _start(manager, _prepared(prepared.thread_id), completed)
     with pytest.raises(RuntimeError, match="settlement invariant"):
         await asyncio.wait_for(
-            manager.cancel(
+            manager.cancel_active(
                 thread_id=prepared.thread_id,
-                stream_id=admitted.stream_id,
             ),
             timeout=1,
         )
@@ -536,9 +531,8 @@ async def test_producer_exit_before_settlement_fails_every_waiter_closed(
         await asyncio.wait_for(reader_task, timeout=1)
     await admitted.reader.aclose()
     stop_task = asyncio.create_task(
-        manager.cancel(
+        manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
     )
     with pytest.raises(RetainedChatRunInvariantError) as stop_failure:
@@ -796,9 +790,8 @@ async def test_prepublication_manager_failure_retains_accounting_and_ownership_o
         prune_calls,
     ) == snapshot
     with pytest.raises(RuntimeError) as stop_failure:
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
     assert stop_failure.value is pruning_error
     await admitted.reader.aclose()
@@ -1085,9 +1078,8 @@ async def test_cancellation_reports_completion_when_stream_commit_won() -> None:
     assert await anext(admitted.reader)
     await asyncio.wait_for(persistence_started.wait(), timeout=1)
     assert (
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
         is RetainedChatRunOutcome.COMPLETED
     )
@@ -1110,9 +1102,8 @@ async def test_immediate_stop_awaits_run_settlement_before_producer_starts() -> 
     admitted = await _start(manager, prepared, stream)
 
     assert (
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
         is RetainedChatRunOutcome.CANCELLED
     )
@@ -1170,9 +1161,8 @@ async def test_stop_after_commit_waits_for_terminal_append(
     )
     await append_entered.wait()
     stop_task = asyncio.create_task(
-        manager.cancel(
+        manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
     )
     await stop_requested.wait()
@@ -1415,7 +1405,7 @@ async def test_quiescence_timeout_leaves_stubborn_producer_indexed(
     await manager.shutdown()
 
 
-async def test_stop_delete_race_shares_settlement_and_stale_stop_spares_replacement() -> (
+async def test_stop_delete_race_shares_settlement_and_delayed_stop_targets_replacement() -> (
     None
 ):
     manager = RetainedChatRunManager(_PreparationAuthority())
@@ -1430,9 +1420,8 @@ async def test_stop_delete_race_shares_settlement_and_stale_stop_spares_replacem
     assert await anext(admission.reader)
 
     stop = asyncio.create_task(
-        manager.cancel(
+        manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admission.stream_id,
         )
     )
 
@@ -1463,15 +1452,70 @@ async def test_stop_delete_race_shares_settlement_and_stale_stop_spares_replacem
     )
     assert await anext(replacement.reader)
     assert (
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admission.stream_id,
         )
-        is None
+        is RetainedChatRunOutcome.CANCELLED
     )
-    assert await manager.is_thread_active(prepared.thread_id)
+    assert not await manager.is_thread_active(prepared.thread_id)
     release_replacement.set()
-    await _bytes(replacement.reader)
+    assert await _bytes(replacement.reader) == b""
+    await manager.shutdown()
+
+
+async def test_stop_cancels_blocked_preparation_and_releases_thread_reservation() -> (
+    None
+):
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    thread_id = uuid4()
+    project_id = uuid4()
+    preparation_entered = asyncio.Event()
+    preparation_cancelled = asyncio.Event()
+    producer_starts = 0
+
+    async def blocked_prepare(_session: AsyncSession) -> PreparedChatRun:
+        preparation_entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            preparation_cancelled.set()
+        raise AssertionError("blocked preparation unexpectedly resumed")
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        nonlocal producer_starts
+        producer_starts += 1
+        yield StartChunk(messageId=str(uuid4()))
+
+    admission = asyncio.create_task(
+        manager.start(
+            thread_id=thread_id,
+            project_id=project_id,
+            request_id=f"req-{thread_id}",
+            prepare=blocked_prepare,
+            stream_factory=_managed_stream_factory(stream),
+        )
+    )
+    await asyncio.wait_for(preparation_entered.wait(), timeout=1)
+
+    assert (
+        await manager.cancel_active(thread_id=thread_id)
+        is RetainedChatRunOutcome.CANCELLED
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await admission
+    assert preparation_cancelled.is_set()
+    assert producer_starts == 0
+    assert not await manager.is_thread_active(thread_id)
+
+    followup = await _start(
+        manager,
+        _prepared(thread_id, project_id=project_id),
+        stream,
+    )
+    await _bytes(followup.reader)
+    assert producer_starts == 1
     await manager.shutdown()
 
 
@@ -1577,9 +1621,8 @@ async def test_terminal_pruning_never_removes_active_stream(
     release.set()
     await asyncio.gather(_bytes(admitted.reader), _bytes(replay))
     assert (
-        await manager.cancel(
+        await manager.cancel_active(
             thread_id=prepared.thread_id,
-            stream_id=admitted.stream_id,
         )
         is None
     )

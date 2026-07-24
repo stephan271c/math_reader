@@ -110,25 +110,6 @@ test("blocked session storage retains the mounted runtime's in-memory ID", () =>
   }
 });
 
-test("Stop can wait for the current POST to publish its stream ID", async () => {
-  window.sessionStorage.clear();
-  const storage = createThreadResumableStorage(() => ({
-    apiUrl,
-    threadId: threadA,
-  }));
-  const signal = new AbortController().signal;
-  const scope = { apiUrl, threadId: threadA };
-  storage.beginStreamIdCapture(scope);
-  const pendingIdentity = storage.waitForActiveStream(signal);
-  storage.setStreamId("delayed-header-stream");
-
-  assert.deepEqual(await pendingIdentity, {
-    scope,
-    streamId: "delayed-header-stream",
-  });
-  storage.clear();
-});
-
 test("overlapping stream ID capture fails with a fixed invariant", () => {
   window.sessionStorage.clear();
   const scopeA = { apiUrl, threadId: threadA };
@@ -155,22 +136,16 @@ test("overlapping stream ID capture fails with a fixed invariant", () => {
   storage.clear();
 });
 
-test("headerless capture settles waiters but retains its owner until clear", async () => {
+test("headerless capture retains its owner until clear", () => {
   window.sessionStorage.clear();
   const scopeA = { apiUrl, threadId: threadA };
   const scopeB = { apiUrl, threadId: threadB };
   let visibleScope: ResumableChatScope | null = scopeA;
   const storage = createThreadResumableStorage(() => visibleScope);
-  const signal = new AbortController().signal;
-
-  assert.equal(await storage.waitForActiveStream(signal), null);
   storage.beginStreamIdCapture(scopeA);
-  const pendingIdentity = storage.waitForActiveStream(signal);
   visibleScope = scopeB;
   storage.settleStreamIdCapture();
 
-  assert.equal(await pendingIdentity, null);
-  assert.equal(await storage.waitForActiveStream(signal), null);
   assert.deepEqual(storage.getSubmissionScope(), scopeA);
   assert.throws(
     () => storage.setStreamId("late-stream"),

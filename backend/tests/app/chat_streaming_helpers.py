@@ -8,18 +8,25 @@ from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import Request
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.routes import stream_chat_response
 from app.chat.runs.retained import RetainedChatRunAdmission
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.schemas import ChatStreamRequest
 from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.db.session import get_session_factory
+from app.observability.models import ObservabilityEvent
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
@@ -115,6 +122,57 @@ async def _create_chat_thread(
     return response.json()
 
 
+def _submit_body(
+    thread_id: str,
+    text: str,
+    *,
+    message_id=None,
+    **extra,
+) -> dict[str, object]:
+    return {
+        "id": thread_id,
+        "trigger": "submit-message",
+        "message": {
+            "id": str(message_id or uuid4()),
+            "role": "user",
+            "parts": [{"type": "text", "text": text}],
+        },
+        "selections": [],
+        "workspaceState": {
+            "openDocumentIds": [],
+            "activeDocumentId": None,
+            "pageByDocumentId": {},
+        },
+        **extra,
+    }
+
+
+async def _new_thread(client, name: str) -> dict:
+    project = (await client.post("/api/v1/projects", json={"name": name})).json()
+    return await _create_chat_thread(client, project["id"])
+
+
+async def _messages(client, thread_id: str) -> list[dict]:
+    response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    assert response.status_code == 200
+    return response.json()
+
+
+async def _chat_stream_timing_events(
+    session_factory: async_sessionmaker[AsyncSession],
+    thread_id: UUID,
+) -> list[ObservabilityEvent]:
+    async with session_factory() as session:
+        return list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "chat.stream",
+                    ObservabilityEvent.thread_id == thread_id,
+                )
+            )
+        )
+
+
 async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
     if task is None:
         return
@@ -128,6 +186,32 @@ async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
         await task
     if settlement_timed_out:
         raise AssertionError("cancelled task did not settle within 1 second")
+
+
+async def _direct_stream_response(app, body: dict[str, object]):
+    request = Request({"type": "http", "app": app, "headers": []})
+    request.state.request_id = f"req-{body['id']}"
+    async with get_session_factory()() as session:
+        return await stream_chat_response(
+            thread_id=UUID(str(body["id"])),
+            payload=ChatStreamRequest.model_validate(body),
+            request=request,
+            session=session,
+        )
+
+
+def _direct_request(app, *, request_id: str = "req-lifecycle") -> Request:
+    request = Request({"type": "http", "app": app, "headers": []})
+    request.state.request_id = request_id
+    return request
+
+
+async def _never_receive():
+    await asyncio.Event().wait()
+
+
+async def _discard_send(_message) -> None:
+    return None
 
 
 async def _start_test_retained_run(

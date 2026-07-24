@@ -215,7 +215,7 @@ export class ResumableChatSession {
       this.#storage.getSubmissionScope() ??
       initialIdentity?.scope ??
       this.#settlementScope;
-    let stoppedIdentity = initialIdentity;
+    this.#settlementScope ??= scope;
     let outcome: ChatStopOutcome = "unconfirmed";
     if (scope) {
       const timeoutController = new AbortController();
@@ -224,26 +224,18 @@ export class ResumableChatSession {
         this.#stopTimeoutMs,
       );
       try {
-        stoppedIdentity = await this.#storage.waitForActiveStream(
-          timeoutController.signal,
-        );
-        if (stoppedIdentity && !timeoutController.signal.aborted) {
-          const response = await this.#fetch(
-            this.#streamUrl(stoppedIdentity.scope, stoppedIdentity.streamId),
-            {
-              method: "DELETE",
-              signal: timeoutController.signal,
-            },
+        const response = await this.#fetch(this.#activeStreamUrl(scope), {
+          method: "DELETE",
+          signal: timeoutController.signal,
+        });
+        if (response.ok) {
+          outcome = "stopped";
+        } else {
+          const sanitized = await sanitizeChatTransportResponse(response);
+          logApiError(
+            "Failed to stop chat response",
+            new Error(await sanitized.text()),
           );
-          if (response.ok) {
-            outcome = "stopped";
-          } else {
-            const sanitized = await sanitizeChatTransportResponse(response);
-            logApiError(
-              "Failed to stop chat response",
-              new Error(await sanitized.text()),
-            );
-          }
         }
       } catch (error) {
         logApiError("Failed to stop chat response", error);
@@ -258,7 +250,7 @@ export class ResumableChatSession {
     } finally {
       // Cancellation and durable completion race, so Stop always reloads the
       // canonical SQL history regardless of which outcome won.
-      this.#settleScope(stoppedIdentity?.scope ?? scope);
+      this.#settleScope(scope);
     }
     return outcome;
   }
@@ -415,7 +407,7 @@ export class ResumableChatSession {
     // active identity that refresh recovery still needs.
     this.#cancelTerminalObservation();
     this.#storage.clear();
-    if (scope) {
+    if (scope && this.#settlementScope) {
       this.#ports.settleCanonicalHistory(scope.threadId, {
         anchorMutationScope:
           this.#settlementAnchorMutationScope ??
@@ -436,6 +428,10 @@ export class ResumableChatSession {
 
   #streamUrl(scope: ResumableChatScope, streamId: string): string {
     return `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/streams/${encodeURIComponent(streamId)}`;
+  }
+
+  #activeStreamUrl(scope: ResumableChatScope): string {
+    return `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/active-stream`;
   }
 }
 

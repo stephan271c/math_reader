@@ -23,7 +23,7 @@ import type {
   RetryDocumentOcrData,
   SaveAnnotatedDocumentPdfData,
   StreamChatResponseData,
-  StopChatResponseStreamData,
+  StopActiveChatResponseStreamData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -210,10 +210,10 @@ export const apiRoutes = {
     "GET",
     "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
   )({ thread_id: "threadId", stream_id: "streamId" }),
-  stopChatResponseStream: route<StopChatResponseStreamData>(
+  stopActiveChatResponseStream: route<StopActiveChatResponseStreamData>(
     "DELETE",
-    "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
-  )({ thread_id: "threadId", stream_id: "streamId" }),
+    "/api/v1/chat/threads/{thread_id}/active-stream",
+  )({ thread_id: "threadId" }),
   forkChatThreadAtMessage: route<ForkChatThreadAtMessageData>(
     "POST",
     "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",

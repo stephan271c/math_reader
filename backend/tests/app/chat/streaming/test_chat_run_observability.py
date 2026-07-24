@@ -32,7 +32,12 @@ from app.chat.runs.retained import (
     RetainedChatRunOutcome,
 )
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
-from app.chat.streaming.protocol import ErrorChunk, encode_ui_done, encode_ui_sse_chunk
+from app.chat.streaming.protocol import (
+    ErrorChunk,
+    FinishChunk,
+    encode_ui_done,
+    encode_ui_sse_chunk,
+)
 from app.chat.streaming.response import stream_chat_run
 from app.core.config import Settings
 from app.observability.contracts import (
@@ -518,7 +523,7 @@ async def _run_managed_timing_case(
     monkeypatch: pytest.MonkeyPatch,
     limits: RetainedChatRunLimits | None = None,
     stop_before_completion: bool = False,
-) -> RetainedChatRunOutcome:
+) -> tuple[bytes, RetainedChatRunOutcome | None]:
     prepared = _managed_prepared()
 
     class _PreparationAuthority:
@@ -570,19 +575,14 @@ async def _run_managed_timing_case(
                 name="managed-timing-reader",
             )
             await stream.iteration_started.wait()
-            outcome = await manager.cancel(
+            outcome = await manager.cancel_active(
                 thread_id=prepared.thread_id,
-                stream_id=admitted.stream_id,
             )
-            await drain_task
+            streamed_bytes = await drain_task
         else:
-            await _drain_reader(admitted.reader)
-            outcome = await manager.cancel(
-                thread_id=prepared.thread_id,
-                stream_id=admitted.stream_id,
-            )
-        assert outcome is not None
-        return outcome
+            streamed_bytes = await _drain_reader(admitted.reader)
+            outcome = None
+        return streamed_bytes, outcome
     finally:
         if drain_task is not None and not drain_task.done():
             drain_task.cancel()
@@ -592,6 +592,21 @@ async def _run_managed_timing_case(
 
 async def _drain_reader(reader) -> bytes:
     return b"".join([chunk async for chunk in reader])
+
+
+def _assert_failed_terminal_delivery(streamed_bytes: bytes) -> None:
+    terminal = (
+        encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+        + encode_ui_done()
+    ).encode()
+    assert streamed_bytes.endswith(terminal)
+
+
+def _assert_completed_terminal_delivery(streamed_bytes: bytes) -> None:
+    terminal = (
+        encode_ui_sse_chunk(FinishChunk(finishReason="stop")) + encode_ui_done()
+    ).encode()
+    assert streamed_bytes.endswith(terminal)
 
 
 def _assert_one_timing(
@@ -619,7 +634,7 @@ async def test_retained_buffer_failure_survives_nested_close_cancellation(
     recorder = _TimingRecorder()
     stream = _CloseCancelledAgentStream("provider response " * 200)
 
-    outcome = await _run_managed_timing_case(
+    streamed_bytes, _ = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
@@ -628,7 +643,7 @@ async def test_retained_buffer_failure_survives_nested_close_cancellation(
         ),
     )
 
-    assert outcome is RetainedChatRunOutcome.FAILED
+    _assert_failed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
     _assert_one_timing(
         recorder,
@@ -643,13 +658,13 @@ async def test_provider_failure_survives_nested_close_cancellation(
     recorder = _TimingRecorder()
     stream = _ProviderFailedCloseCancelledStream()
 
-    outcome = await _run_managed_timing_case(
+    streamed_bytes, _ = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
     )
 
-    assert outcome is RetainedChatRunOutcome.FAILED
+    _assert_failed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
     _assert_one_timing(recorder, status="failed", error_type="RuntimeError")
 
@@ -660,7 +675,7 @@ async def test_explicit_stop_before_commit_stays_cancelled(
     recorder = _TimingRecorder()
     stream = _BlockingAgentStream()
 
-    outcome = await _run_managed_timing_case(
+    _, outcome = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
@@ -678,13 +693,13 @@ async def test_cleanup_cancellation_after_durable_commit_stays_completed(
     recorder = _TimingRecorder()
     stream = _CloseCancelledAgentStream()
 
-    outcome = await _run_managed_timing_case(
+    streamed_bytes, _ = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
     )
 
-    assert outcome is RetainedChatRunOutcome.COMPLETED
+    _assert_completed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
     _assert_one_timing(recorder, status="completed", error_type=None)
 
@@ -700,13 +715,13 @@ async def test_close_failure_or_timeout_preserves_completed_timing(
     recorder = _TimingRecorder()
     stream = stream_type()
 
-    outcome = await _run_managed_timing_case(
+    streamed_bytes, _ = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
     )
 
-    assert outcome is RetainedChatRunOutcome.COMPLETED
+    _assert_completed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
     _assert_one_timing(recorder, status="completed", error_type=None)
     assert not [
@@ -727,13 +742,13 @@ async def test_observability_failure_or_timeout_cannot_block_settlement(
     recorder = recorder_type()
     stream = _CompletedAgentStream()
 
-    outcome = await _run_managed_timing_case(
+    streamed_bytes, _ = await _run_managed_timing_case(
         stream=stream,
         recorder=recorder,
         monkeypatch=monkeypatch,
     )
 
-    assert outcome is RetainedChatRunOutcome.COMPLETED
+    _assert_completed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
     assert recorder.attempts == 1
     assert recorder.records == []

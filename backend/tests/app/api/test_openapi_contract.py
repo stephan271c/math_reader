@@ -153,8 +153,8 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "resumeChatResponseStream",
         (
             "delete",
-            "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
-        ): "stopChatResponseStream",
+            "/api/v1/chat/threads/{thread_id}/active-stream",
+        ): "stopActiveChatResponseStream",
         (
             "post",
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
@@ -222,7 +222,7 @@ def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
 
     stop_responses = _operation(
         openapi_schema,
-        "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+        "/api/v1/chat/threads/{thread_id}/active-stream",
         "delete",
     )["responses"]
     assert "content" not in stop_responses["204"]

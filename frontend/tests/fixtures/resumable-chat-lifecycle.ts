@@ -454,7 +454,7 @@ export async function setupResumableChatLifecycleMocks(
         if (
           matchApiRoute(context, apiRoutes.streamChatResponse) ||
           matchApiRoute(context, apiRoutes.resumeChatResponseStream) ||
-          matchApiRoute(context, apiRoutes.stopChatResponseStream)
+          matchApiRoute(context, apiRoutes.stopActiveChatResponseStream)
         ) {
           await context.route.continue();
           return true;

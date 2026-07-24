@@ -35,9 +35,6 @@ export type ThreadResumableStorage = ResumableClientStorage &
     hasRefreshRecoveryCandidate: () => boolean;
     settleNaturalCompletion: (identity: ResumableChatStreamIdentity) => void;
     settleStreamIdCapture: () => void;
-    waitForActiveStream: (
-      signal: AbortSignal,
-    ) => Promise<ResumableChatStreamIdentity | null>;
   }>;
 
 type StreamStorageOwner = Readonly<{
@@ -76,27 +73,16 @@ export function createThreadResumableStorage(
   let captureState: StreamCaptureState = { state: "idle" };
   let refreshCandidate: ResumableChatStreamIdentity | null = null;
   let refreshRecoveryArmed = false;
-  const streamWaiters = new Set<
-    (identity: ResumableChatStreamIdentity | null) => void
-  >();
 
   const ownerForScope = (scope: ResumableChatScope): StreamStorageOwner => ({
     key: resumableChatStorageKey(scope),
     scope,
   });
 
-  const settleStreamWaiters = (
-    identity: ResumableChatStreamIdentity | null,
-  ) => {
-    for (const resolve of streamWaiters) resolve(identity);
-    streamWaiters.clear();
-  };
-
   const clearCapture = () => {
     const owner = captureState.state === "idle" ? null : captureState.owner;
     refreshCandidate = null;
     captureState = { state: "idle" };
-    settleStreamWaiters(null);
     if (!owner) return;
     memoryByKey.delete(owner.key);
     const storage = sessionStorageOrNull();
@@ -175,7 +161,6 @@ export function createThreadResumableStorage(
       const identity = { scope: owner.scope, streamId };
       captureState = { state: "active", owner, identity };
       memoryByKey.set(owner.key, streamId);
-      settleStreamWaiters(identity);
       const storage = sessionStorageOrNull();
       if (!storage) return;
       try {
@@ -206,23 +191,6 @@ export function createThreadResumableStorage(
           owner: captureState.owner,
         };
       }
-      settleStreamWaiters(null);
-    },
-    waitForActiveStream(signal) {
-      const current = readCurrent();
-      if (current || captureState.state !== "capturing" || signal.aborted) {
-        return Promise.resolve(current);
-      }
-      return new Promise((resolve) => {
-        const settle = (identity: ResumableChatStreamIdentity | null) => {
-          signal.removeEventListener("abort", handleAbort);
-          streamWaiters.delete(settle);
-          resolve(identity);
-        };
-        const handleAbort = () => settle(null);
-        streamWaiters.add(settle);
-        signal.addEventListener("abort", handleAbort, { once: true });
-      });
     },
   };
 }

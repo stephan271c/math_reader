@@ -806,7 +806,7 @@ test("resume and ordinary POST failures expose only sanitized errors", async (t)
   assert.deepEqual(submissions, [scope]);
 });
 
-test("Stop sends the exact DELETE before local detach and always settles", async () => {
+test("Stop sends the thread-addressed DELETE before local detach and always settles", async () => {
   window.sessionStorage.clear();
   window.sessionStorage.setItem(storageKey(), "stream/a b");
   const events: string[] = [];
@@ -818,7 +818,7 @@ test("Stop sends the exact DELETE before local detach and always settles", async
 
   assert.equal(await session.stop(() => events.push("detach")), "stopped");
   assert.deepEqual(events, [
-    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/stream%2Fa%20b`,
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
     "detach",
     threadId,
   ]);
@@ -841,14 +841,14 @@ test("unconfirmed Stop still detaches, clears, and settles", async (t) => {
 
   assert.equal(await session.stop(() => events.push("detach")), "unconfirmed");
   assert.deepEqual(events, [
-    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/rejected-stream`,
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
     "detach",
     threadId,
   ]);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
 });
 
-test("delayed scope A header and Stop retain A after visible scope becomes B", async () => {
+test("Stop addresses captured scope A immediately after visible scope becomes B", async () => {
   window.sessionStorage.clear();
   const events: string[] = [];
   let releasePost!: (response: Response) => void;
@@ -866,7 +866,7 @@ test("delayed scope A header and Stop retain A after visible scope becomes B", a
       markPostStarted();
       return pendingPost;
     }
-    assert.equal(window.sessionStorage.getItem(storageKey()), "delayed-stream");
+    assert.equal(window.sessionStorage.getItem(storageKey()), null);
     assert.equal(
       window.sessionStorage.getItem(storageKeyB()),
       "unrelated-stream-b",
@@ -880,26 +880,64 @@ test("delayed scope A header and Stop retain A after visible scope becomes B", a
   window.sessionStorage.setItem(storageKeyB(), "unrelated-stream-b");
   session.assignScope(scopeB);
   const stopping = session.stop(() => events.push("detach"));
-  await Promise.resolve();
-  assert.deepEqual(events, ["POST"]);
+  assert.equal(await stopping, "stopped");
+  assert.deepEqual(events, [
+    "POST",
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
+    "detach",
+    threadId,
+  ]);
 
   releasePost(
     new Response('data: {"type":"text-start","id":"text-1"}\n\n', {
       headers: {
         "content-type": "text/event-stream",
-        "x-resumable-stream-id": "delayed-stream",
         "x-vercel-ai-ui-message-stream": "v1",
       },
     }),
   );
   await submission;
+  assert.equal(window.sessionStorage.getItem(storageKey()), null);
+  assert.equal(
+    window.sessionStorage.getItem(storageKeyB()),
+    "unrelated-stream-b",
+  );
+});
+
+test("in-flight Stop remains owned by scope A after visible scope becomes B", async () => {
+  window.sessionStorage.clear();
+  window.sessionStorage.setItem(storageKey(), "active-stream-a");
+  const deleteObserved = deferred<string>();
+  const deleteResponse = deferred<Response>();
+  const events: string[] = [];
+  const settled: string[] = [];
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    assert.equal(request.method, "DELETE");
+    events.push(`DELETE ${request.url}`);
+    deleteObserved.resolve(request.url);
+    return deleteResponse.promise;
+  }, settled);
+
+  const stopping = session.stop(() => events.push("detach"));
+  assert.equal(
+    await deleteObserved.promise,
+    `${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
+  );
+  assert.deepEqual(events, [
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
+  ]);
+
+  session.assignScope(scopeB);
+  window.sessionStorage.setItem(storageKeyB(), "unrelated-stream-b");
+  deleteResponse.resolve(new Response(null, { status: 204 }));
+
   assert.equal(await stopping, "stopped");
   assert.deepEqual(events, [
-    "POST",
-    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/delayed-stream`,
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
     "detach",
-    threadId,
   ]);
+  assert.deepEqual(settled, [threadId]);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
   assert.equal(
     window.sessionStorage.getItem(storageKeyB()),
@@ -943,8 +981,8 @@ test("delayed POST without a stream header settles only submission scope A", asy
   );
 
   await submission;
-  assert.equal(await stopping, "unconfirmed");
-  assert.deepEqual(events, ["POST", "detach", threadId]);
+  assert.equal(await stopping, "stopped");
+  assert.deepEqual(events, ["POST", "DELETE", "detach", threadId]);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
   assert.equal(
     window.sessionStorage.getItem(storageKeyB()),
@@ -964,8 +1002,12 @@ test("delayed rejected POST releases Stop without losing submission scope", asyn
   const pendingPost = new Promise<Response>((resolve) => {
     releasePost = resolve;
   });
-  const session = createSession(async () => {
-    events.push("POST");
+  const session = createSession(async (input, init) => {
+    const request = new Request(input, init);
+    events.push(request.method);
+    if (request.method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
     markPostStarted();
     return pendingPost;
   }, events);
@@ -991,8 +1033,8 @@ test("delayed rejected POST releases Stop without losing submission scope", asyn
     assert.doesNotMatch(error.message, /private-provider-diagnostic/);
     return true;
   });
-  assert.equal(await stopping, "unconfirmed");
-  assert.deepEqual(events, ["POST", "detach", threadId]);
+  assert.equal(await stopping, "stopped");
+  assert.deepEqual(events, ["POST", "DELETE", "detach", threadId]);
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
 });
 
@@ -1045,7 +1087,7 @@ test("confirmed deletion clears active scope A after current scope becomes null"
   assert.equal(window.sessionStorage.getItem(storageKey()), null);
 });
 
-test("throwing sessionStorage methods preserve in-memory Stop identity", async (t) => {
+test("throwing sessionStorage methods preserve in-memory Stop scope", async (t) => {
   window.sessionStorage.clear();
   t.mock.method(window.sessionStorage, "getItem", () => {
     throw new DOMException("blocked read", "SecurityError");
@@ -1076,7 +1118,7 @@ test("throwing sessionStorage methods preserve in-memory Stop identity", async (
   assert.equal(await session.stop(() => events.push("detach")), "stopped");
   assert.deepEqual(events, [
     `POST ${apiUrl}/api/v1/chat/threads/${threadId}/stream`,
-    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/streams/memory-stream-a`,
+    `DELETE ${apiUrl}/api/v1/chat/threads/${threadId}/active-stream`,
     "detach",
     threadId,
   ]);
