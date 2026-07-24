@@ -3,10 +3,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.text_spans import SpanOverlapIndex, SupportsSpanBounds
+from doc_processing.selection.shards import SelectionAlignmentIndex
 
 from .bbox_index import DocumentBboxIndex, block_positions_for_page
 from .candidate_lines import candidate_line_groups
@@ -94,7 +95,7 @@ def _fragment_spans_for_markdown_span(
 class ResolvedLayoutSpanRegions:
     pdf_regions: tuple[PdfRegion, ...]
     line_regions: tuple[LineRegion, ...]
-    used_fallback_pdf_regions: bool
+    pdf_region_source: Literal["alignment", "ocr_block", "statement_highlight"] | None
 
 
 def _merge_ocr_block_regions(
@@ -621,17 +622,23 @@ class LayoutRegionResolver:
         document_markdown: str,
         bbox_index: DocumentBboxIndex | None,
         pdf_line_index: PdfLineIndex,
+        alignment_index: SelectionAlignmentIndex | None = None,
     ) -> None:
         if pdf_line_index is None:
             raise LayoutModeError("PDF-backed layout requires a PDF line index.")
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
         self.bbox_index: DocumentBboxIndex | None = bbox_index
+        self.alignment_index = alignment_index
         self.pdf_page_meta = required_page_meta_by_index(pdf_line_index)
-        self.document_fragment_spans = _build_layout_document_fragment_spans(
-            document_markdown,
-            self.bbox_index,
-            pdf_line_index,
+        self.document_fragment_spans: list[DocumentFragmentSpan] = (
+            []
+            if alignment_index is not None
+            else _build_layout_document_fragment_spans(
+                document_markdown,
+                self.bbox_index,
+                pdf_line_index,
+            )
         )
         self.fragment_span_index = SpanOverlapIndex.build(self.document_fragment_spans)
 
@@ -659,6 +666,12 @@ class LayoutRegionResolver:
         max_block_span: int,
         topk: int,
     ) -> list[PdfRegion]:
+        aligned_pdf_regions, _aligned_line_regions = self._aligned_regions_for_span(
+            start,
+            end,
+        )
+        if aligned_pdf_regions:
+            return list(aligned_pdf_regions)
         overlapping_fragments = _fragment_spans_for_markdown_span(
             self.fragment_span_index,
             document_markdown=self.document_markdown,
@@ -674,6 +687,21 @@ class LayoutRegionResolver:
             topk=topk,
         )
         return pdf_regions
+
+    def _aligned_regions_for_span(
+        self,
+        start: int | None,
+        end: int | None,
+    ) -> tuple[tuple[PdfRegion, ...], tuple[LineRegion, ...]]:
+        if self.alignment_index is None or not (
+            isinstance(start, int)
+            and not isinstance(start, bool)
+            and isinstance(end, int)
+            and not isinstance(end, bool)
+            and 0 <= start < end <= len(self.document_markdown)
+        ):
+            return (), ()
+        return self.alignment_index.regions_for_markdown_span(start, end)
 
     def _pdf_regions_from_fragments(
         self,
@@ -727,6 +755,17 @@ class LayoutRegionResolver:
         topk: int,
         fallback_pdf_regions: Sequence[PdfRegion] = (),
     ) -> ResolvedLayoutSpanRegions:
+        aligned_pdf_regions, aligned_line_regions = self._aligned_regions_for_span(
+            start,
+            end,
+        )
+        if aligned_pdf_regions or aligned_line_regions:
+            return ResolvedLayoutSpanRegions(
+                pdf_regions=aligned_pdf_regions,
+                line_regions=aligned_line_regions,
+                pdf_region_source="alignment",
+            )
+
         overlapping_fragments = _fragment_spans_for_markdown_span(
             self.fragment_span_index,
             document_markdown=self.document_markdown,
@@ -741,9 +780,12 @@ class LayoutRegionResolver:
             max_block_span=max_block_span,
             topk=topk,
         )
-        used_fallback_pdf_regions = not pdf_regions and bool(fallback_pdf_regions)
-        if used_fallback_pdf_regions:
+        pdf_region_source: (
+            Literal["alignment", "ocr_block", "statement_highlight"] | None
+        ) = "ocr_block" if pdf_regions else None
+        if not pdf_regions and fallback_pdf_regions:
             pdf_regions = list(fallback_pdf_regions)
+            pdf_region_source = "statement_highlight"
 
         line_regions = merge_line_regions(
             fragment.line_regions
@@ -760,7 +802,7 @@ class LayoutRegionResolver:
         return ResolvedLayoutSpanRegions(
             pdf_regions=tuple(pdf_regions),
             line_regions=tuple(line_regions),
-            used_fallback_pdf_regions=used_fallback_pdf_regions,
+            pdf_region_source=pdf_region_source,
         )
 
     def line_regions_for_span(
@@ -772,6 +814,12 @@ class LayoutRegionResolver:
         bbox_regions: Sequence[PdfRegion] | None = None,
         topk: int = 1,
     ) -> list[LineRegion]:
+        _aligned_pdf_regions, aligned_line_regions = self._aligned_regions_for_span(
+            start,
+            end,
+        )
+        if aligned_line_regions:
+            return list(aligned_line_regions)
         overlapping_fragments = _fragment_spans_for_markdown_span(
             self.fragment_span_index,
             document_markdown=self.document_markdown,

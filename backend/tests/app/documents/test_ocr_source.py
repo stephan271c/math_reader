@@ -8,7 +8,13 @@ from sqlalchemy import null, update
 from sqlalchemy.exc import InvalidRequestError
 
 import doc_processing.layout.ocr_content as ocr_content_module
+import doc_processing.layout.layout_regions as layout_regions_module
+import app.documents.ocr_source as ocr_source_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
+from app.documents.alignment.service import (
+    AlignmentInvariantError,
+    AlignmentUnavailableError,
+)
 from app.documents.repositories.artifacts import (
     DocumentPdfLineIndexInvariantError,
     DocumentPdfLineIndexStaleError,
@@ -20,6 +26,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.ocr_source import (
     build_pdf_backed_ocr_layout_source,
     load_document_ocr_source,
+    load_pdf_backed_ocr_layout_source,
 )
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
@@ -28,6 +35,7 @@ from doc_processing.layout.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
+from doc_processing.selection.shards import SelectionAlignmentIndex
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block
 
@@ -134,6 +142,189 @@ async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
         block["content"] for block in layout_source.layout_context.bbox_index["blocks"]
     ] == ["Document text."]
     assert external_parse_calls == 0
+    assert layout_source.alignment_mode == "dynamic"
+    assert layout_source.alignment_fallback_reason is None
+
+
+async def test_layout_source_loads_one_complete_persisted_alignment_index(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+        pdf_line_index_source_pdf_sha256="c" * 64,
+    )
+    expected_index = SelectionAlignmentIndex(lines=())
+    calls: list[tuple[set[int], UUID]] = []
+
+    class FakeAlignmentIndexService:
+        async def require_current_alignment_index(
+            self,
+            *,
+            source,
+            page_indices: set[int],
+            session,
+        ) -> SelectionAlignmentIndex:
+            calls.append((page_indices, source.document_id))
+            return expected_index
+
+    def fail_dynamic_builder(*_args: object, **_kwargs: object) -> list:
+        raise AssertionError("current persisted alignment must skip dynamic build")
+
+    monkeypatch.setattr(
+        ocr_source_module,
+        "AlignmentIndexService",
+        FakeAlignmentIndexService,
+    )
+    monkeypatch.setattr(
+        layout_regions_module,
+        "_build_layout_document_fragment_spans",
+        fail_dynamic_builder,
+    )
+
+    layout_source = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+
+    expected_pages = {
+        page.page_index for page in layout_source.ocr_source.pdf_line_index.pages
+    }
+    assert calls == [(expected_pages, document_id)]
+    assert layout_source.alignment_mode == "persisted"
+    assert layout_source.alignment_fallback_reason is None
+    assert (
+        layout_source.layout_context.region_resolver.alignment_index is expected_index
+    )
+
+
+@pytest.mark.parametrize(
+    ("missing_pages", "stale_pages"),
+    [([1], []), ([], [1])],
+)
+async def test_layout_source_uses_all_or_none_dynamic_alignment_fallback(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_pages: list[int],
+    stale_pages: list[int],
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+        pdf_line_index_source_pdf_sha256="c" * 64,
+    )
+    dynamic_build_calls = 0
+
+    class UnavailableAlignmentIndexService:
+        async def require_current_alignment_index(self, **_kwargs):
+            raise AlignmentUnavailableError(
+                requested_page_indices=[0, 1],
+                missing_page_indices=missing_pages,
+                stale_page_indices=stale_pages,
+            )
+
+    def count_dynamic_builder(*_args: object, **_kwargs: object) -> list:
+        nonlocal dynamic_build_calls
+        dynamic_build_calls += 1
+        return []
+
+    monkeypatch.setattr(
+        ocr_source_module,
+        "AlignmentIndexService",
+        UnavailableAlignmentIndexService,
+    )
+    monkeypatch.setattr(
+        layout_regions_module,
+        "_build_layout_document_fragment_spans",
+        count_dynamic_builder,
+    )
+
+    layout_source = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert dynamic_build_calls == 1
+    assert layout_source.alignment_mode == "dynamic"
+    assert layout_source.alignment_fallback_reason == "alignment_unavailable"
+    assert layout_source.layout_context.region_resolver.alignment_index is None
+
+
+async def test_layout_source_falls_back_when_required_alignment_hashes_are_missing(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    dynamic_build_calls = 0
+
+    class FailIfCalledAlignmentIndexService:
+        async def require_current_alignment_index(self, **_kwargs):
+            raise AssertionError("missing hashes must not query alignment shards")
+
+    def count_dynamic_builder(*_args: object, **_kwargs: object) -> list:
+        nonlocal dynamic_build_calls
+        dynamic_build_calls += 1
+        return []
+
+    monkeypatch.setattr(
+        ocr_source_module,
+        "AlignmentIndexService",
+        FailIfCalledAlignmentIndexService,
+    )
+    monkeypatch.setattr(
+        layout_regions_module,
+        "_build_layout_document_fragment_spans",
+        count_dynamic_builder,
+    )
+
+    layout_source = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert dynamic_build_calls == 1
+    assert layout_source.alignment_fallback_reason == "missing_source_hashes"
+
+
+async def test_layout_source_propagates_current_alignment_invariant_errors(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+        pdf_line_index_source_pdf_sha256="c" * 64,
+    )
+
+    class InvalidAlignmentIndexService:
+        async def require_current_alignment_index(self, **_kwargs):
+            raise AlignmentInvariantError("malformed current alignment")
+
+    monkeypatch.setattr(
+        ocr_source_module,
+        "AlignmentIndexService",
+        InvalidAlignmentIndexService,
+    )
+
+    with pytest.raises(AlignmentInvariantError, match="malformed current alignment"):
+        await load_pdf_backed_ocr_layout_source(
+            session_factory,
+            document_id=document_id,
+        )
 
 
 async def test_document_ocr_source_rejects_pages_without_retained_blocks(

@@ -155,6 +155,14 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     assert (
         "document_pipeline.statement_extraction.source_ocr.failed" not in event_by_type
     )
+    source_loaded = event_by_type[
+        "document_pipeline.statement_extraction.source_ocr.loaded"
+    ]
+    assert source_loaded.payload_json["alignment_mode"] == "dynamic"
+    assert (
+        source_loaded.payload_json["alignment_fallback_reason"]
+        == "alignment_unavailable"
+    )
 
 
 async def test_stale_statement_storage_is_observed_as_skipped(

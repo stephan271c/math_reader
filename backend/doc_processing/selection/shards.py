@@ -14,10 +14,12 @@ import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
 from doc_processing.layout.pdf_line_index import PdfPageMetaPayload
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceHashesJson,
 )
+from doc_processing.text_spans import SpanOverlapIndex
 
 ALIGNMENT_VERSION = 8
 ALIGNMENT_SHARD_VERSION = 3
@@ -175,10 +177,47 @@ class AlignmentLineReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class _IndexedAlignmentFragment:
+    start: int
+    end: int
+    line: AlignmentLineReadModel
+
+
+def _line_region_from_alignment_line(line: AlignmentLineReadModel) -> LineRegion:
+    region: LineRegion = {
+        "page_index": line.page_index,
+        "block_index": line.block_index,
+        "line_index": line.line_index,
+        "global_line_index": line.global_line_index,
+        "bbox_2d": list(line.bbox_2d),
+        "text_excerpt": line.text_excerpt[:220],
+        "geometry_relation": "line_region",
+    }
+    if "direct" in line.match_modes:
+        region["match_mode"] = "direct"
+    elif "inferred" in line.match_modes:
+        region["match_mode"] = "inferred"
+    return region
+
+
+def _pdf_region_from_alignment_line(line: AlignmentLineReadModel) -> PdfRegion:
+    return {
+        "page_index": line.page_index,
+        "bbox_2d": list(line.bbox_2d),
+        "coordinate_space": "pdf_page",
+    }
+
+
+@dataclass(frozen=True, slots=True)
 class SelectionAlignmentIndex:
-    """Runtime index of validated alignment lines from one or more page shards."""
+    """Runtime markdown-span index over validated persisted alignment lines."""
 
     lines: tuple[AlignmentLineReadModel, ...]
+    _fragment_span_index: SpanOverlapIndex[_IndexedAlignmentFragment] = dataclass_field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.lines, tuple):
@@ -189,6 +228,65 @@ class SelectionAlignmentIndex:
             raise AlignmentShardInvariantError(
                 "SelectionAlignmentIndex.lines must contain only AlignmentLineReadModel"
             )
+        indexed_fragments: list[_IndexedAlignmentFragment] = []
+        for line in self.lines:
+            for fragment in line.markdown_fragments:
+                if fragment.markdown_start is None or fragment.markdown_end is None:
+                    continue
+                indexed_fragments.append(
+                    _IndexedAlignmentFragment(
+                        start=fragment.markdown_start,
+                        end=fragment.markdown_end,
+                        line=line,
+                    )
+                )
+        object.__setattr__(
+            self,
+            "_fragment_span_index",
+            SpanOverlapIndex.build(indexed_fragments),
+        )
+
+    def lines_for_markdown_span(
+        self,
+        start: object,
+        end: object,
+    ) -> tuple[AlignmentLineReadModel, ...]:
+        lines_by_position: dict[tuple[int, int], AlignmentLineReadModel] = {}
+        for indexed_fragment in self._fragment_span_index.overlapping(start, end):
+            line = indexed_fragment.line
+            lines_by_position[(line.page_index, line.global_line_index)] = line
+        return tuple(lines_by_position[key] for key in sorted(lines_by_position))
+
+    def line_regions_for_markdown_span(
+        self,
+        start: object,
+        end: object,
+    ) -> tuple[LineRegion, ...]:
+        return tuple(
+            _line_region_from_alignment_line(line)
+            for line in self.lines_for_markdown_span(start, end)
+        )
+
+    def pdf_regions_for_markdown_span(
+        self,
+        start: object,
+        end: object,
+    ) -> tuple[PdfRegion, ...]:
+        return tuple(
+            _pdf_region_from_alignment_line(line)
+            for line in self.lines_for_markdown_span(start, end)
+        )
+
+    def regions_for_markdown_span(
+        self,
+        start: object,
+        end: object,
+    ) -> tuple[tuple[PdfRegion, ...], tuple[LineRegion, ...]]:
+        lines = self.lines_for_markdown_span(start, end)
+        return (
+            tuple(_pdf_region_from_alignment_line(line) for line in lines),
+            tuple(_line_region_from_alignment_line(line) for line in lines),
+        )
 
     @classmethod
     def from_page_shards(

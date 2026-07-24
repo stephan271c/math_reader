@@ -23,6 +23,7 @@ from doc_processing.selection.shards import (
     AlignmentLineReadModel,
     AlignmentPageSummary,
     AlignmentShardInvariantError,
+    SelectionAlignmentIndex,
 )
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
@@ -153,6 +154,88 @@ def test_alignment_line_read_model_owns_invariants(
 ) -> None:
     with pytest.raises(AlignmentShardInvariantError, match=match):
         _line_read_model(**overrides)
+
+
+def test_selection_alignment_index_matches_reference_span_scan_and_geometry() -> None:
+    lines = (
+        _line_read_model(
+            global_line_index=20,
+            page_index=1,
+            line_index=2,
+            bbox_2d=(1.0, 2.0, 30.0, 12.0),
+            text="Cross-page line.",
+            text_excerpt="Cross-page line.",
+            markdown_fragments=(
+                _fragment_read_model(markdown_start=8, markdown_end=18),
+            ),
+            match_modes=("inferred",),
+        ),
+        _line_read_model(
+            global_line_index=4,
+            page_index=0,
+            line_index=1,
+            bbox_2d=(2.0, 3.0, 32.0, 13.0),
+            markdown_fragments=(
+                _fragment_read_model(markdown_start=2, markdown_end=12),
+                _fragment_read_model(markdown_start=5, markdown_end=7),
+            ),
+        ),
+        _line_read_model(
+            global_line_index=3,
+            page_index=0,
+            line_index=0,
+            markdown_fragments=(
+                _fragment_read_model(markdown_start=2, markdown_end=12),
+            ),
+        ),
+        _line_read_model(
+            global_line_index=30,
+            page_index=2,
+            markdown_fragments=(),
+        ),
+    )
+    index = SelectionAlignmentIndex(lines=lines)
+
+    for start, end in ((0, 2), (2, 5), (7, 8), (8, 12), (12, 18), (18, 20)):
+        expected = tuple(
+            sorted(
+                (
+                    line
+                    for line in lines
+                    if any(
+                        fragment.markdown_start is not None
+                        and fragment.markdown_end is not None
+                        and fragment.markdown_start < end
+                        and fragment.markdown_end > start
+                        for fragment in line.markdown_fragments
+                    )
+                ),
+                key=lambda line: (line.page_index, line.global_line_index),
+            )
+        )
+        assert index.lines_for_markdown_span(start, end) == expected
+
+    pdf_regions, line_regions = index.regions_for_markdown_span(8, 12)
+
+    assert [region["page_index"] for region in pdf_regions] == [0, 0, 1]
+    assert [region["global_line_index"] for region in line_regions] == [3, 4, 20]
+    assert line_regions[-1]["match_mode"] == "inferred"
+    assert line_regions[-1]["geometry_relation"] == "line_region"
+    assert pdf_regions[-1] == {
+        "page_index": 1,
+        "bbox_2d": [1.0, 2.0, 30.0, 12.0],
+        "coordinate_space": "pdf_page",
+    }
+
+
+@pytest.mark.parametrize(("start", "end"), [(-1, 2), (2, 2), (3, 2), (True, 2)])
+def test_selection_alignment_index_rejects_invalid_span_queries(
+    start: object,
+    end: object,
+) -> None:
+    index = SelectionAlignmentIndex(lines=(_line_read_model(),))
+
+    assert index.lines_for_markdown_span(start, end) == ()
 
 
 def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:

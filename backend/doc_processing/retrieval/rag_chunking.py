@@ -322,11 +322,7 @@ def run_rag_chunking(
         )
         pdf_regions_for_chunk = list(resolved_regions.pdf_regions)
         line_regions = list(resolved_regions.line_regions)
-        pdf_region_source = (
-            "statement_highlight"
-            if resolved_regions.used_fallback_pdf_regions
-            else "ocr_block"
-        )
+        pdf_region_source = resolved_regions.pdf_region_source or "ocr_block"
         pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
         normalized_line_regions = normalize_regions(line_regions, source="alignment")
         page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)

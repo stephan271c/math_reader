@@ -17,6 +17,7 @@ from app.rag.drafts import (
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGIndexingSourceStaleError
+from app.observability.models import ObservabilityEvent
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.layout.ocr_content import CanonicalOcrContent
@@ -173,6 +174,19 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert statement_chunk.line_regions_json == [
             source_fixture.expected_line_region
         ]
+        input_load_event = await session.scalar(
+            select(ObservabilityEvent).where(
+                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.event_type
+                == "document_pipeline.rag.input_load.completed",
+            )
+        )
+        assert input_load_event is not None
+        assert input_load_event.payload_json["alignment_mode"] == "dynamic"
+        assert (
+            input_load_event.payload_json["alignment_fallback_reason"]
+            == "alignment_unavailable"
+        )
 
 
 async def test_rag_chunking_allows_empty_statement_rows(

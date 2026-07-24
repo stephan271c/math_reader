@@ -20,8 +20,8 @@ from app.document_pipeline.state import (
 from app.documents.enums import DocumentStatus
 from app.documents.ocr_source import (
     PdfBackedOcrLayoutSource,
-    build_pdf_backed_ocr_layout_source,
-    load_document_ocr_source,
+    alignment_observability_payload,
+    load_pdf_backed_ocr_layout_source,
 )
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
@@ -106,16 +106,16 @@ class RAGIndexingService:
         async def load_indexing_input() -> tuple[
             PdfBackedOcrLayoutSource, list[RAGStatementSourceRecord]
         ]:
+            ocr_layout_source = await load_pdf_backed_ocr_layout_source(
+                self.session_factory,
+                document_id=document_id,
+            )
             async with self.session_factory() as session:
-                ocr_source = await load_document_ocr_source(
-                    session,
-                    document_id=document_id,
-                )
                 statement_records = await StatementIndexRepository(
                     session
                 ).list_rag_sources_by_document(document_id=document_id)
 
-            return build_pdf_backed_ocr_layout_source(ocr_source), statement_records
+            return ocr_layout_source, statement_records
 
         return await run_observed_stage(
             recorder=recorder,
@@ -123,6 +123,7 @@ class RAGIndexingService:
             started_message="RAG input load started.",
             completed_message="RAG input load completed.",
             operation=load_indexing_input,
+            completed_payload=lambda value: alignment_observability_payload(value[0]),
             failed_message="RAG input load failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(

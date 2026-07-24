@@ -19,6 +19,11 @@ from doc_processing.retrieval.rag_chunking import (
     run_rag_chunking,
 )
 from doc_processing.text_spans import TextSpan
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
+)
 
 
 class RagChunkingTests(unittest.TestCase):
@@ -28,6 +33,7 @@ class RagChunkingTests(unittest.TestCase):
         *,
         ocr_blocks: list | None = None,
         source_pdf: bytes | None = None,
+        alignment_index: SelectionAlignmentIndex | None = None,
     ):
         if source_pdf is None:
             source_pdf, _line_index = self._build_pdf([[], []])
@@ -36,6 +42,7 @@ class RagChunkingTests(unittest.TestCase):
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
             pdf_line_index=build_pdf_line_index(source_pdf),
+            alignment_index=alignment_index,
         )
 
     def _ocr_1000_bbox_from_pdf_bbox(
@@ -376,6 +383,64 @@ class RagChunkingTests(unittest.TestCase):
             statement_line.global_line_index,
         )
         self.assertEqual(statement_chunk["line_regions"][0]["source"], "alignment")
+
+    def test_build_rag_chunks_uses_persisted_alignment_line_boxes(self) -> None:
+        statement = "Theorem 4.2. Persisted line geometry is authoritative."
+        pdf_bytes, line_index = self._build_pdf([[statement]])
+        line = line_index.lines[0]
+        markdown = statement
+        alignment_index = SelectionAlignmentIndex(
+            lines=(
+                AlignmentLineReadModel(
+                    global_line_index=line.global_line_index,
+                    page_index=line.page_index,
+                    block_index=line.block_index,
+                    line_index=line.line_index,
+                    bbox_2d=tuple(line.bbox_2d.to_list()),
+                    text=line.text,
+                    text_excerpt=line.text,
+                    markdown_fragments=(
+                        AlignmentFragmentReadModel(
+                            text=None,
+                            markdown_start=0,
+                            markdown_end=len(markdown),
+                            sentence_indices=(),
+                        ),
+                    ),
+                    match_modes=("direct",),
+                ),
+            )
+        )
+        statement_record = self.make_statement_record(
+            statement_index=42,
+            statement_text=statement,
+            markdown_start_offset=0,
+            markdown_end_offset=len(markdown),
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [statement_record],
+            layout_context=self._layout_context(
+                markdown,
+                source_pdf=pdf_bytes,
+                alignment_index=alignment_index,
+            ),
+            max_chars=200,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["pdf_regions"][0]["source"], "alignment")
+        self.assertEqual(chunks[0]["pdf_regions"][0]["bbox_2d"], line.bbox_2d.to_list())
+        self.assertNotIn("global_block_index", chunks[0]["pdf_regions"][0])
+        self.assertEqual(
+            chunks[0]["line_regions"][0]["global_line_index"],
+            line.global_line_index,
+        )
+        self.assertEqual(
+            chunks[0]["line_regions"][0]["bbox_2d"], line.bbox_2d.to_list()
+        )
 
     def test_build_rag_chunks_keeps_statement_and_proof_atomic(self) -> None:
         statement = "Theorem 2.1. Every compact operator has a spectral radius."

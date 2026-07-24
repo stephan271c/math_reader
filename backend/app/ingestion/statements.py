@@ -16,6 +16,7 @@ from app.document_pipeline.state import (
 )
 from app.documents.ocr_source import (
     PdfBackedOcrLayoutSource,
+    alignment_observability_payload,
     load_pdf_backed_ocr_layout_source,
 )
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
@@ -267,9 +268,10 @@ class StatementExtractionService:
 
 def _source_ocr_loaded_payload(
     source_ocr: PdfBackedOcrLayoutSource,
-) -> dict[str, int | None]:
+) -> dict[str, int | str | None]:
     ocr_source = source_ocr.ocr_source
     return {
+        **alignment_observability_payload(source_ocr),
         "markdown_char_count": len(ocr_source.content.markdown),
         "page_count": ocr_source.content.page_count,
         "block_count": ocr_source.content.block_count,

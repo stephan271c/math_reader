@@ -12,6 +12,7 @@ from doc_processing.layout.bbox_index import (
 from .layout_region_types import LineRegion, PdfRegion
 from .layout_regions import LayoutRegionResolver, TextLayoutRegionResolver
 from .pdf_line_index import PdfLineIndex, PdfLineIndexBuildError, build_pdf_line_index
+from doc_processing.selection.shards import SelectionAlignmentIndex
 
 
 class DocumentLayoutSourcePdfError(ValueError):
@@ -41,6 +42,7 @@ def build_document_layout_context(
     markdown_text: str,
     ocr_blocks: OcrBlocksView | None,
     pdf_line_index: PdfLineIndex,
+    alignment_index: SelectionAlignmentIndex | None = None,
 ) -> PdfBackedDocumentLayoutContext:
     bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
 
@@ -50,6 +52,7 @@ def build_document_layout_context(
             document_markdown=markdown_text,
             bbox_index=bbox_index,
             pdf_line_index=pdf_line_index,
+            alignment_index=alignment_index,
         ),
     )
 

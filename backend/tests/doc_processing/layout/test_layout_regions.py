@@ -14,6 +14,7 @@ import math
 import pymupdf
 import pytest
 
+import doc_processing.layout.layout_regions as layout_regions_module
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
 from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
@@ -47,6 +48,11 @@ from doc_processing.layout.pdf_line_index import (
     PdfLineIndex,
     build_pdf_line_index,
     normalize_geometry_match_text,
+)
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
 )
 from doc_processing.matching.tokens import TokenizedText
 
@@ -449,6 +455,109 @@ def test_combined_span_resolution_queries_fragment_index_once() -> None:
     assert resolved.pdf_regions
     assert resolved.line_regions
     assert counting_index.calls == 1
+
+
+def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mapped_texts = [
+        "A paragraph aligned to one PDF line.",
+        "Formula x squared equals one.",
+        "Proof. The result follows directly.",
+    ]
+    fallback_text = "An unmapped closing sentence uses query fallback."
+    markdown = "\n".join([*mapped_texts, fallback_text])
+    line_index = _build_pdf([*mapped_texts, fallback_text])
+    target_fallback_line = line_index.lines[-1]
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(
+                    index=8,
+                    content=fallback_text,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        target_fallback_line.bbox_2d,
+                    ),
+                )
+            ]
+        ],
+    )
+    alignment_lines = []
+    for text, line in zip(mapped_texts, line_index.lines, strict=False):
+        start = markdown.index(text)
+        alignment_lines.append(
+            AlignmentLineReadModel(
+                global_line_index=line.global_line_index,
+                page_index=line.page_index,
+                block_index=line.block_index,
+                line_index=line.line_index,
+                bbox_2d=tuple(line.bbox_2d.to_list()),
+                text=line.text,
+                text_excerpt=line.text,
+                markdown_fragments=(
+                    AlignmentFragmentReadModel(
+                        text=None,
+                        markdown_start=start,
+                        markdown_end=start + len(text),
+                        sentence_indices=(),
+                    ),
+                ),
+                match_modes=("direct",),
+            )
+        )
+    alignment_index = SelectionAlignmentIndex(lines=tuple(alignment_lines))
+
+    def fail_dynamic_builder(*_args: object, **_kwargs: object) -> list:
+        raise AssertionError("persisted alignment must skip the dynamic builder")
+
+    monkeypatch.setattr(
+        layout_regions_module,
+        "_build_layout_document_fragment_spans",
+        fail_dynamic_builder,
+    )
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+        alignment_index=alignment_index,
+    )
+
+    for text, line in zip(mapped_texts, line_index.lines, strict=False):
+        start = markdown.index(text)
+        resolved = resolver.resolve_regions_for_span(
+            start,
+            start + len(text),
+            fallback_text=text,
+            max_block_span=1,
+            topk=1,
+        )
+        assert resolved.pdf_region_source == "alignment"
+        assert resolved.pdf_regions == (
+            {
+                "page_index": line.page_index,
+                "bbox_2d": line.bbox_2d.to_list(),
+                "coordinate_space": "pdf_page",
+            },
+        )
+        assert resolved.line_regions[0]["global_line_index"] == line.global_line_index
+        assert resolved.line_regions[0]["bbox_2d"] == line.bbox_2d.to_list()
+
+    fallback_start = markdown.index(fallback_text)
+    fallback = resolver.resolve_regions_for_span(
+        fallback_start,
+        fallback_start + len(fallback_text),
+        fallback_text=fallback_text,
+        max_block_span=1,
+        topk=1,
+    )
+
+    assert fallback.pdf_region_source == "ocr_block"
+    assert fallback.pdf_regions
+    assert fallback.line_regions[0]["global_line_index"] == (
+        target_fallback_line.global_line_index
+    )
 
 
 @pytest.mark.parametrize(
