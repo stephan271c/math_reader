@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import warnings
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -21,6 +22,10 @@ from langchain.tools import tool
 from langgraph.runtime import Runtime
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.chat_model import (
+    OpenRouterChatLiteLLM,
+    ProviderRetryChatLiteLLM,
+)
 from app.chat.agent.pdf_chat import (
     SelectPdfChatModelMiddleware,
     _model_call_correlation,
@@ -100,16 +105,33 @@ async def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -
     assert str(exc_info.value) == "PDF chat model-call context is required."
 
 
+@pytest.mark.parametrize("model_kind", ("litellm", "openrouter", "zai"))
 async def test_run_model_is_representation_safe_through_langgraph_request(
     monkeypatch: pytest.MonkeyPatch,
+    model_kind: str,
 ) -> None:
-    credential = "runtime-model-request-credential-sentinel"
-    model = ZaiChatModel(
-        model="glm-repr-safe",
-        api_key=credential,
-        base_url="https://api.z.ai/api/paas/v4/",
-        request_timeout=10,
-    )
+    credential = f"runtime-{model_kind}-model-request-credential-sentinel"
+    if model_kind == "zai":
+        model = ZaiChatModel(
+            model="glm-repr-safe",
+            api_key=credential,
+            base_url="https://api.z.ai/api/paas/v4/",
+            request_timeout=10,
+        )
+    else:
+        model_type = (
+            OpenRouterChatLiteLLM
+            if model_kind == "openrouter"
+            else ProviderRetryChatLiteLLM
+        )
+        model = model_type(
+            model=f"{model_kind}/repr-safe",
+            api_key=credential,
+            api_base=f"https://{model_kind}.example.test/v1",
+            custom_llm_provider=model_kind,
+        )
+        model.client = SimpleNamespace()
+        model._create_message_dicts([HumanMessage(content="test")], stop=None)
     monkeypatch.setattr(
         "app.chat.agent.pdf_chat.create_chat_model",
         lambda **_kwargs: model,

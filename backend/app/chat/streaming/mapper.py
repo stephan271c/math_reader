@@ -75,7 +75,6 @@ class AssistantStreamState:
     reasoning_part_count: int = 0
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
     _text_fragments: list[str] = field(default_factory=list, repr=False)
-    _reasoning_fragments: list[str] = field(default_factory=list, repr=False)
     _persisted_ui_parts: list[PersistedUiPart] = field(
         default_factory=list,
         repr=False,
@@ -106,8 +105,6 @@ class AssistantStreamState:
         if reasoning_part_id is None:
             reasoning_part_id = self._start_reasoning_part()
             events.append(ReasoningStartChunk(id=reasoning_part_id))
-        if text:
-            self._reasoning_fragments.append(text)
         events.append(ReasoningDeltaChunk(id=reasoning_part_id, delta=text))
         return events
 

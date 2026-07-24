@@ -70,6 +70,7 @@ class EchoChatModel(BaseChatModel):
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
     """ChatLiteLLM with one explicit total-attempt policy per model call."""
 
+    client: Any = Field(default=None, repr=False)
     # ChatLiteLLM can populate provider-specific keys from the environment, and
     # upstream declares every credential as a representation-visible string.
     openai_api_key: str | None = Field(default=None, repr=False)
@@ -83,6 +84,7 @@ class ProviderRetryChatLiteLLM(ChatLiteLLM):
 
     def completion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
         del run_manager
+        kwargs["api_key"] = self.api_key
         kwargs["max_retries"] = 0
         if kwargs.get("stream") is True:
             return stream_provider_call(
@@ -96,6 +98,7 @@ class ProviderRetryChatLiteLLM(ChatLiteLLM):
 
     async def acompletion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
         del run_manager
+        kwargs["api_key"] = self.api_key
         kwargs["max_retries"] = 0
         if kwargs.get("stream") is True:
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -246,6 +247,8 @@ async def test_model_repr_in_failure_observability_does_not_expose_credential(
         api_key=credential,
         custom_llm_provider="openai",
     )
+    model.client = SimpleNamespace()
+    model._create_message_dicts([HumanMessage(content="test")], stop=None)
     recorder = ChatObservabilityRecorder(
         session_factory,
         Settings(_env_file=None),
