@@ -61,6 +61,38 @@ def test_app_resolved_statements_does_not_copy_discarded_pipeline_metadata() -> 
     assert result.statement_rows()[0].statement_text == "Statement text."
 
 
+def test_app_resolved_statements_detaches_from_original_pipeline_payload() -> None:
+    pipeline_payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Original statement.",
+                "proof": "Original proof.",
+                "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                "line_regions": [{"page_index": 0, "global_line_index": 2}],
+                "equations": ["x = 1"],
+                "references": [{"resolved_index": 0}],
+            }
+        ]
+    }
+    result = AppResolvedStatements.from_pipeline_payload(pipeline_payload)
+    admitted_hash = result.canonical_sha256
+    admitted_export = result.as_dict()
+
+    statement = pipeline_payload["statements"][0]
+    statement["statement"] = "Mutated statement."
+    statement["pdf_regions"][0]["bbox_2d"][0] = 999
+    statement["line_regions"][0]["global_line_index"] = 999
+    statement["equations"].append("y = 2")
+    statement["references"][0]["resolved_index"] = 999
+
+    assert result.canonical_sha256 == admitted_hash
+    assert result.as_dict() == admitted_export
+    assert result.statement_rows()[0].statement_text == "Original statement."
+
+
 def test_app_resolved_statements_uses_app_validation_for_malformed_payload() -> None:
     with pytest.raises(
         StatementIndexContractError,

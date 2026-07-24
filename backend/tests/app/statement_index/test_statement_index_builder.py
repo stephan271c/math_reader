@@ -17,14 +17,12 @@ def _statement_input(
     resolved_statements_json: dict,
     *,
     ocr_markdown: str = "Lemma 1.",
-    source_payload_hash: str | None = "payload-hash",
 ) -> StatementIndexInput:
     return StatementIndexInput(
         app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
             resolved_statements_json
         ),
         ocr_markdown=ocr_markdown,
-        source_payload_hash=source_payload_hash,
     )
 
 

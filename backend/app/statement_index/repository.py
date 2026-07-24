@@ -192,7 +192,6 @@ class StatementIndexRepository:
             StatementIndexInput(
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
-                source_payload_hash=app_resolved_statements.canonical_sha256,
             )
         )
         linked_drafts = link_statement_graph(drafts)

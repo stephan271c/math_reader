@@ -35,6 +35,7 @@ from app.statement_index.names import (
     statement_display_name_from_parts,
 )
 from app.statement_index import repository as statement_index_repository
+from app.statement_index import sanitization as statement_sanitization
 from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
@@ -593,6 +594,101 @@ def test_app_resolved_statement_rows_expose_typed_regions() -> None:
             line_index=4,
         ),
     )
+
+
+async def test_statement_regions_are_admitted_and_persisted_once(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    calls = {
+        "admit_pdf": 0,
+        "admit_line": 0,
+        "persist_pdf": 0,
+        "persist_line": 0,
+    }
+    original_admit_pdf = statement_sanitization.normalize_pdf_regions_for_app
+    original_admit_line = statement_sanitization.normalize_line_regions_for_app
+    original_persist_pdf = statement_index_repository.pdf_regions_to_payload
+    original_persist_line = statement_index_repository.line_regions_to_payload
+
+    def count_admit_pdf(value, *, field_name="pdf_regions"):
+        calls["admit_pdf"] += 1
+        return original_admit_pdf(value, field_name=field_name)
+
+    def count_admit_line(value, *, field_name="line_regions"):
+        calls["admit_line"] += 1
+        return original_admit_line(value, field_name=field_name)
+
+    def count_persist_pdf(regions):
+        calls["persist_pdf"] += 1
+        return original_persist_pdf(regions)
+
+    def count_persist_line(regions):
+        calls["persist_line"] += 1
+        return original_persist_line(regions)
+
+    monkeypatch.setattr(
+        statement_sanitization,
+        "normalize_pdf_regions_for_app",
+        count_admit_pdf,
+    )
+    monkeypatch.setattr(
+        statement_sanitization,
+        "normalize_line_regions_for_app",
+        count_admit_line,
+    )
+    monkeypatch.setattr(
+        statement_index_repository,
+        "pdf_regions_to_payload",
+        count_persist_pdf,
+    )
+    monkeypatch.setattr(
+        statement_index_repository,
+        "line_regions_to_payload",
+        count_persist_line,
+    )
+
+    resolved = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": "Lemma 1.",
+                    "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    "line_regions": [{"page_index": 0, "global_line_index": 1}],
+                    "proof_pdf_regions": [{"page_index": 0, "bbox_2d": [5, 6, 7, 8]}],
+                    "proof_line_regions": [
+                        {"page_index": 0, "block_index": 1, "line_index": 2}
+                    ],
+                }
+            ]
+        }
+    )
+    assert calls == {
+        "admit_pdf": 2,
+        "admit_line": 2,
+        "persist_pdf": 0,
+        "persist_line": 0,
+    }
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=resolved,
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        await session.commit()
+
+    assert calls == {
+        "admit_pdf": 2,
+        "admit_line": 2,
+        "persist_pdf": 2,
+        "persist_line": 2,
+    }
 
 
 @pytest.mark.parametrize(

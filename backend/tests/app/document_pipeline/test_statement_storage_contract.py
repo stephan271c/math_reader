@@ -75,6 +75,15 @@ def _pending_document(document_id):
     )
 
 
+def test_representative_statement_projection_keeps_canonical_hash() -> None:
+    resolved = _app_resolved(_resolved_payload())
+
+    assert (
+        resolved.canonical_sha256
+        == "03e46334df23a2c42c71fed52ceb4dc8bc1aff1abe862196488d05379296a254"
+    )
+
+
 async def test_statement_state_storage_requires_existing_artifact(
     session_factory,
 ) -> None:

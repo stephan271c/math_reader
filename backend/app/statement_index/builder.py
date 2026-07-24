@@ -30,7 +30,6 @@ class StatementIndexInput:
 
     app_resolved_statements: AppResolvedStatements
     ocr_markdown: str
-    source_payload_hash: str | None
 
 
 @dataclass(slots=True, frozen=True)
@@ -93,7 +92,7 @@ def build_statement_row_drafts(
             statement=row,
             line_starts=line_starts,
             ocr_markdown=statement_input.ocr_markdown,
-            source_payload_hash=statement_input.source_payload_hash,
+            source_payload_hash=statement_input.app_resolved_statements.canonical_sha256,
         )
         drafts.append(draft)
     return drafts

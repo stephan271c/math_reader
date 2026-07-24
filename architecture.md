@@ -217,7 +217,8 @@ The runtime document lifecycle is split across product-domain app packages and C
 - `ingestion/statements.py`:
   - reads OCR artifacts
   - calls the in-memory statement pipeline
-  - sanitizes resolved statement payloads
+  - admits each resolved statement once into immutable app-owned rows
+  - derives the canonical source hash and any compatibility export from those rows without retaining a duplicate frozen JSON graph
   - materializes statements and labels through `StatementIndexRepository`
   - transitions to `chunks_pending`
 

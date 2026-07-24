@@ -7,21 +7,15 @@ locations, and exposes immutable rows for repository ingestion.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from copy import deepcopy
-from dataclasses import dataclass
-from types import MappingProxyType
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from core.digests import canonical_json_sha256
 from app.db.sanitization import strip_nul_chars
 from app.documents.regions import (
     AppLineRegion,
-    AppLineRegionPayload,
     AppPdfRegion,
-    AppPdfRegionPayload,
-    hydrate_line_regions_from_canonical_payload,
-    hydrate_pdf_regions_from_canonical_payload,
     line_regions_to_payload,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
@@ -85,6 +79,7 @@ class AppStatementRow:
     proof_line_regions: tuple[AppLineRegion, ...]
     equations: tuple[str, ...] | None
     references: tuple[int, ...]
+    _projection_fields: frozenset[str] = field(repr=False)
 
 
 def strict_int_or_none(value: Any) -> int | None:
@@ -123,37 +118,6 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
             continue
         indices.append(resolved_index)
     return ordered_unique_ints(indices)
-
-
-def _project_region_payloads(statement: dict[str, Any]) -> None:
-    if "pdf_regions" in statement:
-        statement["pdf_regions"] = pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(
-                statement["pdf_regions"],
-                field_name="pdf_regions",
-            )
-        )
-    if "line_regions" in statement:
-        statement["line_regions"] = line_regions_to_payload(
-            normalize_line_regions_for_app(
-                statement["line_regions"],
-                field_name="line_regions",
-            )
-        )
-    if "proof_pdf_regions" in statement:
-        statement["proof_pdf_regions"] = pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(
-                statement["proof_pdf_regions"],
-                field_name="proof_pdf_regions",
-            )
-        )
-    if "proof_line_regions" in statement:
-        statement["proof_line_regions"] = line_regions_to_payload(
-            normalize_line_regions_for_app(
-                statement["proof_line_regions"],
-                field_name="proof_line_regions",
-            )
-        )
 
 
 def _required_statement_index(
@@ -400,7 +364,7 @@ def _sanitize_statement(
     statement: dict[str, Any],
     *,
     statement_member_index: int,
-) -> dict[str, Any]:
+) -> AppStatementRow:
     # Project richer pipeline/resolver payloads to app-owned statement-index
     # fields; unsupported keys are intentionally ignored here, while required
     # supported keys and values are validated below.
@@ -421,16 +385,95 @@ def _sanitize_statement(
     _validate_statement_text(sanitized_statement, statement_index=statement_index)
     _validate_location_fields(sanitized_statement, statement_index=statement_index)
     _validate_preserved_fields(sanitized_statement, statement_index=statement_index)
-    _project_region_payloads(sanitized_statement)
-    if "references" in sanitized_statement:
-        sanitized_statement["references"] = _reference_pointer_indices(
-            sanitized_statement["references"]
-        )
-    return sanitized_statement
+    projection_fields = frozenset(sanitized_statement)
+
+    return AppStatementRow(
+        statement_index=statement_index,
+        statement_type=cast(str | None, sanitized_statement.get("type")),
+        author_label=cast(str | None, sanitized_statement.get("author_label")),
+        system_number=cast(str | None, sanitized_statement.get("system_number")),
+        statement_text=cast(str, sanitized_statement["statement"]),
+        proof_text=cast(str | None, sanitized_statement.get("proof")),
+        markdown_start_offset=cast(
+            int | None, sanitized_statement.get("markdown_start_offset")
+        ),
+        markdown_end_offset=cast(
+            int | None, sanitized_statement.get("markdown_end_offset")
+        ),
+        markdown_start_line=cast(
+            int | None, sanitized_statement.get("markdown_start_line")
+        ),
+        markdown_end_line=cast(
+            int | None, sanitized_statement.get("markdown_end_line")
+        ),
+        pdf_regions=(
+            tuple(
+                normalize_pdf_regions_for_app(
+                    sanitized_statement["pdf_regions"],
+                    field_name="pdf_regions",
+                )
+            )
+            if "pdf_regions" in projection_fields
+            else ()
+        ),
+        line_regions=(
+            tuple(
+                normalize_line_regions_for_app(
+                    sanitized_statement["line_regions"],
+                    field_name="line_regions",
+                )
+            )
+            if "line_regions" in projection_fields
+            else ()
+        ),
+        proof_markdown_start_offset=cast(
+            int | None, sanitized_statement.get("proof_markdown_start_offset")
+        ),
+        proof_markdown_end_offset=cast(
+            int | None, sanitized_statement.get("proof_markdown_end_offset")
+        ),
+        proof_markdown_start_line=cast(
+            int | None, sanitized_statement.get("proof_markdown_start_line")
+        ),
+        proof_markdown_end_line=cast(
+            int | None, sanitized_statement.get("proof_markdown_end_line")
+        ),
+        proof_pdf_regions=(
+            tuple(
+                normalize_pdf_regions_for_app(
+                    sanitized_statement["proof_pdf_regions"],
+                    field_name="proof_pdf_regions",
+                )
+            )
+            if "proof_pdf_regions" in projection_fields
+            else ()
+        ),
+        proof_line_regions=(
+            tuple(
+                normalize_line_regions_for_app(
+                    sanitized_statement["proof_line_regions"],
+                    field_name="proof_line_regions",
+                )
+            )
+            if "proof_line_regions" in projection_fields
+            else ()
+        ),
+        equations=(
+            tuple(cast(list[str], sanitized_statement["equations"]))
+            if "equations" in projection_fields
+            else None
+        ),
+        references=(
+            tuple(_reference_pointer_indices(sanitized_statement["references"]))
+            if "references" in projection_fields
+            else ()
+        ),
+        _projection_fields=projection_fields,
+    )
 
 
-def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
-    """Validate and project raw resolver JSON into the app statement shape."""
+def _sanitize_resolved_statements_for_app(payload: Any) -> tuple[AppStatementRow, ...]:
+    """Validate raw resolver JSON into canonical app statement rows."""
 
     if not isinstance(payload, dict):
         raise StatementIndexContractError(
@@ -449,7 +492,7 @@ def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
             f"got {type(statements).__name__}."
         )
 
-    sanitized_statements: list[dict[str, Any]] = []
+    rows: list[AppStatementRow] = []
     seen_indexes: set[int] = set()
     for member_index, statement in enumerate(statements):
         if not isinstance(statement, dict):
@@ -457,103 +500,79 @@ def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
                 f"Statement member {member_index} must be a dictionary; "
                 f"got {type(statement).__name__}."
             )
-        sanitized_statement = _sanitize_statement(
+        row = _sanitize_statement(
             statement,
             statement_member_index=member_index,
         )
-        statement_index = cast(int, sanitized_statement["index"])
-        if statement_index in seen_indexes:
+        if row.statement_index in seen_indexes:
             raise StatementIndexContractError(
-                f"Duplicate statement index {statement_index} in resolved payload."
+                f"Duplicate statement index {row.statement_index} in resolved payload."
             )
-        seen_indexes.add(statement_index)
-        sanitized_statements.append(sanitized_statement)
+        seen_indexes.add(row.statement_index)
+        rows.append(row)
 
-    return {"statements": sanitized_statements}
+    return tuple(rows)
 
 
-def _frozen_json(value: Any) -> Any:
-    if isinstance(value, dict):
-        return MappingProxyType(
-            {key: _frozen_json(item) for key, item in value.items()}
+def _statement_row_to_projection(row: AppStatementRow) -> dict[str, Any]:
+    """Serialize one admitted row without revalidating canonical values."""
+
+    fields = row._projection_fields
+    statement: dict[str, Any] = {
+        "index": row.statement_index,
+    }
+    if "type" in fields:
+        statement["type"] = row.statement_type
+    if "author_label" in fields:
+        statement["author_label"] = row.author_label
+    if "system_number" in fields:
+        statement["system_number"] = row.system_number
+    statement["statement"] = row.statement_text
+    if "proof" in fields:
+        statement["proof"] = row.proof_text
+    if "markdown_start_offset" in fields:
+        statement["markdown_start_offset"] = row.markdown_start_offset
+    if "markdown_end_offset" in fields:
+        statement["markdown_end_offset"] = row.markdown_end_offset
+    if "markdown_start_line" in fields:
+        statement["markdown_start_line"] = row.markdown_start_line
+    if "markdown_end_line" in fields:
+        statement["markdown_end_line"] = row.markdown_end_line
+    if "pdf_regions" in fields:
+        statement["pdf_regions"] = pdf_regions_to_payload(row.pdf_regions)
+    if "line_regions" in fields:
+        statement["line_regions"] = line_regions_to_payload(row.line_regions)
+    if "proof_markdown_start_offset" in fields:
+        statement["proof_markdown_start_offset"] = row.proof_markdown_start_offset
+    if "proof_markdown_end_offset" in fields:
+        statement["proof_markdown_end_offset"] = row.proof_markdown_end_offset
+    if "proof_markdown_start_line" in fields:
+        statement["proof_markdown_start_line"] = row.proof_markdown_start_line
+    if "proof_markdown_end_line" in fields:
+        statement["proof_markdown_end_line"] = row.proof_markdown_end_line
+    if "proof_pdf_regions" in fields:
+        statement["proof_pdf_regions"] = pdf_regions_to_payload(row.proof_pdf_regions)
+    if "proof_line_regions" in fields:
+        statement["proof_line_regions"] = line_regions_to_payload(
+            row.proof_line_regions
         )
-    if isinstance(value, list):
-        return tuple(_frozen_json(item) for item in value)
-    return value
+    if "equations" in fields:
+        statement["equations"] = list(cast(tuple[str, ...], row.equations))
+    if "references" in fields:
+        statement["references"] = list(row.references)
+    return statement
 
 
-def _mutable_json(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _mutable_json(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_mutable_json(item) for item in value]
-    return deepcopy(value)
-
-
-def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRow:
-    return AppStatementRow(
-        statement_index=cast(int, statement["index"]),
-        statement_type=cast(str | None, statement.get("type")),
-        author_label=cast(str | None, statement.get("author_label")),
-        system_number=cast(str | None, statement.get("system_number")),
-        statement_text=cast(str, statement["statement"]),
-        proof_text=cast(str | None, statement.get("proof")),
-        markdown_start_offset=cast(int | None, statement.get("markdown_start_offset")),
-        markdown_end_offset=cast(int | None, statement.get("markdown_end_offset")),
-        markdown_start_line=cast(int | None, statement.get("markdown_start_line")),
-        markdown_end_line=cast(int | None, statement.get("markdown_end_line")),
-        pdf_regions=tuple(
-            hydrate_pdf_regions_from_canonical_payload(
-                cast(list[AppPdfRegionPayload], statement.get("pdf_regions", []))
-            )
-        ),
-        line_regions=tuple(
-            hydrate_line_regions_from_canonical_payload(
-                cast(list[AppLineRegionPayload], statement.get("line_regions", []))
-            )
-        ),
-        proof_markdown_start_offset=cast(
-            int | None, statement.get("proof_markdown_start_offset")
-        ),
-        proof_markdown_end_offset=cast(
-            int | None, statement.get("proof_markdown_end_offset")
-        ),
-        proof_markdown_start_line=cast(
-            int | None, statement.get("proof_markdown_start_line")
-        ),
-        proof_markdown_end_line=cast(
-            int | None, statement.get("proof_markdown_end_line")
-        ),
-        proof_pdf_regions=tuple(
-            hydrate_pdf_regions_from_canonical_payload(
-                cast(
-                    list[AppPdfRegionPayload],
-                    statement.get("proof_pdf_regions", []),
-                )
-            )
-        ),
-        proof_line_regions=tuple(
-            hydrate_line_regions_from_canonical_payload(
-                cast(
-                    list[AppLineRegionPayload],
-                    statement.get("proof_line_regions", []),
-                )
-            )
-        ),
-        equations=(
-            tuple(cast(list[str], statement["equations"]))
-            if "equations" in statement
-            else None
-        ),
-        references=tuple(cast(list[int], statement.get("references", []))),
-    )
+def _canonical_projection(
+    rows: tuple[AppStatementRow, ...],
+) -> dict[str, list[dict[str, Any]]]:
+    return {"statements": [_statement_row_to_projection(row) for row in rows]}
 
 
 @dataclass(frozen=True, slots=True, init=False)
 class AppResolvedStatements:
-    """Immutable sanitized resolved-statement payload used by app ingestion."""
+    """Canonical admitted statement collection and its stable source identity."""
 
-    _payload: Mapping[str, Any]
     _statement_rows: tuple[AppStatementRow, ...]
     _canonical_sha256: str
 
@@ -567,29 +586,19 @@ class AppResolvedStatements:
     def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
         """Create the app projection from raw pipeline/resolver JSON."""
 
-        payload = _sanitize_resolved_statements_for_app(raw_payload)
-        statements = payload.get("statements", [])
-        if not isinstance(statements, list):
-            raise TypeError("AppResolvedStatements payload statements must be a list.")
-        rows = tuple(
-            _app_statement_row_from_payload(cast(dict[str, Any], statement))
-            for statement in statements
-            if isinstance(statement, dict)
-        )
-        if len(rows) != len(statements):
-            raise TypeError("AppResolvedStatements statements must be dictionaries.")
+        rows = _sanitize_resolved_statements_for_app(raw_payload)
+        projection = _canonical_projection(rows)
         instance = object.__new__(cls)
-        object.__setattr__(
-            instance, "_payload", cast(Mapping[str, Any], _frozen_json(payload))
-        )
         object.__setattr__(instance, "_statement_rows", rows)
         object.__setattr__(
-            instance, "_canonical_sha256", canonical_json_sha256(payload)
+            instance, "_canonical_sha256", canonical_json_sha256(projection)
         )
         return instance
 
     def as_dict(self) -> dict[str, Any]:
-        return cast(dict[str, Any], _mutable_json(self._payload))
+        """Return a fresh compatibility export derived from canonical rows."""
+
+        return _canonical_projection(self._statement_rows)
 
     def statement_rows(self) -> tuple[AppStatementRow, ...]:
         return self._statement_rows
