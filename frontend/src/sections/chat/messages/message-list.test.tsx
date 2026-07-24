@@ -13,6 +13,10 @@ import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useState } from "react";
 
 import type { PdfChatMessage } from "@/lib/chat/types";
+import {
+  chunkCitationTarget,
+  messageWithRagSources,
+} from "@/sections/chat/citations/test-fixtures";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { canonicalAssistantRetryTarget } from "./assistant-action-admission";
@@ -40,13 +44,17 @@ type RuntimeHarnessControls = Readonly<{
 function RuntimeHarness({
   initialMessages,
   initialRunning = false,
+  hideToolCalls = false,
   onControls,
   reloads,
+  showReasoning = true,
 }: {
   initialMessages: PdfChatMessage[];
   initialRunning?: boolean;
+  hideToolCalls?: boolean;
   onControls?: (controls: RuntimeHarnessControls) => void;
   reloads: Array<string | null>;
+  showReasoning?: boolean;
 }) {
   const [messages, setMessages] = useState(initialMessages);
   const [isRunning, setIsRunning] = useState(initialRunning);
@@ -100,8 +108,8 @@ function RuntimeHarness({
           <MessageList
             assistantRendering={{
               apiUrl: "http://api.test",
-              hideToolCalls: false,
-              showReasoning: true,
+              hideToolCalls,
+              showReasoning,
             }}
             chatStarted
             createEditRunContext={() => null}
@@ -114,6 +122,153 @@ function RuntimeHarness({
     </QueryClientProvider>
   );
 }
+
+test("running tool-only assistant output remains visible without actions", async () => {
+  const message: PdfChatMessage = {
+    id: "assistant-tool",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-1",
+        state: "input-available",
+        input: {},
+        title: "Listing documents",
+      },
+    ],
+  };
+  const view = render(
+    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
+  );
+
+  assert.ok(await view.findByText("Listing documents"));
+  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
+  assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
+});
+
+test("running typed source-only assistant output remains visible", async () => {
+  const source = chunkCitationTarget({
+    chunkId: "chunk-1",
+    documentId: "doc-1",
+    documentTitle: "Notes",
+    pageIndices: [0],
+    snippet: "Live source",
+  });
+  const message = messageWithRagSources("", [source]);
+  const view = render(
+    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
+  );
+
+  assert.ok(await view.findByTitle("Live source"));
+});
+
+test("running reasoning-only output respects visibility settings", async () => {
+  const message: PdfChatMessage = {
+    id: "assistant-reasoning",
+    role: "assistant",
+    parts: [
+      { type: "reasoning", text: "Checking the source", state: "streaming" },
+    ],
+  };
+  const visible = render(
+    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
+  );
+
+  assert.ok(await visible.findByText("Checking the source"));
+  visible.unmount();
+
+  const hidden = render(
+    <RuntimeHarness
+      initialMessages={[message]}
+      initialRunning
+      reloads={[]}
+      showReasoning={false}
+    />,
+  );
+  assert.equal(hidden.queryByText("Checking the source"), null);
+});
+
+test("hidden tools and a genuinely empty running assistant stay placeholders", async () => {
+  const hiddenTool: PdfChatMessage = {
+    id: "assistant-hidden-tool",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-hidden",
+        state: "input-available",
+        input: {},
+        title: "Hidden listing",
+      },
+    ],
+  };
+  const view = render(
+    <RuntimeHarness
+      hideToolCalls
+      initialMessages={[hiddenTool]}
+      initialRunning
+      reloads={[]}
+    />,
+  );
+  assert.equal(view.queryByText("Hidden listing"), null);
+  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
+  view.unmount();
+
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const empty = render(
+    <RuntimeHarness
+      initialMessages={[
+        { id: "assistant-empty", parts: [], role: "assistant" },
+      ]}
+      initialRunning
+      onControls={(nextControls) => {
+        controls.current = nextControls;
+      }}
+      reloads={[]}
+    />,
+  );
+  assert.equal(
+    empty.queryByRole("button", { name: "Fork conversation" }),
+    null,
+  );
+  assert.ok(controls.current);
+  await act(async () => controls.current?.updateRunning(false));
+  assert.ok(await empty.findByRole("button", { name: "Fork conversation" }));
+  assert.ok(empty.getByRole("button", { name: "Regenerate response" }));
+  assert.equal(empty.queryByRole("button", { name: "Copy content" }), null);
+});
+
+test("streamed text becomes actionable only after runtime settlement", async () => {
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const view = render(
+    <RuntimeHarness
+      initialMessages={[
+        { id: "assistant-streaming", parts: [], role: "assistant" },
+      ]}
+      initialRunning
+      onControls={(nextControls) => {
+        controls.current = nextControls;
+      }}
+      reloads={[]}
+    />,
+  );
+  assert.equal(view.queryByText("Streamed answer"), null);
+  assert.ok(controls.current);
+  const runtimeControls = controls.current;
+
+  await act(async () => {
+    runtimeControls.updateMessages([
+      assistantMessage("assistant-streaming", "Streamed answer"),
+    ]);
+  });
+  assert.ok(await view.findByText("Streamed answer"));
+  assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
+
+  await act(async () => runtimeControls.updateRunning(false));
+  assert.ok(await view.findByRole("button", { name: "Copy content" }));
+  assert.ok(view.getByRole("button", { name: "Fork conversation" }));
+  assert.ok(view.getByRole("button", { name: "Regenerate response" }));
+});
 
 test("valid assistant render and update never execute the fallback retry scan", async (t) => {
   const originalFind = Array.prototype.find;

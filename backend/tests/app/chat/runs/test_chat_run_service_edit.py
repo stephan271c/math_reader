@@ -25,7 +25,6 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
     ChatSelectionsMetadataInvalidError,
-    coerce_chat_message_metadata,
     resolve_edit_selections,
     stored_message_selections,
 )
@@ -222,16 +221,11 @@ def test_edit_selection_intent_resolves_once_without_serializing(
 
 
 @pytest.mark.parametrize(
-    ("metadata_json", "expected_metadata"),
-    [
-        (None, None),
-        ({}, None),
-        ({"other": "metadata"}, {"other": "metadata"}),
-    ],
+    "metadata_json",
+    [None, {}, {"other": "metadata"}],
 )
-def test_selection_metadata_helpers_preserve_absent_selection_behavior(
+def test_stored_message_selections_returns_empty_when_selection_absent(
     metadata_json: dict[str, Any] | None,
-    expected_metadata: dict[str, Any] | None,
 ) -> None:
     message = ChatMessage(
         thread_id=uuid4(),
@@ -241,7 +235,6 @@ def test_selection_metadata_helpers_preserve_absent_selection_behavior(
     )
 
     assert stored_message_selections(message) == []
-    assert coerce_chat_message_metadata(message) == expected_metadata
 
 
 def test_selection_metadata_helpers_reject_present_non_object_with_identity() -> None:
@@ -256,7 +249,6 @@ def test_selection_metadata_helpers_reject_present_non_object_with_identity() ->
 
     operations = (
         lambda: stored_message_selections(message),
-        lambda: coerce_chat_message_metadata(message),
         lambda: resolve_edit_selections(
             selection_intent=OmittedEditSelections(),
             human_message=message,

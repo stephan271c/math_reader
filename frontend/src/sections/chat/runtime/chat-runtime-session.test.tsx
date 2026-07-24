@@ -375,6 +375,95 @@ test(
 );
 
 test(
+  "resumed typed sources use the full citation projector after settlement",
+  { timeout: 5_000 },
+  async (t) => {
+    const answer = "Use [source:chunk-1].";
+    const canonicalMessages = [
+      historyMessage(threadA, "human-citation", "human", "Question"),
+    ];
+    const fixtureText = new TextDecoder()
+      .decode(await streamFixture("success"))
+      .replace('"delta":"Answer"', `"delta":"${answer}"`);
+    const finishOffset = fixtureText.indexOf(
+      'data: {"type":"finish","finishReason":"stop"}',
+    );
+    assert.ok(finishOffset > 0);
+    let finishReplay!: () => void;
+    const replayBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(fixtureText.slice(0, finishOffset)));
+        finishReplay = () => {
+          controller.enqueue(encoder.encode(fixtureText.slice(finishOffset)));
+          controller.close();
+        };
+      },
+    });
+    window.sessionStorage.setItem(resumableKey(threadA), "resume-citation");
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      onResumeRequest: () => {
+        canonicalMessages.push({
+          ...historyMessage(threadA, "assistant-stable", "ai", answer),
+          metadata_json: {
+            ui_parts: [
+              {
+                type: "data-rag-sources",
+                id: "sources-1",
+                data: {
+                  toolCallId: "tool-1",
+                  sources: [
+                    {
+                      sourceId: "doc-1:chunk:chunk-1",
+                      sourceRef: "chunk-1",
+                      documentId: "doc-1",
+                      documentRef: "D1",
+                      documentTitle: "Notes",
+                      chunkId: "chunk-1",
+                      citationId: "doc-1:chunk:chunk-1",
+                      title: "Notes",
+                      pageIndices: [0],
+                      markdownStartLine: 10,
+                      markdownEndLine: 12,
+                      line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+                      pdf_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+                      snippet: "Lemma source",
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      },
+      renderChatPanel: true,
+      resumeResponse: { body: replayBody, status: 200 },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+      assert.match(harness.container.textContent ?? "", /\[source:chunk-1\]/);
+      assert.ok(within(harness.container).getByTitle("Lemma source"));
+    }, boundedWait);
+
+    await act(async () => finishReplay());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.doesNotMatch(
+        harness.container.textContent ?? "",
+        /\[source:chunk-1\]/,
+      );
+      assert.match(harness.container.textContent ?? "", /Notes \(chunk-1\)/);
+      assert.ok(within(harness.container).getByTitle("Lemma source"));
+    }, boundedWait);
+  },
+);
+
+test(
   "delayed canonical history never overwrites an ordinary active send",
   { timeout: 5_000 },
   async (t) => {

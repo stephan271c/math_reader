@@ -128,7 +128,7 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
     assert stored == original
 
 
-def test_all_supported_public_ui_parts_keep_exact_renderer_payloads() -> None:
+def test_current_persisted_ui_parts_keep_exact_renderer_payloads() -> None:
     retrieve_output = {
         "document_id": "doc-1",
         "document_title": "Notes",
@@ -178,8 +178,6 @@ def test_all_supported_public_ui_parts_keep_exact_renderer_payloads() -> None:
     }
     parts = [
         {"type": "step-start"},
-        {"type": "text", "text": "Persisted text", "state": "done"},
-        {"type": "reasoning", "text": "Reasoning", "state": "done"},
         {
             "type": "tool-list_project_documents",
             "toolCallId": "list-1",
@@ -252,7 +250,7 @@ def test_all_supported_public_ui_parts_keep_exact_renderer_payloads() -> None:
             "data": {"toolCallId": "retrieve-1", "sources": [_rag_source()]},
         },
     ]
-    for index, tool_part in enumerate(list(parts[3:7])):
+    for index, tool_part in enumerate(list(parts[1:5])):
         input_part = {
             key: deepcopy(value) for key, value in tool_part.items() if key != "output"
         }
@@ -301,12 +299,6 @@ def test_public_ui_parts_omit_private_fields_at_nested_boundaries() -> None:
                 "internal_trace": "must not leak",
             },
         },
-        {
-            "type": "text",
-            "text": "Safe history",
-            "state": "done",
-            "provider_payload": "must not leak",
-        },
     ]
 
     dumped = _public_dump({"ui_parts": parts})
@@ -330,7 +322,6 @@ def test_public_ui_parts_omit_private_fields_at_nested_boundaries() -> None:
                     "sources": [_rag_source()],
                 },
             },
-            {"type": "text", "text": "Safe history", "state": "done"},
         ]
     }
     assert "must not leak" not in repr(dumped)
@@ -383,8 +374,6 @@ def test_public_defaults_serialize_when_persisted_fields_are_missing() -> None:
     dumped = _public_dump(
         {
             "ui_parts": [
-                {"type": "text", "text": "Persisted text"},
-                {"type": "reasoning", "text": "Persisted reasoning"},
                 {
                     "type": "data-rag-sources",
                     "data": {"toolCallId": "retrieve-1", "sources": [rag_source]},
@@ -395,17 +384,7 @@ def test_public_defaults_serialize_when_persisted_fields_are_missing() -> None:
 
     ui_parts = dumped["ui_parts"]
     assert isinstance(ui_parts, list)
-    assert ui_parts[0] == {
-        "type": "text",
-        "text": "Persisted text",
-        "state": "done",
-    }
-    assert ui_parts[1] == {
-        "type": "reasoning",
-        "text": "Persisted reasoning",
-        "state": "done",
-    }
-    rag_part = ui_parts[2]
+    rag_part = ui_parts[0]
     assert isinstance(rag_part, dict)
     rag_data = rag_part["data"]
     assert isinstance(rag_data, dict)
@@ -529,17 +508,43 @@ def test_malformed_current_top_level_structure_fails_loudly() -> None:
     with pytest.raises(
         CurrentChatMessageMetadataInvalidError, match="must be an array"
     ):
-        _public_dump(_current_metadata({"ui_parts": {"type": "text"}}))
+        _public_dump(_current_metadata({"ui_parts": {"type": "step-start"}}))
 
 
-def test_unversioned_current_payload_fails_directly() -> None:
+@pytest.mark.parametrize(
+    ("role", "metadata"),
+    [
+        (
+            ChatMessageRole.human,
+            {
+                "selections": [
+                    {
+                        "document_id": "doc-1",
+                        "pages": [
+                            {
+                                "page_index": 0,
+                                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                            }
+                        ],
+                        "text": "Selected theorem",
+                    }
+                ]
+            },
+        ),
+        (ChatMessageRole.ai, {"ui_parts": [{"type": "step-start"}]}),
+    ],
+)
+def test_unversioned_current_payload_fails_directly(
+    role: ChatMessageRole,
+    metadata: dict[str, object],
+) -> None:
     with pytest.raises(
         CurrentChatMessageMetadataInvalidError,
         match="Unsupported chat message metadata schema version None",
     ):
         project_public_chat_message_metadata(
-            role=ChatMessageRole.ai,
-            metadata={"ui_parts": [{"type": "text", "text": "legacy"}]},
+            role=role,
+            metadata=metadata,
         )
 
 
@@ -563,6 +568,6 @@ def test_unknown_current_metadata_version_fails_directly() -> None:
             role=ChatMessageRole.ai,
             metadata={
                 CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: 2,
-                "ui_parts": [{"type": "text", "text": "unsupported"}],
+                "ui_parts": [{"type": "step-start"}],
             },
         )

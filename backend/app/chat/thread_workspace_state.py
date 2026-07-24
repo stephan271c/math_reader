@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -53,12 +52,6 @@ def thread_metadata_mapping(raw_metadata: object) -> Mapping[str, Any]:
             "Persisted chat thread metadata must be an object."
         )
     return MappingProxyType(raw_metadata)
-
-
-def thread_metadata_dict(raw_metadata: object) -> dict[str, Any]:
-    """Detach metadata only for callers that will mutate the returned tree."""
-
-    return deepcopy(dict(thread_metadata_mapping(raw_metadata)))
 
 
 def workspace_state_from_input(

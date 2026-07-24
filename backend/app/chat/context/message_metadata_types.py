@@ -19,14 +19,6 @@ class PersistedStepStartPart(TypedDict):
     type: Literal["step-start"]
 
 
-class PersistedContentPart(TypedDict):
-    """Canonical durable text/reasoning part from completed assistant state."""
-
-    type: Literal["text", "reasoning"]
-    text: str
-    state: NotRequired[Literal["streaming", "done"]]
-
-
 class PersistedToolPart(TypedDict):
     """Canonical tool value owned by completed assistant stream state."""
 
@@ -47,12 +39,7 @@ class PersistedDataPart(TypedDict):
     data: Any
 
 
-type PersistedUiPart = (
-    PersistedStepStartPart
-    | PersistedContentPart
-    | PersistedToolPart
-    | PersistedDataPart
-)
+type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
 
 
 class CitationContextMetadata(TypedDict):

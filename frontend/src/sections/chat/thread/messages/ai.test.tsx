@@ -12,6 +12,14 @@ import {
   statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
+import {
+  buildAssistantCitationProjection,
+  buildStreamingAssistantCitationProjection,
+} from "@/sections/chat/citations/projection";
+import {
+  useAssistantCitations,
+  type AssistantCitationProjectors,
+} from "@/sections/chat/citations/use-assistant-citations";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
@@ -164,6 +172,74 @@ test("running prefixes keep explicit sources live and defer full citation annota
       /\[source:chunk_001\]/,
     );
   });
+});
+
+test("active streamed prefixes do not rebuild an older settled projection", () => {
+  const olderMessage: AssistantChatMessage = {
+    id: "assistant-settled",
+    parts: [{ type: "text", text: "Stable answer", state: "done" }],
+    role: "assistant",
+  };
+  const settledCalls: string[] = [];
+  const projectors: AssistantCitationProjectors = {
+    settled: (message, targets) => {
+      settledCalls.push(message.id);
+      return buildAssistantCitationProjection(message, targets);
+    },
+    streaming: buildStreamingAssistantCitationProjection,
+  };
+  const statementTargets = {};
+
+  function ProjectionHarness({
+    activeMessage,
+    activeIsRunning,
+  }: {
+    activeMessage: AssistantChatMessage;
+    activeIsRunning: boolean;
+  }) {
+    useAssistantCitations(olderMessage, statementTargets, false, projectors);
+    useAssistantCitations(
+      activeMessage,
+      statementTargets,
+      activeIsRunning,
+      projectors,
+    );
+    return null;
+  }
+
+  const activeMessage = (text: string): AssistantChatMessage => ({
+    id: "assistant-active",
+    parts: [{ type: "text", text, state: "streaming" }],
+    role: "assistant",
+  });
+  const view = render(
+    <ProjectionHarness
+      activeIsRunning
+      activeMessage={activeMessage("First")}
+    />,
+  );
+  assert.deepEqual(settledCalls, ["assistant-settled"]);
+
+  for (const prefix of ["First prefix", "First prefix and more"]) {
+    view.rerender(
+      <ProjectionHarness
+        activeIsRunning
+        activeMessage={activeMessage(prefix)}
+      />,
+    );
+  }
+  assert.deepEqual(settledCalls, ["assistant-settled"]);
+
+  view.rerender(
+    <ProjectionHarness
+      activeIsRunning={false}
+      activeMessage={{
+        ...activeMessage("First prefix and more"),
+        parts: [{ type: "text", text: "First prefix and more", state: "done" }],
+      }}
+    />,
+  );
+  assert.deepEqual(settledCalls, ["assistant-settled", "assistant-active"]);
 });
 
 test("older citation hydration cannot focus after a newer click", async () => {

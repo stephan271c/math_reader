@@ -18,6 +18,9 @@ from starlette.requests import ClientDisconnect
 import app.chat.streaming.response as response_module
 import app.chat.runs.retained as retained_module
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.context.message_metadata_types import (
+    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunActiveError
 from app.chat.repository import ChatRepository
@@ -205,41 +208,58 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             },
         }
         human.metadata_json = {
+            "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
             "selections": [selection],
             "project_document_events": [{"internal": True}],
         }
-        legacy_assistant_metadata = {
-            key: value
-            for key, value in assistant.metadata_json.items()
-            if key != "message_schema_version"
-        }
         assistant.metadata_json = {
-            **legacy_assistant_metadata,
+            **assistant.metadata_json,
             "ui_parts": [
-                {"type": "step-start"},
-                {
-                    "type": "data-private-run",
-                    "data": {
-                        "checkpoint_id": "nested-checkpoint",
-                        "turn_id": "nested-turn",
-                        "producer_assistant_run_id": "nested-producer",
-                    },
-                },
-                {
-                    "type": "tool-private-provider",
-                    "toolCallId": "private-tool",
-                    "state": "output-available",
-                    "input": {"prompt": "private prompt", "provider": "secret"},
-                    "output": {"stack": "private stack"},
-                    "title": "Private tool",
-                },
+                {"type": "step-start", "prepared_run": {"internal": True}},
                 {
                     "type": "tool-list_project_documents",
-                    "toolCallId": "malformed-known-tool",
+                    "toolCallId": "list-private",
                     "state": "output-available",
-                    "input": {"prompt": "nested private prompt"},
-                    "output": [],
+                    "input": {"prompt": "private prompt", "provider": "secret"},
+                    "output": [
+                        {
+                            "id": "private-document",
+                            "title": "Private document",
+                            "status": "fully_indexed",
+                            "stack": "private stack",
+                        }
+                    ],
                     "title": "Listing documents",
+                    "checkpoint_id": "nested-checkpoint",
+                    "turn_id": "nested-turn",
+                    "producer_assistant_run_id": "nested-producer",
+                },
+                {
+                    "type": "data-rag-sources",
+                    "id": "retrieve-private",
+                    "data": {
+                        "toolCallId": "retrieve-private",
+                        "sources": [
+                            {
+                                "sourceId": "private-document:chunk:private-chunk",
+                                "sourceRef": "private-chunk",
+                                "documentId": "private-document",
+                                "documentRef": "D1",
+                                "documentTitle": "Private document",
+                                "chunkId": "private-chunk",
+                                "citationId": "private-document:chunk:private-chunk",
+                                "title": "Private document",
+                                "pageIndices": [0],
+                                "markdownStartLine": None,
+                                "markdownEndLine": None,
+                                "line_regions": [],
+                                "pdf_regions": [],
+                                "snippet": None,
+                                "source_offsets": {"start": 1, "end": 20},
+                            }
+                        ],
+                        "provider_payload": "private provider payload",
+                    },
                 },
             ],
             "citation_context": {"current_pdf_document_id": None},
@@ -263,7 +283,48 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         ]
     }
     assert public_messages[1]["metadata_json"] == {
-        "ui_parts": [{"type": "step-start"}],
+        "ui_parts": [
+            {"type": "step-start"},
+            {
+                "type": "tool-list_project_documents",
+                "toolCallId": "list-private",
+                "state": "output-available",
+                "input": {},
+                "output": [
+                    {
+                        "id": "private-document",
+                        "title": "Private document",
+                        "status": "fully_indexed",
+                    }
+                ],
+                "title": "Listing documents",
+            },
+            {
+                "type": "data-rag-sources",
+                "id": "retrieve-private",
+                "data": {
+                    "toolCallId": "retrieve-private",
+                    "sources": [
+                        {
+                            "sourceId": "private-document:chunk:private-chunk",
+                            "sourceRef": "private-chunk",
+                            "documentId": "private-document",
+                            "documentRef": "D1",
+                            "documentTitle": "Private document",
+                            "chunkId": "private-chunk",
+                            "citationId": "private-document:chunk:private-chunk",
+                            "title": "Private document",
+                            "pageIndices": [0],
+                            "markdownStartLine": None,
+                            "markdownEndLine": None,
+                            "line_regions": [],
+                            "pdf_regions": [],
+                            "snippet": None,
+                        }
+                    ],
+                },
+            },
+        ],
         "citation_context": {"current_pdf_document_id": None},
     }
     public_payload = repr(public_messages)
@@ -284,6 +345,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         "nested-producer",
         "private prompt",
         "private stack",
+        "private provider payload",
     ):
         assert internal_field not in public_payload
 

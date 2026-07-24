@@ -52,6 +52,27 @@ type AssistantMessageContentProps = Pick<
   isLoading?: boolean;
 };
 
+function hasRenderableAssistantContent({
+  message,
+  showReasoning = false,
+  hideToolCalls = false,
+}: Pick<
+  AssistantMessageProps,
+  "message" | "showReasoning" | "hideToolCalls"
+>): boolean {
+  return message.parts.some((part) => {
+    if (part.type === "text") return Boolean(part.text);
+    if (part.type === "reasoning") {
+      return showReasoning && Boolean(part.text);
+    }
+    if (isToolUIPart(part)) return !hideToolCalls;
+    return (
+      part.type === "data-rag-sources" ||
+      part.type === "data-statement-search-source"
+    );
+  });
+}
+
 export function AssistantMessageContent({
   message,
   isLoading = false,
@@ -184,7 +205,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const contentString = contentToString(message);
   const showActions = !isLoading && Boolean(handleFork || contentString.length);
 
-  if (!contentString && isLoading) return null;
+  if (
+    isLoading &&
+    !hasRenderableAssistantContent({
+      message,
+      showReasoning,
+      hideToolCalls,
+    })
+  ) {
+    return null;
+  }
 
   return (
     <MessagePrimitive.Root className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">

@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializeAsAny,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -398,11 +399,23 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     )
     citation_context: PublicCitationContext | MISSING = MISSING
 
-    @field_serializer("selections", "ui_parts", "citation_context")
-    def _serialize_projected_payload(self, value: object) -> object:
-        """Serialize the already-allowlisted payload without re-validating it."""
+    @field_serializer("selections")
+    def _serialize_projected_selections(
+        self, value: object
+    ) -> SerializeAsAny[list[PublicChatSelection]]:
+        return cast(SerializeAsAny[list[PublicChatSelection]], value)
 
-        return value
+    @field_serializer("ui_parts")
+    def _serialize_projected_ui_parts(
+        self, value: object
+    ) -> SerializeAsAny[list[PublicUiPart]]:
+        return cast(SerializeAsAny[list[PublicUiPart]], value)
+
+    @field_serializer("citation_context")
+    def _serialize_projected_citation_context(
+        self, value: object
+    ) -> SerializeAsAny[PublicCitationContext]:
+        return cast(SerializeAsAny[PublicCitationContext], value)
 
 
 def project_public_chat_message_metadata(
@@ -515,14 +528,6 @@ def _project_ui_part(value: object) -> dict[str, object]:
             PublicStepStartPart,
             part,
             label="step-start part",
-        )
-    if part_type == "text":
-        return _project_public_fields(PublicTextPart, part, label="text part")
-    if part_type == "reasoning":
-        return _project_public_fields(
-            PublicReasoningPart,
-            part,
-            label="reasoning part",
         )
     if isinstance(part_type, str) and part_type in {
         "tool-list_project_documents",

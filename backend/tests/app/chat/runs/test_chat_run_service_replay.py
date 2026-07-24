@@ -9,6 +9,11 @@ import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.project_documents import (
+    ProjectDocumentSnapshotLedgerInvalidError,
+)
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -19,6 +24,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.commands import ChatEditCommand
 from app.chat.runs.service import ChatRunService, PreparedChatRun
+from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -80,10 +86,26 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
         session_factory,
         app_factory,
     )
+    historical_snapshot = ProjectDocumentSnapshot(
+        id=page_context["document_id"],
+        title="Historical title.pdf",
+        status="uploaded",
+        checksum_sha256="historical-checksum",
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
     async with session_factory() as session:
         human = await session.get(ChatMessage, human_id)
         assert human is not None
         assert human.turn_id is not None
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        repository.set_thread_project_document_snapshot_ledger(
+            thread,
+            snapshots=(historical_snapshot,),
+        )
         session.add(
             ChatMessage(
                 thread_id=thread_id,
@@ -92,15 +114,7 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
                 metadata_json={
                     "project_document_events": [
                         {
-                            "snapshot": {
-                                "id": page_context["document_id"],
-                                "title": "Historical title.pdf",
-                                "status": "uploaded",
-                                "checksum_sha256": "historical-checksum",
-                                "source_pdf_sha256": None,
-                                "ocr_markdown_sha256": None,
-                                "ocr_blocks_sha256": None,
-                            },
+                            "snapshot": historical_snapshot.to_metadata(),
                             "model_status": "fully_indexed",
                         }
                     ]
@@ -210,6 +224,41 @@ async def test_prepare_edit_does_not_hydrate_persisted_reading_position(
         draft.event != "reading_position"
         for draft in prepared.replacement_plan.generated_context_drafts
     )
+
+
+async def test_prepare_edit_rejects_present_baseline_without_snapshot_ledger(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        thread_id,
+        human_id,
+        assistant_id,
+        _page_context,
+    ) = await _seed_thread_with_replay_reading_position(
+        session_factory,
+        app_factory,
+    )
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+        assert thread is not None
+        assert thread.metadata_json is not None
+        metadata = dict(thread.metadata_json)
+        del metadata["project_document_snapshot_ledger"]
+        thread.metadata_json = metadata
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ProjectDocumentSnapshotLedgerInvalidError,
+            match=r"snapshot ledger is missing\.$",
+        ):
+            await _prepare_replay(
+                session=session,
+                thread_id=thread_id,
+                human_id=human_id,
+                assistant_id=assistant_id,
+            )
 
 
 async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
@@ -483,17 +532,19 @@ async def _seed_thread_with_replay_reading_position(
         assert human_message is not None
         assert human_message.turn_id is not None
         source_turn_id = UUID(str(human_message.turn_id))
-        thread.metadata_json = {
-            "context_baseline": {
-                "schemaVersion": 3,
-                "projectDocumentSnapshots": [],
-                "initialCurrentPdf": {
-                    "name": None,
-                    "document_id": None,
-                    "page": None,
-                },
-            }
-        }
+        repository = ChatRepository(session)
+        repository.set_thread_context_baseline(
+            thread,
+            baseline=PdfChatContextBaseline(
+                schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
+                project_document_snapshots=(),
+                initial_current_pdf=CurrentPdfContext(),
+            ),
+        )
+        repository.set_thread_project_document_snapshot_ledger(
+            thread,
+            snapshots=(),
+        )
         context_messages = [
             ChatMessage(
                 thread_id=thread_id,

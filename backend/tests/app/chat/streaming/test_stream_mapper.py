@@ -84,7 +84,7 @@ def test_assistant_stream_state_streams_text_parts() -> None:
     assert restarted_events[0].id.endswith("-2")
 
 
-def test_assistant_stream_state_streams_reasoning_parts() -> None:
+def test_assistant_stream_state_streams_reasoning_without_persisting_it() -> None:
     state = AssistantStreamState()
 
     first_events = state.append_reasoning_delta("plan ")
@@ -101,6 +101,9 @@ def test_assistant_stream_state_streams_reasoning_parts() -> None:
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
     assert restarted_events[0].id.endswith("-2")
+    completed = state.completed()
+    assert completed.emitted_text == ""
+    assert completed.persisted_ui_parts == ()
 
 
 def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None:

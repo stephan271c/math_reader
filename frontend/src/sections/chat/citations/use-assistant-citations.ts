@@ -13,6 +13,16 @@ const emptyStatementCitationTargetsByDocument: Record<
   StatementCitationTarget[]
 > = {};
 
+export type AssistantCitationProjectors = Readonly<{
+  settled: typeof buildAssistantCitationProjection;
+  streaming: typeof buildStreamingAssistantCitationProjection;
+}>;
+
+const defaultProjectors: AssistantCitationProjectors = {
+  settled: buildAssistantCitationProjection,
+  streaming: buildStreamingAssistantCitationProjection,
+};
+
 export function useAssistantCitations(
   message: AssistantChatMessage,
   statementCitationTargetsByDocument: Record<
@@ -20,15 +30,13 @@ export function useAssistantCitations(
     StatementCitationTarget[]
   > = emptyStatementCitationTargetsByDocument,
   isRunning = false,
+  projectors: AssistantCitationProjectors = defaultProjectors,
 ): AssistantCitationProjection {
   return useMemo(
     () =>
       isRunning
-        ? buildStreamingAssistantCitationProjection(message)
-        : buildAssistantCitationProjection(
-            message,
-            statementCitationTargetsByDocument,
-          ),
-    [isRunning, message, statementCitationTargetsByDocument],
+        ? projectors.streaming(message)
+        : projectors.settled(message, statementCitationTargetsByDocument),
+    [isRunning, message, projectors, statementCitationTargetsByDocument],
   );
 }

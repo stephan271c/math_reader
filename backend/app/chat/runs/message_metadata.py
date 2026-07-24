@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import (
@@ -127,33 +127,6 @@ def stored_message_selections(message: ChatMessage) -> list[ChatSelectionSnapsho
         metadata_json.get("selections"),
         message_id=message.id,
     )
-
-
-def coerce_chat_message_metadata(
-    message: ChatMessage,
-) -> ChatMessageMetadata | None:
-    """Preserve message metadata while canonically reserializing selections."""
-
-    metadata_json = _stored_message_metadata(message)
-    if metadata_json is None:
-        return None
-
-    clean: dict[str, Any] = {
-        key: value
-        for key, value in metadata_json.items()
-        if key not in {"selections", "message_schema_version"}
-    }
-    if "selections" in metadata_json:
-        clean["selections"] = chat_selection_snapshots_to_metadata(
-            _required_stored_selections(
-                metadata_json.get("selections"),
-                message_id=message.id,
-            )
-        )
-        clean["message_schema_version"] = CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
-    if not clean:
-        return None
-    return cast(ChatMessageMetadata, clean)
 
 
 def _stored_message_metadata(message: ChatMessage) -> dict[str, Any] | None:
