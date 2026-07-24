@@ -135,7 +135,7 @@ class ProjectsRepository:
     async def add_documents(
         self, project_id: UUID, document_ids: Sequence[UUID]
     ) -> None:
-        """Create missing membership links without taking document ownership."""
+        """Idempotently link arbitrary existing documents to a project."""
         existing = await self.session.scalars(
             select(ProjectDocument.document_id).where(
                 ProjectDocument.project_id == project_id
@@ -148,6 +148,13 @@ class ProjectsRepository:
             self.session.add(
                 ProjectDocument(project_id=project_id, document_id=document_id)
             )
+        await self.session.flush()
+
+    async def add_new_document(self, project_id: UUID, document_id: UUID) -> None:
+        """Link a guaranteed-new document, letting the composite key guard misuse."""
+        self.session.add(
+            ProjectDocument(project_id=project_id, document_id=document_id)
+        )
         await self.session.flush()
 
     async def remove_document(self, project_id: UUID, document_id: UUID) -> None:

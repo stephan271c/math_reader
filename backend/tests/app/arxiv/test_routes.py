@@ -26,6 +26,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
+from app.projects.repository import ProjectsRepository
 
 
 class _FakeArxivClient:
@@ -121,6 +122,15 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
 
     monkeypatch.setattr(arxiv_schemas, "normalize_arxiv_reference", normalize_once)
 
+    async def reject_generic_membership_path(*_args, **_kwargs) -> None:
+        raise AssertionError("arXiv imports must not scan existing memberships")
+
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "add_documents",
+        reject_generic_membership_path,
+    )
+
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
         headers={"X-Request-ID": "req_arxiv_import"},
@@ -136,7 +146,11 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     document_id = UUID(body["id"])
     assert body["title"] == "Resolved arXiv title"
     assert body["original_filename"] == "2012.40013v2.pdf"
+    assert body["file_size"] == len(pdf_bytes)
     assert body["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
+    assert body["status"] == DocumentStatus.ocr_pending.value
+    assert body["created_at"]
+    assert body["updated_at"]
     assert body["project_ids"] == [project_id]
     assert normalized_values == ["https://www.arxiv.org/pdf/2012.40013?download=1"]
     assert fake.requests == [parsed_reference]
@@ -252,6 +266,72 @@ async def test_repository_rejects_resolved_identity_mismatch(
                 metadata=ResolvedArxivMetadata(resolved, None, None),
                 source=ArxivSourceFetch.unavailable("fixture"),
             )
+
+
+async def test_arxiv_provenance_insert_does_not_refresh_unused_record(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = await app_factory.create_document()
+    acquired = _acquired(pdf_bytes)
+
+    async with session_factory() as session:
+
+        async def reject_refresh(*_args, **_kwargs) -> None:
+            raise AssertionError("unused arXiv provenance must not be refreshed")
+
+        monkeypatch.setattr(session, "refresh", reject_refresh)
+        record = await ArxivDocumentSourceRepository(session).create(
+            document_id=document_id,
+            requested=ArxivReference("2012.40013", None),
+            metadata=acquired.metadata,
+            source=acquired.source,
+        )
+
+    assert record.created_at is not None
+    assert record.updated_at is not None
+
+
+async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = await app_factory.create_project()
+    document_id = uuid4()
+
+    async with session_factory() as session:
+        service = ArxivImportService(session, _FakeArxivClient(_acquired(pdf_bytes)))
+        persist_provenance = service.sources.create
+
+        async def fail_after_provenance_insert(**kwargs):
+            await persist_provenance(**kwargs)
+            raise RuntimeError("provenance write failed")
+
+        monkeypatch.setattr(service.sources, "create", fail_after_provenance_insert)
+        with pytest.raises(RuntimeError, match="provenance write failed"):
+            await service.create_record(
+                project_id=project_id,
+                document_id=document_id,
+                requested=ArxivReference("2012.40013", None),
+                requested_title=None,
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is None
+        assert await session.get(DocumentArtifact, document_id) is None
+        assert await session.get(ArxivDocumentSource, document_id) is None
+        assert (
+            await session.get(
+                ProjectDocument,
+                {"project_id": project_id, "document_id": document_id},
+            )
+            is None
+        )
 
 
 @pytest.mark.parametrize(

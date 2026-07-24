@@ -2,40 +2,50 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.ingestion.extraction_config_handoff import ExtractionConfigReferencePayload
+from app.ingestion.extraction_config_handoff import (
+    DatabaseExtractionConfigReference,
+    ExtractionConfigReferencePayload,
+    ExtractionTaskReference,
+)
+
+
+def _database_config_id(
+    reference: ExtractionConfigReferencePayload | ExtractionTaskReference | None,
+) -> str | None:
+    if isinstance(reference, DatabaseExtractionConfigReference):
+        return str(reference.config_id)
+    if reference is None or reference.get("kind") != "database":
+        return None
+    return reference.get("config_id")
 
 
 @dataclass(frozen=True, slots=True)
 class OcrTaskCall:
     document_id: str
-    extraction_config_reference: ExtractionConfigReferencePayload | None
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionTaskReference | None
+    )
     parent_request_id: str | None
     thread_id: int
 
     @property
     def extraction_config_id(self) -> str | None:
-        if self.extraction_config_reference is None:
-            return None
-        if self.extraction_config_reference.get("kind") != "database":
-            return None
-        return self.extraction_config_reference.get("config_id")
+        return _database_config_id(self.extraction_config_reference)
 
 
 @dataclass(frozen=True, slots=True)
 class StatementTaskCall:
     document_id: str
-    extraction_config_reference: ExtractionConfigReferencePayload | None
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionTaskReference | None
+    )
     force_refresh: bool
     parent_request_id: str | None
     thread_id: int
 
     @property
     def extraction_config_id(self) -> str | None:
-        if self.extraction_config_reference is None:
-            return None
-        if self.extraction_config_reference.get("kind") != "database":
-            return None
-        return self.extraction_config_reference.get("config_id")
+        return _database_config_id(self.extraction_config_reference)
 
 
 class CapturedDocumentTasks:
@@ -48,7 +58,9 @@ class CapturedDocumentTasks:
     def record_ocr(
         self,
         document_id: object,
-        extraction_config_reference: ExtractionConfigReferencePayload | None = None,
+        extraction_config_reference: (
+            ExtractionConfigReferencePayload | ExtractionTaskReference | None
+        ) = None,
         *,
         parent_request_id: str | None,
         thread_id: int,
@@ -67,7 +79,9 @@ class CapturedDocumentTasks:
     def record_statements(
         self,
         document_id: object,
-        extraction_config_reference: ExtractionConfigReferencePayload | None = None,
+        extraction_config_reference: (
+            ExtractionConfigReferencePayload | ExtractionTaskReference | None
+        ) = None,
         force_refresh: bool = False,
         *,
         parent_request_id: str | None,

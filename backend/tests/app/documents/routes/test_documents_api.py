@@ -486,6 +486,44 @@ async def test_link_existing_document_into_new_project(
     assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
 
 
+async def test_link_existing_document_is_idempotent_when_already_linked(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
+    )
+    document = upload.json()
+
+    responses = [
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/link-existing",
+            json={"document_ids": [document["id"]]},
+        )
+        for _ in range(2)
+    ]
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert [response.json()[0]["id"] for response in responses] == [
+        document["id"],
+        document["id"],
+    ]
+    async with session_factory() as session:
+        link_count = await session.scalar(
+            select(func.count())
+            .select_from(ProjectDocument)
+            .where(
+                ProjectDocument.project_id == UUID(project["id"]),
+                ProjectDocument.document_id == UUID(document["id"]),
+            )
+        )
+    assert link_count == 1
+
+
 async def test_link_existing_documents_service_does_not_commit_caller_session(
     session_factory,
 ) -> None:

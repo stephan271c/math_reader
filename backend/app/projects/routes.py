@@ -233,9 +233,9 @@ async def upload_project_document(
         except Exception:
             # The upload remains valid if queue dispatch fails; surface the
             # failure through document state rather than rolling back the file.
-            await ingest.record_ocr_enqueue_failure(document_id)
+            document = await ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
-    return await _read_document_response(session, document_id)
+    return serialize_document(document, project_ids=[project_id])
 
 
 @router.post(
@@ -290,9 +290,9 @@ async def import_arxiv_project_document(
                 parent_request_id=get_request_id(request),
             )
         except Exception:
-            await service.ingest.record_ocr_enqueue_failure(document_id)
+            document = await service.ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
-    return await _read_document_response(session, document_id)
+    return serialize_document(document, project_ids=[project_id])
 
 
 @router.post(

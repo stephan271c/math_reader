@@ -192,7 +192,6 @@ class DocumentArtifactRepository:
         artifact.source_pdf_sha256 = digests.source_pdf_sha256
         self.session.add(artifact)
         await self.session.flush()
-        await self.session.refresh(artifact)
         return artifact
 
     async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:

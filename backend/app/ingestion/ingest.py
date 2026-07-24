@@ -111,7 +111,7 @@ class DocumentIngestService:
             source_pdf=payload,
             source_pdf_sha256=source_pdf.sha256,
         )
-        await self.projects.add_documents(project_id, [document_id])
+        await self.projects.add_new_document(project_id, document_id)
         return document
 
     async def enqueue_ocr_task(

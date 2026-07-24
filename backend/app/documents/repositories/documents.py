@@ -64,7 +64,6 @@ class DocumentsRepository:
             document.id = document_id
         self.session.add(document)
         await self.session.flush()
-        await self.session.refresh(document)
         return document
 
     async def get(self, document_id: UUID) -> Document | None:

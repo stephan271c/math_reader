@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
@@ -11,8 +12,105 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
     DocumentStatementExtractionNotResumableError,
 )
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
+from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
+from app.projects.repository import ProjectsRepository
+
+
+async def test_create_validated_document_uses_direct_new_membership_without_refresh(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, _ = await app_factory.create_project_with_document()
+    for index in range(8):
+        await app_factory.add_project_document(
+            project_id,
+            title=f"Existing {index}",
+            with_ocr=False,
+        )
+
+    async def reject_generic_membership_path(*_args, **_kwargs) -> None:
+        raise AssertionError("new documents must not scan existing memberships")
+
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "add_documents",
+        reject_generic_membership_path,
+    )
+    async with session_factory() as session:
+
+        async def reject_refresh(*_args, **_kwargs) -> None:
+            raise AssertionError("new document and artifact rows must not be refreshed")
+
+        monkeypatch.setattr(session, "refresh", reject_refresh)
+        service = DocumentIngestService(session)
+        source_pdf = ValidatedSourcePdf.from_bytes(
+            pdf_bytes,
+            filename="constant-work.pdf",
+            title="Constant Work",
+            max_size_bytes=service.settings.pdf_upload_max_bytes,
+        )
+
+        document = await service.create_validated_document_record(
+            project_id=project_id,
+            source_pdf=source_pdf,
+        )
+        await session.commit()
+
+    assert document.created_at is not None
+    assert document.updated_at is not None
+    async with session_factory() as session:
+        link_exists = await ProjectsRepository(session).has_document(
+            project_id,
+            UUID(str(document.id)),
+        )
+    assert link_exists is True
+
+
+async def test_add_new_document_duplicate_is_a_relational_error(
+    session_factory,
+    app_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+
+    async with session_factory() as session:
+        with pytest.raises(IntegrityError):
+            await ProjectsRepository(session).add_new_document(
+                project_id,
+                document_id,
+            )
+        await session.rollback()
+
+
+async def test_failed_new_membership_rolls_back_document_and_artifact(
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    missing_project_id = uuid4()
+    document_id = uuid4()
+
+    async with session_factory() as session:
+        service = DocumentIngestService(session)
+        source_pdf = ValidatedSourcePdf.from_bytes(
+            pdf_bytes,
+            filename="rollback.pdf",
+            title="Rollback",
+            max_size_bytes=service.settings.pdf_upload_max_bytes,
+        )
+        with pytest.raises(IntegrityError):
+            await service.create_validated_document_record(
+                project_id=missing_project_id,
+                document_id=document_id,
+                source_pdf=source_pdf,
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is None
+        assert await session.get(DocumentArtifact, document_id) is None
 
 
 async def test_mark_ocr_pending_for_retry_requires_existing_document(
@@ -86,13 +184,14 @@ async def test_mark_statement_extraction_pending_for_resume_requires_existing_do
 async def test_mark_statement_extraction_pending_for_resume_requires_ocr_markdown(
     session_factory,
     app_factory,
+    pdf_bytes: bytes,
 ) -> None:
     document_id = await app_factory.create_document(
         status=DocumentStatus.statement_failed
     )
     await app_factory.add_artifact(
         document_id,
-        source_pdf=b"%PDF source",
+        source_pdf=pdf_bytes,
         ocr_markdown=" \n\t",
         ocr_blocks_json=[],
     )
@@ -111,11 +210,12 @@ async def test_mark_statement_extraction_pending_for_resume_requires_ocr_markdow
 async def test_mark_statement_extraction_pending_for_resume_rejects_non_resumable_status(
     session_factory,
     app_factory,
+    pdf_bytes: bytes,
 ) -> None:
     document_id = await app_factory.create_document(status=DocumentStatus.indexed)
     await app_factory.add_artifact(
         document_id,
-        source_pdf=b"%PDF source",
+        source_pdf=pdf_bytes,
         ocr_markdown="# OCR\n\nStatement text.",
         ocr_blocks_json=[],
     )
@@ -130,13 +230,14 @@ async def test_mark_statement_extraction_pending_for_resume_rejects_non_resumabl
 async def test_mark_statement_extraction_pending_for_resume_updates_failed_document(
     session_factory,
     app_factory,
+    pdf_bytes: bytes,
 ) -> None:
     document_id = await app_factory.create_document(
         status=DocumentStatus.statement_failed
     )
     await app_factory.add_artifact(
         document_id,
-        source_pdf=b"%PDF source",
+        source_pdf=pdf_bytes,
         ocr_markdown="# OCR\n\nStatement text.",
         ocr_blocks_json=[],
     )
@@ -154,13 +255,14 @@ async def test_mark_statement_extraction_pending_for_resume_updates_failed_docum
 async def test_mark_statement_extraction_pending_for_resume_is_idempotent_when_pending(
     session_factory,
     app_factory,
+    pdf_bytes: bytes,
 ) -> None:
     document_id = await app_factory.create_document(
         status=DocumentStatus.statements_pending
     )
     await app_factory.add_artifact(
         document_id,
-        source_pdf=b"%PDF source",
+        source_pdf=pdf_bytes,
         ocr_markdown="# OCR\n\nStatement text.",
         ocr_blocks_json=[],
     )

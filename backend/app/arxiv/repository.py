@@ -54,7 +54,6 @@ class ArxivDocumentSourceRepository:
         )
         self.session.add(record)
         await self.session.flush()
-        await self.session.refresh(record)
         return record
 
     async def get(self, document_id: UUID) -> ArxivDocumentSource | None:
