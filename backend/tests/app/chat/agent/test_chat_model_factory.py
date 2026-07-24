@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from langchain_core.messages import (
     AIMessage,
@@ -25,6 +27,90 @@ def _chat_model_context(**overrides):
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
         **overrides,
     )
+
+
+def _assert_credential_not_rendered(value: object, credential: str) -> None:
+    for rendered in (repr(value), str(value)):
+        if credential in rendered:
+            raise AssertionError("Credential appeared in an object representation.")
+
+
+def _assert_raw_credential(actual: object, expected: str) -> None:
+    if actual != expected:
+        raise AssertionError("Provider received an incorrect credential.")
+
+
+@pytest.mark.parametrize(
+    "model",
+    (
+        ProviderRetryChatLiteLLM(
+            model="openai/test-model",
+            api_key="provider-repr-credential-sentinel",
+            openai_api_key="provider-repr-credential-sentinel",
+            azure_api_key="provider-repr-credential-sentinel",
+            anthropic_api_key="provider-repr-credential-sentinel",
+            replicate_api_key="provider-repr-credential-sentinel",
+            cohere_api_key="provider-repr-credential-sentinel",
+            openrouter_api_key="provider-repr-credential-sentinel",
+        ),
+        OpenRouterChatLiteLLM(
+            model="openrouter/test-model",
+            api_key="openrouter-repr-credential-sentinel",
+            openai_api_key="openrouter-repr-credential-sentinel",
+            azure_api_key="openrouter-repr-credential-sentinel",
+            anthropic_api_key="openrouter-repr-credential-sentinel",
+            replicate_api_key="openrouter-repr-credential-sentinel",
+            cohere_api_key="openrouter-repr-credential-sentinel",
+            openrouter_api_key="openrouter-repr-credential-sentinel",
+        ),
+        ZaiChatModel(
+            model="glm-test",
+            api_key="zai-repr-credential-sentinel",
+            base_url="https://api.z.ai/api/paas/v4/",
+            request_timeout=10,
+        ),
+    ),
+    ids=("litellm", "openrouter", "zai"),
+)
+def test_chat_model_credentials_are_representation_safe(model) -> None:
+    credential = model.api_key
+    assert credential is not None
+
+    _assert_credential_not_rendered(model, credential)
+    if model.model not in repr(model):
+        raise AssertionError("Non-secret model configuration was hidden.")
+
+
+def test_litellm_provider_boundary_receives_raw_credential() -> None:
+    credential = "litellm-provider-boundary-credential-sentinel"
+    model = ProviderRetryChatLiteLLM(
+        model="openai/test-model",
+        api_key=credential,
+    )
+    provider_client = SimpleNamespace()
+    model.client = provider_client
+
+    model._create_message_dicts([HumanMessage(content="test")], stop=None)
+
+    _assert_raw_credential(provider_client.api_key, credential)
+
+
+def test_zai_provider_boundary_receives_raw_credential() -> None:
+    credential = "zai-provider-boundary-credential-sentinel"
+    model = ZaiChatModel(
+        model="glm-test",
+        api_key=credential,
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=10,
+    )
+
+    payload = model._request_payload(
+        [HumanMessage(content="test")],
+        stop=None,
+        stream=False,
+    )
+
+    _assert_raw_credential(payload["api_key"], credential)
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:

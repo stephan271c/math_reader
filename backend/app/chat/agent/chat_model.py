@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_litellm import ChatLiteLLM
 from litellm.constants import LITELLM_CHAT_PROVIDERS
+from pydantic import Field
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.chat.agent.provider_retry import (
@@ -69,6 +70,15 @@ class EchoChatModel(BaseChatModel):
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
     """ChatLiteLLM with one explicit total-attempt policy per model call."""
 
+    # ChatLiteLLM can populate provider-specific keys from the environment, and
+    # upstream declares every credential as a representation-visible string.
+    openai_api_key: str | None = Field(default=None, repr=False)
+    azure_api_key: str | None = Field(default=None, repr=False)
+    anthropic_api_key: str | None = Field(default=None, repr=False)
+    replicate_api_key: str | None = Field(default=None, repr=False)
+    cohere_api_key: str | None = Field(default=None, repr=False)
+    openrouter_api_key: str | None = Field(default=None, repr=False)
+    api_key: str | None = Field(default=None, repr=False)
     maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 
     def completion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:

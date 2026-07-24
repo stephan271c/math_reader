@@ -20,7 +20,9 @@ from sqlalchemy import select
 
 import app.chat.streaming.response as response_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.observability import ChatObservabilityRecorder
 from app.chat.models import ChatMessage
 from app.chat.runs.retained import (
     RetainedChatRunExecution,
@@ -31,7 +33,12 @@ from app.chat.runs.retained import (
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import ErrorChunk, encode_ui_done, encode_ui_sse_chunk
 from app.chat.streaming.response import stream_chat_run
-from app.observability.contracts import ObservabilityEventRecord
+from app.core.config import Settings
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageRecord,
+    ObservabilityEventRecord,
+)
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import (
@@ -48,6 +55,12 @@ RAW_PROVIDER_USAGE = {
     "prompt_tokens_details": {"cached_tokens": 3},
     "completion_tokens_details": {"reasoning_tokens": 2},
 }
+
+
+def _assert_credential_not_rendered(value: object, credential: str) -> None:
+    for rendered in (repr(value), str(value)):
+        if credential in rendered:
+            raise AssertionError("Credential appeared in an observability value.")
 
 
 class _UsageStreamingChatModel(BaseChatModel):
@@ -208,6 +221,46 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert timing_event.payload_json == {"status": "completed"}
     assert timing_event.error_message is None
     assert timing_event.duration_ms is not None
+
+
+async def test_model_repr_in_failure_observability_does_not_expose_credential(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory,
+) -> None:
+    credential = "observability-model-credential-sentinel"
+    records: list[LlmUsageRecord] = []
+
+    class _FakeObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        async def record_llm_usage_record(self, record: LlmUsageRecord) -> None:
+            records.append(record)
+
+    monkeypatch.setattr(
+        "app.chat.observability.ObservabilityService",
+        _FakeObservabilityService,
+    )
+    model = ProviderRetryChatLiteLLM(
+        model="openai/observability-model",
+        api_key=credential,
+        custom_llm_provider="openai",
+    )
+    recorder = ChatObservabilityRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        correlation=CorrelationSnapshot(request_id="repr-safe-model-failure"),
+    )
+
+    await recorder.record_model_failure(
+        model=model,
+        llm_call_id="llm_repr_safe_failure",
+        duration_ms=1,
+        exc=RuntimeError(f"Provider failed for {model!r}"),
+    )
+
+    assert len(records) == 1
+    _assert_credential_not_rendered(records[0], credential)
 
 
 class _CompletedAgentStream:

@@ -21,6 +21,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from litellm import acompletion, completion
+from pydantic import Field
 
 from doc_processing.llm_io.usage import (
     dict_or_none,
@@ -42,7 +43,7 @@ class ZaiChatModel(BaseChatModel):
     """
 
     model: str
-    api_key: str
+    api_key: str = Field(repr=False)
     base_url: str
     request_timeout: float
     maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
