@@ -124,6 +124,10 @@ def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
     equation_labels = parse_equation_labels(
         raw_text,
         normalize_reference_label_fn=normalize_reference_label,
+        equation_typed=(
+            ref_copy.get("equation_reference") is True
+            or isinstance(ref_copy.get("equation_labels"), list)
+        ),
     )
     if equation_labels:
         ref_copy["equation_reference"] = True

@@ -1,0 +1,79 @@
+{
+  "profile_id": "statement-type-v1",
+  "identifier_kinds": ["author_label", "system_number", "declared_alias"],
+  "edit_distance": {
+    "short_canonical_max_length": 7,
+    "short_canonical_max_distance": 1,
+    "long_canonical_max_distance": 2,
+    "adjacent_transpositions": false
+  },
+  "types": [
+    {
+      "canonical": "definition",
+      "aliases": ["defn", "def"],
+      "environment_aliases": ["defn", "def"]
+    },
+    {
+      "canonical": "notation",
+      "aliases": ["notn"],
+      "environment_aliases": ["notn"]
+    },
+    {
+      "canonical": "algorithm",
+      "aliases": ["alg", "algo"],
+      "environment_aliases": ["alg", "algo"]
+    },
+    {
+      "canonical": "example",
+      "aliases": ["ex"],
+      "environment_aliases": ["ex"]
+    },
+    { "canonical": "exercise", "aliases": [], "environment_aliases": [] },
+    {
+      "canonical": "problem",
+      "aliases": ["prob"],
+      "environment_aliases": ["prob"]
+    },
+    {
+      "canonical": "remark",
+      "aliases": ["rem"],
+      "environment_aliases": ["rem"]
+    },
+    {
+      "canonical": "observation",
+      "aliases": ["obs"],
+      "environment_aliases": ["obs"]
+    },
+    {
+      "canonical": "assumption",
+      "aliases": ["assump"],
+      "environment_aliases": []
+    },
+    {
+      "canonical": "lemma",
+      "aliases": ["lem"],
+      "environment_aliases": ["lem"]
+    },
+    {
+      "canonical": "proposition",
+      "aliases": ["prop"],
+      "environment_aliases": ["prop"]
+    },
+    {
+      "canonical": "theorem",
+      "aliases": ["thm"],
+      "environment_aliases": ["thm"]
+    },
+    {
+      "canonical": "corollary",
+      "aliases": ["cor", "coro"],
+      "environment_aliases": ["cor"]
+    },
+    {
+      "canonical": "conjecture",
+      "aliases": ["conj"],
+      "environment_aliases": ["conj"]
+    },
+    { "canonical": "claim", "aliases": [], "environment_aliases": [] }
+  ]
+}

@@ -8,7 +8,9 @@ excluded.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
+import re
 from typing import Generic, Protocol, TypeVar
 
 
@@ -118,6 +120,25 @@ class TextSlice:
     @property
     def end(self) -> int:
         return self.span.end
+
+
+def line_start_offsets(text: str) -> tuple[int, ...]:
+    """Return immutable zero-based offsets for every line start in text."""
+
+    return (0, *(match.end() for match in re.finditer(r"\n", text)))
+
+
+def half_open_span_line_numbers(
+    line_starts: Sequence[int],
+    *,
+    start: int,
+    end: int,
+) -> tuple[int, int]:
+    """Map a half-open character span to inclusive one-based line numbers."""
+
+    start_line = bisect_right(line_starts, max(0, start)) or 1
+    end_line = bisect_right(line_starts, max(0, start, end - 1)) or 1
+    return start_line, end_line
 
 
 def clamp_span(start: int, end: int, text_len: int) -> TextSpan:

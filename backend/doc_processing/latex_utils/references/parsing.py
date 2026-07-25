@@ -17,7 +17,7 @@ from .normalization import (
 )
 
 BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
-EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
+EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]\.\d+(?:\.\d+)*)"
 TAG_RE = re.compile(r"\\tag\*?\{([^}]*)\}")
 
 ABSOLUTE_REFERENCE_RE = re.compile(
@@ -131,6 +131,7 @@ def parse_equation_labels(
     raw_text: Any,
     *,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
+    equation_typed: bool = False,
 ) -> list[str]:
     """Extract equation labels only from text that looks equation-reference-like."""
     if not isinstance(raw_text, str):
@@ -152,12 +153,22 @@ def parse_equation_labels(
         return []
 
     if EQUATION_STYLE_RE.match(text) or EQUATION_SUFFIX_STYLE_RE.match(text):
+        if re.search(r"\bEq(?:uation)?\b", text, re.IGNORECASE):
+            return labels
+        if equation_typed or any("." in label for label in labels):
+            return labels
+        return []
+    if equation_typed:
         return labels
     if re.search(r"\bEq(?:uation)?\b", text, re.IGNORECASE):
         return labels
-    if re.fullmatch(rf"\s*(?:\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*)+", text):
+    if re.fullmatch(rf"\s*(?:\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*)+", text) and all(
+        "." in label for label in labels
+    ):
         return labels
-    if re.search(rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*[)\]\.:,;]*\s*$", text):
+    if re.search(
+        rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*[)\]\.:,;]*\s*$", text
+    ) and all("." in label for label in labels):
         return labels
     if re.search(
         rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*[a-zivxlcdm]+\s*\)",
@@ -165,7 +176,11 @@ def parse_equation_labels(
         re.IGNORECASE,
     ):
         return labels
-    if len(labels) == 1 and re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)", text):
+    if (
+        len(labels) == 1
+        and "." in labels[0]
+        and re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)", text)
+    ):
         return labels
 
     return []

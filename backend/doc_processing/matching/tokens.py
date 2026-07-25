@@ -156,7 +156,13 @@ def normalize_tokens_with_spans(
     text: str,
     normalizer: Callable[[str], str],
 ) -> list[NormalizedToken]:
-    """Normalize non-whitespace runs without losing their raw half-open spans."""
+    """Normalize independent non-whitespace runs with raw half-open spans.
+
+    This legacy helper intentionally does not claim whole-input transforms such
+    as cross-line dehyphenation.  Profiles that own those transforms must scan
+    the full input, as ``RenderedAlignmentTokens`` and ``StatementOffsetTokens``
+    do.
+    """
 
     tokens: list[NormalizedToken] = []
     for match in re.finditer(r"\S+", text):

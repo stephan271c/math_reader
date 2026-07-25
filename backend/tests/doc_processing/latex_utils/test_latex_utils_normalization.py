@@ -22,7 +22,10 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
     normalize_type,
 )
-from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import (
+    analyze_statement_text,
+    normalize_statement_text,
+)
 from doc_processing.latex_utils.syntax.text import (
     normalize_latex_text,
     strip_latex_comments,
@@ -92,7 +95,7 @@ def test_normalize_latex_text_handles_refs_and_commands() -> None:
 
 def test_normalize_statement_text_strips_leading_statement_label() -> None:
     text = r"Theorem 2.1 (Main). For $n\ge 1$, \alpha_n exists."
-    assert normalize_statement_text(text) == "for n 1 alpha n exists"
+    assert normalize_statement_text(text) == "for n ge 1 alpha n exists"
 
 
 def test_normalize_statement_text_maps_arrow_to_implies_not_ge() -> None:
@@ -108,7 +111,70 @@ def test_normalize_statement_text_handles_font_macros_and_dropped_refs() -> None
         r"$\bm{v}=\mathbf{y}$ in \emph{normal form}; see \Cref{sec:one}."
     )
 
-    assert normalize_statement_text(text) == "for each x x let v y in normal form see"
+    assert (
+        normalize_statement_text(text) == "for each x in x let v y in normal form see"
+    )
+
+
+def test_statement_normalization_preserves_curated_identity_commands() -> None:
+    membership = normalize_statement_text(r"The theory of $(\N,\P(\N));+,\in$.")
+    multiplication = normalize_statement_text(r"The theory of $(\N);+,\times$.")
+
+    assert membership == "the theory of n p n in"
+    assert multiplication == "the theory of n times"
+    assert membership != multiplication
+
+
+def test_statement_normalization_drops_layout_and_arbitrary_command_names() -> None:
+    normalized = normalize_statement_text(
+        r"\displaystyle \hat{x}=\frac{a}{b}\quad\tag{2}\authorMacro{z}"
+    )
+
+    assert normalized == "x a b 2 z"
+
+
+def test_statement_normalization_canonicalizes_equivalent_command_spellings() -> None:
+    choose = analyze_statement_text(r"{n \choose k}")
+    binomial = analyze_statement_text(r"\binom{n}{k}")
+
+    assert choose.text == "n k"
+    assert binomial.text == choose.text
+    assert binomial.exact_key == choose.exact_key
+
+
+def test_statement_normalization_tracks_erased_unknown_commands() -> None:
+    foo = analyze_statement_text(r"x \Foo y")
+    bar = analyze_statement_text(r"x \Bar y")
+
+    assert foo.text == bar.text == "x y"
+    assert foo.unknown_commands == ("Foo",)
+    assert bar.unknown_commands == ("Bar",)
+    assert foo.exact_key is None
+    assert bar.exact_key is None
+
+
+def test_statement_normalization_distinguishes_lossy_math_structures() -> None:
+    fraction = analyze_statement_text(r"\frac{n}{k}")
+    binomial = analyze_statement_text(r"\binom{n}{k}")
+
+    assert fraction.text == binomial.text == "n k"
+    assert fraction.lossy_commands == ("fraction",)
+    assert binomial.lossy_commands == ("binomial",)
+    assert fraction.exact_key != binomial.exact_key
+
+
+def test_statement_normalization_keeps_mapsto_distinct_from_to() -> None:
+    assert normalize_statement_text(r"x \mapsto y") == "x mapsto y"
+    assert normalize_statement_text(r"x \to y") == "x to y"
+
+
+def test_generic_normalization_still_drops_unknown_commands_by_default() -> None:
+    assert normalize_latex_text(r"x \unknown y") == "x y"
+
+
+def test_latex_delimiter_cleanup_does_not_corrupt_arrow_commands() -> None:
+    assert normalize_statement_text(r"x \rightarrow y") == "x to y"
+    assert normalize_statement_text(r"x \Rightarrow y") == "x implies y"
 
 
 def test_reference_fallback_drops_starred_spaced_and_unsupported_ranges() -> None:

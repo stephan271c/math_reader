@@ -8,6 +8,8 @@ from doc_processing.text_spans import (
     SpanOverlapIndex,
     TextSpan,
     clamp_span,
+    half_open_span_line_numbers,
+    line_start_offsets,
     spans_overlap,
     trim_text_span,
 )
@@ -25,6 +27,61 @@ class TaggedSpan:
     end: int
     tag: str
     page_indices: tuple[int, ...]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", (0,)),
+        ("single line", (0,)),
+        ("a\nbc\n", (0, 2, 5)),
+    ],
+)
+def test_line_start_offsets_are_immutable_and_include_trailing_empty_line(
+    text: str,
+    expected: tuple[int, ...],
+) -> None:
+    assert line_start_offsets(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (0, 0, (1, 1)),
+        (1, 1, (1, 1)),
+        (2, 2, (1, 1)),
+        (3, 3, (2, 2)),
+        (5, 5, (2, 2)),
+        (1, 5, (1, 2)),
+        (0, 2, (1, 1)),
+        (0, 3, (1, 1)),
+        (-4, -4, (1, 1)),
+        (99, 99, (2, 2)),
+    ],
+)
+def test_half_open_span_line_numbers_preserve_boundary_and_defensive_behavior(
+    start: int,
+    end: int,
+    expected: tuple[int, int],
+) -> None:
+    assert (
+        half_open_span_line_numbers(
+            line_start_offsets("ab\ncd"),
+            start=start,
+            end=end,
+        )
+        == expected
+    )
+
+
+def test_half_open_span_line_numbers_map_text_end_after_trailing_newline() -> None:
+    text = "a\n"
+
+    assert half_open_span_line_numbers(
+        line_start_offsets(text),
+        start=len(text),
+        end=len(text),
+    ) == (2, 2)
 
 
 def test_text_span_try_from_offsets_accepts_valid_half_open_range() -> None:

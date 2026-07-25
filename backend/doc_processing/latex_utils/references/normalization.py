@@ -9,6 +9,7 @@ keep case for callers that need display fidelity.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, NewType
 
 from ..statements.types import TYPE_ALIASES
@@ -19,6 +20,48 @@ SUBITEM_TRAILING_RE = re.compile(
 )
 
 SourceLabelKey = NewType("SourceLabelKey", str)
+
+VISIBLE_STATEMENT_NAME_PROFILE_ID = "visible-statement-name-v1"
+SOURCE_LABEL_PROFILE_ID = "source-label-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class VisibleLocatorVariant:
+    """One explicit visible-locator normalization tier."""
+
+    kind: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class VisibleStatementNameKey:
+    """Structured prose name without conflating exact and relaxed locators."""
+
+    canonical_type: str | None
+    locators: tuple[VisibleLocatorVariant, ...]
+    profile_id: str = VISIBLE_STATEMENT_NAME_PROFILE_ID
+
+    @property
+    def exact_locator(self) -> str | None:
+        return self.locators[0].value if self.locators else None
+
+    @classmethod
+    def from_parts(cls, raw_type: Any, raw_locator: Any) -> "VisibleStatementNameKey":
+        exact = normalize_label_canonical(raw_locator)
+        if exact is None:
+            return cls(canonical_type=normalize_type(raw_type), locators=())
+
+        variants = [VisibleLocatorVariant("exact", exact)]
+        terminal = exact.rstrip(".")
+        if terminal and terminal != exact:
+            variants.append(VisibleLocatorVariant("terminal_punctuation", terminal))
+        parent = normalize_reference_label_canonical(exact)
+        if parent and all(item.value != parent for item in variants):
+            variants.append(VisibleLocatorVariant("parent_subitem", parent))
+        return cls(
+            canonical_type=normalize_type(raw_type),
+            locators=tuple(variants),
+        )
 
 
 def normalize_type(raw_type: Any) -> str | None:

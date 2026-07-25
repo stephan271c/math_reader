@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
@@ -47,6 +47,74 @@ LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
     "leqslant": "le",
     "geq": "ge",
     "geqslant": "ge",
+}
+
+# Commands in this map denote visible mathematical content rather than TeX
+# layout. Callers may opt into these aliases without retaining arbitrary macro
+# names such as ``frac``, ``tag``, ``quad``, or document-defined commands.
+SEMANTIC_LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
+    **LATEX_COMMAND_TOKEN_MAP,
+    "ne": "ne",
+    "neq": "ne",
+    "le": "le",
+    "ge": "ge",
+    "lt": "lt",
+    "gt": "gt",
+    "approx": "approx",
+    "propto": "prop",
+    "in": "in",
+    "notin": "notin",
+    "ni": "contains",
+    "subset": "subset",
+    "subseteq": "subseteq",
+    "supset": "supset",
+    "supseteq": "supseteq",
+    "cap": "cap",
+    "cup": "cup",
+    "setminus": "setminus",
+    "emptyset": "emptyset",
+    "varnothing": "emptyset",
+    "forall": "forall",
+    "exists": "exists",
+    "nexists": "notexists",
+    "sum": "sum",
+    "prod": "prod",
+    "coprod": "coprod",
+    "int": "int",
+    "oint": "oint",
+    "sqrt": "sqrt",
+    "partial": "partial",
+    "nabla": "nabla",
+    "lim": "lim",
+    "sup": "sup",
+    "inf": "inf",
+    "max": "max",
+    "min": "min",
+    "times": "times",
+    "div": "div",
+    "cdot": "dot",
+    "ast": "ast",
+    "otimes": "otimes",
+    "oplus": "oplus",
+    "odot": "odot",
+    "pm": "plusminus",
+    "mp": "minusplus",
+    "to": "to",
+    "mapsto": "mapsto",
+    "rightarrow": "to",
+    "longrightarrow": "to",
+    "leftarrow": "from",
+    "longleftarrow": "from",
+    "leftrightarrow": "iff",
+    "longleftrightarrow": "iff",
+    "implies": "implies",
+    "iff": "iff",
+    "land": "and",
+    "wedge": "and",
+    "lor": "or",
+    "vee": "or",
+    "neg": "not",
+    "lnot": "not",
 }
 
 RE = {
@@ -89,8 +157,13 @@ def has_unescaped_comment(text: str) -> bool:
     return _unescaped_comment_offset(text) is not None
 
 
-def replace_latex_command(match: re.Match[str]) -> str:
-    token = LATEX_COMMAND_TOKEN_MAP.get(match.group(1), "")
+def replace_latex_command(
+    match: re.Match[str],
+    *,
+    command_token_map: Mapping[str, str] = LATEX_COMMAND_TOKEN_MAP,
+) -> str:
+    command = match.group(1)
+    token = command_token_map.get(command) or command_token_map.get(command.lower(), "")
     return f" {token} " if token else " "
 
 
@@ -131,20 +204,33 @@ def strip_latex_delimiters(text: str) -> str:
         ("\\)", " "),
         ("\\[", " "),
         ("\\]", " "),
-        ("\\left", " "),
-        ("\\right", " "),
     ]:
         text = text.replace(old, new)
+    # Delimiter sizing commands are standalone control words. A plain string
+    # replacement corrupts semantic commands such as ``\rightarrow``.
+    text = re.sub(r"\\(?:left|right)(?![a-zA-Z])", " ", text)
     text = RE["begin_end"].sub(" ", text)
     return text
 
 
 def normalize_operators(text: str) -> str:
     return (
-        text.replace(">=", " ge ")
+        text.replace("\\Longleftrightarrow", " iff ")
+        .replace("\\Leftrightarrow", " iff ")
+        .replace("\\Longrightarrow", " implies ")
+        .replace("\\Rightarrow", " implies ")
+        .replace("\\Longleftarrow", " impliedby ")
+        .replace("\\Leftarrow", " impliedby ")
+        .replace("<=>", " iff ")
+        .replace("<->", " iff ")
         .replace("=>", " implies ")
+        .replace("->", " to ")
+        .replace("!=", " ne ")
+        .replace(">=", " ge ")
         .replace("<=", " le ")
         .replace("=<", " le ")
+        .replace(">", " gt ")
+        .replace("<", " lt ")
     )
 
 
@@ -156,8 +242,15 @@ def unwrap_format_commands(text: str) -> str:
     return text
 
 
-def strip_remaining_latex(text: str) -> str:
-    text = RE["generic_cmd"].sub(replace_latex_command, text)
+def strip_remaining_latex(
+    text: str,
+    *,
+    command_token_map: Mapping[str, str] = LATEX_COMMAND_TOKEN_MAP,
+) -> str:
+    text = RE["generic_cmd"].sub(
+        lambda match: replace_latex_command(match, command_token_map=command_token_map),
+        text,
+    )
     text = re.sub(r"\\[,;:!]", " ", text)
     text = re.sub(r"\\.", " ", text)
     text = text.replace("_", " ").replace("{", " ").replace("}", " ")
@@ -168,6 +261,7 @@ def normalize_latex_text(
     text: Any,
     *,
     preprocess: Callable[[str], str] | None = None,
+    command_token_map: Mapping[str, str] = LATEX_COMMAND_TOKEN_MAP,
 ) -> str:
     """Return a lossy canonical text key for LaTeX-derived content."""
     normalized = unicodedata.normalize("NFKC", str(text or ""))
@@ -176,11 +270,11 @@ def normalize_latex_text(
     else:
         normalized = strip_latex_comments(normalized)
     normalized = strip_citations_and_refs(normalized)
-    normalized = normalized.lower().replace("\n", " ")
     normalized = normalize_operators(normalized)
+    normalized = normalized.lower().replace("\n", " ")
     normalized = strip_latex_delimiters(normalized)
     normalized = unwrap_format_commands(normalized)
-    normalized = strip_remaining_latex(normalized)
+    normalized = strip_remaining_latex(normalized, command_token_map=command_token_map)
     normalized = RE["spaced_letters"].sub(join_spaced_letters, normalized)
     normalized = re.sub(r"[^a-z0-9_]+", " ", normalized)
     normalized = re.sub(r"\s+", " ", normalized).strip()
@@ -189,6 +283,7 @@ def normalize_latex_text(
 
 __all__ = [
     "LATEX_COMMAND_TOKEN_MAP",
+    "SEMANTIC_LATEX_COMMAND_TOKEN_MAP",
     "RE",
     "has_unescaped_comment",
     "join_spaced_letters",

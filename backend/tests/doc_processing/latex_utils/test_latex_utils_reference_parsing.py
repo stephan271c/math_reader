@@ -42,5 +42,28 @@ def test_parse_equation_labels_uses_given_normalizer() -> None:
     assert verbatim == ["A.2"]
 
 
+def test_parse_equation_labels_accepts_explicit_simple_but_not_arbitrary_prose() -> (
+    None
+):
+    normalize = lambda value: str(value).strip().lower()  # noqa: E731
+
+    assert parse_equation_labels(
+        "Equation (4)", normalize_reference_label_fn=normalize
+    ) == ["4"]
+    assert (
+        parse_equation_labels(
+            "we repeat this argument (4) times",
+            normalize_reference_label_fn=normalize,
+        )
+        == []
+    )
+    assert parse_equation_labels("(4)", normalize_reference_label_fn=normalize) == []
+    assert parse_equation_labels(
+        "(4)",
+        normalize_reference_label_fn=normalize,
+        equation_typed=True,
+    ) == ["4"]
+
+
 def test_parse_sub_locator_extracts_item_marker() -> None:
     assert parse_sub_locator("Lemma 4, item iii)") == "item iii"
