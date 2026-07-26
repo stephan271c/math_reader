@@ -373,7 +373,7 @@ def test_macos_rejects_glm_before_a_plan_can_execute() -> None:
         )
 
 
-def test_glm_startup_waits_for_selected_provider_before_fresh_migration(
+def test_glm_startup_makes_web_app_ready_before_starting_provider_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan = build_launch_plan(
@@ -398,7 +398,11 @@ def test_glm_startup_waits_for_selected_provider_before_fresh_migration(
         "_wait_for_infrastructure",
         lambda: events.append("infrastructure-ready"),
     )
-    monkeypatch.setattr(launcher, "_wait_for_glm", lambda: events.append("glm-ready"))
+    monkeypatch.setattr(
+        launcher,
+        "_probe_glm_once",
+        lambda: events.append("glm-ready") or (True, "ready"),
+    )
 
     def start_child(name: str, _command: Command) -> ManagedChild:
         events.append(name)
@@ -409,21 +413,36 @@ def test_glm_startup_waits_for_selected_provider_before_fresh_migration(
 
     launcher.start()
 
-    assert events.index("infrastructure-ready") < events.index("glm-ready")
-    assert events.index("glm-ready") < events.index("migration")
-    assert events.index("migration") < events.index("Celery worker")
+    assert events.index("infrastructure-ready") < events.index("migration")
+    assert events.index("migration") < events.index("backend")
+    assert events.index("migration") < events.index("frontend")
+    assert "glm-ready" not in events
+    assert "Celery worker" not in events
+
+    launcher._advance_glm_startup()
+
+    assert events.index("backend") < events.index("glm-ready")
+    assert events.index("frontend") < events.index("glm-ready")
+    assert events.index("glm-ready") < events.index("Celery worker")
 
 
-def test_glm_readiness_failure_blocks_migration_and_host_children(
+def test_glm_readiness_timeout_leaves_web_app_running_and_keeps_polling(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    plan = build_launch_plan(
-        GlmOcrPreference(provider="glmocr"),
-        platform_name="linux",
-        environ={},
+    plan = replace(
+        build_launch_plan(
+            GlmOcrPreference(provider="glmocr"),
+            platform_name="linux",
+            environ={},
+        ),
+        glm_timeout_seconds=1.0,
+        glm_poll_interval_seconds=0.25,
     )
-    launcher = LocalDevLauncher(plan)
+    now = 0.0
+    launcher = LocalDevLauncher(plan, monotonic=lambda: now)
     executed: list[Command] = []
+    started: list[str] = []
 
     monkeypatch.setattr(launcher, "_require_commands", lambda: None)
     monkeypatch.setattr(
@@ -434,19 +453,29 @@ def test_glm_readiness_failure_blocks_migration_and_host_children(
     monkeypatch.setattr(launcher, "_wait_for_infrastructure", lambda: None)
     monkeypatch.setattr(
         launcher,
-        "_wait_for_glm",
-        lambda: (_ for _ in ()).throw(LocalDevError("GLM unavailable")),
+        "_start_child",
+        lambda name, _command: (
+            started.append(name) or _managed_child(name, _FakeProcess(returncode=None))
+        ),
     )
+    monkeypatch.setattr(launcher, "_wait_for_http", lambda *args: None)
     monkeypatch.setattr(
         launcher,
-        "_start_child",
-        lambda *args: pytest.fail("host child started before GLM readiness"),
+        "_probe_glm_once",
+        lambda: (False, "connection refused"),
     )
 
-    with pytest.raises(LocalDevError, match="GLM unavailable"):
-        launcher.start()
+    launcher.start()
+    launcher._advance_glm_startup()
+    now = 2.0
+    launcher._advance_glm_startup()
 
-    assert plan.migrate not in executed
+    assert plan.migrate in executed
+    assert started == ["backend", "frontend"]
+    assert launcher._glm_startup_deadline is not None
+    output = capsys.readouterr().out
+    assert "web application remains available" in output
+    assert "keep checking" in output
 
 
 def test_glm_readiness_probes_health_and_served_models_only(
@@ -506,7 +535,7 @@ def test_mineru_startup_never_calls_glm_readiness(
     monkeypatch.setattr(launcher, "_wait_for_infrastructure", lambda: None)
     monkeypatch.setattr(
         launcher,
-        "_wait_for_glm",
+        "_probe_glm_once",
         lambda: pytest.fail("MinerU startup probed GLM"),
     )
     monkeypatch.setattr(

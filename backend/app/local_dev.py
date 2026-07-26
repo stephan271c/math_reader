@@ -444,6 +444,9 @@ class LocalDevLauncher:
         self._children: list[ManagedChild] = []
         self._compose_owned = False
         self._cleanup_complete = False
+        self._glm_startup_deadline: float | None = None
+        self._glm_next_probe_at: float | None = None
+        self._glm_timeout_reported = False
 
     def run(self) -> int:
         returncode = 1
@@ -489,14 +492,11 @@ class LocalDevLauncher:
         self._execute(self.plan.start_infrastructure)
         self._wait_for_infrastructure()
 
-        if self.plan.provider == "glmocr":
-            self._log("Waiting for selected GLM-OCR service...")
-            self._wait_for_glm()
-
         self._log("Applying fresh backend migrations...")
         self._execute(self.plan.migrate)
 
-        self._start_and_register_child("Celery worker", self.plan.worker)
+        if self.plan.provider == "mineru":
+            self._start_and_register_child("Celery worker", self.plan.worker)
         self._start_and_register_child("backend", self.plan.backend)
         self._start_and_register_child("frontend", self.plan.frontend)
         self._wait_for_http(
@@ -505,10 +505,20 @@ class LocalDevLauncher:
         self._wait_for_http(
             "frontend", self.plan.frontend_ready_url, self.plan.frontend_timeout_seconds
         )
-        self._log(
+        ready_message = (
             f"Ready: frontend {self.plan.frontend_ready_url}, "
             f"backend {self.plan.backend_ready_url}."
         )
+        if self.plan.provider == "glmocr":
+            now = self._monotonic()
+            self._glm_startup_deadline = now + self.plan.glm_timeout_seconds
+            self._glm_next_probe_at = now
+            self._log(
+                f"{ready_message} GLM-OCR is still starting; OCR jobs will remain "
+                "queued until its worker starts."
+            )
+        else:
+            self._log(ready_message)
         self._log("Press Ctrl+C to stop.")
 
     def wait(self) -> int:
@@ -518,6 +528,7 @@ class LocalDevLauncher:
                 if returncode is not None:
                     self._log(f"{child.name} exited with status {returncode}.")
                     return returncode if returncode != 0 else 1
+            self._advance_glm_startup()
             self._sleep(0.25)
 
     def cleanup(self) -> None:
@@ -652,18 +663,35 @@ class LocalDevLauncher:
             f"{self.plan.infrastructure_timeout_seconds:g} seconds."
         )
 
-    def _wait_for_glm(self) -> None:
-        deadline = self._monotonic() + self.plan.glm_timeout_seconds
-        last_error = "GLM-OCR did not respond successfully."
-        while self._monotonic() < deadline:
-            ready, last_error = self._probe_glm_once()
-            if ready:
-                return
-            self._sleep(self.plan.glm_poll_interval_seconds)
-        raise LocalDevError(
-            "GLM-OCR at http://127.0.0.1:8080 was not ready within "
-            f"{self.plan.glm_timeout_seconds:g} seconds. Last error: {last_error}"
-        )
+    def _advance_glm_startup(self) -> None:
+        """Probe GLM without withholding the already-ready web application."""
+
+        if self._glm_startup_deadline is None or self._glm_next_probe_at is None:
+            return
+
+        now = self._monotonic()
+        if now < self._glm_next_probe_at:
+            return
+
+        ready, last_error = self._probe_glm_once()
+        now = self._monotonic()
+        if ready:
+            self._log("GLM-OCR is ready.")
+            self._start_and_register_child("Celery worker", self.plan.worker)
+            self._glm_startup_deadline = None
+            self._glm_next_probe_at = None
+            self._log("Ready: OCR processing is available.")
+            return
+
+        if now >= self._glm_startup_deadline and not self._glm_timeout_reported:
+            self._log(
+                "GLM-OCR is still unavailable after "
+                f"{self.plan.glm_timeout_seconds:g} seconds ({last_error}). "
+                "The web application remains available and the launcher will "
+                "keep checking."
+            )
+            self._glm_timeout_reported = True
+        self._glm_next_probe_at = now + self.plan.glm_poll_interval_seconds
 
     def _probe_glm_once(self) -> tuple[bool, str]:
         try:

@@ -241,9 +241,10 @@ uv run python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_refe
 # Full stack app setup
 
 The canonical local launcher reads the saved OCR provider once, applies a fresh
-database migration, and then starts FastAPI, the existing Celery pipeline
-worker, and Next.js as host processes. PostgreSQL, Redis, migrations, and the
-optional GLM-OCR runtime remain Docker Compose services.
+database migration, and starts FastAPI and Next.js as host processes. It starts
+the Celery pipeline worker immediately for MinerU or after GLM-OCR becomes
+ready. PostgreSQL, Redis, migrations, and the optional GLM-OCR runtime remain
+Docker Compose services.
 
 The supported launcher platforms are Linux, macOS, and WSL2. WSL2 follows the
 same Linux process and command path. Run from the top-level directory:
@@ -252,13 +253,16 @@ same Linux process and command path. Run from the top-level directory:
 ./scripts/dev.sh
 ```
 
-GLM-OCR selection starts the `glmocr` Compose profile and waits for the service
-before running a fresh blocking `docker compose run --rm migrate`. MinerU
-selection explicitly stops an old GLM-OCR service and starts only PostgreSQL and
-Redis. The worker starts only after the selected infrastructure and migration
-have succeeded. Backend and worker receive the same immutable boot OCR snapshot
-and use `localhost:5433`, `localhost:6380`, and `127.0.0.1:8080` rather than
-Compose DNS names.
+GLM-OCR selection starts the `glmocr` Compose profile. Once PostgreSQL and Redis
+are ready, the launcher runs a fresh blocking
+`docker compose run --rm migrate`, then starts the backend and frontend without
+waiting for the GLM model to load. OCR jobs remain queued in Redis until the
+launcher observes a healthy served model and starts the worker. If the configured
+OCR startup timeout elapses, the launcher warns and keeps probing without taking
+the web application offline. MinerU selection explicitly stops an old GLM-OCR
+service and starts only PostgreSQL and Redis. Backend and worker receive the same
+immutable boot OCR snapshot and use `localhost:5433`, `localhost:6380`, and
+`127.0.0.1:8080` rather than Compose DNS names.
 
 The current GLM-OCR Compose runtime requires NVIDIA and is not supported on
 macOS. Select a host MinerU configuration before launching on macOS; the

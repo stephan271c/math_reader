@@ -599,7 +599,9 @@ Generated data directories, caches, dependency folders, and large experiment out
 3. OCR:
 - The Celery worker loads PDF bytes from `DocumentArtifact.source_pdf`.
 - The boot-selected provider owns task-time runtime readiness; local GLM boots
-  are also shallow-probed by the launcher before the worker starts.
+  are also shallow-probed by the launcher before the worker starts. The backend
+  and frontend are available during that GLM warm-up, and queued OCR work stays
+  in Redis until the worker starts.
 - `DocumentOcrService` carries the provider's owned `CanonicalOcrContent` into one
   alignment snapshot, builds one versioned `PdfLineIndex`, then atomically stores
   Markdown, an explicit JSON-safe block copy, the line-index payload, and matching
