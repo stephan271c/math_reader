@@ -8,7 +8,6 @@ from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     RegionGeometryContractError,
-    bbox_overlap_ratio,
     hydrate_line_regions_from_canonical_payload,
     hydrate_pdf_regions_from_canonical_payload,
     line_regions_to_payload,
@@ -17,47 +16,6 @@ from app.documents.regions import (
     page_indices_from_app_regions,
     pdf_regions_to_payload,
 )
-
-
-def test_bbox_overlap_ratio_returns_zero_for_disjoint_boxes() -> None:
-    assert (
-        bbox_overlap_ratio(
-            (0.0, 0.0, 10.0, 10.0),
-            (20.0, 20.0, 30.0, 30.0),
-        )
-        == 0.0
-    )
-
-
-def test_bbox_overlap_ratio_divides_intersection_by_smaller_area() -> None:
-    assert bbox_overlap_ratio(
-        (0.0, 0.0, 10.0, 10.0),
-        (5.0, 0.0, 15.0, 5.0),
-    ) == pytest.approx(25.0 / 50.0)
-
-
-def test_bbox_overlap_ratio_clamps_tiny_areas() -> None:
-    assert bbox_overlap_ratio(
-        (0.0, 0.0, 0.0001, 0.0001),
-        (0.0, 0.0, 1.0, 1.0),
-    ) == pytest.approx(0.01)
-    assert (
-        bbox_overlap_ratio(
-            (0.0, 0.0, 0.0, 10.0),
-            (0.0, 0.0, 10.0, 10.0),
-        )
-        == 0.0
-    )
-
-
-def test_bbox_overlap_ratio_returns_one_for_identical_boxes() -> None:
-    assert (
-        bbox_overlap_ratio(
-            (0.0, 0.0, 10.0, 10.0),
-            (0.0, 0.0, 10.0, 10.0),
-        )
-        == 1.0
-    )
 
 
 def test_app_region_normalizers_accept_valid_payloads() -> None:

@@ -40,13 +40,9 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
-class OcrRetryPreparation:
-    document: Document
-    should_enqueue: bool
+class DocumentWorkAdmission:
+    """Document and enqueue decision returned by stage-specific admission."""
 
-
-@dataclass(frozen=True, slots=True)
-class StatementExtractionResumePreparation:
     document: Document
     should_enqueue: bool
 
@@ -139,12 +135,12 @@ class DocumentIngestService:
     async def mark_ocr_pending_for_retry(
         self,
         document_id: UUID,
-    ) -> OcrRetryPreparation:
+    ) -> DocumentWorkAdmission:
         """Prepare one failed retry or legacy repair without republishing work."""
 
         document = await self.document_state.mark_ocr_pending_if_retryable(document_id)
         if document is not None:
-            return OcrRetryPreparation(document=document, should_enqueue=True)
+            return DocumentWorkAdmission(document=document, should_enqueue=True)
 
         current = await self.documents.get_for_pdf_read(document_id)
         if current is None:
@@ -152,7 +148,7 @@ class DocumentIngestService:
         if current.artifact is None or current.artifact.source_pdf is None:
             raise DocumentPdfNotFoundError()
         if current.status == DocumentStatus.ocr_pending:
-            return OcrRetryPreparation(document=current, should_enqueue=False)
+            return DocumentWorkAdmission(document=current, should_enqueue=False)
         raise DocumentOcrRetryNotAllowedError(
             details={
                 "document_id": str(document_id),
@@ -175,7 +171,7 @@ class DocumentIngestService:
     async def mark_statement_extraction_pending_for_resume(
         self,
         document_id: UUID,
-    ) -> StatementExtractionResumePreparation:
+    ) -> DocumentWorkAdmission:
         """Admit statement work only from current OCR and line-index artifacts."""
 
         document = await self.documents.get(document_id)
@@ -190,7 +186,7 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
-            return StatementExtractionResumePreparation(
+            return DocumentWorkAdmission(
                 document=document,
                 should_enqueue=False,
             )
@@ -226,7 +222,7 @@ class DocumentIngestService:
                 document is not None
                 and document.status == DocumentStatus.statements_pending
             ):
-                return StatementExtractionResumePreparation(
+                return DocumentWorkAdmission(
                     document=document,
                     should_enqueue=False,
                 )
@@ -236,7 +232,7 @@ class DocumentIngestService:
                     "status": str(document.status) if document is not None else None,
                 }
             )
-        return StatementExtractionResumePreparation(
+        return DocumentWorkAdmission(
             document=document,
             should_enqueue=True,
         )

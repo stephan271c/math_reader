@@ -10,7 +10,7 @@ from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.ingestion.ingest import DocumentIngestService, OcrRetryPreparation
+from app.ingestion.ingest import DocumentIngestService, DocumentWorkAdmission
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
@@ -120,6 +120,7 @@ async def _rag_failed_document_for_retry(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "Theorem 1. Retry indexing.",
                         }
                     ]
@@ -169,6 +170,58 @@ async def test_retry_document_ocr_requeues_failed_document(
     assert captured_document_tasks.ocr_payloads() == [(str(document_id), config_id)]
 
 
+async def test_retry_document_ocr_commits_pending_state_before_dispatch(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, document_id = await _failed_ocr_document_for_retry(app_factory, pdf_bytes)
+    observed_dispatches: list[tuple[str, object, str | None]] = []
+
+    async def observe_dispatch(
+        dispatched_document_id,
+        extraction_config_reference=None,
+        *,
+        parent_request_id,
+        session_factory=None,
+    ) -> None:
+        assert session_factory is not None
+        async with session_factory() as independent_session:
+            dispatched_document = await independent_session.get(
+                Document,
+                dispatched_document_id,
+            )
+        assert dispatched_document is not None
+        assert dispatched_document.status == DocumentStatus.ocr_pending
+        observed_dispatches.append(
+            (
+                str(dispatched_document_id),
+                extraction_config_reference,
+                parent_request_id,
+            )
+        )
+
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_ocr",
+        observe_dispatch,
+    )
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/ocr/retry",
+        headers={REQUEST_ID_HEADER: "req_retry_commit_visibility"},
+        json=_request_extraction_config("retry-commit-key"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ocr_pending"
+    assert len(observed_dispatches) == 1
+    dispatched_id, config_reference, parent_request_id = observed_dispatches[0]
+    assert dispatched_id == str(document_id)
+    assert config_reference is not None
+    assert parent_request_id == "req_retry_commit_visibility"
+
+
 async def test_retry_document_ocr_pending_loser_does_not_publish_again(
     client,
     app_factory: AppTestFactory,
@@ -190,7 +243,7 @@ async def test_retry_document_ocr_pending_loser_does_not_publish_again(
     async def gated_prepare(
         service: DocumentIngestService,
         target_document_id: UUID,
-    ) -> OcrRetryPreparation:
+    ) -> DocumentWorkAdmission:
         nonlocal ready
         async with ready_lock:
             ready += 1
@@ -460,6 +513,66 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert captured_document_tasks.statement_payloads() == [
         (str(document_id), config_id, False)
     ]
+
+
+async def test_resume_document_statements_commits_pending_state_before_dispatch(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(
+        app_factory,
+        pdf_bytes,
+    )
+    observed_dispatches: list[tuple[str, object, bool, str | None]] = []
+
+    async def observe_dispatch(
+        dispatched_document_id,
+        extraction_config_reference=None,
+        force_refresh=False,
+        *,
+        parent_request_id,
+        session_factory=None,
+    ) -> None:
+        assert session_factory is not None
+        async with session_factory() as independent_session:
+            dispatched_document = await independent_session.get(
+                Document,
+                dispatched_document_id,
+            )
+        assert dispatched_document is not None
+        assert dispatched_document.status == DocumentStatus.statements_pending
+        observed_dispatches.append(
+            (
+                str(dispatched_document_id),
+                extraction_config_reference,
+                force_refresh,
+                parent_request_id,
+            )
+        )
+
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
+        observe_dispatch,
+    )
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
+        headers={REQUEST_ID_HEADER: "req_statement_commit_visibility"},
+        json=_request_extraction_config("statement-commit-key"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "statements_pending"
+    assert len(observed_dispatches) == 1
+    dispatched_id, config_reference, force_refresh, parent_request_id = (
+        observed_dispatches[0]
+    )
+    assert dispatched_id == str(document_id)
+    assert config_reference is not None
+    assert force_refresh is True
+    assert parent_request_id == "req_statement_commit_visibility"
 
 
 async def test_resume_document_statements_starts_from_ocr_ready(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -13,6 +15,9 @@ from app.documents.progress import DocumentProcessingProgress
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
 from app.selection.debug_metrics import SelectionDebugMetrics
+from app.statement_index.identifier_presentations import (
+    StatementNameIdentifierProjection,
+)
 
 
 class PdfRegion(BaseModel):
@@ -105,9 +110,9 @@ def empty_selection_markdown_location() -> SelectionMarkdownLocation:
 class SelectionStatementContext(BaseModel):
     statement_index: int
     name: str
-    statement_type: str | None = None
+    statement_type: str
     author_label: str | None = None
-    system_number: str | None = None
+    system_number: str
     labels: list[SelectionStatementLabelInput] = Field(default_factory=list)
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)
@@ -115,12 +120,27 @@ class SelectionStatementContext(BaseModel):
     used_by_names: list[str] = Field(default_factory=list)
     matched_parts: list[str] = Field(default_factory=list)
     coverage: float | None = None
+    statement_coverage: float | None = None
+    proof_coverage: float | None = None
+    record_coverage: float | None = None
+    selection_precision: float | None = None
+    coverage_method: Literal["offsets", "line_identity", "bbox"] | None = None
     markdown_location: SelectionMarkdownLocation = Field(
         default_factory=empty_selection_markdown_location
     )
     proof_markdown_location: SelectionMarkdownLocation = Field(
         default_factory=empty_selection_markdown_location
     )
+
+    @model_validator(mode="after")
+    def validate_coverage_compatibility_alias(self) -> "SelectionStatementContext":
+        if (
+            self.coverage is not None
+            and self.record_coverage is not None
+            and not math.isclose(self.coverage, self.record_coverage)
+        ):
+            raise ValueError("coverage and record_coverage must not disagree")
+        return self
 
 
 class SelectionOffsetRange(BaseModel):
@@ -166,6 +186,9 @@ class SelectionExpansion(BaseModel):
     original_offsets: SelectionOffsetRange
     expanded_offsets: SelectionOffsetRange
     threshold: float
+    policy: Literal["majority_record", "partwise", "either_part_record_trigger"] = (
+        "majority_record"
+    )
     expanded_statement_indices: list[int]
     expanded_statement_names: list[str] = Field(default_factory=list)
 
@@ -187,6 +210,24 @@ class ResolvedSelectionResponse(BaseModel):
     selection_expansion: SelectionExpansion | None = None
     resolved_pages: list[SelectionPageRead] | None = None
     debug_metrics: SelectionDebugMetrics | None = None
+
+    @model_validator(mode="after")
+    def validate_text_match_score_compatibility(
+        self,
+    ) -> "ResolvedSelectionResponse":
+        debug_score = (
+            self.debug_metrics.get("text_match_score")
+            if self.debug_metrics is not None
+            else None
+        )
+        if debug_score is not None and not math.isclose(
+            self.text_match_score,
+            debug_score,
+        ):
+            raise ValueError(
+                "text_match_score must match the canonical debug projection"
+            )
+        return self
 
 
 class DocumentRead(ORMModel):
@@ -213,14 +254,19 @@ class DocumentAnnotationMetadata(BaseModel):
     has_annotated_pdf: bool
 
 
+class DocumentStatementNameIdentifier(StatementNameIdentifierProjection):
+    """API projection retaining display fields outside the resolver model."""
+
+
 class DocumentStatementCatalogItem(BaseModel):
     document_id: UUID
     document_title: str
     statement_index: int
     name: str
-    statement_type: str | None = None
+    statement_type: str
     author_label: str | None = None
-    system_number: str | None = None
+    system_number: str
+    identifiers: list[DocumentStatementNameIdentifier] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
 
 
@@ -231,11 +277,14 @@ class DocumentStatementDetailRead(BaseModel):
     document_title: str
     statement_index: int
     name: str
-    statement_type: str | None = None
+    statement_type: str
     author_label: str | None = None
-    system_number: str | None = None
+    system_number: str
+    identifiers: list[DocumentStatementNameIdentifier] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
     statement_text: str
+    statement_text_origin: Literal["llm", "ocr", "tex"] = "llm"
+    fidelity: dict[str, object] | None = None
     proof_text: str | None = None
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)

@@ -620,6 +620,7 @@ async def _seed_document(
                                 "index": 0,
                                 "type": "Theorem",
                                 "author_label": "1",
+                                "system_number": "1",
                                 "statement": statement,
                                 "markdown_start_offset": 0,
                                 "markdown_end_offset": len(statement),

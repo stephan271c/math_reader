@@ -420,3 +420,51 @@ def test_sanitize_selection_debug_metrics_copies_index_lists() -> None:
     assert metrics["expanded_statement_indices"] == [2, 3]
     assert metrics["selected_page_indices"] is not selected_page_indices
     assert metrics["expanded_statement_indices"] is not expanded_statement_indices
+
+
+def test_sanitize_selection_debug_metrics_keeps_directional_evidence() -> None:
+    metrics = sanitize_selection_debug_metrics(
+        {
+            "raw_coverage": 0.75,
+            "candidate_excess_token_count": 3,
+            "candidate_excess_ratio": 0.5,
+            "candidate_extra_token_budget": 12,
+            "unmatched_raw_only_at_edges": True,
+            "raw_edge_outcome_reason": "raw_edges_spliced",
+            "ordered_correspondence_count": 6,
+            "raw_edge_policy_id": "selection-directional-evidence-v1",
+            "normalization_profile_id": "rendered-alignment-tokens-v1",
+            "partial_line_outcome": "smallest_mapped_fragment",
+            "partial_line_ambiguous": False,
+            "partial_line_genuinely_partial_width": True,
+            "inpainting_gap_count": 2,
+            "inpainting_accepted_gap_count": 1,
+            "inpainting_rejected_gap_count": 1,
+            "text_match_score_semantics": (
+                "legacy_sequence_matcher_ratio_v1_not_used_for_policy"
+            ),
+        }
+    )
+
+    assert metrics is not None
+    assert metrics["raw_coverage"] == 0.75
+    assert metrics["raw_edge_outcome_reason"] == "raw_edges_spliced"
+    assert metrics["partial_line_outcome"] == "smallest_mapped_fragment"
+    assert metrics["partial_line_genuinely_partial_width"] is True
+    assert metrics["inpainting_accepted_gap_count"] == 1
+
+
+def test_sanitize_selection_debug_metrics_reconciles_gap_compatibility_fields() -> None:
+    metrics = sanitize_selection_debug_metrics(
+        {
+            "inpainting_gap_count": 99,
+            "inpainting_accepted_gap_count": 2,
+            "inpainting_rejected_gap_count": 98,
+            "inpainting_crossing_gap_count": 3,
+            "inpainting_over_budget_gap_count": 4,
+        }
+    )
+
+    assert metrics is not None
+    assert metrics["inpainting_rejected_gap_count"] == 7
+    assert metrics["inpainting_gap_count"] == 9

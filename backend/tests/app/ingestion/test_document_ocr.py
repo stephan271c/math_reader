@@ -1108,6 +1108,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
                     "index": 0,
                     "type": "Lemma",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Stale statement.",
                 }
             ]

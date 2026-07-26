@@ -244,6 +244,56 @@ async def test_require_current_page_shards_returns_current_page_json(
     assert result == [expected_json]
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("version", 3, r"alignment_json.version"),
+        ("alignment_policy_id", "unknown-policy-v1", r"alignment_policy_id"),
+        (
+            "alignment_policy_provenance_version",
+            0,
+            r"alignment_policy_provenance_version",
+        ),
+        ("normalization_profile_id", "wrong-profile", r"normalization_profile_id"),
+        ("pdf_line_index_version", 1, r"pdf_line_index_version"),
+    ],
+)
+async def test_current_page_shard_rejects_stale_or_mismatched_policy_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    field: str,
+    value: object,
+    match: str,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Mismatched Policy Metadata",
+            original_filename="mismatched-policy-metadata.pdf",
+            file_size=3,
+            checksum_sha256="4" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=source.source_hashes,
+                alignment_json={field: value},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentInvariantError, match=match):
+            await AlignmentIndexService().require_current_page_shards(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+
 async def test_require_current_alignment_index_returns_typed_current_lines(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

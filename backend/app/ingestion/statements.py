@@ -189,6 +189,7 @@ class StatementExtractionService:
                 observer=StatementPipelineTelemetryAdapter(stage_recorder),
                 usage_observer=usage_recorder,
                 tex_result=tex_result,
+                tex_source_trusted=tex_result is not None,
                 reconciliation_policy=ReconciliationPolicy(
                     automatic_recovery_enabled=(
                         self.settings.tex_automatic_recovery_enabled

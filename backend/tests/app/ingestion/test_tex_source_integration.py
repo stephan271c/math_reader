@@ -986,7 +986,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
 
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is tex_result
-        assert not kwargs["reconciliation_policy"].automatic_recovery_enabled
+        assert kwargs["reconciliation_policy"].automatic_recovery_enabled
         result = build_statement_pipeline_result(
             {
                 "chunking": {"chunk_count": 1},
@@ -998,6 +998,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": markdown,
                         }
                     ],

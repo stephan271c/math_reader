@@ -156,6 +156,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_index=8,
                     statement_type="Lemma",
                     author_label="8",
+                    system_number="9",
                     statement_text="Lemma 8. Referenced metadata.",
                 ),
                 DocumentStatement(
@@ -163,12 +164,15 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_index=9,
                     statement_type="Theorem",
                     author_label="9",
+                    system_number="10",
                     statement_text="Theorem 9. Retrieval metadata.",
                     proof_text="Proof of Theorem 9 retrieval metadata.",
                     markdown_start_offset=50,
                     markdown_end_offset=80,
                     markdown_start_line=11,
                     markdown_end_line=13,
+                    page_start_index=4,
+                    page_end_index=4,
                     page_indices_json=[4],
                     pdf_regions_json=[
                         {
@@ -190,6 +194,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     proof_markdown_end_offset=120,
                     proof_markdown_start_line=14,
                     proof_markdown_end_line=16,
+                    proof_page_start_index=5,
+                    proof_page_end_index=5,
                     proof_page_indices_json=[5],
                     proof_pdf_regions_json=[
                         {
@@ -215,6 +221,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_index=10,
                     statement_type="Corollary",
                     author_label="10",
+                    system_number="11",
                     statement_text="Corollary 10. Uses theorem 9.",
                 ),
             ]
@@ -361,6 +368,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     statement_index=1,
                     statement_type="Lemma",
                     author_label="4.1",
+                    system_number="2",
                     statement_text="Lemma 4.1.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -372,6 +380,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     statement_index=2,
                     statement_type="Proposition",
                     author_label="4.3",
+                    system_number="3",
                     statement_text="Proposition 4.3.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -383,6 +392,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     statement_index=3,
                     statement_type="Lemma",
                     author_label="4.5",
+                    system_number="4",
                     statement_text="Lemma 4.5.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -396,6 +406,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     statement_index=4,
                     statement_type="Theorem",
                     author_label="4.7",
+                    system_number="5",
                     statement_text="Theorem 4.7.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -468,12 +479,14 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "index": 0,
                             "type": "Lemma",
                             "author_label": "4.4",
+                            "system_number": "1",
                             "statement": "Lemma 4.4. A preparatory bound.",
                         },
                         {
                             "index": 1,
                             "type": "Theorem",
                             "author_label": "4.5",
+                            "system_number": "2",
                             "statement": "Theorem 4.5. Main current result.",
                             "proof": "Proof uses the preparatory bound.",
                             "markdown_start_offset": 5,
@@ -508,6 +521,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "index": 2,
                             "type": "Corollary",
                             "author_label": "4.6",
+                            "system_number": "3",
                             "statement": "Corollary 4.6. Uses Theorem 4.5.",
                             "references": [1],
                         },
@@ -533,6 +547,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "4.5",
+                            "system_number": "1",
                             "statement": "Theorem 4.5. Other project document result.",
                         }
                     ]
@@ -549,6 +564,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "4.5",
+                            "system_number": "1",
                             "statement": "Theorem 4.5. External result.",
                         }
                     ]

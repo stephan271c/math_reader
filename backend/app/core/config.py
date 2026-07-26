@@ -60,7 +60,9 @@ class Settings(BaseSettings):
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
     tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)
-    tex_automatic_recovery_enabled: bool = False
+    # TeX defines statement structure when a unique high-confidence OCR span
+    # proves that the statement is present in the rendered document.
+    tex_automatic_recovery_enabled: bool = True
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"

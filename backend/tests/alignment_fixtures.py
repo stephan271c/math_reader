@@ -106,6 +106,7 @@ def rag_chunking_source_fixture(
                     "index": 3,
                     "type": "Theorem",
                     "author_label": "1",
+                    "system_number": "4",
                     "statement": statement,
                     "markdown_start_offset": start,
                     "markdown_end_offset": start + len(statement),

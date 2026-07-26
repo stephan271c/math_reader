@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.schemas import SelectionStatementContext
+from app.documents.schemas import ResolvedSelectionResponse, SelectionStatementContext
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
     SelectionDebugMetricsDraft,
@@ -17,7 +17,11 @@ from app.documents.selection.response_drafts import (
     statement_expanded_resolution_method,
 )
 from app.documents.regions import AppLineRegion, AppPdfRegion
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import (
+    CanonicalStatementSpan,
+    StatementIndexRecord,
+    StatementPageCoverage,
+)
 from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (
     BASE_SELECTION_RESOLUTION_METHODS,
@@ -31,15 +35,15 @@ from tests.selection_result_builders import selection_resolution_result
 def _statement_index_record(
     *,
     statement_index: int = 7,
-    statement_type: str | None = "Lemma",
+    statement_type: str = "Lemma",
     author_label: str | None = "2",
-    system_number: str | None = None,
+    system_number: str = "2",
     labels: list[dict[str, str]] | None = None,
     references: list[int] | None = None,
     used_by: list[int] | None = None,
 ) -> StatementIndexRecord:
     return StatementIndexRecord(
-        id=object(),
+        id=uuid4(),
         document_id=uuid4(),
         statement_index=statement_index,
         statement_type=statement_type,
@@ -52,13 +56,13 @@ def _statement_index_record(
             if labels is not None
             else [{"kind": "author_label", "type": "lemma", "label": "2"}]
         ),
-        markdown_start_offset=10,
-        markdown_end_offset=45,
-        markdown_start_line=1,
-        markdown_end_line=2,
-        page_start_index=0,
-        page_end_index=0,
-        page_indices=[0],
+        source_span=CanonicalStatementSpan(
+            start_offset=10,
+            end_offset=45,
+            start_line=1,
+            end_line=2,
+        ),
+        page_coverage=StatementPageCoverage(indices=(0,)),
         pdf_regions=[AppPdfRegion(page_index=0, bbox_2d=(0.0, 0.0, 100.0, 20.0))],
         line_regions=[
             AppLineRegion(
@@ -69,13 +73,13 @@ def _statement_index_record(
                 line_index=2,
             )
         ],
-        proof_markdown_start_offset=46,
-        proof_markdown_end_offset=83,
-        proof_markdown_start_line=3,
-        proof_markdown_end_line=4,
-        proof_page_start_index=0,
-        proof_page_end_index=0,
-        proof_page_indices=[0],
+        proof_source_span=CanonicalStatementSpan(
+            start_offset=46,
+            end_offset=83,
+            start_line=3,
+            end_line=4,
+        ),
+        proof_page_coverage=StatementPageCoverage(indices=(0,)),
         proof_pdf_regions=[
             AppPdfRegion(page_index=0, bbox_2d=(0.0, 20.0, 100.0, 40.0))
         ],
@@ -129,6 +133,26 @@ def test_resolved_selection_draft_raw_fallback_has_no_statement_metadata() -> No
         "partial_line_expansion_count": 0,
         "has_source_offsets": False,
         "statement_expanded": False,
+        "text_match_score_semantics": (
+            "legacy_sequence_matcher_ratio_v1_not_used_for_policy"
+        ),
+        "raw_coverage": 0.0,
+        "candidate_excess_token_count": 0,
+        "candidate_excess_ratio": 0.0,
+        "candidate_extra_token_budget": 12,
+        "unmatched_raw_only_at_edges": False,
+        "raw_edge_outcome_reason": "empty_candidate_used_raw",
+        "ordered_correspondence_count": 0,
+        "raw_edge_policy_id": "selection-directional-evidence-v2",
+        "normalization_profile_id": "rendered-alignment-tokens-v1",
+        "partial_line_outcome": "not_applicable",
+        "partial_line_ambiguous": False,
+        "partial_line_genuinely_partial_width": False,
+        "inpainting_gap_count": 0,
+        "inpainting_accepted_gap_count": 0,
+        "inpainting_rejected_gap_count": 0,
+        "inpainting_crossing_gap_count": 0,
+        "inpainting_over_budget_gap_count": 0,
     }
 
 
@@ -138,7 +162,7 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
         name="Lemma 2",
         statement_type="Lemma",
         author_label="2",
-        system_number=None,
+        system_number="8",
         labels=[{"kind": "author_label", "type": "lemma", "label": "2"}],
         references=[1],
         used_by=[9],
@@ -217,24 +241,19 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     assert set(payload["statements"][0]) == set(SelectionStatementContext.model_fields)
     assert draft.to_response().model_dump(mode="python") == payload
 
+    contradictory = dict(payload)
+    contradictory["text_match_score"] = 0.25
+    with pytest.raises(ValueError, match="canonical debug projection"):
+        ResolvedSelectionResponse(**contradictory)
+
 
 def test_selection_debug_metrics_draft_updates_selection_state() -> None:
-    metrics = SelectionDebugMetricsDraft(
-        resolution_method="alignment",
-        final_resolution_method="alignment",
-        text_match_score=0.75,
-        raw_text_length=20,
-        resolved_text_length=5,
-        selected_line_count=1,
-        mapped_line_count=1,
-        raw_line_count=0,
-        selected_page_indices=[0],
-        preserved_raw_edges=False,
-        fell_back_to_raw=False,
-        partial_line_expanded=False,
-        partial_line_expansion_count=0,
-        has_source_offsets=False,
-        statement_expanded=False,
+    metrics = SelectionDebugMetricsDraft.from_resolution_metrics(
+        selection_resolution_result(
+            text="short",
+            raw_pdf_text="short",
+            selected_page_indices=(0,),
+        ).debug_metrics
     )
 
     updated = metrics.with_selection_state(
@@ -288,46 +307,29 @@ def test_statement_expanded_resolution_method_rejects_already_expanded_method() 
 def test_selection_debug_metrics_draft_rejects_invalid_resolution_methods(
     field_name: str,
 ) -> None:
+    resolution = selection_resolution_result(text="short").debug_metrics
     values: dict[str, Any] = {
-        "resolution_method": "alignment",
+        "resolution": resolution,
         "final_resolution_method": "alignment",
-        "text_match_score": 0.75,
-        "raw_text_length": 20,
         "resolved_text_length": 5,
-        "selected_line_count": 1,
-        "mapped_line_count": 1,
-        "raw_line_count": 0,
-        "selected_page_indices": [0],
-        "preserved_raw_edges": False,
-        "fell_back_to_raw": False,
-        "partial_line_expanded": False,
-        "partial_line_expansion_count": 0,
         "has_source_offsets": False,
         "statement_expanded": False,
     }
-    values[field_name] = "alignment_unknown"
+    if field_name == "resolution_method":
+        values["resolution"] = replace(
+            resolution,
+            resolution_method=cast(Any, "alignment_unknown"),
+        )
+    else:
+        values[field_name] = "alignment_unknown"
 
     with pytest.raises(DocumentSelectionInvariantError, match=field_name):
         SelectionDebugMetricsDraft(**values)
 
 
 def test_selection_debug_metrics_update_rejects_invalid_final_method() -> None:
-    metrics = SelectionDebugMetricsDraft(
-        resolution_method="alignment",
-        final_resolution_method="alignment",
-        text_match_score=0.75,
-        raw_text_length=20,
-        resolved_text_length=5,
-        selected_line_count=1,
-        mapped_line_count=1,
-        raw_line_count=0,
-        selected_page_indices=[0],
-        preserved_raw_edges=False,
-        fell_back_to_raw=False,
-        partial_line_expanded=False,
-        partial_line_expansion_count=0,
-        has_source_offsets=False,
-        statement_expanded=False,
+    metrics = SelectionDebugMetricsDraft.from_resolution_metrics(
+        selection_resolution_result(text="short").debug_metrics
     )
 
     with pytest.raises(
@@ -352,7 +354,6 @@ def test_resolved_selection_draft_rejects_invalid_resolution_method() -> None:
             matched_page_indices=[],
             line_regions=[],
             matched_blocks_by_page=[],
-            text_match_score=0.0,
             resolution_method=cast(Any, "alignment_unknown"),
         )
 
@@ -386,7 +387,7 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "name": "Lemma 2",
         "statement_type": "Lemma",
         "author_label": "2",
-        "system_number": None,
+        "system_number": "2",
         "labels": [{"kind": "author_label", "type": "lemma", "label": "2"}],
         "references": [1, 2],
         "used_by": [9],
@@ -394,6 +395,11 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "used_by_names": ["Corollary 9"],
         "matched_parts": ["statement"],
         "coverage": 0.9877,
+        "statement_coverage": 0.0,
+        "proof_coverage": 0.0,
+        "record_coverage": 0.9877,
+        "selection_precision": 0.0,
+        "coverage_method": "offsets",
         "markdown_location": {
             "start_line": 1,
             "end_line": 2,
@@ -423,3 +429,8 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "proof_markdown_end_offset",
         "proof_page_indices",
     }.isdisjoint(payload)
+
+    contradictory = dict(payload)
+    contradictory["record_coverage"] = 0.25
+    with pytest.raises(ValueError, match="coverage and record_coverage"):
+        SelectionStatementContext(**contradictory)

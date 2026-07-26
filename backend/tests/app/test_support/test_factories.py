@@ -384,6 +384,7 @@ async def test_app_factory_create_statement_ready_document_can_seed_index(
                     "index": 0,
                     "type": "Lemma",
                     "author_label": "4.5",
+                    "system_number": "1",
                     "statement": "Lemma 4.5.",
                 }
             ]

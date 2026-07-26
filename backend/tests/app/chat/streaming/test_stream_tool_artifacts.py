@@ -145,9 +145,80 @@ def test_statement_search_data_part_persistence() -> None:
             "data": {
                 **artifact,
                 "toolCallId": "call-statement",
+                "statement_type": None,
+                "author_label": None,
+                "system_number": None,
+                "identifiers": [],
+                "aliases": [],
             },
         },
     ]
+
+
+def test_statement_search_identifier_uses_shared_projection_fields() -> None:
+    output_result = tool_output_result(
+        _statement_message(
+            _statement_artifact(
+                identifiers=[
+                    {
+                        "kind": "declared_alias",
+                        "normalized_label": "thm:main",
+                        "display_value": "Thm:Main",
+                    }
+                ]
+            )
+        )
+    )
+
+    assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
+    identifier = output_result.artifact.identifiers[0]
+    assert identifier.model_dump() == {
+        "kind": "declared_alias",
+        "normalized_type": None,
+        "normalized_label": "thm:main",
+        "display_value": "Thm:Main",
+    }
+    chunk = output_result.artifact.data_chunk("call-statement")
+    assert chunk.model_dump(by_alias=True)["data"]["identifiers"] == [
+        identifier.model_dump()
+    ]
+
+
+def test_statement_search_identifier_rejects_invalid_kind() -> None:
+    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
+        tool_output_result(
+            _statement_message(
+                _statement_artifact(
+                    identifiers=[
+                        {
+                            "kind": "latex",
+                            "normalized_type": "theorem",
+                            "normalized_label": "thm:main",
+                            "display_value": "Thm:Main",
+                        }
+                    ]
+                )
+            )
+        )
+
+
+def test_statement_search_identifier_rejects_extra_fields() -> None:
+    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
+        tool_output_result(
+            _statement_message(
+                _statement_artifact(
+                    identifiers=[
+                        {
+                            "kind": "declared_alias",
+                            "normalized_type": "theorem",
+                            "normalized_label": "thm:main",
+                            "display_value": "Thm:Main",
+                            "unexpected": True,
+                        }
+                    ]
+                )
+            )
+        )
 
 
 def test_rag_sources_data_part_persistence() -> None:

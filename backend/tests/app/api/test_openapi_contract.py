@@ -558,6 +558,34 @@ def test_openapi_preserves_nullable_statement_and_location_scalars(
 
 
 @pytest.mark.parametrize(
+    "schema_name",
+    [
+        "SelectionStatementContext",
+        "DocumentStatementCatalogItem",
+        "DocumentStatementDetailRead",
+    ],
+)
+def test_openapi_statement_outputs_require_non_nullable_system_identity(
+    openapi_schema: dict,
+    schema_name: str,
+) -> None:
+    statement = openapi_schema["components"]["schemas"][schema_name]
+
+    for field_name in ("statement_type", "system_number"):
+        assert field_name in statement["required"]
+        assert not any(
+            candidate.get("type") == "null"
+            for candidate in _schema_candidates(statement["properties"][field_name])
+        )
+
+    assert "author_label" not in statement["required"]
+    assert any(
+        candidate.get("type") == "null"
+        for candidate in _schema_candidates(statement["properties"]["author_label"])
+    )
+
+
+@pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [
         ("DocumentChatAnchorCreate", "sentence_indices"),

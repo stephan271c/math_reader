@@ -7,6 +7,13 @@ from uuid import UUID, uuid4
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+)
+from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
@@ -70,6 +77,11 @@ def _page_alignment_json(
     return {
         "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": ALIGNMENT_VERSION,
+        "alignment_policy_id": ALIGNMENT_POLICY_ID,
+        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
+        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
+        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
         "document_id": str(document_id),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},

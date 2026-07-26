@@ -23,12 +23,19 @@ from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+)
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.layout.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
 from doc_processing.selection.alignment import (
+    ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
     AlignmentPageShard,
 )
@@ -64,6 +71,13 @@ async def _assert_single_current_alignment_page(
     assert page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
     assert page.source_pdf_sha256 == source_hashes.source_pdf_sha256
     assert page.alignment_json["source_hashes"] == source_hashes.as_alignment_json()
+    assert page.alignment_json["alignment_policy_id"] == ALIGNMENT_POLICY_ID
+    assert page.alignment_json["alignment_policy_implementation_version"] == (
+        ALIGNMENT_POLICY_IMPLEMENTATION_VERSION
+    )
+    assert page.alignment_json["normalization_profile_id"] == (
+        ALIGNMENT_NORMALIZATION_PROFILE_ID
+    )
 
     read_source = AlignmentReadSource(
         document_id=document_id,
@@ -171,7 +185,13 @@ def _test_alignment_shard(
     return AlignmentPageShard(
         page_index=0,
         alignment_json={
+            "version": ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": ALIGNMENT_VERSION,
+            "alignment_policy_id": ALIGNMENT_POLICY_ID,
+            "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
+            "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+            "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
+            "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
             "source_hashes": source_hashes.as_alignment_json(),
             "page_index": 0,
             "page": {"page_index": 0, "width": 360.0, "height": 400.0},

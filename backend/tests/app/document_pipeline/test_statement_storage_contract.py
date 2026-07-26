@@ -404,6 +404,8 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
             DocumentStatement(
                 document_id=document_id,
                 statement_index=99,
+                statement_type="Statement",
+                system_number="100",
                 statement_text="Newer statement.",
             )
         )

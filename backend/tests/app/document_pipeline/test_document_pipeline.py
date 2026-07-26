@@ -192,6 +192,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "Statement text.",
                             "part_file": "part_001.json",
                             "part_statement_index": 0,
@@ -250,6 +251,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
                 "index": 0,
                 "type": "Theorem",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Statement text.",
             }
         ]
@@ -378,6 +380,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             "index": 0,
                             "type": "The\x00orem",
                             "author_label": "1\x00",
+                            "system_number": "1\x00",
                             "statement": "Statement\x00 text.",
                             "references": [{"raw": "Bad\x00 ref", "resolved_index": 0}],
                             "used_by": [
@@ -450,6 +453,7 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "Statement text.",
                         }
                     ],
@@ -660,6 +664,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
                 "index": 0,
                 "type": "Theorem",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Old statement.",
             }
         ],
@@ -817,6 +822,7 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                 "index": 0,
                 "type": "Theorem",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Old statement.",
             }
         ],
@@ -862,6 +868,7 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "New statement.",
                         }
                     ],

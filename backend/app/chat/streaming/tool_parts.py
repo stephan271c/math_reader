@@ -22,6 +22,7 @@ from app.chat.streaming.protocol import (
     RagCitationSource,
     RagSourcesData,
     StatementSearchSourceData,
+    StatementSearchSourceIdentifier,
     StatementSearchSourceTarget,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
@@ -37,6 +38,21 @@ _TOOL_STEP_TITLES = {
     "invalid_tool": "Tool error",
 }
 _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
+    (
+        "toolCallId",
+        "document_id",
+        "document_title",
+        "statement_index",
+        "name",
+        "statement_type",
+        "author_label",
+        "system_number",
+        "identifiers",
+        "aliases",
+        "targets",
+    )
+)
+_STATEMENT_SEARCH_REQUIRED_ARTIFACT_KEYS = frozenset(
     (
         "toolCallId",
         "document_id",
@@ -76,6 +92,11 @@ class StatementSearchSourcesArtifact:
     statement_index: int
     name: str
     targets: tuple[StatementSearchSourceTarget, ...]
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    identifiers: tuple[StatementSearchSourceIdentifier, ...] = ()
+    aliases: tuple[str, ...] = ()
 
     @classmethod
     def from_artifact(cls, artifact: Any) -> StatementSearchSourcesArtifact:
@@ -88,7 +109,7 @@ class StatementSearchSourcesArtifact:
             tool_name="statement_search",
             artifact=artifact_mapping,
             allowed_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
-            required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
+            required_keys=_STATEMENT_SEARCH_REQUIRED_ARTIFACT_KEYS,
         )
         artifact_tool_call_id = _validate_artifact_tool_call_id(
             tool_name="statement_search",
@@ -104,12 +125,21 @@ class StatementSearchSourcesArtifact:
                 StatementSearchSourceTarget.model_validate(target)
                 for target in artifact_mapping["targets"]
             )
+            identifiers = tuple(
+                StatementSearchSourceIdentifier.model_validate(identifier)
+                for identifier in artifact_mapping.get("identifiers", [])
+            )
             data = StatementSearchSourceData(
                 toolCallId="statement_search",
                 document_id=artifact_mapping["document_id"],
                 document_title=artifact_mapping["document_title"],
                 statement_index=artifact_mapping["statement_index"],
                 name=artifact_mapping["name"],
+                statement_type=artifact_mapping.get("statement_type"),
+                author_label=artifact_mapping.get("author_label"),
+                system_number=artifact_mapping.get("system_number"),
+                identifiers=list(identifiers),
+                aliases=artifact_mapping.get("aliases", []),
                 targets=list(targets),
             )
         except (
@@ -128,6 +158,11 @@ class StatementSearchSourcesArtifact:
             document_title=data.document_title,
             statement_index=data.statement_index,
             name=data.name,
+            statement_type=data.statement_type,
+            author_label=data.author_label,
+            system_number=data.system_number,
+            identifiers=tuple(data.identifiers),
+            aliases=tuple(data.aliases),
             targets=targets,
         )
 
@@ -140,6 +175,11 @@ class StatementSearchSourcesArtifact:
                 document_title=self.document_title,
                 statement_index=self.statement_index,
                 name=self.name,
+                statement_type=self.statement_type,
+                author_label=self.author_label,
+                system_number=self.system_number,
+                identifiers=list(self.identifiers),
+                aliases=list(self.aliases),
                 targets=list(self.targets),
             ),
         )

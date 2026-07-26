@@ -20,6 +20,7 @@ def test_app_resolved_statements_counts_sanitized_statement_rows() -> None:
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Statement text.",
                     "source_offsets": {"start": 0, "end": 15},
                     "debug_note": "drop me",
@@ -36,6 +37,7 @@ def test_app_resolved_statements_counts_sanitized_statement_rows() -> None:
                 "index": 0,
                 "type": "Theorem",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Statement text.",
             }
         ]
@@ -50,6 +52,7 @@ def test_app_resolved_statements_does_not_copy_discarded_pipeline_metadata() -> 
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Statement text.",
                     "debug_metadata": _RejectDeepcopy(),
                 }
@@ -68,6 +71,7 @@ def test_app_resolved_statements_detaches_from_original_pipeline_payload() -> No
                 "index": 0,
                 "type": "Lemma",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Original statement.",
                 "proof": "Original proof.",
                 "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],

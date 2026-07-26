@@ -15,7 +15,11 @@ from uuid import UUID
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import ResolvedSelectionResponse
 from app.documents.regions import AppLineRegion, line_regions_to_payload
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import (
+    StatementIndexRecord,
+    statement_source_span_lines,
+    statement_source_span_offsets,
+)
 from app.statement_index.types import (
     StatementMarkdownLocation,
     statement_markdown_location,
@@ -30,6 +34,7 @@ from doc_processing.selection.resolution import (
     SelectionResolutionMethod,
     SelectionResolutionResult,
 )
+from doc_processing.selection.raw_edge_policy import apply_raw_edge_policy
 
 
 def selection_resolution_method(
@@ -77,12 +82,14 @@ class SelectionExpansionDraft:
     threshold: float
     expanded_statement_indices: list[int]
     expanded_statement_names: list[str] = field(default_factory=list)
+    policy: str = "majority_record"
 
     def to_payload(self) -> dict[str, Any]:
         return {
             "original_offsets": _offsets_payload(self.original_offsets),
             "expanded_offsets": _offsets_payload(self.expanded_offsets),
             "threshold": self.threshold,
+            "policy": self.policy,
             "expanded_statement_indices": self.expanded_statement_indices,
             "expanded_statement_names": self.expanded_statement_names,
         }
@@ -90,33 +97,29 @@ class SelectionExpansionDraft:
 
 @dataclass(frozen=True, slots=True)
 class SelectionDebugMetricsDraft:
-    """Selection debug metrics after app-level response post-processing."""
+    """Small app overlay over the canonical resolver metrics.
 
-    resolution_method: SelectionResolutionMethod
+    The resolver evidence is retained as one object. This layer owns only facts
+    that can change during response post-processing, and ``to_payload`` keeps the
+    temporary flat public contract used by API responses, stored chat metadata,
+    and log sanitization.
+    """
+
+    resolution: SelectionResolutionDebugMetrics
     final_resolution_method: SelectionResolutionMethod
-    text_match_score: float
-    raw_text_length: int
     resolved_text_length: int
-    selected_line_count: int
-    mapped_line_count: int
-    raw_line_count: int
-    selected_page_indices: list[int]
-    preserved_raw_edges: bool
-    fell_back_to_raw: bool
-    partial_line_expanded: bool
-    partial_line_expansion_count: int
     has_source_offsets: bool
     statement_expanded: bool
     expanded_statement_indices: list[int] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "resolution_method",
-            selection_resolution_method(
-                self.resolution_method,
-                field_name="SelectionDebugMetricsDraft.resolution_method",
-            ),
+        if not isinstance(self.resolution, SelectionResolutionDebugMetrics):
+            raise DocumentSelectionInvariantError(
+                "SelectionDebugMetricsDraft.resolution must be canonical resolver metrics."
+            )
+        selection_resolution_method(
+            self.resolution.resolution_method,
+            field_name="SelectionDebugMetricsDraft.resolution_method",
         )
         object.__setattr__(
             self,
@@ -125,11 +128,6 @@ class SelectionDebugMetricsDraft:
                 self.final_resolution_method,
                 field_name="SelectionDebugMetricsDraft.final_resolution_method",
             ),
-        )
-        object.__setattr__(
-            self,
-            "selected_page_indices",
-            list(self.selected_page_indices),
         )
         if self.expanded_statement_indices is not None:
             object.__setattr__(
@@ -144,22 +142,20 @@ class SelectionDebugMetricsDraft:
         metrics: SelectionResolutionDebugMetrics,
     ) -> SelectionDebugMetricsDraft:
         return cls(
-            resolution_method=metrics.resolution_method,
+            resolution=metrics,
             final_resolution_method=metrics.final_resolution_method,
-            text_match_score=metrics.text_match_score,
-            raw_text_length=metrics.raw_text_length,
             resolved_text_length=metrics.resolved_text_length,
-            selected_line_count=metrics.selected_line_count,
-            mapped_line_count=metrics.mapped_line_count,
-            raw_line_count=metrics.raw_line_count,
-            selected_page_indices=list(metrics.selected_page_indices),
-            preserved_raw_edges=metrics.preserved_raw_edges,
-            fell_back_to_raw=metrics.fell_back_to_raw,
-            partial_line_expanded=metrics.partial_line_expanded,
-            partial_line_expansion_count=metrics.partial_line_expansion_count,
             has_source_offsets=metrics.has_source_offsets,
-            statement_expanded=metrics.statement_expanded,
+            statement_expanded=False,
         )
+
+    @property
+    def resolution_method(self) -> SelectionResolutionMethod:
+        return self.resolution.resolution_method
+
+    @property
+    def text_match_score(self) -> float:
+        return self.resolution.text_match_score
 
     def with_selection_state(
         self,
@@ -182,22 +178,43 @@ class SelectionDebugMetricsDraft:
         )
 
     def to_payload(self) -> dict[str, Any]:
+        metrics = self.resolution
         payload: dict[str, Any] = {
-            "resolution_method": self.resolution_method,
+            "resolution_method": metrics.resolution_method,
             "final_resolution_method": self.final_resolution_method,
-            "text_match_score": self.text_match_score,
-            "raw_text_length": self.raw_text_length,
+            "text_match_score": metrics.text_match_score,
+            "raw_text_length": metrics.raw_text_length,
             "resolved_text_length": self.resolved_text_length,
-            "selected_line_count": self.selected_line_count,
-            "mapped_line_count": self.mapped_line_count,
-            "raw_line_count": self.raw_line_count,
-            "selected_page_indices": self.selected_page_indices,
-            "preserved_raw_edges": self.preserved_raw_edges,
-            "fell_back_to_raw": self.fell_back_to_raw,
-            "partial_line_expanded": self.partial_line_expanded,
-            "partial_line_expansion_count": self.partial_line_expansion_count,
+            "selected_line_count": metrics.selected_line_count,
+            "mapped_line_count": metrics.mapped_line_count,
+            "raw_line_count": metrics.raw_line_count,
+            "selected_page_indices": list(metrics.selected_page_indices),
+            "preserved_raw_edges": metrics.preserved_raw_edges,
+            "fell_back_to_raw": metrics.fell_back_to_raw,
+            "partial_line_expanded": metrics.partial_line_expanded,
+            "partial_line_expansion_count": metrics.partial_line_expansion_count,
             "has_source_offsets": self.has_source_offsets,
             "statement_expanded": self.statement_expanded,
+            "text_match_score_semantics": metrics.text_match_score_semantics,
+            "raw_coverage": metrics.raw_coverage,
+            "candidate_excess_token_count": metrics.candidate_excess_token_count,
+            "candidate_excess_ratio": metrics.candidate_excess_ratio,
+            "candidate_extra_token_budget": metrics.candidate_extra_token_budget,
+            "unmatched_raw_only_at_edges": metrics.unmatched_raw_only_at_edges,
+            "raw_edge_outcome_reason": metrics.raw_edge_outcome_reason,
+            "ordered_correspondence_count": metrics.ordered_correspondence_count,
+            "raw_edge_policy_id": metrics.raw_edge_policy_id,
+            "normalization_profile_id": metrics.normalization_profile_id,
+            "partial_line_outcome": metrics.partial_line_outcome,
+            "partial_line_ambiguous": metrics.partial_line_ambiguous,
+            "partial_line_genuinely_partial_width": (
+                metrics.partial_line_genuinely_partial_width
+            ),
+            "inpainting_gap_count": metrics.inpainting_gap_count,
+            "inpainting_accepted_gap_count": metrics.inpainting_accepted_gap_count,
+            "inpainting_rejected_gap_count": metrics.inpainting_rejected_gap_count,
+            "inpainting_crossing_gap_count": metrics.inpainting_crossing_gap_count,
+            "inpainting_over_budget_gap_count": metrics.inpainting_over_budget_gap_count,
         }
         if self.expanded_statement_indices is not None:
             payload["expanded_statement_indices"] = self.expanded_statement_indices
@@ -210,9 +227,9 @@ class SelectionStatementDraft:
 
     statement_index: int
     name: str
-    statement_type: str | None
+    statement_type: str
     author_label: str | None
-    system_number: str | None
+    system_number: str
     labels: list[dict[str, str]]
     references: list[int]
     used_by: list[int]
@@ -222,6 +239,10 @@ class SelectionStatementDraft:
     coverage: float | None
     markdown_location: StatementMarkdownLocation
     proof_markdown_location: StatementMarkdownLocation
+    statement_coverage: float | None = None
+    proof_coverage: float | None = None
+    selection_precision: float | None = None
+    coverage_method: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "labels", [dict(label) for label in self.labels])
@@ -237,6 +258,11 @@ class SelectionStatementDraft:
             dict(self.proof_markdown_location),
         )
 
+    @property
+    def record_coverage(self) -> float | None:
+        """Flat-v1 alias; remove only with a versioned response migration."""
+        return self.coverage
+
     @classmethod
     def from_statement(
         cls,
@@ -247,9 +273,25 @@ class SelectionStatementDraft:
         used_by_names: list[str],
         matched_parts: list[str],
         coverage: float,
+        statement_coverage: float = 0.0,
+        proof_coverage: float = 0.0,
+        selection_precision: float = 0.0,
+        coverage_method: str = "offsets",
     ) -> SelectionStatementDraft:
         references = list(statement.references)
         used_by = list(statement.used_by)
+        markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
+            statement.source_span
+        )
+        markdown_start_line, markdown_end_line = statement_source_span_lines(
+            statement.source_span
+        )
+        proof_markdown_start_offset, proof_markdown_end_offset = (
+            statement_source_span_offsets(statement.proof_source_span)
+        )
+        proof_markdown_start_line, proof_markdown_end_line = (
+            statement_source_span_lines(statement.proof_source_span)
+        )
         return cls(
             statement_index=statement.statement_index,
             name=name,
@@ -264,17 +306,21 @@ class SelectionStatementDraft:
             matched_parts=list(matched_parts),
             coverage=coverage,
             markdown_location=statement_markdown_location(
-                start_line=statement.markdown_start_line,
-                end_line=statement.markdown_end_line,
-                start_offset=statement.markdown_start_offset,
-                end_offset=statement.markdown_end_offset,
+                start_line=markdown_start_line,
+                end_line=markdown_end_line,
+                start_offset=markdown_start_offset,
+                end_offset=markdown_end_offset,
             ),
             proof_markdown_location=statement_markdown_location(
-                start_line=statement.proof_markdown_start_line,
-                end_line=statement.proof_markdown_end_line,
-                start_offset=statement.proof_markdown_start_offset,
-                end_offset=statement.proof_markdown_end_offset,
+                start_line=proof_markdown_start_line,
+                end_line=proof_markdown_end_line,
+                start_offset=proof_markdown_start_offset,
+                end_offset=proof_markdown_end_offset,
             ),
+            statement_coverage=statement_coverage,
+            proof_coverage=proof_coverage,
+            selection_precision=selection_precision,
+            coverage_method=coverage_method,
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -291,6 +337,19 @@ class SelectionStatementDraft:
             "used_by_names": list(self.used_by_names),
             "matched_parts": list(self.matched_parts),
             "coverage": round(self.coverage, 4) if self.coverage is not None else None,
+            "statement_coverage": round(self.statement_coverage, 4)
+            if self.statement_coverage is not None
+            else None,
+            "proof_coverage": round(self.proof_coverage, 4)
+            if self.proof_coverage is not None
+            else None,
+            "record_coverage": round(self.record_coverage, 4)
+            if self.record_coverage is not None
+            else None,
+            "selection_precision": round(self.selection_precision, 4)
+            if self.selection_precision is not None
+            else None,
+            "coverage_method": self.coverage_method,
             "markdown_location": dict(self.markdown_location),
             "proof_markdown_location": dict(self.proof_markdown_location),
         }
@@ -340,7 +399,6 @@ class ResolvedSelectionDraft:
     matched_page_indices: list[int]
     line_regions: list[AppLineRegion]
     matched_blocks_by_page: list[MatchedBlocksByPage]
-    text_match_score: float
     resolution_method: SelectionResolutionMethod
     statements: list[SelectionStatementDraft] = field(default_factory=list)
     selection_expansion: SelectionExpansionDraft | None = None
@@ -356,6 +414,11 @@ class ResolvedSelectionDraft:
                 field_name="ResolvedSelectionDraft.resolution_method",
             ),
         )
+
+    @property
+    def text_match_score(self) -> float:
+        """Flat response compatibility field with its historical semantics."""
+        return self.debug_metrics.text_match_score if self.debug_metrics else 0.0
 
     @classmethod
     def from_resolution_result(
@@ -377,7 +440,6 @@ class ResolvedSelectionDraft:
                 for region in result.line_regions
             ],
             matched_blocks_by_page=list(result.matched_blocks_by_page),
-            text_match_score=result.text_match_score,
             resolution_method=result.resolution_method,
             debug_metrics=SelectionDebugMetricsDraft.from_resolution_metrics(
                 result.debug_metrics
@@ -387,6 +449,22 @@ class ResolvedSelectionDraft:
     @classmethod
     def raw_fallback(cls, document_id: UUID, raw_text: str) -> ResolvedSelectionDraft:
         """Build an explicit raw-PDF-text fallback draft with empty mapping data."""
+        resolution_metrics = SelectionResolutionDebugMetrics(
+            resolution_method="raw_pdf_text",
+            raw_text_length=len(raw_text),
+            resolved_text_length=len(raw_text),
+            selected_line_count=0,
+            mapped_line_count=0,
+            raw_line_count=0,
+            selected_page_indices=(),
+            partial_line_expanded=False,
+            partial_line_expansion_count=0,
+            has_source_offsets=False,
+            raw_edge_policy=apply_raw_edge_policy(
+                raw_text=raw_text,
+                result_text="",
+            ),
+        )
         return cls(
             document_id=document_id,
             text=raw_text,
@@ -396,24 +474,9 @@ class ResolvedSelectionDraft:
             matched_page_indices=[],
             line_regions=[],
             matched_blocks_by_page=[],
-            text_match_score=0.0,
             resolution_method="raw_pdf_text",
-            debug_metrics=SelectionDebugMetricsDraft(
-                resolution_method="raw_pdf_text",
-                final_resolution_method="raw_pdf_text",
-                text_match_score=0.0,
-                raw_text_length=len(raw_text),
-                resolved_text_length=len(raw_text),
-                selected_line_count=0,
-                mapped_line_count=0,
-                raw_line_count=0,
-                selected_page_indices=[],
-                preserved_raw_edges=False,
-                fell_back_to_raw=True,
-                partial_line_expanded=False,
-                partial_line_expansion_count=0,
-                has_source_offsets=False,
-                statement_expanded=False,
+            debug_metrics=SelectionDebugMetricsDraft.from_resolution_metrics(
+                resolution_metrics
             ),
         )
 

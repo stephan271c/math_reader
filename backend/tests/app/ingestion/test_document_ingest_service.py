@@ -618,6 +618,7 @@ async def test_concurrent_rag_retries_admit_exactly_one_transition(
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Theorem 1.",
                 }
             ]

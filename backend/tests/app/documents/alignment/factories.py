@@ -5,7 +5,17 @@ from __future__ import annotations
 from typing import Any, Final
 
 from app.documents.models import DocumentAlignmentPage
-from doc_processing.selection.alignment import ALIGNMENT_VERSION
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+)
+from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.selection.alignment import (
+    ALIGNMENT_SHARD_VERSION,
+    ALIGNMENT_VERSION,
+)
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     compute_ocr_markdown_sha256,
@@ -52,7 +62,13 @@ def valid_alignment_shard_json(
     if not mapped:
         line["markdown_fragments"] = []
     return {
+        "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": alignment_version,
+        "alignment_policy_id": ALIGNMENT_POLICY_ID,
+        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
+        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
+        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
         "source_hashes": source_hashes.as_alignment_json(),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
@@ -117,7 +133,13 @@ def _alignment_json_with_current_metadata(
     if not isinstance(alignment_json, dict):
         return alignment_json
     return {
+        "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": alignment_version,
+        "alignment_policy_id": ALIGNMENT_POLICY_ID,
+        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
+        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
+        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
         "source_hashes": source_hashes.as_alignment_json(),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},

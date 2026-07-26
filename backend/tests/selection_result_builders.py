@@ -11,6 +11,7 @@ from doc_processing.selection.resolution import (
     SelectionResolutionMethod,
     SelectionResolutionResult,
 )
+from doc_processing.selection.raw_edge_policy import apply_raw_edge_policy
 
 
 def selection_resolution_result(
@@ -23,7 +24,6 @@ def selection_resolution_result(
     matched_page_indices: Sequence[int] = (),
     matched_blocks_by_page: Sequence[MatchedBlocksByPage] = (),
     resolution_method: SelectionResolutionMethod = "alignment",
-    text_match_score: float = 1.0,
     selected_page_indices: Sequence[int] = (),
     debug_overrides: dict[str, Any] | None = None,
 ) -> SelectionResolutionResult:
@@ -35,8 +35,6 @@ def selection_resolution_result(
     matched_blocks_tuple = tuple(matched_blocks_by_page)
     debug_values: dict[str, Any] = {
         "resolution_method": resolution_method,
-        "final_resolution_method": resolution_method,
-        "text_match_score": text_match_score,
         "raw_text_length": len(raw),
         "resolved_text_length": len(text),
         "selected_line_count": len(line_region_tuple),
@@ -47,12 +45,13 @@ def selection_resolution_result(
         if resolution_method != "raw_pdf_text"
         else len(line_region_tuple),
         "selected_page_indices": selected_page_tuple,
-        "preserved_raw_edges": False,
-        "fell_back_to_raw": resolution_method == "raw_pdf_text",
         "partial_line_expanded": False,
         "partial_line_expansion_count": 0,
         "has_source_offsets": offsets.has_valid_span,
-        "statement_expanded": False,
+        "raw_edge_policy": apply_raw_edge_policy(
+            raw_text=raw,
+            result_text="" if resolution_method == "raw_pdf_text" else text,
+        ),
     }
     if debug_overrides:
         debug_values.update(debug_overrides)
@@ -65,7 +64,6 @@ def selection_resolution_result(
         matched_page_indices=matched_page_tuple,
         line_regions=line_region_tuple,
         matched_blocks_by_page=matched_blocks_tuple,
-        text_match_score=text_match_score,
         resolution_method=resolution_method,
         debug_metrics=SelectionResolutionDebugMetrics(**debug_values),
     )

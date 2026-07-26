@@ -8,8 +8,6 @@ PostgreSQL FTS or explicit dev/test fallbacks downstream.
 
 from __future__ import annotations
 
-import re
-from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
@@ -35,6 +33,7 @@ from doc_processing.markdown.planning import (
 from doc_processing.retrieval.parsed_statement_metadata import (
     ParsedStatementMetadata,
     parse_statement_metadata_from_records,
+    statement_record_source_offsets,
 )
 from doc_processing.retrieval.region_normalization import (
     normalize_regions,
@@ -42,9 +41,15 @@ from doc_processing.retrieval.region_normalization import (
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
-from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overlap
+from doc_processing.text_spans import (
+    SupportsSpanBounds,
+    TextSpan,
+    half_open_span_line_numbers,
+    line_start_offsets,
+    spans_overlap,
+)
 
-CHUNKER_VERSION = "1"
+CHUNKER_VERSION = "2"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
@@ -69,23 +74,57 @@ class RAGChunkBuildResult:
     statement_span_validation: RagStatementSpanValidationSnapshot
 
 
-def _line_starts(text: str) -> list[int]:
-    # Markdown citation line numbers are 1-based. Offsets remain 0-based.
-    return [0] + [match.end() for match in re.finditer(r"\n", text)]
+def _is_tex_statement_without_ocr_span(
+    statement: StatementIndexRecord | RAGStatementSourceRecord,
+) -> bool:
+    """Return whether a rendered TeX statement has no canonical OCR location."""
+
+    markdown_start_offset, markdown_end_offset = statement_record_source_offsets(
+        statement
+    )
+    return (
+        getattr(statement, "statement_text_origin", "llm") == "tex"
+        and markdown_start_offset is None
+        and markdown_end_offset is None
+    )
 
 
-def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
-    return bisect_right(line_starts, max(0, offset)) or 1
+def _tex_statement_chunks(
+    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
+    *,
+    max_chars: int,
+) -> list[dict[str, Any]]:
+    """Build searchable, deliberately geometry-free chunks for TeX statements."""
 
-
-def _span_line_numbers(
-    line_starts: list[int], span: SupportsSpanBounds
-) -> tuple[int, int]:
-    """Convert half-open character offsets into inclusive citation lines."""
-
-    start_line = _line_number_for_offset(line_starts, span.start)
-    end_line = _line_number_for_offset(line_starts, max(span.start, span.end - 1))
-    return start_line, end_line
+    tex_records = sorted(
+        (
+            statement
+            for statement in statement_records
+            if _is_tex_statement_without_ocr_span(statement)
+        ),
+        key=lambda statement: statement.statement_index,
+    )
+    return [
+        {
+            "chunk_id": f"statement_tex_{statement.statement_index:06d}",
+            "source_offsets": None,
+            "text": statement.statement_text,
+            "search_text": normalize_search_text(statement.statement_text),
+            "markdown_start_offset": None,
+            "markdown_end_offset": None,
+            "markdown_start_line": None,
+            "markdown_end_line": None,
+            "page_start_index": None,
+            "page_end_index": None,
+            "page_indices": [],
+            "pdf_regions": [],
+            "line_regions": [],
+            "statement_indices": [statement.statement_index],
+            "math_spans": [],
+            "oversized": len(statement.statement_text) > max_chars,
+        }
+        for statement in tex_records
+    ]
 
 
 def _statement_span_validation_manifest(
@@ -217,8 +256,17 @@ def run_rag_chunking(
 
     text = markdown_text
     chunker = RagChunkerSnapshot(version=CHUNKER_VERSION, config=config)
-    statement_metadata = parse_statement_metadata_from_records(
+    tex_statement_chunks = _tex_statement_chunks(
         statement_records,
+        max_chars=config.max_chars,
+    )
+    ocr_statement_records = [
+        statement
+        for statement in statement_records
+        if not _is_tex_statement_without_ocr_span(statement)
+    ]
+    statement_metadata = parse_statement_metadata_from_records(
+        ocr_statement_records,
         document_markdown=text,
     )
     statement_intervals = _statement_intervals(statement_metadata)
@@ -233,7 +281,7 @@ def run_rag_chunking(
     if not text.strip():
         return RAGChunkBuildResult(
             chunker=chunker,
-            chunks=(),
+            chunks=tuple(tex_statement_chunks),
             statement_span_validation=statement_span_validation,
         )
 
@@ -261,7 +309,7 @@ def run_rag_chunking(
         for interval in chunk_plan.protected_spans
         if interval.kind in {"inline_math", "display_math"}
     ]
-    line_starts = _line_starts(text)
+    line_starts = line_start_offsets(text)
     statement_overlaps_by_chunk = _sweep_overlaps(
         spans,
         statement_intervals,
@@ -290,7 +338,11 @@ def run_rag_chunking(
         start=1,
     ):
         chunk_text = text[span.start : span.end]
-        markdown_start_line, markdown_end_line = _span_line_numbers(line_starts, span)
+        markdown_start_line, markdown_end_line = half_open_span_line_numbers(
+            line_starts,
+            start=span.start,
+            end=span.end,
+        )
         overlapping_math = [interval.kind for interval in overlapping_math_intervals]
         statement_indices = sorted(
             {interval.statement_index for interval in overlapping_statement_intervals}
@@ -345,6 +397,7 @@ def run_rag_chunking(
                 "oversized": oversized,
             }
         )
+    chunks.extend(tex_statement_chunks)
     return RAGChunkBuildResult(
         chunker=chunker,
         chunks=tuple(chunks),

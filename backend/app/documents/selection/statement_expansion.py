@@ -2,8 +2,9 @@
 
 Statement expansion prefers zero-based half-open markdown offsets when the
 resolver produced them, then falls back to app line-region overlap. Expansion
-updates only the response draft; it does not rerun alignment resolution or
-mutate persisted statement/index data.
+requires majority coverage of the combined statement and proof record.
+Expansion updates only the response draft; it does not rerun alignment
+resolution or mutate persisted statement/index data.
 """
 
 from __future__ import annotations
@@ -25,11 +26,15 @@ from app.documents.selection.response_drafts import (
     SelectionStatementDraft,
     statement_expanded_resolution_method,
 )
-from app.documents.regions import AppLineRegion, bbox_overlap_ratio
+from app.documents.regions import AppLineRegion
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import (
+    StatementIndexRecord,
+    statement_source_span_offsets,
+)
 from app.statement_index.service import StatementIndexService
+from doc_processing.layout.geometry import bbox_overlap_ratio_by_smaller_area
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionOffsets,
@@ -39,6 +44,9 @@ from doc_processing.selection.resolution import (
 STATEMENT_EXPANSION_THRESHOLD: Final = 0.5
 StatementPart = Literal["statement", "proof"]
 _STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
+StatementExpansionPolicy = Literal["majority_record"]
+DEFAULT_STATEMENT_EXPANSION_POLICY: Final[StatementExpansionPolicy] = "majority_record"
+StatementCoverageMethod = Literal["offsets", "line_identity", "bbox"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +105,12 @@ class StatementSelectionMatch:
     coverage: float
     matched_parts: tuple[StatementPart, ...]
     expanded_offsets: SelectionOffsets
+    statement_coverage: float = 0.0
+    proof_coverage: float = 0.0
+    selection_precision: float = 0.0
+    evidence_method: StatementCoverageMethod = "offsets"
+    statement_offsets: SelectionOffsets = SelectionOffsets(start=None, end=None)
+    proof_offsets: SelectionOffsets = SelectionOffsets(start=None, end=None)
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.coverage) or not 0.0 <= self.coverage <= 1.0:
@@ -104,6 +118,17 @@ class StatementSelectionMatch:
                 "Statement selection match coverage must be between 0.0 and 1.0; "
                 f"got {self.coverage!r}."
             )
+        for field_name in (
+            "statement_coverage",
+            "proof_coverage",
+            "selection_precision",
+        ):
+            value = getattr(self, field_name)
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise DocumentSelectionInvariantError(
+                    f"Statement selection match {field_name} must be between "
+                    f"0.0 and 1.0; got {value!r}."
+                )
         if not isinstance(self.matched_parts, tuple):
             raise DocumentSelectionInvariantError(
                 "Statement selection match matched_parts must be an immutable tuple."
@@ -122,16 +147,29 @@ class StatementSelectionMatch:
         return self.coverage > 0
 
     @property
+    def record_coverage(self) -> float:
+        """Flat-v1 compatibility name for the stored combined-record coverage."""
+        return self.coverage
+
+    @property
     def matched_part_names(self) -> list[str]:
         return list(self.matched_parts)
 
     def can_expand(self, threshold: float) -> bool:
+        """Apply the production majority-record expansion rule."""
+
         return self.coverage >= threshold and self.expanded_offsets.has_valid_span
 
 
 @dataclass(frozen=True, slots=True)
 class _StatementExpansionResult:
-    """Response-only projection for accepted statement expansion matches."""
+    """Response-only projection for accepted statement expansion matches.
+
+    The current response has one offset interval, so multiple accepted records
+    retain the compatibility outer hull in document order. The original
+    selection and accepted statement indices remain explicit in response
+    metadata; a future disjoint-interval API can remove this hull.
+    """
 
     text: str
     offsets: SelectionOffsets
@@ -142,6 +180,7 @@ class _StatementExpansionResult:
     expanded_statement_indices: list[int]
     expanded_statement_names: list[str]
     threshold: float
+    policy: StatementExpansionPolicy
     resolution_method: SelectionResolutionMethod
 
     @classmethod
@@ -154,6 +193,19 @@ class _StatementExpansionResult:
         threshold: float,
     ) -> _StatementExpansionResult:
         """Collapse accepted statement matches into one expanded response span."""
+        if any(not item.has_overlap for item in expanded):
+            raise DocumentSelectionInvariantError(
+                "Statement expansion candidates must intersect the original selection."
+            )
+        expanded = sorted(
+            expanded,
+            key=lambda item: (
+                item.expanded_offsets.start
+                if item.expanded_offsets.start is not None
+                else math.inf,
+                item.statement.statement_index,
+            ),
+        )
         ranges: list[tuple[int, int]] = []
         invalid_indices: list[int] = []
         for item in expanded:
@@ -199,6 +251,7 @@ class _StatementExpansionResult:
                 item.statement for item in expanded
             ),
             threshold=threshold,
+            policy=DEFAULT_STATEMENT_EXPANSION_POLICY,
             resolution_method=statement_expanded_resolution_method(
                 result.resolution_method
             ),
@@ -286,6 +339,10 @@ async def add_statement_context_to_selection(
                 ),
                 matched_parts=item.matched_part_names,
                 coverage=item.coverage,
+                statement_coverage=item.statement_coverage,
+                proof_coverage=item.proof_coverage,
+                selection_precision=item.selection_precision,
+                coverage_method=item.evidence_method,
             )
             for item in scored
         ],
@@ -342,6 +399,7 @@ def _apply_statement_expansion_result(
             original_offsets=result.source_offsets,
             expanded_offsets=expansion.offsets,
             threshold=expansion.threshold,
+            policy=expansion.policy,
             expanded_statement_indices=expansion.expanded_statement_indices,
             expanded_statement_names=expansion.expanded_statement_names,
         ),
@@ -395,19 +453,23 @@ def _statement_part_spans(
     statement: StatementIndexRecord,
 ) -> list[StatementPartSpan]:
     spans: list[StatementPartSpan] = []
+    statement_start, statement_end = statement_source_span_offsets(
+        statement.source_span
+    )
     statement_span = normalize_statement_part_span(
         statement_index=statement.statement_index,
         part_name="statement",
-        start=statement.markdown_start_offset,
-        end=statement.markdown_end_offset,
+        start=statement_start,
+        end=statement_end,
     )
     if statement_span is not None:
         spans.append(statement_span)
+    proof_start, proof_end = statement_source_span_offsets(statement.proof_source_span)
     proof_span = normalize_statement_part_span(
         statement_index=statement.statement_index,
         part_name="proof",
-        start=statement.proof_markdown_start_offset,
-        end=statement.proof_markdown_end_offset,
+        start=proof_start,
+        end=proof_end,
     )
     if proof_span is not None:
         spans.append(proof_span)
@@ -486,22 +548,36 @@ def _score_statement_by_offsets(
     covered = 0
     selected_offsets = SelectionOffsets(start=start, end=end)
     matched_parts: list[StatementPart] = []
+    coverage_by_part: dict[StatementPart, float] = {
+        "statement": 0.0,
+        "proof": 0.0,
+    }
+    overlap_intervals: list[tuple[int, int]] = []
     for span in spans:
         overlap = span.overlap_with(selected_offsets)
         covered += overlap
+        coverage_by_part[span.part] = overlap / span.length
         if overlap > 0:
             matched_parts.append(span.part)
+            overlap_intervals.append((max(span.start, start), min(span.end, end)))
     total = sum(span.length for span in spans)
     if total <= 0:
         raise DocumentSelectionInvariantError(
             "Statement index overlap candidate has no positive statement/proof "
             f"markdown span length for statement_index={statement.statement_index}."
         )
+    record_coverage = covered / total
     return StatementSelectionMatch(
         statement=statement,
-        coverage=covered / total,
+        coverage=record_coverage,
         matched_parts=tuple(matched_parts),
         expanded_offsets=_expanded_offsets(spans),
+        statement_coverage=coverage_by_part["statement"],
+        proof_coverage=coverage_by_part["proof"],
+        selection_precision=_interval_union_length(overlap_intervals) / (end - start),
+        evidence_method="offsets",
+        statement_offsets=_offsets_for_part(spans, "statement"),
+        proof_offsets=_offsets_for_part(spans, "proof"),
     )
 
 
@@ -520,6 +596,10 @@ def _score_statement_by_line_regions(
 
     matched_parts: list[StatementPart] = []
     covered = 0
+    coverage_by_part: dict[StatementPart, float] = {
+        "statement": 0.0,
+        "proof": 0.0,
+    }
     statement_parts: tuple[
         tuple[StatementPart, list[AppLineRegion]],
         tuple[StatementPart, list[AppLineRegion]],
@@ -531,7 +611,7 @@ def _score_statement_by_line_regions(
             for statement_region in regions
         ):
             matched_parts.append(part)
-        covered += sum(
+        part_covered = sum(
             1
             for statement_region in regions
             if any(
@@ -539,13 +619,82 @@ def _score_statement_by_line_regions(
                 for selection_region in selection_line_regions
             )
         )
+        covered += part_covered
+        coverage_by_part[part] = part_covered / len(regions) if regions else 0.0
 
+    unique_selection_regions = _unique_line_regions(selection_line_regions)
+    matched_selection_regions = sum(
+        1
+        for selection_region in unique_selection_regions
+        if any(
+            _line_regions_overlap(selection_region, statement_region)
+            for statement_region in all_regions
+        )
+    )
+    evidence_method: StatementCoverageMethod = (
+        "line_identity"
+        if any(
+            selection_region.identity_key is not None
+            and selection_region.identity_key == statement_region.identity_key
+            for selection_region in selection_line_regions
+            for statement_region in all_regions
+        )
+        else "bbox"
+    )
+    record_coverage = covered / len(all_regions)
     return StatementSelectionMatch(
         statement=statement,
-        coverage=covered / len(all_regions),
+        coverage=record_coverage,
         matched_parts=tuple(matched_parts),
         expanded_offsets=_expanded_offsets(spans),
+        statement_coverage=coverage_by_part["statement"],
+        proof_coverage=coverage_by_part["proof"],
+        selection_precision=(
+            matched_selection_regions / len(unique_selection_regions)
+            if unique_selection_regions
+            else 0.0
+        ),
+        evidence_method=evidence_method,
+        statement_offsets=_offsets_for_part(spans, "statement"),
+        proof_offsets=_offsets_for_part(spans, "proof"),
     )
+
+
+def _offsets_for_part(
+    spans: list[StatementPartSpan],
+    part: StatementPart,
+) -> SelectionOffsets:
+    for span in spans:
+        if span.part == part:
+            return span.offsets
+    return SelectionOffsets(start=None, end=None)
+
+
+def _interval_union_length(intervals: list[tuple[int, int]]) -> int:
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    total = 0
+    current_start, current_end = ordered[0]
+    for start, end in ordered[1:]:
+        if start <= current_end:
+            current_end = max(current_end, end)
+            continue
+        total += current_end - current_start
+        current_start, current_end = start, end
+    return total + current_end - current_start
+
+
+def _unique_line_regions(regions: list[AppLineRegion]) -> list[AppLineRegion]:
+    output: list[AppLineRegion] = []
+    seen: set[tuple[object, ...]] = set()
+    for region in regions:
+        key = region.identity_key or ("bbox", region.page_index, region.bbox_2d or ())
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append(region)
+    return output
 
 
 def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
@@ -553,15 +702,15 @@ def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
     right_key = right.identity_key
     # Stable line identities beat geometry overlap; bbox matching is only a
     # fallback for regions without persisted line identifiers.
-    if left_key is not None and left_key == right_key:
-        return True
+    if left_key is not None and right_key is not None:
+        return left_key == right_key
     if left.page_index != right.page_index:
         return False
     left_rect = left.bbox_2d
     right_rect = right.bbox_2d
     if left_rect is None or right_rect is None:
         return False
-    return bbox_overlap_ratio(left_rect, right_rect) > 0.15
+    return bbox_overlap_ratio_by_smaller_area(left_rect, right_rect) > 0.15
 
 
 def _merge_line_regions(

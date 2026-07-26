@@ -749,6 +749,7 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         statement_index=0,
         statement_type="Theorem",
         author_label="1",
+        system_number="1",
         statement_text="Theorem 1. Metadata survives.",
     )
     session.add(statement)

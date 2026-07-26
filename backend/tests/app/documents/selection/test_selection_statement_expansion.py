@@ -8,6 +8,7 @@ from uuid import UUID
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
@@ -28,7 +29,7 @@ from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import StatementIndexRecord, statement_source_span
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
@@ -53,31 +54,31 @@ def _statement_record(
     proof_markdown_end_offset: object = None,
 ) -> StatementIndexRecord:
     return StatementIndexRecord(
-        id=object(),
+        id=uuid4(),
         document_id=uuid4(),
         statement_index=statement_index,
         statement_type="Lemma",
         author_label=str(statement_index),
-        system_number=None,
+        system_number=str(statement_index),
         statement_text="Lemma. A statement.",
         proof_text="Proof. Argument.",
         labels=[],
-        markdown_start_offset=cast(int | None, markdown_start_offset),
-        markdown_end_offset=cast(int | None, markdown_end_offset),
-        markdown_start_line=1,
-        markdown_end_line=1,
-        page_start_index=0,
-        page_end_index=0,
-        page_indices=[],
+        source_span=statement_source_span(
+            start_offset=cast(int | None, markdown_start_offset),
+            end_offset=cast(int | None, markdown_end_offset),
+            start_line=1,
+            end_line=1,
+        ),
+        page_coverage=None,
         pdf_regions=[],
         line_regions=[],
-        proof_markdown_start_offset=cast(int | None, proof_markdown_start_offset),
-        proof_markdown_end_offset=cast(int | None, proof_markdown_end_offset),
-        proof_markdown_start_line=2,
-        proof_markdown_end_line=2,
-        proof_page_start_index=0,
-        proof_page_end_index=0,
-        proof_page_indices=[],
+        proof_source_span=statement_source_span(
+            start_offset=cast(int | None, proof_markdown_start_offset),
+            end_offset=cast(int | None, proof_markdown_end_offset),
+            start_line=2 if proof_markdown_start_offset is not None else None,
+            end_line=2 if proof_markdown_end_offset is not None else None,
+        ),
+        proof_page_coverage=None,
         proof_pdf_regions=[],
         proof_line_regions=[],
         equations=[],
@@ -98,10 +99,13 @@ async def _seed_statement_row(
         "statement_index": 3,
         "statement_type": "Lemma",
         "author_label": "3",
+        "system_number": "3",
         "statement_text": "Lemma 3. A statement.",
         "proof_text": None,
         "markdown_start_offset": 0,
         "markdown_end_offset": 20,
+        "markdown_start_line": 1,
+        "markdown_end_line": 1,
         "page_indices_json": [],
         "pdf_regions_json": [],
         "line_regions_json": [],
@@ -113,6 +117,12 @@ async def _seed_statement_row(
         "used_by": [],
     }
     statement_values.update(statement_overrides)
+    if (
+        statement_values.get("proof_markdown_start_offset") is not None
+        and statement_values.get("proof_markdown_end_offset") is not None
+    ):
+        statement_values.setdefault("proof_markdown_start_line", 2)
+        statement_values.setdefault("proof_markdown_end_line", 2)
 
     async with session_factory() as session:
         session.add(
@@ -248,53 +258,28 @@ async def test_statement_context_keeps_independent_proof_offsets(
         {"proof_markdown_start_offset": 21, "proof_markdown_end_offset": 20},
     ],
 )
-async def test_statement_context_rejects_malformed_present_spans(
+async def test_statement_storage_rejects_malformed_present_spans(
     session_factory,
     overrides: dict[str, object],
 ) -> None:
     document_id = uuid4()
     markdown = "Lemma 3. A statement."
-    await _seed_statement_row(
-        session_factory,
-        document_id=document_id,
-        markdown=markdown,
-        line_regions_json=[
-            {
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "global_line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-            }
-        ],
-        **overrides,
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(DocumentSelectionInvariantError):
-            await add_statement_context_to_selection(
-                document_id=document_id,
-                markdown_text=markdown,
-                result=ResolvedSelectionDraft.from_resolution_result(
-                    document_id=document_id,
-                    result=selection_resolution_result(
-                        text="line selection",
-                        line_regions=(
-                            SelectionLineRegion(
-                                page_index=0,
-                                block_index=0,
-                                line_index=0,
-                                global_line_index=0,
-                                bbox_2d=(0, 0, 100, 20),
-                                text_excerpt=markdown,
-                            ),
-                        ),
-                        matched_page_indices=(0,),
-                        selected_page_indices=(0,),
-                    ),
-                ),
-                session=session,
-            )
+    with pytest.raises(IntegrityError, match="ck_doc_statements"):
+        await _seed_statement_row(
+            session_factory,
+            document_id=document_id,
+            markdown=markdown,
+            line_regions_json=[
+                {
+                    "page_index": 0,
+                    "block_index": 0,
+                    "line_index": 0,
+                    "global_line_index": 0,
+                    "bbox_2d": [0, 0, 100, 20],
+                }
+            ],
+            **overrides,
+        )
 
 
 @pytest.mark.parametrize(
@@ -357,17 +342,15 @@ def test_offset_scoring_rejects_candidate_without_usable_spans() -> None:
     ("start", "end"),
     [(10, 10), (12, 10)],
 )
-def test_offset_scoring_rejects_zero_length_or_reversed_spans(
+def test_statement_record_rejects_zero_length_or_reversed_spans(
     start: int,
     end: int,
 ) -> None:
-    statement = _statement_record(
-        markdown_start_offset=start,
-        markdown_end_offset=end,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError, match="end must be greater"):
-        _score_statement_by_offsets(statement, start=0, end=20)
+    with pytest.raises(ValueError, match="start_offset < end_offset"):
+        _statement_record(
+            markdown_start_offset=start,
+            markdown_end_offset=end,
+        )
 
 
 def test_offset_scoring_handles_proof_only_span() -> None:
@@ -382,6 +365,11 @@ def test_offset_scoring_handles_proof_only_span() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
+    assert scored.statement_coverage == 0.0
+    assert scored.proof_coverage == 0.5
+    assert scored.record_coverage == 0.5
+    assert scored.selection_precision == 1.0
+    assert scored.evidence_method == "offsets"
     assert scored.matched_parts == ("proof",)
     assert scored.matched_part_names == ["proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
@@ -399,6 +387,11 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
+    assert scored.statement_coverage == 0.5
+    assert scored.proof_coverage == 0.5
+    assert scored.record_coverage == 0.5
+    assert scored.selection_precision == pytest.approx(2 / 3)
+    assert scored.evidence_method == "offsets"
     assert scored.matched_parts == ("statement", "proof")
     assert scored.matched_part_names == ["statement", "proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
@@ -442,7 +435,43 @@ def test_line_region_scoring_uses_shared_threshold_boundary() -> None:
     assert below.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
     assert exact is not None
     assert exact.coverage == 0.5
+    assert exact.statement_coverage == 0.5
+    assert exact.proof_coverage == 0.0
+    assert exact.record_coverage == 0.5
+    assert exact.selection_precision == 1.0
+    assert exact.evidence_method == "line_identity"
     assert exact.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
+
+
+def test_line_region_scoring_does_not_override_different_stable_identities_with_bbox() -> (
+    None
+):
+    shared_bbox = (0.0, 0.0, 100.0, 20.0)
+    statement = replace(
+        _statement_record(),
+        line_regions=[
+            AppLineRegion(
+                page_index=0,
+                global_line_index=1,
+                bbox_2d=shared_bbox,
+            )
+        ],
+    )
+
+    scored = _score_statement_by_line_regions(
+        statement,
+        selection_line_regions=[
+            AppLineRegion(
+                page_index=0,
+                global_line_index=2,
+                bbox_2d=shared_bbox,
+            )
+        ],
+    )
+
+    assert scored is not None
+    assert scored.statement_coverage == 0.0
+    assert scored.selection_precision == 0.0
 
 
 @pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
@@ -493,6 +522,7 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
         expanded_offsets=SelectionOffsets(start=None, end=None),
     )
 
+    assert accepted_without_offsets.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
     with pytest.raises(DocumentSelectionInvariantError, match="expanded offsets"):
         _apply_statement_expansion(
             result=original,
@@ -602,6 +632,7 @@ async def test_statement_context_expands_statement_without_proof(
                     "index": 5,
                     "type": "Corollary",
                     "author_label": "5",
+                    "system_number": "5",
                     "statement": statement,
                     "markdown_start_offset": 0,
                     "markdown_end_offset": len(statement),
@@ -666,6 +697,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
                     "index": 6,
                     "type": "Lemma",
                     "author_label": "6",
+                    "system_number": "6",
                     "statement": statement,
                     "proof": proof,
                     "markdown_start_offset": 0,
@@ -757,6 +789,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
                     "index": 7,
                     "type": "Lemma",
                     "author_label": "7",
+                    "system_number": "7",
                     "statement": statement,
                     "proof": proof,
                     "markdown_start_offset": 0,
@@ -843,6 +876,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
         "original_offsets": {"start": None, "end": None},
         "expanded_offsets": {"start": 0, "end": len(markdown)},
         "threshold": STATEMENT_EXPANSION_THRESHOLD,
+        "policy": "majority_record",
         "expanded_statement_indices": [7],
         "expanded_statement_names": ["Lemma 7"],
     }
@@ -895,6 +929,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
                     "index": 8,
                     "type": "Lemma",
                     "author_label": "8",
+                    "system_number": "8",
                     "statement": matched_statement,
                     "markdown_start_offset": 0,
                     "markdown_end_offset": len(matched_statement),
@@ -909,6 +944,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
                     "index": 9,
                     "type": "Lemma",
                     "author_label": "9",
+                    "system_number": "9",
                     "statement": exact_threshold_statement,
                     "markdown_start_offset": exact_start,
                     "markdown_end_offset": exact_start + len(exact_threshold_statement),
@@ -923,6 +959,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
                     "index": 10,
                     "type": "Lemma",
                     "author_label": "10",
+                    "system_number": "10",
                     "statement": other_page_statement,
                     "markdown_start_offset": other_page_start,
                     "markdown_end_offset": other_page_start + len(other_page_statement),
@@ -1030,9 +1067,12 @@ async def test_statement_context_rejects_dangling_relationship_pointers(
                 statement_index=11,
                 statement_type="Lemma",
                 author_label="11",
+                system_number="11",
                 statement_text=statement,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement),
+                markdown_start_line=1,
+                markdown_end_line=1,
                 pdf_regions_json=[],
                 line_regions_json=[],
                 proof_pdf_regions_json=[],

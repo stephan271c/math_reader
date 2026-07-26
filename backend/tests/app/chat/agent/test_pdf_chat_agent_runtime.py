@@ -580,6 +580,7 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1.1",
+                    "system_number": "1",
                     "statement": "Theorem 1.1. Captured project result.",
                 }
             ]
@@ -596,6 +597,7 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1.1",
+                    "system_number": "1",
                     "statement": "Theorem 1.1. External project result.",
                 }
             ]
@@ -687,6 +689,7 @@ async def test_agent_statement_search_rejects_document_from_other_project(
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "1.1",
+                    "system_number": "1",
                     "statement": "Theorem 1.1. Captured project result.",
                 }
             ]
@@ -703,6 +706,7 @@ async def test_agent_statement_search_rejects_document_from_other_project(
                     "index": 0,
                     "type": "Theorem",
                     "author_label": "9.9",
+                    "system_number": "1",
                     "statement": "Theorem 9.9. External project secret.",
                 }
             ]

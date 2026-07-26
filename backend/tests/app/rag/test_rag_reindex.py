@@ -111,6 +111,7 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "Current row.",
                         }
                     ]

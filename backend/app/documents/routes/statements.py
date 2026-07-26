@@ -65,11 +65,11 @@ async def resume_document_statements(
     )
 
     ingest = DocumentIngestService(session)
-    preparation = await ingest.mark_statement_extraction_pending_for_resume(
+    admission = await ingest.mark_statement_extraction_pending_for_resume(
         document_id,
     )
-    document = preparation.document
-    if preparation.should_enqueue:
+    document = admission.document
+    if admission.should_enqueue:
         await session.commit()
         try:
             await ingest.enqueue_statement_extraction_task(

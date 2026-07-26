@@ -37,30 +37,15 @@ from doc_processing.markdown.structure import (
     parse_markdown_sections_from_scan,
 )
 from doc_processing.text_spans import SupportsSpanBounds, trim_text_span
+from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_BOUNDARY_PRIORITY = ("heading", "paragraph", "line", "sentence")
 DEFAULT_CHUNK_LIMIT = 30_000
-PROTECTED_BLOCK_KEYWORDS = (
-    "Definition",
-    "Notation",
-    "Algorithm",
-    "Example",
-    "Remark",
-    "Assumption",
-    "Observation",
-    "Lemma",
-    "Proposition",
-    "Theorem",
-    "Corollary",
-    "Conjecture",
-    "Claim",
-    "Problem",
-    "Exercise",
-    "Proof",
-    "Case",
-)
+PROTECTED_BLOCK_KEYWORDS = tuple(
+    canonical.title() for canonical in CANONICAL_STATEMENT_TYPES
+) + ("Proof", "Case")
 THEOREM_LIKE_KEYWORDS = frozenset(
     keyword.lower()
     for keyword in (

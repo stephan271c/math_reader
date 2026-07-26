@@ -6,7 +6,12 @@ from uuid import UUID
 import pymupdf
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import (
+    RAGStatementSourceRecord,
+    StatementIndexRecord,
+    statement_page_coverage,
+    statement_source_span,
+)
 from doc_processing.layout.bbox_index import OcrTextBlock
 from doc_processing.layout.document_layout import (
     build_document_layout_context,
@@ -108,7 +113,7 @@ class RagChunkingTests(unittest.TestCase):
         *,
         statement_index: int,
         statement_text: str,
-        statement_type: str | None = None,
+        statement_type: str = "Statement",
         author_label: str | None = None,
         system_number: str | None = None,
         proof_text: str | None = None,
@@ -135,32 +140,56 @@ class RagChunkingTests(unittest.TestCase):
         references: list[int] | None = None,
         used_by: list[int] | None = None,
     ) -> StatementIndexRecord:
+        if (
+            markdown_start_offset is not None
+            and markdown_end_offset is not None
+            and markdown_start_line is None
+            and markdown_end_line is None
+        ):
+            markdown_start_line = 1
+            markdown_end_line = 1
+        if (
+            proof_markdown_start_offset is not None
+            and proof_markdown_end_offset is not None
+            and proof_markdown_start_line is None
+            and proof_markdown_end_line is None
+        ):
+            proof_markdown_start_line = 1
+            proof_markdown_end_line = 1
         return StatementIndexRecord(
-            id=object(),
+            id=UUID("00000000-0000-0000-0000-000000000002"),
             document_id=UUID("00000000-0000-0000-0000-000000000001"),
             statement_index=statement_index,
             statement_type=statement_type,
             author_label=author_label,
-            system_number=system_number,
+            system_number=system_number or str(statement_index),
             statement_text=statement_text,
             proof_text=proof_text,
             labels=list(labels or []),
-            markdown_start_offset=markdown_start_offset,
-            markdown_end_offset=markdown_end_offset,
-            markdown_start_line=markdown_start_line,
-            markdown_end_line=markdown_end_line,
-            page_start_index=page_start_index,
-            page_end_index=page_end_index,
-            page_indices=list(page_indices or []),
+            source_span=statement_source_span(
+                start_offset=markdown_start_offset,
+                end_offset=markdown_end_offset,
+                start_line=markdown_start_line,
+                end_line=markdown_end_line,
+            ),
+            page_coverage=statement_page_coverage(
+                start_index=page_start_index,
+                end_index=page_end_index,
+                page_indices=list(page_indices or []),
+            ),
             pdf_regions=list(pdf_regions or []),
             line_regions=list(line_regions or []),
-            proof_markdown_start_offset=proof_markdown_start_offset,
-            proof_markdown_end_offset=proof_markdown_end_offset,
-            proof_markdown_start_line=proof_markdown_start_line,
-            proof_markdown_end_line=proof_markdown_end_line,
-            proof_page_start_index=proof_page_start_index,
-            proof_page_end_index=proof_page_end_index,
-            proof_page_indices=list(proof_page_indices or []),
+            proof_source_span=statement_source_span(
+                start_offset=proof_markdown_start_offset,
+                end_offset=proof_markdown_end_offset,
+                start_line=proof_markdown_start_line,
+                end_line=proof_markdown_end_line,
+            ),
+            proof_page_coverage=statement_page_coverage(
+                start_index=proof_page_start_index,
+                end_index=proof_page_end_index,
+                page_indices=list(proof_page_indices or []),
+            ),
             proof_pdf_regions=list(proof_pdf_regions or []),
             proof_line_regions=list(proof_line_regions or []),
             equations=list(equations or []),
@@ -181,6 +210,30 @@ class RagChunkingTests(unittest.TestCase):
             layout_context=self._layout_context(markdown),
             max_chars=max_chars,
             min_chunk_chars=0,
+        )
+
+    def make_rag_statement_source_record(
+        self,
+        *,
+        statement_index: int,
+        statement_text: str,
+        statement_text_origin: str = "llm",
+        markdown_start_offset: int | None = None,
+        markdown_end_offset: int | None = None,
+    ) -> RAGStatementSourceRecord:
+        return RAGStatementSourceRecord(
+            statement_index=statement_index,
+            statement_type="Theorem",
+            author_label=None,
+            system_number=str(statement_index),
+            statement_text=statement_text,
+            markdown_start_offset=markdown_start_offset,
+            markdown_end_offset=markdown_end_offset,
+            pdf_regions=[],
+            proof_markdown_start_offset=None,
+            proof_markdown_end_offset=None,
+            proof_pdf_regions=[],
+            statement_text_origin=statement_text_origin,
         )
 
     def test_rag_chunking_config_validates_values(self) -> None:
@@ -223,6 +276,71 @@ class RagChunkingTests(unittest.TestCase):
             config.to_manifest_config(),
             {"max_chars": 250, "min_chunk_chars": 25},
         )
+
+    def test_tex_statement_without_ocr_span_gets_searchable_standalone_chunk(
+        self,
+    ) -> None:
+        markdown = "OCR-backed introductory text."
+        tex_text = "**Theorem 42.** Every $x \\in X$ has a unique image."
+        tex_statement = self.make_rag_statement_source_record(
+            statement_index=42,
+            statement_text=tex_text,
+            statement_text_origin="tex",
+        )
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[tex_statement],
+            layout_context=self._layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
+        )
+
+        self.assertEqual(result.chunker.version, "2")
+        self.assertEqual(len(result.chunks), 2)
+        tex_chunk = result.chunks[-1]
+        self.assertEqual(tex_chunk["chunk_id"], "statement_tex_000042")
+        self.assertEqual(tex_chunk["text"], tex_text)
+        self.assertIn("unique image", tex_chunk["search_text"])
+        self.assertIsNone(tex_chunk["source_offsets"])
+        for field_name in (
+            "markdown_start_offset",
+            "markdown_end_offset",
+            "markdown_start_line",
+            "markdown_end_line",
+            "page_start_index",
+            "page_end_index",
+        ):
+            self.assertIsNone(tex_chunk[field_name])
+        self.assertEqual(tex_chunk["page_indices"], [])
+        self.assertEqual(tex_chunk["pdf_regions"], [])
+        self.assertEqual(tex_chunk["line_regions"], [])
+        self.assertEqual(tex_chunk["statement_indices"], [42])
+        self.assertEqual(tex_chunk["math_spans"], [])
+        self.assertFalse(tex_chunk["oversized"])
+        self.assertEqual(
+            result.statement_span_validation.to_manifest_metadata()["skipped_count"],
+            0,
+        )
+
+    def test_tex_statement_chunk_is_emitted_when_ocr_markdown_is_blank(self) -> None:
+        tex_statement = self.make_rag_statement_source_record(
+            statement_index=7,
+            statement_text="**Lemma 7.** A TeX-only statement remains searchable.",
+            statement_text_origin="tex",
+        )
+
+        result = run_rag_chunking(
+            markdown_text="",
+            statement_records=[tex_statement],
+            layout_context=self._layout_context(""),
+            config=RAGChunkingConfig(max_chars=20, min_chunk_chars=0),
+        )
+
+        self.assertEqual(
+            [chunk["chunk_id"] for chunk in result.chunks],
+            ["statement_tex_000007"],
+        )
+        self.assertTrue(result.chunks[0]["oversized"])
 
     def test_build_rag_chunks_keeps_statement_atomic(self) -> None:
         statement = (
@@ -623,14 +741,16 @@ class RagChunkingTests(unittest.TestCase):
                 statement_text=statement,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement),
-                markdown_start_line=True,
-                markdown_end_line=-1,
-                page_start_index=True,
-                page_end_index=-2,
-                page_indices=[-1],
-                proof_markdown_start_line=0,
-                proof_markdown_end_line="7",
-                proof_page_indices=[-1],
+                markdown_start_line=5,
+                markdown_end_line=6,
+                page_start_index=2,
+                page_end_index=2,
+                page_indices=[2],
+                proof_markdown_start_line=7,
+                proof_markdown_end_line=7,
+                proof_page_start_index=3,
+                proof_page_end_index=3,
+                proof_page_indices=[3],
             ),
             statement,
         )
@@ -645,21 +765,21 @@ class RagChunkingTests(unittest.TestCase):
         cases = [
             (
                 {"proof_markdown_start_offset": proof_start},
-                r"proof offsets must include both",
+                r"source offsets must be both present",
             ),
             (
                 {
                     "proof_markdown_start_offset": True,
                     "proof_markdown_end_offset": proof_start + len(proof),
                 },
-                r"proof_markdown_start_offset must be an integer",
+                r"start_offset must be an integer",
             ),
             (
                 {
                     "proof_markdown_start_offset": proof_start + len(proof),
                     "proof_markdown_end_offset": proof_start,
                 },
-                r"proof offsets must satisfy",
+                r"requires start_offset < end_offset",
             ),
             (
                 {
@@ -900,7 +1020,7 @@ class RagChunkingTests(unittest.TestCase):
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
         self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3])
-        self.assertEqual(result.chunker.version, "1")
+        self.assertEqual(result.chunker.version, "2")
         self.assertIs(result.chunker.config, config)
         self.assertEqual(
             result.chunker.config.to_manifest_config(),
@@ -1152,6 +1272,73 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(chunks[0]["page_indices"], [])
         self.assertEqual(chunks[0]["pdf_regions"], [])
         self.assertEqual(chunks[0]["line_regions"], [])
+
+    def test_build_rag_chunks_emits_lines_for_aligned_multiline_statement(
+        self,
+    ) -> None:
+        statement = "Theorem 2.1. First line.\nSecond line."
+        markdown = f"Preface line.\n\n{statement}\n\nTail line."
+        statement_start = markdown.index(statement)
+        statement_end = statement_start + len(statement)
+        statement_record = self.make_statement_record(
+            statement_index=21,
+            statement_text=statement,
+            markdown_start_offset=statement_start,
+            markdown_end_offset=statement_end,
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [statement_record],
+            layout_context=self._layout_context(markdown),
+            max_chars=20,
+            min_chunk_chars=0,
+        )
+
+        statement_chunk = next(
+            chunk for chunk in chunks if 21 in chunk["statement_indices"]
+        )
+        self.assertEqual(markdown[statement_end], "\n")
+        self.assertEqual(statement_chunk["markdown_start_offset"], statement_start)
+        self.assertEqual(statement_chunk["markdown_end_offset"], statement_end)
+        self.assertEqual(statement_chunk["markdown_start_line"], 3)
+        self.assertEqual(statement_chunk["markdown_end_line"], 4)
+
+    def test_build_rag_chunks_emits_lines_for_aligned_statement_proof_atomic_unit(
+        self,
+    ) -> None:
+        statement = "Theorem 2.1. First line.\nSecond line."
+        proof = "Proof. First step.\nSecond step."
+        markdown = f"Preface line.\n\n{statement}\n{proof}\n\nTail line."
+        statement_start = markdown.index(statement)
+        statement_end = statement_start + len(statement)
+        proof_start = markdown.index(proof)
+        proof_end = proof_start + len(proof)
+        statement_record = self.make_statement_record(
+            statement_index=22,
+            statement_text=statement,
+            markdown_start_offset=statement_start,
+            markdown_end_offset=statement_end,
+            proof_text=proof,
+            proof_markdown_start_offset=proof_start,
+            proof_markdown_end_offset=proof_end,
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [statement_record],
+            layout_context=self._layout_context(markdown),
+            max_chars=20,
+            min_chunk_chars=0,
+        )
+
+        atomic_chunk = next(
+            chunk for chunk in chunks if 22 in chunk["statement_indices"]
+        )
+        self.assertEqual(atomic_chunk["markdown_start_offset"], statement_start)
+        self.assertEqual(atomic_chunk["markdown_end_offset"], proof_end)
+        self.assertEqual(atomic_chunk["markdown_start_line"], 3)
+        self.assertEqual(atomic_chunk["markdown_end_line"], 6)
 
     def test_statement_record_order_does_not_change_rag_output(self) -> None:
         statements = [

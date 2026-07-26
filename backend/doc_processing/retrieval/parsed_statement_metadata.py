@@ -10,7 +10,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from app.documents.regions import AppPdfRegion
-from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
+from app.statement_index.schemas import (
+    RAGStatementSourceRecord,
+    StatementIndexRecord,
+    statement_source_span_offsets,
+)
 from doc_processing.layout.layout_region_types import PdfRegion
 from doc_processing.statement_span_validation import (
     StatementSpanValidation,
@@ -67,16 +71,19 @@ class ParsedStatementMetadata:
         author_label = statement.author_label
         system_number = statement.system_number
         statement_text = statement.statement_text
+        markdown_start_offset, markdown_end_offset = statement_record_source_offsets(
+            statement
+        )
         span_validation = classify_statement_span_offsets(
             document_markdown=document_markdown,
             statement_text=statement_text,
-            start=statement.markdown_start_offset,
-            end=statement.markdown_end_offset,
+            start=markdown_start_offset,
+            end=markdown_end_offset,
         )
         statement_span = (
             TextSpan.try_from_offsets(
-                statement.markdown_start_offset,
-                statement.markdown_end_offset,
+                markdown_start_offset,
+                markdown_end_offset,
                 text_length=len(document_markdown),
             )
             if span_validation.accepted
@@ -102,6 +109,29 @@ class ParsedStatementMetadata:
                 statement.proof_pdf_regions
             ),
         )
+
+
+def statement_record_source_offsets(
+    statement: StatementIndexRecord | RAGStatementSourceRecord,
+) -> tuple[int | None, int | None]:
+    """Project offsets from the typed read model or focused RAG row."""
+
+    if isinstance(statement, StatementIndexRecord):
+        return statement_source_span_offsets(statement.source_span)
+    return statement.markdown_start_offset, statement.markdown_end_offset
+
+
+def statement_record_proof_source_offsets(
+    statement: StatementIndexRecord | RAGStatementSourceRecord,
+) -> tuple[int | None, int | None]:
+    """Project proof offsets from the typed read model or focused RAG row."""
+
+    if isinstance(statement, StatementIndexRecord):
+        return statement_source_span_offsets(statement.proof_source_span)
+    return (
+        statement.proof_markdown_start_offset,
+        statement.proof_markdown_end_offset,
+    )
 
 
 def parse_statement_metadata_from_records(
@@ -206,8 +236,7 @@ def _proof_span_from_record_offsets(
 
     start_field = "proof_markdown_start_offset"
     end_field = "proof_markdown_end_offset"
-    start_value = statement.proof_markdown_start_offset
-    end_value = statement.proof_markdown_end_offset
+    start_value, end_value = statement_record_proof_source_offsets(statement)
     if start_value is None and end_value is None:
         return None
     if start_value is None or end_value is None:

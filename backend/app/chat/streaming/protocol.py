@@ -29,6 +29,9 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
+from app.statement_index.identifier_presentations import (
+    StatementNameIdentifierProjection,
+)
 
 
 class StreamChunkModel(BaseModel):
@@ -260,12 +263,23 @@ class StatementSearchSourceTarget(StreamChunkModel):
         )
 
 
+class StatementSearchSourceIdentifier(StatementNameIdentifierProjection):
+    """API boundary projection of a statement-name identifier."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+
 class StatementSearchSourceData(StreamChunkModel):
     tool_call_id: str = Field(alias="toolCallId")
     document_id: str
     document_title: str
     statement_index: StrictInt
     name: str
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    identifiers: list[StatementSearchSourceIdentifier] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
     targets: list[StatementSearchSourceTarget]
 
 

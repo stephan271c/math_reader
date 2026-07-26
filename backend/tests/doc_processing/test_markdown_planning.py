@@ -3,10 +3,12 @@ from dataclasses import asdict, fields
 
 import doc_processing.markdown.planning as markdown_planning
 import doc_processing.markdown.structure as markdown_structure
+from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 from doc_processing.markdown.splitting import parse_markdown_text
 from doc_processing.markdown.planning import (
     ChunkSpan,
     ProtectedSpan,
+    PROTECTED_BLOCK_KEYWORDS,
     build_chunk_plan,
     build_logical_block_spans,
     classify_protected_paragraph,
@@ -23,6 +25,13 @@ from doc_processing.markdown.planning import (
 
 
 class MarkdownPlanningTests(unittest.TestCase):
+    def test_protected_keywords_cover_canonical_types_plus_proof_and_case(self) -> None:
+        self.assertEqual(
+            PROTECTED_BLOCK_KEYWORDS,
+            tuple(name.title() for name in CANONICAL_STATEMENT_TYPES)
+            + ("Proof", "Case"),
+        )
+
     def test_structure_collects_headings_blocks_and_boundaries_outside_fences(
         self,
     ) -> None:

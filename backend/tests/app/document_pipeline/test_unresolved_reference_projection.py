@@ -32,6 +32,7 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
                             "index": 0,
                             "type": "Theorem",
                             "author_label": "1",
+                            "system_number": "1",
                             "statement": "Statement text.",
                             "references": [{"raw": "Theorem 1", "resolved_index": 0}],
                         },
@@ -39,6 +40,7 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
                             "index": 1,
                             "type": "Lemma",
                             "author_label": "2",
+                            "system_number": "2",
                             "statement": "Unresolved reference statement.",
                             "references": [
                                 {"raw": "Theorem 9", "resolved_index": None}

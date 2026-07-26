@@ -1,0 +1,1007 @@
+{
+  "profile_id": "statement-name-resolution-v1",
+  "fixture_provenance": "All prose, citation keys, names, and identifiers in this fixture are synthetic.",
+  "adjacent_transpositions": false,
+  "label_normalization_cases": [
+    {
+      "raw_label": "4.5",
+      "parent_label": null,
+      "expected": [{ "kind": "exact", "value": "4.5" }]
+    },
+    {
+      "raw_label": "( T 4.5 )",
+      "parent_label": null,
+      "expected": [{ "kind": "exact", "value": "t4.5" }]
+    },
+    {
+      "raw_label": "( T\u00a04.5 )",
+      "parent_label": null,
+      "expected": [{ "kind": "exact", "value": "t4.5" }]
+    },
+    {
+      "raw_label": "5.1.",
+      "parent_label": null,
+      "expected": [
+        { "kind": "exact", "value": "5.1." },
+        { "kind": "terminal_punctuation", "value": "5.1" }
+      ]
+    },
+    {
+      "raw_label": "4.5(i)",
+      "parent_label": "4.5",
+      "expected": [
+        { "kind": "exact", "value": "4.5(i)" },
+        { "kind": "parent_subitem", "value": "4.5" }
+      ]
+    },
+    {
+      "raw_label": "3 - A : 2",
+      "parent_label": null,
+      "expected": [{ "kind": "exact", "value": "3-a:2" }]
+    }
+  ],
+  "mention_group_cases": [
+    {
+      "name": "dotted conjunction",
+      "text": "Use Lemmas 4.9 and 4.10 now.",
+      "expected": [
+        { "raw_type": "Lemmas", "raw_label": "4.9", "matched_text": "Lemmas 4.9" },
+        { "raw_type": "Lemmas", "raw_label": "4.10", "matched_text": "4.10" }
+      ]
+    },
+    {
+      "name": "compact comma list with repeated type",
+      "text": "Use Lemmas 6,7,8,and Lemma 9.",
+      "expected": [
+        { "raw_type": "Lemmas", "raw_label": "6", "matched_text": "Lemmas 6" },
+        { "raw_type": "Lemmas", "raw_label": "7", "matched_text": "7" },
+        { "raw_type": "Lemmas", "raw_label": "8", "matched_text": "8" },
+        { "raw_type": "Lemma", "raw_label": "9", "matched_text": "Lemma 9" }
+      ]
+    },
+    {
+      "name": "bounded simple range",
+      "text": "Apply Lemma 1-2.",
+      "expected": [
+        { "raw_type": "Lemma", "raw_label": "1", "matched_text": "Lemma 1-2" },
+        { "raw_type": "Lemma", "raw_label": "2", "matched_text": "Lemma 1-2" }
+      ]
+    },
+    {
+      "name": "unicode whitespace list",
+      "text": "Use Lemmas\u00a06,\u20037, and\u00a0Lemma\u20038.",
+      "expected": [
+        { "raw_type": "Lemmas", "raw_label": "6", "matched_text": "Lemmas\u00a06" },
+        { "raw_type": "Lemmas", "raw_label": "7", "matched_text": "7" },
+        { "raw_type": "Lemma", "raw_label": "8", "matched_text": "Lemma\u20038" }
+      ]
+    },
+    {
+      "name": "descending range rejected",
+      "text": "Apply Lemma 4-2.",
+      "expected": []
+    },
+    {
+      "name": "mixed dotted range rejected",
+      "text": "Apply Lemma 4.9-5.2.",
+      "expected": []
+    },
+    {
+      "name": "huge range rejected",
+      "text": "Apply Lemma 1-99.",
+      "expected": []
+    },
+    {
+      "name": "malformed range rejected",
+      "text": "Apply Lemma 1--2.",
+      "expected": []
+    },
+    {
+      "name": "hyphenated prose is not a range",
+      "text": "The lemma-like argument is self-contained.",
+      "expected": []
+    },
+    {
+      "name": "citation-shaped prose rejected",
+      "text": "the main theorem of [XYZ17]",
+      "expected": []
+    },
+    {
+      "name": "article bound prose rejected",
+      "text": "This follows from the bound above.",
+      "expected": []
+    },
+    {
+      "name": "synthetic proper noun prose rejected",
+      "text": "We improve the Exampleton bound.",
+      "expected": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "exact canonical author label",
+      "raw_type": "Theorem",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "declared type alias",
+      "raw_type": "thm",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "exact_alias",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "canonical plural",
+      "raw_type": "theorems",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "exact_plural",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "one edit full canonical repair",
+      "raw_type": "teorem",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "type_typo",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "type_edit_distance": 1,
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "two edit long canonical repair",
+      "raw_type": "proposiionx",
+      "raw_label": "7",
+      "targets": [
+        {
+          "id": "proposition-7",
+          "statement_index": 7,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 7",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "7",
+              "display_value": "7"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "proposition-7",
+        "method": "type_typo",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "type_edit_distance": 2,
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "first character full canonical repair",
+      "raw_type": "xheorem",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "type_typo",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "type_edit_distance": 1,
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "adjacent transposition remains two edits",
+      "raw_type": "theorme",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "unique_label_fallback",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "short pro alias collision abstains",
+      "raw_type": "pro",
+      "raw_label": "9",
+      "targets": [
+        {
+          "id": "problem-9",
+          "statement_index": 1,
+          "canonical_type": "problem",
+          "display_name": "Problem 9",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "problem",
+              "normalized_label": "9",
+              "display_value": "9"
+            }
+          ]
+        },
+        {
+          "id": "proposition-9",
+          "statement_index": 2,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 9",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "9",
+              "display_value": "9"
+            }
+          ]
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "exact prob alias selects problem",
+      "raw_type": "prob",
+      "raw_label": "9",
+      "targets": [
+        {
+          "id": "proposition-9",
+          "statement_index": 2,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 9",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "9",
+              "display_value": "9"
+            }
+          ]
+        },
+        {
+          "id": "problem-9",
+          "statement_index": 1,
+          "canonical_type": "problem",
+          "display_name": "Problem 9",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "problem",
+              "normalized_label": "9",
+              "display_value": "9"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "problem-9",
+        "method": "exact_alias",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "candidate_count": 2,
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "short con alias collision abstains",
+      "raw_type": "con",
+      "raw_label": "3",
+      "targets": [
+        {
+          "id": "corollary-3",
+          "statement_index": 3,
+          "canonical_type": "corollary",
+          "display_name": "Corollary 3",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "corollary",
+              "normalized_label": "3",
+              "display_value": "3"
+            }
+          ]
+        },
+        {
+          "id": "conjecture-3",
+          "statement_index": 6,
+          "canonical_type": "conjecture",
+          "display_name": "Conjecture 3",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "conjecture",
+              "normalized_label": "3",
+              "display_value": "3"
+            }
+          ]
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "exact prop alias selects proposition",
+      "raw_type": "prop",
+      "raw_label": "20",
+      "targets": [
+        {
+          "id": "proposition-20",
+          "statement_index": 20,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 20",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "20",
+              "display_value": "20"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "proposition-20",
+        "method": "exact_alias",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "exact cor alias selects corollary",
+      "raw_type": "cor",
+      "raw_label": "21",
+      "targets": [
+        {
+          "id": "corollary-21",
+          "statement_index": 21,
+          "canonical_type": "corollary",
+          "display_name": "Corollary 21",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "corollary",
+              "normalized_label": "21",
+              "display_value": "21"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "corollary-21",
+        "method": "exact_alias",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "exact conj alias selects conjecture",
+      "raw_type": "conj",
+      "raw_label": "22",
+      "targets": [
+        {
+          "id": "conjecture-22",
+          "statement_index": 22,
+          "canonical_type": "conjecture",
+          "display_name": "Conjecture 22",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "conjecture",
+              "normalized_label": "22",
+              "display_value": "22"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "conjecture-22",
+        "method": "exact_alias",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "label conditioned short collision uses unique fallback",
+      "raw_type": "pro",
+      "raw_label": "10",
+      "targets": [
+        {
+          "id": "problem-9",
+          "statement_index": 1,
+          "canonical_type": "problem",
+          "display_name": "Problem 9",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "problem",
+              "normalized_label": "9",
+              "display_value": "9"
+            }
+          ]
+        },
+        {
+          "id": "proposition-10",
+          "statement_index": 2,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 10",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "10",
+              "display_value": "10"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "proposition-10",
+        "method": "unique_label_fallback",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "unique exact label with malformed type",
+      "raw_type": "theorxx",
+      "raw_label": "12",
+      "targets": [
+        {
+          "id": "theorem-12",
+          "statement_index": 12,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 12",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "12",
+              "display_value": "12"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-12",
+        "method": "unique_label_fallback",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "recognized conflicting type does not use unique label fallback",
+      "raw_type": "lemma",
+      "raw_label": "12",
+      "targets": [
+        {
+          "id": "theorem-12",
+          "statement_index": 12,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 12",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "12",
+              "display_value": "12"
+            }
+          ]
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "system number identity",
+      "raw_type": "theorem",
+      "raw_label": "T4.5",
+      "targets": [
+        {
+          "id": "system-45",
+          "statement_index": 8,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "system_number",
+              "normalized_type": "theorem",
+              "normalized_label": "t4.5",
+              "display_value": "T4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "system-45",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "system_number",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "prefixed system number ignores internal whitespace",
+      "raw_type": "theorem",
+      "raw_label": "T 4.5",
+      "targets": [
+        {
+          "id": "system-45",
+          "statement_index": 8,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "system_number",
+              "normalized_type": "theorem",
+              "normalized_label": "t4.5",
+              "display_value": "T4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "system-45",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "system_number",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "declared alias plural",
+      "raw_type": "thms",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-45",
+        "method": "exact_plural",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "declared alias identity",
+      "raw_type": "lemma",
+      "raw_label": "lem:main",
+      "targets": [
+        {
+          "id": "lemma-main",
+          "statement_index": 9,
+          "canonical_type": "lemma",
+          "display_name": "Lemma 5",
+          "identifiers": [
+            {
+              "kind": "declared_alias",
+              "normalized_type": "lemma",
+              "normalized_label": "lem:main",
+              "display_value": "lem:main"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "lemma-main",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "declared_alias",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "duplicate exact identity is explicit",
+      "raw_type": "theorem",
+      "raw_label": "2",
+      "targets": [
+        {
+          "id": "theorem-2-late",
+          "statement_index": 5,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 2",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "2",
+              "display_value": "2"
+            }
+          ]
+        },
+        {
+          "id": "theorem-2-first",
+          "statement_index": 2,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 2",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "2",
+              "display_value": "2"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "theorem-2-first",
+        "method": "duplicate_fallback",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "candidate_count": 2,
+        "ambiguous": true,
+        "tie_breaker": "statement_index",
+        "alternatives": [2, 5]
+      }
+    },
+    {
+      "name": "Roman label",
+      "raw_type": "claim",
+      "raw_label": "IV",
+      "targets": [
+        {
+          "id": "claim-iv",
+          "statement_index": 14,
+          "canonical_type": "claim",
+          "display_name": "Claim IV",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "claim",
+              "normalized_label": "iv",
+              "display_value": "IV"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "claim-iv",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "hyphenated and colon label",
+      "raw_type": "proposition",
+      "raw_label": "3-A:2",
+      "targets": [
+        {
+          "id": "proposition-structured",
+          "statement_index": 15,
+          "canonical_type": "proposition",
+          "display_name": "Proposition 3-A:2",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "proposition",
+              "normalized_label": "3-a:2",
+              "display_value": "3-A:2"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "proposition-structured",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "exact child wins before parent",
+      "raw_type": "lemma",
+      "raw_label": "4.5(i)",
+      "parent_label": "4.5",
+      "targets": [
+        {
+          "id": "lemma-parent",
+          "statement_index": 10,
+          "canonical_type": "lemma",
+          "display_name": "Lemma 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "lemma",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        },
+        {
+          "id": "lemma-child",
+          "statement_index": 11,
+          "canonical_type": "lemma",
+          "display_name": "Lemma 4.5(i)",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "lemma",
+              "normalized_label": "4.5(i)",
+              "display_value": "4.5(i)"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "lemma-child",
+        "method": "exact",
+        "label_tier": "exact",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "numeric child falls back to parent",
+      "raw_type": "lemma",
+      "raw_label": "4.5(2)",
+      "parent_label": "4.5",
+      "targets": [
+        {
+          "id": "lemma-parent",
+          "statement_index": 10,
+          "canonical_type": "lemma",
+          "display_name": "Lemma 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "lemma",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "lemma-parent",
+        "method": "parent_label_fallback",
+        "label_tier": "parent_subitem",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "terminal period fallback",
+      "raw_type": "lemma",
+      "raw_label": "5.1.",
+      "targets": [
+        {
+          "id": "lemma-51",
+          "statement_index": 16,
+          "canonical_type": "lemma",
+          "display_name": "Lemma 5.1",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "lemma",
+              "normalized_label": "5.1",
+              "display_value": "5.1"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "target_id": "lemma-51",
+        "method": "exact",
+        "label_tier": "terminal_punctuation",
+        "label_kind": "author_label",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "exact untyped display name",
+      "raw_type": "Statement",
+      "raw_label": "4",
+      "raw_name": "Statement 4",
+      "targets": [
+        {
+          "id": "untyped-4",
+          "statement_index": 4,
+          "canonical_type": null,
+          "display_name": "Statement 4",
+          "identifiers": []
+        }
+      ],
+      "expected": {
+        "target_id": "untyped-4",
+        "method": "exact_untyped_name",
+        "label_tier": "exact",
+        "label_kind": "name",
+        "ambiguous": false,
+        "tie_breaker": "none"
+      }
+    },
+    {
+      "name": "typed display name without identifiers is not inferred",
+      "raw_type": "theorem",
+      "raw_label": "4.5",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": []
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "nearby numeric labels are not repaired",
+      "raw_type": "theorem",
+      "raw_label": "4.6",
+      "targets": [
+        {
+          "id": "theorem-45",
+          "statement_index": 4,
+          "canonical_type": "theorem",
+          "display_name": "Theorem 4.5",
+          "identifiers": [
+            {
+              "kind": "author_label",
+              "normalized_type": "theorem",
+              "normalized_label": "4.5",
+              "display_value": "4.5"
+            }
+          ]
+        }
+      ],
+      "expected": null
+    }
+  ]
+}
