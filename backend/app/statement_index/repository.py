@@ -8,7 +8,7 @@ or mechanically hydrated into app read models.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import and_, delete, func, or_, select
@@ -29,10 +29,21 @@ from app.statement_index.builder import (
     build_statement_row_drafts,
     link_statement_graph,
 )
-from app.statement_index.contracts import StatementIndexStorageInvariantError
+from app.statement_index.contracts import (
+    StatementIndexContractError,
+    StatementIndexStorageInvariantError,
+)
+from app.statement_index.identifier_presentations import (
+    statement_name_identifier_presentations,
+)
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.names import require_statement_display_name_from_parts
-from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    StatementTextOrigin,
+    hydrate_statement_fidelity_from_canonical_payload,
+    validate_statement_location_payload,
+)
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     RAGStatementSourceRecord,
@@ -40,6 +51,8 @@ from app.statement_index.schemas import (
     StatementDisplayNameRecord,
     StatementIndexRecord,
     StatementRetrievalGraphRecord,
+    statement_page_coverage,
+    statement_source_span,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -126,6 +139,10 @@ def _document_statement_from_draft(
         author_label=draft.author_label,
         system_number=draft.system_number,
         statement_text=draft.statement_text,
+        statement_text_origin=draft.statement_text_origin,
+        fidelity_json=(
+            draft.fidelity.to_payload() if draft.fidelity is not None else None
+        ),
         proof_text=draft.proof_text,
         markdown_start_offset=draft.markdown_start_offset,
         markdown_end_offset=draft.markdown_end_offset,
@@ -136,6 +153,11 @@ def _document_statement_from_draft(
         page_indices_json=draft.page_indices,
         pdf_regions_json=pdf_regions_to_payload(draft.pdf_regions),
         line_regions_json=line_regions_to_payload(draft.line_regions),
+        statement_location_json=(
+            draft.statement_location.to_payload()
+            if draft.statement_location is not None
+            else None
+        ),
         proof_markdown_start_offset=draft.proof_markdown_start_offset,
         proof_markdown_end_offset=draft.proof_markdown_end_offset,
         proof_markdown_start_line=draft.proof_markdown_start_line,
@@ -145,6 +167,11 @@ def _document_statement_from_draft(
         proof_page_indices_json=draft.proof_page_indices,
         proof_pdf_regions_json=pdf_regions_to_payload(draft.proof_pdf_regions),
         proof_line_regions_json=line_regions_to_payload(draft.proof_line_regions),
+        proof_location_json=(
+            draft.proof_location.to_payload()
+            if draft.proof_location is not None
+            else None
+        ),
         equations=draft.equations,
         references=draft.references,
         used_by=draft.used_by,
@@ -262,6 +289,37 @@ class StatementIndexRepository:
         )
         return list(result.unique().all())
 
+    async def find_by_labels(
+        self,
+        *,
+        document_id: UUID,
+        labels: Sequence[str],
+    ) -> list[DocumentStatement]:
+        """Fetch every document-local target for exact normalized labels."""
+
+        normalized_labels = list(
+            dict.fromkeys(
+                normalized
+                for label in labels
+                if (normalized := normalize_label_canonical(label)) is not None
+            )
+        )
+        if not normalized_labels:
+            return []
+        result = await self.session.scalars(
+            select(DocumentStatement)
+            .join(DocumentStatementLabel)
+            .options(selectinload(DocumentStatement.labels))
+            .where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatementLabel.document_id == document_id,
+                _app_named_statement_filter(),
+                DocumentStatementLabel.normalized_label.in_(normalized_labels),
+            )
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+        return list(result.unique().all())
+
     async def find_overlapping_offsets(
         self,
         *,
@@ -334,6 +392,7 @@ class StatementIndexRepository:
                 DocumentStatement.author_label,
                 DocumentStatement.system_number,
                 DocumentStatement.statement_text,
+                DocumentStatement.statement_text_origin,
                 DocumentStatement.markdown_start_offset,
                 DocumentStatement.markdown_end_offset,
                 DocumentStatement.pdf_regions_json,
@@ -371,6 +430,7 @@ class StatementIndexRepository:
                     author_label=row.author_label,
                     system_number=row.system_number,
                     statement_text=row.statement_text,
+                    statement_text_origin=row.statement_text_origin,
                     markdown_start_offset=row.markdown_start_offset,
                     markdown_end_offset=row.markdown_end_offset,
                     pdf_regions=pdf_regions,
@@ -410,6 +470,8 @@ class StatementIndexRepository:
         label_result = await self.session.execute(
             select(
                 DocumentStatementLabel.document_statement_id,
+                DocumentStatementLabel.label_kind,
+                DocumentStatementLabel.normalized_type,
                 DocumentStatementLabel.normalized_label,
             )
             .where(DocumentStatementLabel.document_statement_id.in_(statement_ids))
@@ -419,15 +481,24 @@ class StatementIndexRepository:
                 DocumentStatementLabel.normalized_label.asc(),
             )
         )
-        labels_by_statement_index: dict[int, list[str]] = {}
-        for statement_id, normalized_label in label_result.all():
+        labels_by_statement_index: dict[int, list[dict[str, str | None]]] = {}
+        for (
+            statement_id,
+            label_kind,
+            normalized_type,
+            normalized_label,
+        ) in label_result.all():
             if not isinstance(normalized_label, str):
                 continue
             statement_index = statement_id_to_index.get(statement_id)
             if statement_index is None:
                 continue
             labels_by_statement_index.setdefault(statement_index, []).append(
-                normalized_label
+                {
+                    "kind": label_kind,
+                    "type": normalized_type,
+                    "label": normalized_label,
+                }
             )
 
         output: list[StatementCatalogRecord] = []
@@ -437,6 +508,12 @@ class StatementIndexRepository:
                 row.author_label,
                 row.system_number,
             )
+            identifiers = statement_name_identifier_presentations(
+                labels=labels_by_statement_index.get(row.statement_index, []),
+                statement_type=row.statement_type,
+                author_label=row.author_label,
+                system_number=row.system_number,
+            )
             output.append(
                 StatementCatalogRecord(
                     document_id=row.document_id,
@@ -445,11 +522,12 @@ class StatementIndexRepository:
                     statement_type=row.statement_type,
                     author_label=row.author_label,
                     system_number=row.system_number,
+                    identifiers=identifiers,
                     aliases=_aliases_from_parts(
                         display_name=name,
                         author_label=row.author_label,
                         system_number=row.system_number,
-                        labels=labels_by_statement_index.get(row.statement_index, []),
+                        labels=[identifier.display_value for identifier in identifiers],
                     ),
                 )
             )
@@ -613,45 +691,97 @@ def serialize_statement_index_record(
         equations = _hydrate_canonical_list(statement.equations)
         references = _hydrate_canonical_list(statement.references)
         used_by = _hydrate_canonical_list(statement.used_by)
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if statement.statement_text_origin not in {"llm", "ocr", "tex"}:
+            raise ValueError("statement_text_origin is not canonical")
+        statement_text_origin = cast(
+            StatementTextOrigin,
+            statement.statement_text_origin,
+        )
+        fidelity = hydrate_statement_fidelity_from_canonical_payload(
+            statement.fidelity_json
+        )
+        statement_location = validate_statement_location_payload(
+            statement.statement_location_json,
+            statement_index=statement.statement_index,
+            field_name="statement_location",
+            canonical_offsets_present=(statement.markdown_start_offset is not None),
+        )
+        proof_location = validate_statement_location_payload(
+            statement.proof_location_json,
+            statement_index=statement.statement_index,
+            field_name="proof_location",
+            canonical_offsets_present=(
+                statement.proof_markdown_start_offset is not None
+            ),
+        )
+    except (
+        AttributeError,
+        KeyError,
+        StatementIndexContractError,
+        TypeError,
+        ValueError,
+    ) as exc:
         raise StatementIndexStorageInvariantError(
             "DocumentStatement durable invariant failed while hydrating canonical "
             f"collections for document_id={statement.document_id!s}, "
             f"statement_index={statement.statement_index}."
         ) from exc
 
-    return StatementIndexRecord(
-        id=statement.id,
-        document_id=statement.document_id,
-        statement_index=statement.statement_index,
-        statement_type=statement.statement_type,
-        author_label=statement.author_label,
-        system_number=statement.system_number,
-        statement_text=statement.statement_text,
-        proof_text=statement.proof_text,
-        labels=labels,
-        markdown_start_offset=statement.markdown_start_offset,
-        markdown_end_offset=statement.markdown_end_offset,
-        markdown_start_line=statement.markdown_start_line,
-        markdown_end_line=statement.markdown_end_line,
-        page_start_index=statement.page_start_index,
-        page_end_index=statement.page_end_index,
-        page_indices=page_indices,
-        pdf_regions=pdf_regions,
-        line_regions=line_regions,
-        proof_markdown_start_offset=statement.proof_markdown_start_offset,
-        proof_markdown_end_offset=statement.proof_markdown_end_offset,
-        proof_markdown_start_line=statement.proof_markdown_start_line,
-        proof_markdown_end_line=statement.proof_markdown_end_line,
-        proof_page_start_index=statement.proof_page_start_index,
-        proof_page_end_index=statement.proof_page_end_index,
-        proof_page_indices=proof_page_indices,
-        proof_pdf_regions=proof_pdf_regions,
-        proof_line_regions=proof_line_regions,
-        equations=equations,
-        references=references,
-        used_by=used_by,
-    )
+    try:
+        source_span = statement_source_span(
+            start_offset=statement.markdown_start_offset,
+            end_offset=statement.markdown_end_offset,
+            start_line=statement.markdown_start_line,
+            end_line=statement.markdown_end_line,
+        )
+        page_coverage = statement_page_coverage(
+            start_index=statement.page_start_index,
+            end_index=statement.page_end_index,
+            page_indices=page_indices,
+        )
+        proof_source_span = statement_source_span(
+            start_offset=statement.proof_markdown_start_offset,
+            end_offset=statement.proof_markdown_end_offset,
+            start_line=statement.proof_markdown_start_line,
+            end_line=statement.proof_markdown_end_line,
+        )
+        proof_page_coverage = statement_page_coverage(
+            start_index=statement.proof_page_start_index,
+            end_index=statement.proof_page_end_index,
+            page_indices=proof_page_indices,
+        )
+        return StatementIndexRecord(
+            id=statement.id,
+            document_id=statement.document_id,
+            statement_index=statement.statement_index,
+            statement_type=statement.statement_type,
+            author_label=statement.author_label,
+            system_number=statement.system_number,
+            statement_text=statement.statement_text,
+            statement_text_origin=statement_text_origin,
+            fidelity=fidelity.to_payload() if fidelity is not None else None,
+            proof_text=statement.proof_text,
+            labels=labels,
+            source_span=source_span,
+            page_coverage=page_coverage,
+            pdf_regions=pdf_regions,
+            line_regions=line_regions,
+            proof_source_span=proof_source_span,
+            proof_page_coverage=proof_page_coverage,
+            proof_pdf_regions=proof_pdf_regions,
+            proof_line_regions=proof_line_regions,
+            equations=equations,
+            references=references,
+            used_by=used_by,
+            statement_location=statement_location,
+            proof_location=proof_location,
+        )
+    except (TypeError, ValueError) as exc:
+        raise StatementIndexStorageInvariantError(
+            "DocumentStatement durable scalar invariant failed while hydrating "
+            f"document_id={statement.document_id!s}, "
+            f"statement_index={statement.statement_index}."
+        ) from exc
 
 
 def serialize_statement_index_records(

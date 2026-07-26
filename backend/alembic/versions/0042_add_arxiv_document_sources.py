@@ -1,4 +1,4 @@
-"""add exact-version arXiv document provenance
+"""add exact-version arXiv sources and statement fidelity provenance
 
 Revision ID: 0042_add_arxiv_document_sources
 Revises: 0041_chat_context_snapshot_shapes
@@ -17,13 +17,29 @@ branch_labels = None
 depends_on = None
 
 
-def _json_type():
-    dialect_name = op.get_bind().dialect.name
-    return postgresql.JSONB() if dialect_name == "postgresql" else sa.JSON()
+def _json_type() -> sa.types.TypeEngine:
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        return postgresql.JSONB()
+    return sa.JSON()
 
 
 def upgrade() -> None:
-    json_type = _json_type()
+    with op.batch_alter_table("document_statements") as batch_op:
+        batch_op.add_column(
+            sa.Column(
+                "statement_text_origin",
+                sa.String(length=16),
+                server_default=sa.text("'llm'"),
+                nullable=False,
+            )
+        )
+        batch_op.add_column(sa.Column("fidelity_json", _json_type(), nullable=True))
+        batch_op.create_check_constraint(
+            "ck_document_statements_text_origin",
+            "statement_text_origin IN ('llm', 'ocr', 'tex')",
+        )
+
     op.create_table(
         "arxiv_document_sources",
         sa.Column("document_id", sa.Uuid(), nullable=False),
@@ -42,15 +58,6 @@ def upgrade() -> None:
         sa.Column("source_size", sa.Integer(), nullable=True),
         sa.Column("source_magic_type", sa.String(length=32), nullable=True),
         sa.Column("source_sha256", sa.String(length=64), nullable=True),
-        sa.Column("tex_extraction_json", json_type, nullable=True),
-        sa.Column("tex_extraction_sha256", sa.String(length=64), nullable=True),
-        sa.Column("tex_extractor_version", sa.String(length=128), nullable=True),
-        sa.Column("aux_compilation_json", json_type, nullable=True),
-        sa.Column("aux_compilation_sha256", sa.String(length=64), nullable=True),
-        sa.Column("aux_compiler_version", sa.String(length=128), nullable=True),
-        sa.Column("reconciliation_json", json_type, nullable=True),
-        sa.Column("reconciliation_sha256", sa.String(length=64), nullable=True),
-        sa.Column("matcher_version", sa.String(length=128), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -86,3 +93,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("arxiv_document_sources")
+    with op.batch_alter_table("document_statements") as batch_op:
+        batch_op.drop_constraint(
+            "ck_document_statements_text_origin",
+            type_="check",
+        )
+        batch_op.drop_column("fidelity_json")
+        batch_op.drop_column("statement_text_origin")

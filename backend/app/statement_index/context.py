@@ -14,10 +14,20 @@ from app.documents.regions import (
     pdf_regions_to_payload,
 )
 from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.identifier_presentations import (
+    statement_name_identifier_presentations,
+)
+from app.statement_index.location_evidence import (
+    StatementLocationEvidence,
+    StatementLocationEvidencePayload,
+)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
     StatementIndexRecord,
     StatementSearchRecord,
+    statement_page_indices,
+    statement_source_span_lines,
+    statement_source_span_offsets,
 )
 from app.statement_index.types import (
     StatementContextResult,
@@ -33,6 +43,14 @@ if TYPE_CHECKING:
     from app.statement_index.service import StatementIndexService
 
 SNIPPET_MAX_CHARS = 320
+
+
+def _location_payload(
+    statement: StatementIndexRecord,
+    field_name: str,
+) -> StatementLocationEvidencePayload | None:
+    evidence: StatementLocationEvidence | None = getattr(statement, field_name, None)
+    return evidence.to_payload() if evidence is not None else None
 
 
 def statement_display_name(statement: StatementIndexRecord) -> str:
@@ -79,6 +97,18 @@ def statement_context(
     """Build the full statement context payload exposed to app callers."""
 
     display_name = statement_display_name(statement)
+    markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
+        statement.source_span
+    )
+    markdown_start_line, markdown_end_line = statement_source_span_lines(
+        statement.source_span
+    )
+    proof_markdown_start_offset, proof_markdown_end_offset = (
+        statement_source_span_offsets(statement.proof_source_span)
+    )
+    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
+        statement.proof_source_span
+    )
     payload: StatementContextResult = {
         "document_id": str(statement.document_id),
         "document_title": document_title,
@@ -93,20 +123,22 @@ def statement_context(
         "used_by": statement.used_by,
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "markdown_start_offset": statement.markdown_start_offset,
-        "markdown_end_offset": statement.markdown_end_offset,
-        "markdown_start_line": statement.markdown_start_line,
-        "markdown_end_line": statement.markdown_end_line,
-        "page_indices": statement.page_indices,
+        "markdown_start_offset": markdown_start_offset,
+        "markdown_end_offset": markdown_end_offset,
+        "markdown_start_line": markdown_start_line,
+        "markdown_end_line": markdown_end_line,
+        "page_indices": statement_page_indices(statement.page_coverage),
         "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
         "line_regions": line_regions_to_payload(statement.line_regions),
-        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
-        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
-        "proof_markdown_start_line": statement.proof_markdown_start_line,
-        "proof_markdown_end_line": statement.proof_markdown_end_line,
-        "proof_page_indices": statement.proof_page_indices,
+        "statement_location": _location_payload(statement, "statement_location"),
+        "proof_markdown_start_offset": proof_markdown_start_offset,
+        "proof_markdown_end_offset": proof_markdown_end_offset,
+        "proof_markdown_start_line": proof_markdown_start_line,
+        "proof_markdown_end_line": proof_markdown_end_line,
+        "proof_page_indices": statement_page_indices(statement.proof_page_coverage),
         "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
         "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
+        "proof_location": _location_payload(statement, "proof_location"),
         "snippet": _snippet(statement.statement_text or statement.proof_text),
     }
     return payload
@@ -259,6 +291,18 @@ def statement_search_model_result(
     """Build the compact model-facing statement search response."""
 
     statement = record.statement
+    markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
+        statement.source_span
+    )
+    markdown_start_line, markdown_end_line = statement_source_span_lines(
+        statement.source_span
+    )
+    proof_markdown_start_offset, proof_markdown_end_offset = (
+        statement_source_span_offsets(statement.proof_source_span)
+    )
+    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
+        statement.proof_source_span
+    )
     return {
         "document_id": str(statement.document_id),
         "document_title": record.document_title,
@@ -266,20 +310,26 @@ def statement_search_model_result(
         "statement": statement.statement_text,
         "proof": statement.proof_text,
         "markdown_location": statement_markdown_location(
-            start_line=statement.markdown_start_line,
-            end_line=statement.markdown_end_line,
-            start_offset=statement.markdown_start_offset,
-            end_offset=statement.markdown_end_offset,
+            start_line=markdown_start_line,
+            end_line=markdown_end_line,
+            start_offset=markdown_start_offset,
+            end_offset=markdown_end_offset,
         ),
         "proof_markdown_location": statement_markdown_location(
-            start_line=statement.proof_markdown_start_line,
-            end_line=statement.proof_markdown_end_line,
-            start_offset=statement.proof_markdown_start_offset,
-            end_offset=statement.proof_markdown_end_offset,
+            start_line=proof_markdown_start_line,
+            end_line=proof_markdown_end_line,
+            start_offset=proof_markdown_start_offset,
+            end_offset=proof_markdown_end_offset,
         ),
         "equations": statement.equations,
         "references": _relationship_names(record.references),
         "used_by": _relationship_names(record.used_by),
+        "name_resolution": {
+            "method": record.name_resolution["method"],
+            "type_match_method": record.name_resolution["type_match_method"],
+            "ambiguous": record.name_resolution["ambiguous"],
+            "candidate_count": record.name_resolution["candidate_count"],
+        },
     }
 
 
@@ -310,20 +360,26 @@ def statement_search_source_artifact(
     """Build source highlights paired with a model-facing search result."""
 
     statement = record.statement
+    identifier_presentations = statement_name_identifier_presentations(
+        labels=statement.labels,
+        statement_type=statement.statement_type,
+        author_label=statement.author_label,
+        system_number=statement.system_number,
+    )
     targets = [
         target
         for target in (
             _highlight_target(
                 kind="statement",
                 label="Highlight statement",
-                page_indices=statement.page_indices,
+                page_indices=statement_page_indices(statement.page_coverage),
                 line_regions=statement.line_regions,
                 pdf_regions=statement.pdf_regions,
             ),
             _highlight_target(
                 kind="proof",
                 label="Highlight proof",
-                page_indices=statement.proof_page_indices,
+                page_indices=statement_page_indices(statement.proof_page_coverage),
                 line_regions=statement.proof_line_regions,
                 pdf_regions=statement.proof_pdf_regions,
             ),
@@ -336,6 +392,13 @@ def statement_search_source_artifact(
         "document_title": record.document_title,
         "statement_index": statement.statement_index,
         "name": statement_display_name(statement),
+        "statement_type": statement.statement_type,
+        "author_label": statement.author_label,
+        "system_number": statement.system_number,
+        "identifiers": [
+            presentation.to_payload() for presentation in identifier_presentations
+        ],
+        "aliases": _aliases(statement),
         "targets": targets,
     }
 
@@ -344,6 +407,20 @@ def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
     """Build the detailed statement search response for app/UI callers."""
 
     statement = record.statement
+    markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
+        statement.source_span
+    )
+    markdown_start_line, markdown_end_line = statement_source_span_lines(
+        statement.source_span
+    )
+    proof_markdown_start_offset, proof_markdown_end_offset = (
+        statement_source_span_offsets(statement.proof_source_span)
+    )
+    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
+        statement.proof_source_span
+    )
+    page_indices = statement_page_indices(statement.page_coverage)
+    proof_page_indices = statement_page_indices(statement.proof_page_coverage)
     return {
         "document_id": str(statement.document_id),
         "document_title": record.document_title,
@@ -358,22 +435,38 @@ def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
         "aliases": _aliases(statement),
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "markdown_start_offset": statement.markdown_start_offset,
-        "markdown_end_offset": statement.markdown_end_offset,
-        "markdown_start_line": statement.markdown_start_line,
-        "markdown_end_line": statement.markdown_end_line,
-        "page_start_index": statement.page_start_index,
-        "page_end_index": statement.page_end_index,
-        "page_indices": statement.page_indices,
+        "markdown_start_offset": markdown_start_offset,
+        "markdown_end_offset": markdown_end_offset,
+        "markdown_start_line": markdown_start_line,
+        "markdown_end_line": markdown_end_line,
+        "page_start_index": (
+            statement.page_coverage.start_index
+            if statement.page_coverage is not None
+            else None
+        ),
+        "page_end_index": (
+            statement.page_coverage.end_index
+            if statement.page_coverage is not None
+            else None
+        ),
+        "page_indices": page_indices,
         "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
         "line_regions": line_regions_to_payload(statement.line_regions),
-        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
-        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
-        "proof_markdown_start_line": statement.proof_markdown_start_line,
-        "proof_markdown_end_line": statement.proof_markdown_end_line,
-        "proof_page_start_index": statement.proof_page_start_index,
-        "proof_page_end_index": statement.proof_page_end_index,
-        "proof_page_indices": statement.proof_page_indices,
+        "proof_markdown_start_offset": proof_markdown_start_offset,
+        "proof_markdown_end_offset": proof_markdown_end_offset,
+        "proof_markdown_start_line": proof_markdown_start_line,
+        "proof_markdown_end_line": proof_markdown_end_line,
+        "proof_page_start_index": (
+            statement.proof_page_coverage.start_index
+            if statement.proof_page_coverage is not None
+            else None
+        ),
+        "proof_page_end_index": (
+            statement.proof_page_coverage.end_index
+            if statement.proof_page_coverage is not None
+            else None
+        ),
+        "proof_page_indices": proof_page_indices,
         "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
         "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
         "equations": statement.equations,
@@ -381,6 +474,5 @@ def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
             _statement_relationship(reference) for reference in record.references
         ],
         "used_by": [_statement_relationship(source) for source in record.used_by],
-        "match_score": round(record.match_score, 4),
-        "matched_fields": record.matched_fields,
+        "name_resolution": record.name_resolution,
     }

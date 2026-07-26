@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-import re
 from typing import cast
 
 from app.documents.regions import (
@@ -14,13 +12,20 @@ from app.documents.regions import (
     page_indices_from_app_regions,
 )
 from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     AppStatementRow,
+    StatementFidelityProvenance,
+    StatementTextOrigin,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
+)
+from doc_processing.text_spans import (
+    half_open_span_line_numbers,
+    line_start_offsets,
 )
 
 
@@ -41,10 +46,12 @@ class StatementRowDraft:
     """
 
     statement_index: int
-    statement_type: str | None
+    statement_type: str
     author_label: str | None
-    system_number: str | None
+    system_number: str
     statement_text: str
+    statement_text_origin: StatementTextOrigin
+    fidelity: StatementFidelityProvenance | None
     proof_text: str | None
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -55,6 +62,7 @@ class StatementRowDraft:
     page_indices: list[int]
     pdf_regions: list[AppPdfRegion]
     line_regions: list[AppLineRegion]
+    statement_location: StatementLocationEvidence | None
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
@@ -64,6 +72,7 @@ class StatementRowDraft:
     proof_page_indices: list[int]
     proof_pdf_regions: list[AppPdfRegion]
     proof_line_regions: list[AppLineRegion]
+    proof_location: StatementLocationEvidence | None
     equations: list[str] | None
     references: list[int]
     used_by: list[int]
@@ -84,7 +93,7 @@ def build_statement_row_drafts(
     """Project canonical app rows into statement drafts for storage."""
 
     statement_rows = statement_input.app_resolved_statements.statement_rows()
-    line_starts = _line_starts(statement_input.ocr_markdown)
+    line_starts = line_start_offsets(statement_input.ocr_markdown)
     drafts: list[StatementRowDraft] = []
     for row in statement_rows:
         draft = _build_statement_row_draft(
@@ -157,7 +166,7 @@ def link_statement_graph(
 def _build_statement_row_draft(
     *,
     statement: AppStatementRow,
-    line_starts: list[int],
+    line_starts: tuple[int, ...],
     ocr_markdown: str,
 ) -> StatementRowDraft:
     (
@@ -174,6 +183,18 @@ def _build_statement_row_draft(
         line_starts=line_starts,
         ocr_markdown=ocr_markdown,
     )
+    if statement.statement_text_origin == "ocr":
+        if markdown_start_offset is None or markdown_end_offset is None:
+            raise StatementIndexContractError(
+                "OCR-origin statement text requires canonical OCR offsets for "
+                f"statement_index={statement.statement_index}."
+            )
+        canonical_ocr_text = ocr_markdown[markdown_start_offset:markdown_end_offset]
+        if statement.statement_text != canonical_ocr_text:
+            raise StatementIndexContractError(
+                "OCR-origin statement text must equal the complete canonical OCR "
+                f"slice for statement_index={statement.statement_index}."
+            )
 
     pdf_regions = list(statement.pdf_regions)
     line_regions = list(statement.line_regions)
@@ -207,6 +228,8 @@ def _build_statement_row_draft(
         author_label=statement.author_label,
         system_number=statement.system_number,
         statement_text=statement.statement_text,
+        statement_text_origin=statement.statement_text_origin,
+        fidelity=statement.fidelity,
         proof_text=statement.proof_text,
         markdown_start_offset=markdown_start_offset,
         markdown_end_offset=markdown_end_offset,
@@ -217,6 +240,7 @@ def _build_statement_row_draft(
         page_indices=page_indices,
         pdf_regions=pdf_regions,
         line_regions=line_regions,
+        statement_location=statement.statement_location,
         proof_markdown_start_offset=proof_markdown_start_offset,
         proof_markdown_end_offset=proof_markdown_end_offset,
         proof_markdown_start_line=proof_markdown_start_line,
@@ -226,31 +250,13 @@ def _build_statement_row_draft(
         proof_page_indices=proof_page_indices,
         proof_pdf_regions=proof_pdf_regions,
         proof_line_regions=proof_line_regions,
+        proof_location=statement.proof_location,
         equations=list(statement.equations)
         if statement.equations is not None
         else None,
         references=list(statement.references),
         used_by=[],
     )
-
-
-def _line_starts(markdown_text: str) -> list[int]:
-    return [0] + [match.end() for match in re.finditer(r"\n", markdown_text)]
-
-
-def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
-    return bisect_right(line_starts, max(0, offset)) or 1
-
-
-def _span_line_numbers(
-    *,
-    line_starts: list[int],
-    start: int,
-    end: int,
-) -> tuple[int, int]:
-    start_line = _line_number_for_offset(line_starts, start)
-    end_line = _line_number_for_offset(line_starts, max(start, end - 1))
-    return start_line, end_line
 
 
 def _offset_and_line_span(
@@ -260,7 +266,7 @@ def _offset_and_line_span(
     start_line: int | None,
     end_line: int | None,
     end_field: str,
-    line_starts: list[int],
+    line_starts: tuple[int, ...],
     ocr_markdown: str,
 ) -> tuple[int | None, int | None, int | None, int | None]:
     """Check OCR bounds and derive lines from canonical half-open offsets."""
@@ -279,7 +285,7 @@ def _offset_and_line_span(
             f"Statement row draft field {end_field} must be within OCR markdown "
             f"bounds; got {end}, length={len(ocr_markdown)}."
         )
-    start_line, end_line = _span_line_numbers(
+    start_line, end_line = half_open_span_line_numbers(
         line_starts=line_starts,
         start=start,
         end=end,

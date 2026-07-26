@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from typing import Any, NotRequired, Self, TypedDict
 
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+from app.statement_index.identifier_presentations import (
+    StatementNameIdentifierPayload,
+)
+from app.statement_index.location_evidence import StatementLocationEvidencePayload
+from app.statement_index.normalization import StatementTypeMatchMethod
+from app.statement_index.resolution import StatementNameResolutionMethod
 
 
 class MentionedStatementSnapshotMetadata(TypedDict):
@@ -113,9 +119,9 @@ class StatementContextResult(TypedDict):
     document_title: str | None
     statement_index: int
     name: str
-    statement_type: str | None
+    statement_type: str
     author_label: str | None
-    system_number: str | None
+    system_number: str
     labels: list[dict[str, str]]
     aliases: list[str]
     references: NotRequired[list[int]]
@@ -131,6 +137,7 @@ class StatementContextResult(TypedDict):
     page_indices: list[int]
     pdf_regions: list[AppPdfRegionPayload]
     line_regions: list[AppLineRegionPayload]
+    statement_location: StatementLocationEvidencePayload | None
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
@@ -138,6 +145,7 @@ class StatementContextResult(TypedDict):
     proof_page_indices: list[int]
     proof_pdf_regions: list[AppPdfRegionPayload]
     proof_line_regions: list[AppLineRegionPayload]
+    proof_location: StatementLocationEvidencePayload | None
     snippet: str | None
 
 
@@ -188,9 +196,9 @@ class StatementRelationshipResult(TypedDict):
     statement_index: int
     citation_id: str
     name: str
-    statement_type: str | None
+    statement_type: str
     author_label: str | None
-    system_number: str | None
+    system_number: str
 
 
 class StatementSearchResult(TypedDict):
@@ -206,6 +214,16 @@ class StatementSearchResult(TypedDict):
     equations: list[Any]
     references: list[str]
     used_by: list[str]
+    name_resolution: "StatementNameResolutionOutcome"
+
+
+class StatementNameResolutionOutcome(TypedDict):
+    """Small categorical projection safe for model-facing search output."""
+
+    method: StatementNameResolutionMethod
+    type_match_method: StatementTypeMatchMethod | None
+    ambiguous: bool
+    candidate_count: int
 
 
 class StatementSearchSourceTarget(TypedDict):
@@ -226,4 +244,9 @@ class StatementSearchSourceArtifact(TypedDict):
     document_title: str
     statement_index: int
     name: str
+    statement_type: str
+    author_label: str | None
+    system_number: str
+    identifiers: list[StatementNameIdentifierPayload]
+    aliases: list[str]
     targets: list[StatementSearchSourceTarget]

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Index, Integer, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -47,22 +47,91 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "markdown_start_offset",
             "markdown_end_offset",
         ),
+        CheckConstraint(
+            "statement_text_origin IN ('llm', 'ocr', 'tex')",
+            name="ck_document_statements_text_origin",
+        ),
+        CheckConstraint(
+            "length(trim(statement_type)) > 0",
+            name="ck_document_statements_statement_type_nonempty",
+        ),
+        CheckConstraint(
+            "length(trim(system_number)) > 0",
+            name="ck_document_statements_system_number_nonempty",
+        ),
+        CheckConstraint(
+            "((markdown_start_offset IS NULL AND markdown_end_offset IS NULL) OR "
+            "(markdown_start_offset IS NOT NULL AND markdown_end_offset IS NOT NULL "
+            "AND markdown_start_offset >= 0 "
+            "AND markdown_start_offset < markdown_end_offset "
+            "AND markdown_start_line IS NOT NULL AND markdown_end_line IS NOT NULL))",
+            name="ck_doc_statements_markdown_offsets",
+        ),
+        CheckConstraint(
+            "((markdown_start_line IS NULL AND markdown_end_line IS NULL) OR "
+            "(markdown_start_line IS NOT NULL AND markdown_end_line IS NOT NULL "
+            "AND markdown_start_line >= 1 "
+            "AND markdown_start_line <= markdown_end_line))",
+            name="ck_doc_statements_markdown_lines",
+        ),
+        CheckConstraint(
+            "((page_start_index IS NULL AND page_end_index IS NULL) OR "
+            "(page_start_index IS NOT NULL AND page_end_index IS NOT NULL "
+            "AND page_start_index >= 0 AND page_start_index <= page_end_index))",
+            name="ck_doc_statements_page_bounds",
+        ),
+        CheckConstraint(
+            "((proof_markdown_start_offset IS NULL "
+            "AND proof_markdown_end_offset IS NULL) OR "
+            "(proof_markdown_start_offset IS NOT NULL "
+            "AND proof_markdown_end_offset IS NOT NULL "
+            "AND proof_markdown_start_offset >= 0 "
+            "AND proof_markdown_start_offset < proof_markdown_end_offset "
+            "AND proof_markdown_start_line IS NOT NULL "
+            "AND proof_markdown_end_line IS NOT NULL))",
+            name="ck_doc_statements_proof_markdown_offsets",
+        ),
+        CheckConstraint(
+            "((proof_markdown_start_line IS NULL "
+            "AND proof_markdown_end_line IS NULL) OR "
+            "(proof_markdown_start_line IS NOT NULL "
+            "AND proof_markdown_end_line IS NOT NULL "
+            "AND proof_markdown_start_line >= 1 "
+            "AND proof_markdown_start_line <= proof_markdown_end_line))",
+            name="ck_doc_statements_proof_markdown_lines",
+        ),
+        CheckConstraint(
+            "((proof_page_start_index IS NULL AND proof_page_end_index IS NULL) OR "
+            "(proof_page_start_index IS NOT NULL AND proof_page_end_index IS NOT NULL "
+            "AND proof_page_start_index >= 0 "
+            "AND proof_page_start_index <= proof_page_end_index))",
+            name="ck_doc_statements_proof_page_bounds",
+        ),
     )
 
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
     statement_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    statement_type: Mapped[str | None] = mapped_column(
-        NulStrippingString(STATEMENT_TYPE_MAX_CHARS), nullable=True
+    statement_type: Mapped[str] = mapped_column(
+        NulStrippingString(STATEMENT_TYPE_MAX_CHARS), nullable=False
     )
     author_label: Mapped[str | None] = mapped_column(
         NulStrippingString(STATEMENT_LABEL_MAX_CHARS), nullable=True
     )
-    system_number: Mapped[str | None] = mapped_column(
-        NulStrippingString(STATEMENT_LABEL_MAX_CHARS), nullable=True
+    system_number: Mapped[str] = mapped_column(
+        NulStrippingString(STATEMENT_LABEL_MAX_CHARS), nullable=False
     )
     statement_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    statement_text_origin: Mapped[str] = mapped_column(
+        NulStrippingString(16),
+        nullable=False,
+        default="llm",
+        server_default="llm",
+    )
+    fidelity_json: Mapped[dict[str, object] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
     proof_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
 
     markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -78,6 +147,9 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(), nullable=True
     )
     line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
+    statement_location_json: Mapped[dict[str, object] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
 
@@ -100,6 +172,9 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(), nullable=True
     )
     proof_line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
+    proof_location_json: Mapped[dict[str, object] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     equations: Mapped[list[str] | None] = mapped_column(

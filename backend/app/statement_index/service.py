@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import logging
 import re
 from typing import Any
 from uuid import UUID
@@ -15,9 +16,13 @@ from app.statement_index.context import (
     statement_search_source_artifact,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.normalization import (
-    normalize_statement_label_candidates,
-    normalize_statement_type_with_typos,
+from app.statement_index.names import require_statement_display_name_from_parts
+from app.statement_index.normalization import normalize_statement_label_variants
+from app.statement_index.resolution import (
+    ParsedStatementName,
+    resolve_statement_name,
+    statement_name_identifiers,
+    statement_name_registry_entry,
 )
 from app.statement_index.repository import (
     StatementIndexRepository,
@@ -37,6 +42,19 @@ from app.statement_index.types import (
 )
 
 _STATEMENT_NAME_RE = re.compile(r"^\s*([A-Za-z]+)\.?\s+(.+?)\s*$")
+_PARENT_SUBITEM_RE = re.compile(
+    r"^(.*?)(?:\.?\(\s*(?:\d+|[A-Za-z]|[IVXLCDM]+)\s*\))\.?$",
+    re.IGNORECASE,
+)
+_FALLBACK_METHODS = frozenset(
+    {
+        "type_typo",
+        "unique_label_fallback",
+        "parent_label_fallback",
+        "duplicate_fallback",
+    }
+)
+logger = logging.getLogger(__name__)
 
 
 class StatementIndexService:
@@ -211,24 +229,54 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
     ) -> StatementSearchRecord | None:
-        named_query = _parse_statement_name_query(query)
-        if named_query is None:
+        parsed_name = _parse_statement_name_query(query)
+        if parsed_name is None:
             return None
 
-        normalized_type, normalized_labels = named_query
-        matches_by_index = {}
-        for normalized_label in normalized_labels:
-            matches = await self.repository.find_by_label(
-                document_id=document_id,
-                statement_type=normalized_type,
-                label=normalized_label,
+        normalized_labels = tuple(
+            item.value
+            for item in normalize_statement_label_variants(
+                parsed_name.raw_label,
+                parent_label=parsed_name.parent_label,
             )
-            for statement in matches:
-                matches_by_index.setdefault(statement.statement_index, statement)
-        if not matches_by_index:
+        )
+        matches = await self.repository.find_by_labels(
+            document_id=document_id,
+            labels=normalized_labels,
+        )
+        if not matches:
             return None
+        registry = tuple(
+            statement_name_registry_entry(
+                target=candidate,
+                statement_index=candidate.statement_index,
+                statement_type=candidate.statement_type,
+                display_name=require_statement_display_name_from_parts(
+                    candidate.statement_type,
+                    candidate.author_label,
+                    candidate.system_number,
+                ),
+                author_label=candidate.author_label,
+                system_number=candidate.system_number,
+                identifiers=statement_name_identifiers(
+                    tuple(
+                        {
+                            "kind": label.label_kind,
+                            "type": label.normalized_type,
+                            "label": label.normalized_label,
+                        }
+                        for label in candidate.labels
+                    )
+                ),
+            )
+            for candidate in matches
+        )
+        resolution = resolve_statement_name(parsed_name, registry)
+        if resolution is None:
+            return None
+        _log_resolution_fallback(resolution.to_metadata(), consumer="search")
 
-        matched = matches_by_index[min(matches_by_index)]
+        matched = resolution.target
         statement = serialize_statement_index_record(matched)
         target_indices = list(
             dict.fromkeys((*statement.references, *statement.used_by))
@@ -268,22 +316,42 @@ class StatementIndexService:
                 pointers=statement.used_by,
                 by_key=by_key,
             ),
-            match_score=100.0,
-            matched_fields=["label"],
+            name_resolution=resolution.to_metadata(),
         )
 
 
-def _parse_statement_name_query(query: str) -> tuple[str, tuple[str, ...]] | None:
-    """Parse `Type label` queries into normalized exact-label lookup keys."""
+def _parse_statement_name_query(query: str) -> ParsedStatementName | None:
+    """Parse a tool query without performing registry-independent type repair."""
 
     match = _STATEMENT_NAME_RE.match(query)
     if match is None:
         return None
-    normalized_type = normalize_statement_type_with_typos(match.group(1))
-    normalized_labels = normalize_statement_label_candidates(match.group(2))
-    if not normalized_type or not normalized_labels:
+    raw_label = match.group(2)
+    if not normalize_statement_label_variants(raw_label):
         return None
-    return normalized_type, normalized_labels
+    parent_match = _PARENT_SUBITEM_RE.match(raw_label)
+    return ParsedStatementName(
+        raw_type=match.group(1),
+        raw_label=raw_label,
+        parent_label=parent_match.group(1) if parent_match else None,
+        raw_name=query.strip(),
+    )
+
+
+def _log_resolution_fallback(
+    metadata: dict[str, Any],
+    *,
+    consumer: str,
+) -> None:
+    if metadata["method"] not in _FALLBACK_METHODS:
+        return
+    logger.info(
+        "statement_name_resolution_fallback",
+        extra={
+            "statement_name_consumer": consumer,
+            "statement_name_resolution": metadata,
+        },
+    )
 
 
 def _resolved_relationship_records(
