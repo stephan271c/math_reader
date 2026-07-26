@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from doc_processing.reconciliation.rendered_text import (
+from doc_processing.tex_source.rendered_text import (
     build_rendered_tex_matching_projection,
 )
 from doc_processing.tex_source.contracts import (

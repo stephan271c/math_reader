@@ -15,6 +15,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
     normalize_type,
 )
+from doc_processing.references.equation_locator import canonical_equation_label
 
 from ..contracts import TexDocumentPosition, TexReferenceTarget, TexStatement
 
@@ -311,7 +312,7 @@ def _aux_number_to_labels(
 def _dedupe_normalized(values: Sequence[str]) -> list[str]:
     result: list[str] = []
     for value in values:
-        normalized = normalize_reference_label_canonical(value)
+        normalized = canonical_equation_label(value)
         if normalized and normalized not in result:
             result.append(normalized)
     return result

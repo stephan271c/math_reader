@@ -8,49 +8,42 @@ from math import ceil, floor
 import re
 from typing import Literal
 
+from doc_processing.latex_utils.references.normalization import (
+    normalize_label_canonical,
+    normalize_type,
+)
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.matching.tokens import TokenizedText
-
-from .contracts import ReconciliationPolicy, ReconciliationScores
-from .scoring import (
-    NormalizedContent,
-    passes_completeness_gate,
+from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
+from doc_processing.markdown.scanning import MarkdownLineRole, scan_markdown
+from doc_processing.matching.content import (
+    ContentMatchScores,
+    PreparedStatementContent,
     score_content,
 )
+from doc_processing.matching.tokens import TokenizedText
+from doc_processing.text_spans import trim_text_span
+
+from .contracts import ReconciliationPolicy
 
 
-STATEMENT_TYPES = (
-    "definition",
-    "notation",
-    "algorithm",
-    "example",
-    "remark",
-    "assumption",
-    "observation",
-    "lemma",
-    "proposition",
-    "theorem",
-    "corollary",
-    "conjecture",
-    "claim",
-    "problem",
-    "exercise",
+_TYPE_PATTERN = "|".join(
+    re.escape(name) for name in sorted(STATEMENT_ENVIRONMENTS, key=len, reverse=True)
 )
-_TYPE_PATTERN = "|".join(STATEMENT_TYPES)
-_STATEMENT_HEADING_RE = re.compile(
-    rf"^[ \t]*(?P<hash>\#{{1,6}}[ \t]+)?(?P<bold>\*\*|__)?[ \t]*"
-    rf"(?P<type>{_TYPE_PATTERN})"
-    r"(?:[ \t]+(?P<label>[A-Za-z]?\d+(?:\.\d+)*))?"
-    r"[ \t]*(?:[.:)])?[ \t]*(?:\*\*|__)?[ \t]*",
+_LABEL_PATTERN = (
+    r"[A-Za-z]?\d+(?:\.\d+)*"
+    r"(?=$|[ \t]|[:)\-]|\.(?!\d))"
+)
+_STATEMENT_PREFIX_RE = re.compile(
+    rf"^(?P<type>{_TYPE_PATTERN})(?!\w)"
+    rf"(?:[ \t]+(?P<label>{_LABEL_PATTERN}))?",
     re.IGNORECASE,
 )
-_PROOF_HEADING_RE = re.compile(
-    r"^[ \t]*(?P<hash>\#{1,6}[ \t]+)?(?P<bold>\*\*|__)?[ \t]*"
-    r"Proof(?:[ \t]+of[ \t]+(?P<owner>[^\n.:]+))?"
-    r"[ \t]*(?:[.:])?[ \t]*(?:\*\*|__)?[ \t]*",
+_PROOF_PREFIX_RE = re.compile(r"^Proof(?!\w)", re.IGNORECASE)
+_PROOF_OWNER_RE = re.compile(
+    rf"^[ \t]+of[ \t]+(?P<type>{_TYPE_PATTERN})(?!\w)"
+    rf"[ \t]+(?P<label>{_LABEL_PATTERN})",
     re.IGNORECASE,
 )
-_ATX_HEADING_RE = re.compile(r"^[ \t]*\#{1,6}[ \t]+")
 
 CandidateKind = Literal["heading", "edge_tokens", "exact_tokens"]
 
@@ -67,7 +60,7 @@ class OcrLocationCandidate:
 @dataclass(frozen=True, slots=True)
 class ScoredOcrLocation:
     candidate: OcrLocationCandidate
-    scores: ReconciliationScores
+    scores: ContentMatchScores
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +80,17 @@ class _Heading:
     kind: Literal["statement", "proof", "section"]
     statement_type: str | None = None
     label: str | None = None
+    owner_type: str | None = None
+    owner_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _HeadingContent:
+    text: str
+    start: int
+    explicit: bool
+    outer_suffix: str | None = None
+    outer_suffix_start: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,76 +126,233 @@ class OcrLocationIndex:
         )
 
 
-def _trim_span(text: str, start: int, end: int) -> tuple[int, int] | None:
-    while start < end and text[start].isspace():
-        start += 1
-    while end > start and text[end - 1].isspace():
-        end -= 1
-    return (start, end) if start < end else None
+def _heading_content(
+    text: str,
+    *,
+    start: int,
+    explicit: bool,
+) -> _HeadingContent:
+    leading = len(text) - len(text.lstrip(" \t"))
+    content = text[leading:]
+    content_start = start + leading
+    marker = content[:2]
+    if marker not in {"**", "__"}:
+        return _HeadingContent(content, content_start, explicit)
+
+    closing = content.find(marker, 2)
+    if closing < 0:
+        return _HeadingContent(content, content_start, explicit)
+    suffix = content[closing + 2 :]
+    suffix_text = suffix.lstrip(" \t")
+    return _HeadingContent(
+        content[2:closing],
+        content_start + 2,
+        True,
+        suffix if suffix_text else None,
+        content_start + closing + 2 if suffix_text else None,
+    )
+
+
+def _suffix_body_start(
+    suffix: str,
+    *,
+    start: int,
+    line_end: int,
+    allow_unseparated_body: bool,
+    explicit: bool,
+) -> int | None:
+    leading = len(suffix) - len(suffix.lstrip(" \t"))
+    stripped = suffix[leading:]
+    if not stripped:
+        return line_end
+    if stripped[0] in ".:)-":
+        after_separator = stripped[1:]
+        separator_space = len(after_separator) - len(after_separator.lstrip(" \t"))
+        body = after_separator[separator_space:]
+        return start + leading + 1 + separator_space if body else line_end
+    if allow_unseparated_body:
+        return start + leading
+    return line_end if explicit else None
+
+
+def _inline_body_start(
+    content: _HeadingContent,
+    *,
+    prefix_end: int,
+    line_end: int,
+    plain_numbered: bool,
+    force_next_line: bool,
+) -> int | None:
+    if force_next_line:
+        return line_end
+    if content.outer_suffix is not None and content.outer_suffix_start is not None:
+        return _suffix_body_start(
+            content.outer_suffix,
+            start=content.outer_suffix_start,
+            line_end=line_end,
+            allow_unseparated_body=True,
+            explicit=True,
+        )
+
+    remainder = content.text[prefix_end:]
+    return _suffix_body_start(
+        remainder,
+        start=content.start + prefix_end,
+        line_end=line_end,
+        allow_unseparated_body=plain_numbered,
+        explicit=content.explicit,
+    )
+
+
+def _parse_statement_heading(
+    content: _HeadingContent,
+    *,
+    heading_start: int,
+    line_end: int,
+    force_next_line: bool,
+) -> _Heading | None:
+    match = _STATEMENT_PREFIX_RE.match(content.text)
+    if match is None:
+        return None
+    label = match.group("label")
+    body_start = _inline_body_start(
+        content,
+        prefix_end=match.end(),
+        line_end=line_end,
+        plain_numbered=label is not None and not content.explicit,
+        force_next_line=force_next_line,
+    )
+    if body_start is None:
+        return None
+    statement_type = normalize_type(match.group("type"))
+    if statement_type is None:
+        return None
+    return _Heading(
+        start=heading_start,
+        line_end=line_end,
+        body_start=body_start,
+        kind="statement",
+        statement_type=statement_type,
+        label=label,
+    )
+
+
+def _parse_proof_heading(
+    content: _HeadingContent,
+    *,
+    heading_start: int,
+    line_end: int,
+    force_next_line: bool,
+) -> _Heading | None:
+    proof = _PROOF_PREFIX_RE.match(content.text)
+    if proof is None:
+        return None
+    prefix_end = proof.end()
+    owner_type: str | None = None
+    owner_label: str | None = None
+    owner = _PROOF_OWNER_RE.match(content.text[prefix_end:])
+    if owner is not None:
+        prefix_end += owner.end()
+        owner_type = normalize_type(owner.group("type"))
+        owner_label = owner.group("label")
+    body_start = _inline_body_start(
+        content,
+        prefix_end=prefix_end,
+        line_end=line_end,
+        plain_numbered=False,
+        force_next_line=force_next_line,
+    )
+    remainder = content.text[prefix_end:].strip()
+    has_separator = bool(remainder and remainder[0] in ".:)-")
+    if body_start is None or (
+        not content.explicit and owner is None and remainder and not has_separator
+    ):
+        return None
+    return _Heading(
+        start=heading_start,
+        line_end=line_end,
+        body_start=body_start,
+        kind="proof",
+        owner_type=owner_type,
+        owner_label=owner_label,
+    )
 
 
 def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
+    scan = scan_markdown(markdown_text)
     headings: list[_Heading] = []
-    offset = 0
-    for line_with_ending in markdown_text.splitlines(keepends=True):
-        line = line_with_ending.rstrip("\r\n")
-        line_end = offset + len(line_with_ending)
-        statement_match = _STATEMENT_HEADING_RE.match(line)
-        if statement_match is not None:
-            prefix_is_explicit = bool(
-                statement_match.group("hash") or statement_match.group("bold")
+    index = 0
+    while index < len(scan.records):
+        record = scan.records[index]
+        if record.role in {
+            MarkdownLineRole.ATX_HEADING,
+            MarkdownLineRole.SETEXT_HEADING_TEXT,
+        }:
+            force_next_line = record.role == MarkdownLineRole.SETEXT_HEADING_TEXT
+            if force_next_line:
+                raw_line = record.line.text
+                indent = len(raw_line) - len(raw_line.lstrip(" "))
+                if indent > 3 or raw_line[indent:].startswith("\t"):
+                    index += 2
+                    continue
+            heading_text = record.heading_text or ""
+            text_offset = record.line.text.find(heading_text)
+            content = _heading_content(
+                heading_text,
+                start=record.line.start + max(0, text_offset),
+                explicit=True,
             )
-            label = statement_match.group("label")
-            remainder = line[statement_match.end() :].strip()
-            # A bare type word or a numbered/marked prefix is structure. Plain
-            # prose beginning "theorem ..." is not admitted as a heading.
-            if prefix_is_explicit or label is not None or not remainder:
-                headings.append(
-                    _Heading(
-                        start=offset,
-                        line_end=line_end,
-                        body_start=(
-                            offset + statement_match.end() if remainder else line_end
-                        ),
-                        kind="statement",
-                        statement_type=statement_match.group("type").casefold(),
-                        label=label,
-                    )
-                )
-                offset = line_end
-                continue
-        proof_match = _PROOF_HEADING_RE.match(line)
-        if proof_match is not None:
-            prefix_is_explicit = bool(
-                proof_match.group("hash") or proof_match.group("bold")
+            line_end = record.line.end
+            if force_next_line and index + 1 < len(scan.records):
+                underline = scan.records[index + 1]
+                if underline.role == MarkdownLineRole.SETEXT_HEADING_UNDERLINE:
+                    line_end = underline.line.end
+            heading = _parse_statement_heading(
+                content,
+                heading_start=record.line.start,
+                line_end=line_end,
+                force_next_line=force_next_line,
+            ) or _parse_proof_heading(
+                content,
+                heading_start=record.line.start,
+                line_end=line_end,
+                force_next_line=force_next_line,
             )
-            remainder = line[proof_match.end() :].strip()
-            if prefix_is_explicit or proof_match.group("owner") or not remainder:
-                headings.append(
-                    _Heading(
-                        start=offset,
-                        line_end=line_end,
-                        body_start=(
-                            offset + proof_match.end() if remainder else line_end
-                        ),
-                        kind="proof",
-                    )
-                )
-                offset = line_end
-                continue
-        if _ATX_HEADING_RE.match(line):
             headings.append(
-                _Heading(
-                    start=offset,
+                heading
+                or _Heading(
+                    start=record.line.start,
                     line_end=line_end,
                     body_start=line_end,
                     kind="section",
                 )
             )
-        offset = line_end
-    if markdown_text and not markdown_text.endswith(("\n", "\r")):
-        # splitlines(keepends=True) already advanced by the final line length.
-        assert offset == len(markdown_text)
+            index += 2 if force_next_line else 1
+            continue
+
+        if record.role == MarkdownLineRole.CONTENT:
+            line = record.line.text
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= 3 and not line[indent:].startswith("\t"):
+                content = _heading_content(
+                    line,
+                    start=record.line.start,
+                    explicit=False,
+                )
+                heading = _parse_statement_heading(
+                    content,
+                    heading_start=record.line.start,
+                    line_end=record.line.end,
+                    force_next_line=False,
+                ) or _parse_proof_heading(
+                    content,
+                    heading_start=record.line.start,
+                    line_end=record.line.end,
+                    force_next_line=False,
+                )
+                if heading is not None:
+                    headings.append(heading)
+        index += 1
     return tuple(headings)
 
 
@@ -230,21 +391,29 @@ def _structured_candidates(
         if (
             kind == "statement"
             and canonical_type is not None
-            and heading.statement_type != canonical_type.casefold()
+            and normalize_type(heading.statement_type) != normalize_type(canonical_type)
         ):
             continue
-        if display_number and heading.label and heading.label != display_number:
+        if (
+            display_number
+            and heading.label
+            and normalize_label_canonical(heading.label)
+            != normalize_label_canonical(display_number)
+        ):
             continue
         # Proof and statement bodies both stop at the next indexed structural
         # heading, bounded by the caller's search interval.
         boundary = min(end, location_index.next_heading_starts[index])
-        span = _trim_span(markdown_text, max(start, heading.body_start), boundary)
-        if span is None:
+        trimmed = trim_text_span(
+            markdown_text, max(start, heading.body_start), boundary
+        )
+        if trimmed is None:
             continue
+        span = trimmed[0]
         candidates.append(
             OcrLocationCandidate(
-                start=span[0],
-                end=span[1],
+                start=span.start,
+                end=span.end,
                 method="heading",
                 heading_type=heading.statement_type,
                 heading_label=heading.label,
@@ -261,10 +430,11 @@ def _token_range_for_raw_bounds(
 
 def _edge_token_candidates(
     markdown_text: str,
-    source: NormalizedContent,
+    source: PreparedStatementContent,
     *,
     start: int,
     end: int,
+    kind: Literal["statement", "proof"],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
@@ -277,6 +447,12 @@ def _edge_token_candidates(
     output: list[OcrLocationCandidate] = []
     seen: set[tuple[int, int]] = set()
     source_count = len(source.tokens)
+    if kind == "statement":
+        minimum_ratio = policy.location_min_length_ratio
+        maximum_ratio = policy.location_max_length_ratio
+    else:
+        minimum_ratio = policy.proof_min_length_ratio
+        maximum_ratio = policy.proof_max_length_ratio
     for count in policy.edge_ngram_sizes:
         if source_count < count:
             continue
@@ -285,8 +461,8 @@ def _edge_token_candidates(
         prefix_matches = window.find_sequence_matches(prefix)
         suffix_matches = window.find_sequence_matches(suffix)
         suffix_ends = tuple(suffix_end for _, suffix_end in suffix_matches)
-        minimum_count = policy.proof_min_length_ratio * 0.9 * source_count
-        maximum_count = policy.proof_max_length_ratio * 1.1 * source_count
+        minimum_count = minimum_ratio * 0.9 * source_count
+        maximum_count = maximum_ratio * 1.1 * source_count
         for prefix_start, _ in prefix_matches:
             minimum_end = max(prefix_start + 1, ceil(prefix_start + minimum_count))
             maximum_end = floor(prefix_start + maximum_count)
@@ -295,11 +471,7 @@ def _edge_token_candidates(
             for suffix_end in suffix_ends[suffix_start:suffix_stop]:
                 candidate_count = suffix_end - prefix_start
                 length_ratio = candidate_count / source_count
-                if not (
-                    policy.proof_min_length_ratio * 0.9
-                    <= length_ratio
-                    <= policy.proof_max_length_ratio * 1.1
-                ):
+                if not (minimum_ratio * 0.9 <= length_ratio <= maximum_ratio * 1.1):
                     continue
                 raw_span = window.raw_span_for_absolute_strict(prefix_start, suffix_end)
                 if raw_span is None or raw_span in seen:
@@ -349,7 +521,7 @@ def locate_ocr_content(
         raise ValueError("OCR location index belongs to a different Markdown document")
     end = len(markdown_text) if end is None else min(len(markdown_text), max(0, end))
     start = min(end, max(0, start))
-    source = NormalizedContent.from_text(source_text)
+    source = PreparedStatementContent.from_text(source_text)
     if not source.tokens:
         return OcrLocationDecision(None, None, None, None, "empty_normalized_source")
 
@@ -368,6 +540,7 @@ def locate_ocr_content(
             source,
             start=start,
             end=end,
+            kind=kind,
             policy=selected_policy,
             location_index=location_index,
         )
@@ -383,7 +556,7 @@ def locate_ocr_content(
             candidate=candidate,
             scores=score_content(
                 source,
-                NormalizedContent.from_text(
+                PreparedStatementContent.from_text(
                     markdown_text[candidate.start : candidate.end]
                 ),
             ),
@@ -392,7 +565,7 @@ def locate_ocr_content(
     ]
     scored.sort(
         key=lambda item: (
-            -item.scores.composite,
+            -item.scores.ordered_similarity,
             0 if item.candidate.method == "heading" else 1,
             item.candidate.start,
             item.candidate.end,
@@ -403,40 +576,21 @@ def locate_ocr_content(
     if best is None:
         return OcrLocationDecision(None, None, None, None, "no_boundary_candidate")
 
-    if kind == "statement":
-        accepted = passes_completeness_gate(
-            best.scores,
-            min_composite=selected_policy.location_min_composite,
-            min_recall=selected_policy.location_min_recall,
-            min_precision=selected_policy.location_min_precision,
-            min_order=selected_policy.location_min_order,
-            min_char=selected_policy.location_min_char,
-            min_length_ratio=selected_policy.location_min_length_ratio,
-            max_length_ratio=selected_policy.location_max_length_ratio,
-        )
-        required_margin = selected_policy.location_ambiguity_margin
-    else:
-        accepted = passes_completeness_gate(
-            best.scores,
-            min_composite=selected_policy.proof_min_composite,
-            min_recall=selected_policy.proof_min_recall,
-            min_precision=selected_policy.proof_min_precision,
-            min_order=selected_policy.proof_min_order,
-            min_char=selected_policy.proof_min_char,
-            min_length_ratio=selected_policy.proof_min_length_ratio,
-            max_length_ratio=selected_policy.proof_max_length_ratio,
-        )
-        required_margin = selected_policy.proof_ambiguity_margin
-    if not accepted:
+    gate = (
+        selected_policy.statement_location_gate
+        if kind == "statement"
+        else selected_policy.proof_gate
+    )
+    if not gate.accepts(best.scores):
         return OcrLocationDecision(None, best, runner_up, None, "completeness_gate")
 
     margin = (
-        best.scores.composite - runner_up.scores.composite
+        best.scores.ordered_similarity - runner_up.scores.ordered_similarity
         if runner_up is not None
         else 1.0
     )
-    if runner_up is not None and margin < required_margin:
-        return OcrLocationDecision(None, best, runner_up, margin, "ambiguous_margin")
+    if runner_up is not None and margin == 0:
+        return OcrLocationDecision(None, best, runner_up, margin, "ambiguous_tie")
     return OcrLocationDecision(best, best, runner_up, margin, "accepted")
 
 

@@ -20,6 +20,7 @@ from .contracts import (
     SourceGraph,
     SourceSegment,
     TEX_EXTRACTION_SCHEMA_VERSION,
+    TexDisplayDiagnostic,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -28,6 +29,7 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
+    TexStatementDisplayProjection,
 )
 from .aux_compiler import (
     AuxCompilationLimits,
@@ -36,6 +38,11 @@ from .aux_compiler import (
     HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
+)
+from .display_projection import (
+    TEX_DISPLAY_PROJECTOR_VERSION,
+    TexDisplayProjectionContextError,
+    build_tex_statement_display_projections,
 )
 from .extraction import (
     PreparedTexAnalysis,
@@ -67,6 +74,9 @@ __all__ = [
     "SourceGraph",
     "SourceSegment",
     "TEX_EXTRACTION_SCHEMA_VERSION",
+    "TEX_DISPLAY_PROJECTOR_VERSION",
+    "TexDisplayProjectionContextError",
+    "TexDisplayDiagnostic",
     "TexExtractionResult",
     "TexDocumentPosition",
     "TexProofCandidate",
@@ -75,8 +85,10 @@ __all__ = [
     "TexSourceDiagnostic",
     "TexSourceSpan",
     "TexStatement",
+    "TexStatementDisplayProjection",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
+    "build_tex_statement_display_projections",
     "extract_tex_directory",
     "extract_tex_source",
     "finalize_tex_analysis",

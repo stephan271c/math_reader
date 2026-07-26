@@ -1,0 +1,651 @@
+"""Strict, abstaining TeX-statement projection into Markdown.
+
+This is deliberately not a TeX renderer. It accepts a bounded statement-body
+subset, expands only source-visible zero-argument macros, and otherwise returns
+a typed reason to leave the statement unrepaired.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import NoReturn
+
+from doc_processing.latex_utils.syntax.text import SEMANTIC_LATEX_COMMAND_TOKEN_MAP
+from .contracts import (
+    SourceGraph,
+    TexDisplayDiagnostic,
+    TexExtractionResult,
+    TexStatement,
+    TexStatementDisplayProjection,
+)
+from .latex_utils.syntax.comments import CommentIndex
+from .latex_utils.syntax.definitions import (
+    LatexDefinition,
+    collect_latex_definitions,
+)
+from .latex_utils.syntax.environments import (
+    LatexDocumentScan,
+    LatexEnvironmentSpan,
+    scan_latex_document,
+)
+from .latex_utils.syntax.groups import is_escaped, read_group
+
+from .rendered_text import build_rendered_tex_matching_projection
+
+TEX_DISPLAY_PROJECTOR_VERSION = "strict-markdown-v1"
+
+
+class TexDisplayProjectionContextError(ValueError):
+    """The extraction result and source graph do not describe one analysis."""
+
+
+class _ProjectionError(Exception):
+    def __init__(self, code: str, detail: str) -> None:
+        self.diagnostic = TexDisplayDiagnostic(code, detail)
+
+
+_COMMAND_RE = re.compile(r"\\(?P<name>[A-Za-z]+|.)", re.DOTALL)
+_ENV_RE = re.compile(r"\\(?P<kind>begin|end)\s*\{(?P<name>[^{}]+)\}")
+_DISPLAY_ENVS = frozenset(
+    "equation equation* displaymath align align* gather gather* multline multline*".split()
+)
+_LIST_ENVS = frozenset({"itemize", "enumerate"})
+_MATH_ENVS = frozenset(
+    "aligned alignedat gathered split cases matrix pmatrix bmatrix Bmatrix "
+    "vmatrix Vmatrix smallmatrix array subarray".split()
+)
+
+# A bounded portable subset, not an assertion that arbitrary package commands
+# are display-safe. Document-defined commands are classified before this set.
+_MATH_COMMANDS = frozenset(SEMANTIC_LATEX_COMMAND_TOKEN_MAP) | frozenset(
+    """
+    Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+    frac dfrac tfrac binom dbinom tbinom sqrt mathbb mathcal mathfrak mathrm
+    mathbf mathit mathsf mathtt boldsymbol bm bf it rm text textrm textnormal textbf
+    textit textsf texttt mbox operatorname hat widehat check breve acute grave
+    bar overline tilde widetilde vec dot ddot underline overbrace underbrace
+    overset underset stackrel left right middle big Big bigg Bigg bigl bigr
+    Bigl Bigr biggl biggr Biggl Biggr limits nolimits displaystyle textstyle
+    scriptstyle scriptscriptstyle substack genfrac cfrac log ln exp sin cos tan
+    cot sec csc sinh cosh tanh coth arcsin arccos arctan arg deg det dim gcd hom
+    ker Pr ell hbar imath jmath Re Im wp aleph beth top bot ldots cdots vdots
+    ddots dots equiv cong sim simeq asymp parallel perp mid nmid prec preceq
+    succ succeq ll gg subsetneq supsetneq sqsubset sqsubseteq sqsupset
+    sqsupseteq uplus sqcap sqcup vdash dashv models Vdash vDash Vvdash
+    hookrightarrow hookleftarrow twoheadrightarrow twoheadleftarrow
+    rightharpoonup rightharpoondown leftharpoonup leftharpoondown
+    rightleftharpoons leadsto Longrightarrow Longleftarrow Leftrightarrow
+    Longleftrightarrow Rightarrow Leftarrow mod bmod pmod pod colon begin end not
+    phantom vphantom hphantom smash
+    """.split()
+)
+_TEXT_UNWRAP = frozenset(
+    "emph textbf textit textrm textnormal textsf texttt textsc mbox paragraph subparagraph".split()
+)
+_TEXT_DROP_GROUP = frozenset("label thlabel index".split())
+_TEXT_SPACE_GROUP = frozenset("hspace vspace".split())
+_TEXT_DROP = frozenset(
+    "noindent indent smallskip medskip bigskip pagebreak newpage clearpage "
+    "hfill vfill centering displaystyle bf it rm sl sc".split()
+)
+_REF_COMMANDS = frozenset("ref eqref autoref cref Cref".split())
+_ESCAPED_TEXT = {"%": "%", "_": "_", "&": "&", "#": "#", "$": "$"}
+_MATH_PUNCTUATION = frozenset(
+    {"\\", ",", ";", ":", "!", " ", "%", "_", "&", "#", "{", "}", "|"}
+)
+_MAX_MACRO_EXPANSION_DEPTH = 32
+_MAX_MACRO_EXPANSIONS = 4096
+_MAX_EXPANDED_CHARS = 200_000
+_ENUMERATE_P_LABEL = r"label=(P\arabic*)"
+_LIST_LAYOUT_PREAMBLE_RE = re.compile(
+    r"(?:\\itemsep\s*=\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    r"(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex)\s*)*"
+)
+
+
+def _raise(code: str, detail: str) -> NoReturn:
+    raise _ProjectionError(code, detail)
+
+
+def _scan(text: str) -> LatexDocumentScan:
+    names = {match.group("name").strip() for match in _ENV_RE.finditer(text)}
+    return scan_latex_document(text, names)
+
+
+def _strip_comments(text: str) -> str:
+    chars = list(text)
+    for start, end in CommentIndex.from_text(text).spans:
+        for pos in range(start - 1, min(end, len(chars))):
+            if chars[pos] not in "\n\r":
+                chars[pos] = " "
+    return "".join(chars)
+
+
+def _validate_group_balance(text: str) -> None:
+    depth = 0
+    for pos, char in enumerate(text):
+        if is_escaped(text, pos):
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                _raise("malformed_group", "unmatched closing group delimiter")
+    if depth:
+        _raise("malformed_group", "unclosed group delimiter")
+
+
+def _strict_environment_name(text: str, span: LatexEnvironmentSpan) -> str:
+    opening = _ENV_RE.match(text, span.start)
+    closing = _ENV_RE.match(text, span.body_end)
+    if (
+        opening is None
+        or opening.group("kind") != "begin"
+        or closing is None
+        or closing.group("kind") != "end"
+    ):
+        _raise("malformed_environment", "environment boundary is not canonical")
+    opening_name = opening.group("name").strip()
+    closing_name = closing.group("name").strip()
+    if opening_name != closing_name:
+        _raise(
+            "malformed_environment",
+            f"mismatched environment boundary for {opening_name!r}",
+        )
+    return opening_name
+
+
+class _Projector:
+    def __init__(self, definitions: Mapping[str, LatexDefinition]) -> None:
+        self.definitions = definitions
+        self.expanded: set[str] = set()
+        self.expansion_count = 0
+
+    @staticmethod
+    def _bounded_join(parts: list[str]) -> str:
+        if sum(map(len, parts)) > _MAX_EXPANDED_CHARS:
+            _raise(
+                "macro_expansion_limit",
+                "expanded statement exceeds the projector size limit",
+            )
+        return "".join(parts)
+
+    def expand_macros(self, text: str, stack: tuple[str, ...] = ()) -> str:
+        if len(text) > _MAX_EXPANDED_CHARS:
+            _raise(
+                "macro_expansion_limit",
+                "expanded statement exceeds the projector size limit",
+            )
+        if len(stack) >= _MAX_MACRO_EXPANSION_DEPTH:
+            _raise(
+                "macro_expansion_limit",
+                "macro expansion exceeds the projector depth limit",
+            )
+        parts: list[str] = []
+        cursor = 0
+        for match in _COMMAND_RE.finditer(text):
+            name = match.group("name")
+            definition = self.definitions.get(name)
+            if definition is None:
+                continue
+            parts.append(text[cursor : match.start()])
+            if definition.arg_count != 0 or definition.body is None:
+                _raise("complex_macro", rf"\\{name} is not a zero-argument macro")
+            if any(
+                char == "#" and not is_escaped(definition.body, index)
+                for index, char in enumerate(definition.body)
+            ):
+                _raise("complex_macro", rf"\\{name} contains a parameter token")
+            if name in stack:
+                _raise("recursive_macro", rf"\\{name} is recursive")
+            self.expansion_count += 1
+            if self.expansion_count > _MAX_MACRO_EXPANSIONS:
+                _raise(
+                    "macro_expansion_limit",
+                    "macro expansion exceeds the projector count limit",
+                )
+            self.expanded.add(name)
+            parts.append(
+                self.expand_macros(_strip_comments(definition.body), (*stack, name))
+            )
+            cursor = match.end()
+        parts.append(text[cursor:])
+        return self._bounded_join(parts)
+
+    def render(self, text: str) -> str:
+        _validate_group_balance(text)
+        scan = _scan(text)
+        environments = {item.start: item for item in scan.environments}
+        math_spans = {start: end for start, end in scan.math_spans}
+        parts: list[str] = []
+        pos = 0
+        while pos < len(text):
+            environment = environments.get(pos)
+            if environment is not None:
+                parts.append(self._environment(text, environment))
+                pos = environment.end
+                while pos < len(text) and text[pos] in " \t":
+                    pos += 1
+                continue
+            math_end = math_spans.get(pos)
+            if math_end is not None:
+                parts.append(self._delimited_math(text[pos:math_end]))
+                pos = math_end
+                continue
+            if text[pos] != "\\":
+                if text[pos] == "$":
+                    _raise("malformed_math", "unmatched dollar delimiter")
+                if text[pos] in "{}":
+                    pos += 1
+                    continue
+                parts.append(" " if text[pos] == "~" else text[pos])
+                pos += 1
+                continue
+            match = _COMMAND_RE.match(text, pos)
+            if match is None:
+                parts.append("\\")
+                pos += 1
+                continue
+            name = match.group("name")
+            pos = match.end()
+            if name in _ESCAPED_TEXT:
+                parts.append(_ESCAPED_TEXT[name])
+            elif name == "\\" or name in {"newline", "linebreak", "par"}:
+                parts.append("\n\n" if name == "par" else "\n")
+            elif name in _TEXT_UNWRAP:
+                pos, body = self._group(text, pos, name)
+                parts.append(self.render(body))
+            elif name in _TEXT_DROP_GROUP | _TEXT_SPACE_GROUP:
+                if name in _TEXT_SPACE_GROUP and pos < len(text) and text[pos] == "*":
+                    pos += 1
+                pos, _ = self._group(text, pos, name)
+                if name in _TEXT_SPACE_GROUP:
+                    parts.append(" ")
+            elif name in _TEXT_DROP:
+                continue
+            elif name in {",", ";", ":", "!", " "}:
+                parts.append(" ")
+            elif name in _REF_COMMANDS:
+                _raise("unresolved_reference", rf"\\{name} was not graph-resolved")
+            elif name in {"begin", "end"}:
+                _raise("malformed_environment", "unmatched environment boundary")
+            else:
+                _raise("unsupported_command", rf"unsupported text command \\{name}")
+        return "".join(parts)
+
+    @staticmethod
+    def _group(text: str, pos: int, name: str) -> tuple[int, str]:
+        group = read_group(text, pos, "{", "}")
+        if group is None:
+            _raise("malformed_command", rf"\\{name} requires one group")
+        _, end, body = group
+        return end, body
+
+    def _delimited_math(self, raw: str) -> str:
+        if raw.startswith(r"\(") and raw.endswith(r"\)"):
+            return f"${self._math(raw[2:-2])}$"
+        if (
+            raw.startswith(r"\[")
+            and raw.endswith(r"\]")
+            or (raw.startswith("$$") and raw.endswith("$$"))
+        ):
+            return f"\n\n$$\n{self._math(raw[2:-2]).strip()}\n$$\n\n"
+        if raw.startswith("$") and raw.endswith("$"):
+            return f"${self._math(raw[1:-1])}$"
+        _raise("malformed_math", "unrecognized math delimiters")
+
+    def _environment(self, text: str, span: LatexEnvironmentSpan) -> str:
+        name = _strict_environment_name(text, span)
+        body = span.body(text)
+        if name in _DISPLAY_ENVS:
+            if span.optional_args:
+                _raise(
+                    "unsupported_environment_option",
+                    f"unsupported options on environment {span.name!r}",
+                )
+            math = self._math(body).strip()
+            if name.removesuffix("*") not in {"equation", "displaymath"}:
+                math = rf"\begin{{aligned}}{math}\end{{aligned}}"
+            return f"\n\n$$\n{math}\n$$\n\n"
+        if name in _LIST_ENVS:
+            enumerate_label: str | None = None
+            if span.optional_args:
+                options = tuple(re.sub(r"\s+", "", item) for item in span.optional_args)
+                if name == "enumerate" and options == (_ENUMERATE_P_LABEL,):
+                    enumerate_label = "P"
+                else:
+                    _raise(
+                        "unsupported_environment_option",
+                        f"unsupported options on environment {span.name!r}",
+                    )
+            return self._list(
+                body,
+                ordered=name == "enumerate",
+                enumerate_label=enumerate_label,
+            )
+        _raise("unsupported_environment", f"unsupported environment {span.name!r}")
+
+    def _list(
+        self, body: str, *, ordered: bool, enumerate_label: str | None = None
+    ) -> str:
+        items = _list_items(body)
+        if not items:
+            _raise("malformed_list", "list contains no top-level items")
+        lines: list[str] = []
+        for index, (label, item) in enumerate(items, start=1):
+            item_lines = self.render(item).strip().splitlines() or [""]
+            marker = (
+                self.render(label).strip()
+                if label is not None
+                else f"({enumerate_label}{index})"
+                if enumerate_label is not None
+                else f"{index}."
+                if ordered
+                else "-"
+            )
+            lines.append(f"{marker} {item_lines[0]}".rstrip())
+            lines.extend(f"  {line}".rstrip() for line in item_lines[1:])
+        rendered_lines = "\n".join(lines)
+        return f"\n\n{rendered_lines}\n\n"
+
+    def _math(self, body: str) -> str:
+        parts: list[str] = []
+        cursor = 0
+        for match in _COMMAND_RE.finditer(body):
+            name = match.group("name")
+            parts.append(body[cursor : match.start()])
+            if name in {"label", "tag"}:
+                end, _ = self._group(body, match.end(), name)
+                cursor = end
+                continue
+            if name in {"notag", "nonumber"}:
+                cursor = match.end()
+                continue
+            if name in _REF_COMMANDS:
+                _raise("unresolved_reference", rf"\\{name} was not graph-resolved")
+            if name not in _MATH_COMMANDS and name not in _MATH_PUNCTUATION:
+                _raise("unsupported_command", rf"unsupported math command \\{name}")
+            parts.append(match.group())
+            cursor = match.end()
+        parts.append(body[cursor:])
+        rendered = "".join(parts)
+        _validate_math_structure(rendered)
+        return rendered
+
+
+def _validate_math_structure(text: str) -> None:
+    environments: list[str] = []
+    group_depth = 0
+    pos = 0
+    while pos < len(text):
+        environment = _ENV_RE.match(text, pos)
+        if environment is not None:
+            name = environment.group("name").strip()
+            if name not in _MATH_ENVS:
+                _raise(
+                    "unsupported_environment",
+                    f"unsupported math environment {name!r}",
+                )
+            if environment.group("kind").lower() == "begin":
+                environments.append(name)
+            elif not environments or environments.pop() != name:
+                _raise(
+                    "malformed_environment",
+                    f"mismatched math environment boundary for {name!r}",
+                )
+            pos = environment.end()
+            continue
+        command = _COMMAND_RE.match(text, pos)
+        if command is not None:
+            if command.group("name") in {"begin", "end"}:
+                _raise(
+                    "malformed_environment",
+                    "environment command has no strict braced boundary",
+                )
+            pos = command.end()
+            continue
+        if text[pos] == "{" and not is_escaped(text, pos):
+            group_depth += 1
+        elif text[pos] == "}" and not is_escaped(text, pos):
+            group_depth -= 1
+            if group_depth < 0:
+                _raise("malformed_math", "unbalanced math group")
+        pos += 1
+    if environments:
+        _raise(
+            "malformed_environment",
+            f"unclosed math environment {environments[-1]!r}",
+        )
+    if group_depth:
+        _raise("malformed_math", "unbalanced math group")
+
+
+def _list_items(body: str) -> list[tuple[str | None, str]]:
+    scan = _scan(body)
+    blocked = [
+        *scan.math_spans,
+        *((item.start, item.end) for item in scan.environments),
+    ]
+    starts: list[tuple[int, int, str | None]] = []
+    for match in re.finditer(r"\\item(?![A-Za-z])", body):
+        if any(start <= match.start() < end for start, end in blocked):
+            continue
+        group = read_group(body, match.end(), "[", "]")
+        end, label = (group[1], group[2]) if group is not None else (match.end(), None)
+        starts.append((match.start(), end, label))
+    if starts:
+        preamble = body[: starts[0][0]].strip()
+        if preamble and _LIST_LAYOUT_PREAMBLE_RE.fullmatch(preamble) is None:
+            _raise("malformed_list", "list has visible content before its first item")
+    return [
+        (label, body[end : starts[index + 1][0] if index + 1 < len(starts) else None])
+        for index, (_, end, label) in enumerate(starts)
+    ]
+
+
+def _definition_is_top_level(
+    document_prefix: str,
+    definition: LatexDefinition,
+    definitions_by_start: Mapping[int, LatexDefinition],
+) -> bool:
+    """Reject definitions whose TeX activation semantics require interpretation."""
+    text = _strip_comments(document_prefix)
+    group_depth = 0
+    conditional_depth = 0
+    environment_stack: list[str] = []
+    pos = 0
+    while pos < definition.start:
+        previous_definition = definitions_by_start.get(pos)
+        if previous_definition is not None:
+            pos = previous_definition.end
+            continue
+        environment = _ENV_RE.match(text, pos)
+        if environment is not None:
+            name = environment.group("name").strip()
+            if name != "document":
+                if environment.group("kind") == "begin":
+                    environment_stack.append(name)
+                elif not environment_stack or environment_stack.pop() != name:
+                    return False
+            pos = environment.end()
+            continue
+        command = _COMMAND_RE.match(text, pos)
+        if command is not None:
+            name = command.group("name")
+            if name in {"begingroup", "bgroup"}:
+                group_depth += 1
+            elif name in {"endgroup", "egroup"}:
+                group_depth -= 1
+            elif name == "newif":
+                following = _COMMAND_RE.match(text, command.end())
+                if following is not None:
+                    pos = following.end()
+                    continue
+            elif name == "fi":
+                conditional_depth -= 1
+            elif name.startswith("if") and name not in {"iff", "ifthenelse"}:
+                conditional_depth += 1
+            if group_depth < 0 or conditional_depth < 0:
+                return False
+            pos = command.end()
+            continue
+        if text[pos] == "{" and not is_escaped(text, pos):
+            group_depth += 1
+        elif text[pos] == "}" and not is_escaped(text, pos):
+            group_depth -= 1
+            if group_depth < 0:
+                return False
+        pos += 1
+    return group_depth == 0 and conditional_depth == 0 and not environment_stack
+
+
+def _active_definitions(
+    statement: TexStatement,
+    source_texts: Mapping[str, str],
+    graph: SourceGraph,
+) -> dict[str, LatexDefinition]:
+    position = statement.document_position
+    if position is None:
+        _raise("missing_document_position", "include-expanded position is unavailable")
+    prefix_parts: list[str] = []
+    found = False
+    for segment in sorted(graph.source_segments, key=lambda item: item.document_order):
+        if segment.document_order > position.segment_order:
+            break
+        source = source_texts.get(segment.source_file)
+        if source is None or segment.char_end > len(source):
+            _raise("source_context_mismatch", "source graph content is unavailable")
+        end = segment.char_end
+        if segment.document_order == position.segment_order:
+            if (
+                segment.source_file != statement.span.source_file
+                or segment.source_occurrence != position.source_occurrence
+                or not segment.char_start
+                <= statement.span.char_start
+                <= segment.char_end
+            ):
+                _raise("source_context_mismatch", "statement/graph position disagrees")
+            end = statement.span.char_start
+            found = True
+        prefix_parts.extend((source[segment.char_start : end], "\n"))
+    if not found:
+        _raise("source_context_mismatch", "statement segment is absent")
+
+    document_prefix = "".join(prefix_parts)
+    collected = collect_latex_definitions(document_prefix)
+    definitions_by_start = {item.start: item for item in collected}
+    prefix_scan = _scan(document_prefix)
+    scoped_spans = [
+        *prefix_scan.math_spans,
+        *(
+            (environment.start, environment.end)
+            for environment in prefix_scan.environments
+            if environment.name != "document"
+        ),
+    ]
+    definitions_by_name: defaultdict[str, list[LatexDefinition]] = defaultdict(list)
+    for definition in collected:
+        if definition.macro_name is not None:
+            definitions_by_name[definition.macro_name].append(definition)
+
+    active: dict[str, LatexDefinition] = {}
+    for name, definitions in definitions_by_name.items():
+        if len(definitions) != 1:
+            continue
+        definition = definitions[0]
+        command = _COMMAND_RE.match(document_prefix, definition.start)
+        if (
+            command is not None
+            and command.group("name") in {"newcommand", "def"}
+            and not any(start <= definition.start < end for start, end in scoped_spans)
+            and _definition_is_top_level(
+                document_prefix, definition, definitions_by_start
+            )
+        ):
+            active[name] = definition
+    return active
+
+
+def _project(
+    statement: TexStatement,
+    rendered_references: str,
+    source_texts: Mapping[str, str],
+    graph: SourceGraph,
+) -> TexStatementDisplayProjection:
+    projector: _Projector | None = None
+    try:
+        source = source_texts.get(statement.span.source_file)
+        if source is None:
+            _raise("source_context_mismatch", "statement source is unavailable")
+        if (
+            source[statement.span.char_start : statement.span.char_end]
+            != statement.raw_tex
+        ):
+            _raise("source_span_mismatch", "statement source span disagrees")
+        projector = _Projector(_active_definitions(statement, source_texts, graph))
+        expanded = projector.expand_macros(_strip_comments(rendered_references))
+        markdown = re.sub(
+            r"\n{3,}",
+            "\n\n",
+            "\n".join(
+                line.rstrip() for line in projector.render(expanded).splitlines()
+            ),
+        ).strip()
+        if not markdown:
+            _raise("empty_projection", "projection has no visible content")
+        return TexStatementDisplayProjection(
+            "rendered", markdown, expanded_macros=tuple(sorted(projector.expanded))
+        )
+    except _ProjectionError as error:
+        expanded = () if projector is None else tuple(sorted(projector.expanded))
+        return TexStatementDisplayProjection(
+            "abstained", None, (error.diagnostic,), expanded
+        )
+    except RecursionError:
+        expanded = () if projector is None else tuple(sorted(projector.expanded))
+        diagnostic = TexDisplayDiagnostic(
+            "macro_expansion_limit", "macro expansion exceeded the runtime depth limit"
+        )
+        return TexStatementDisplayProjection("abstained", None, (diagnostic,), expanded)
+
+
+def build_tex_statement_display_projections(
+    tex_result: TexExtractionResult,
+    *,
+    source_texts: Mapping[str, str],
+    source_graph: SourceGraph,
+) -> Mapping[str, TexStatementDisplayProjection]:
+    """Build projections while include-ordered source and graph facts coexist."""
+    if (
+        tex_result.selected_root != source_graph.selected_root
+        or tex_result.source_tree_hash != source_graph.source_tree_hash
+        or tex_result.reachable_files != source_graph.reachable_files
+    ):
+        raise TexDisplayProjectionContextError(
+            "TeX extraction result and source graph identities disagree"
+        )
+    references = build_rendered_tex_matching_projection(tex_result)
+    return MappingProxyType(
+        {
+            statement.tex_id: _project(
+                statement,
+                references.statement_text(statement),
+                source_texts,
+                source_graph,
+            )
+            for statement in tex_result.statements
+        }
+    )
+
+
+__all__ = [
+    "TEX_DISPLAY_PROJECTOR_VERSION",
+    "TexDisplayProjectionContextError",
+    "TexDisplayDiagnostic",
+    "TexStatementDisplayProjection",
+    "build_tex_statement_display_projections",
+]

@@ -21,6 +21,7 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 from .archive import materialize_source_archive
 from .contracts import (
     ArchiveLimits,
@@ -39,6 +40,7 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
+    proof_owner_type_is_compatible,
 )
 from .latex_parser.equation_candidates import extract_equation_candidates
 from .latex_parser.label_index import build_global_label_index
@@ -80,17 +82,16 @@ _OWNER_REF_RE = re.compile(
     r"\\(?:ref|autoref|cref|Cref|eqref)\*?\s*\{([^{}]+)\}",
     re.I,
 )
-_OWNER_TYPE_PATTERN = (
-    r"theorem|lemma|proposition|corollary|definition|notation|assumption|"
-    r"algorithm|example|exercise|problem|remark|observation|conjecture|claim"
+_OWNER_TYPE_PATTERN = "|".join(
+    re.escape(name) for name in sorted(CANONICAL_STATEMENT_TYPES, key=len, reverse=True)
 )
 _OWNER_TYPE_REF_RE = re.compile(
-    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})\s*[~ ]*"
+    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]*"
     r"\\(?:ref|autoref|cref|Cref)\*?\s*\{",
     re.I,
 )
 _VISIBLE_OWNER_RE = re.compile(
-    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})\s*[~ ]+"
+    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]+"
     r"(?P<number>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)",
     re.I,
 )
@@ -343,6 +344,10 @@ def _ownership_from_title(
         return ProofOwnershipResolution(status="none", claim_kind="none")
     explicit_matches = list(_OWNER_REF_RE.finditer(title))
     explicit = explicit_matches[0] if explicit_matches else None
+    claim_label: SourceLabelKey | None = None
+    requested_type: str | None = None
+    number: str | None = None
+    owner_type: str | None = None
     if explicit is not None:
         raw_reference = (
             explicit.group(0) if len(explicit_matches) == 1 else title.strip()
@@ -390,17 +395,14 @@ def _ownership_from_title(
                 claim_labels=(claim_label,),
                 claim_type=requested_type,
             )
-        compatible_types = (
-            {requested_type, "claim"}
-            if requested_type == "theorem"
-            else {requested_type}
-            if requested_type is not None
-            else set()
-        )
         owner = candidates[0]
-        if (
-            requested_type is not None
-            and normalize_type(owner.canonical_type) not in compatible_types
+        owner_type = normalize_type(owner.canonical_type)
+        if requested_type is not None and (
+            owner_type is None
+            or not proof_owner_type_is_compatible(
+                claim_type=requested_type,
+                owner_type=owner_type,
+            )
         ):
             return ProofOwnershipResolution(
                 status="failed",
@@ -420,13 +422,16 @@ def _ownership_from_title(
         if number is None or owner_type is None:
             return ProofOwnershipResolution(status="none", claim_kind="none")
         number_candidates = list(dict.fromkeys(number_index.get(number, ())))
-        visible_types = (
-            {"theorem", "claim"} if owner_type == "theorem" else {owner_type}
-        )
         candidates = [
             statement
             for statement in number_candidates
-            if normalize_type(statement.canonical_type) in visible_types
+            if (
+                (candidate_type := normalize_type(statement.canonical_type)) is not None
+                and proof_owner_type_is_compatible(
+                    claim_type=owner_type,
+                    owner_type=candidate_type,
+                )
+            )
         ]
         if not candidates:
             return ProofOwnershipResolution(
@@ -451,16 +456,27 @@ def _ownership_from_title(
         owner.source_order, owner.span.char_start
     )
     if proof_position <= owner_position:
+        if explicit is not None:
+            assert claim_label is not None
+            return ProofOwnershipResolution(
+                status="failed",
+                claim_kind="source_label",
+                failure="forward_owner",
+                raw_claim=raw_reference,
+                claim_labels=(claim_label,),
+                claim_type=requested_type,
+            )
+        assert owner_type is not None and number is not None
         return ProofOwnershipResolution(
             status="failed",
-            claim_kind="source_label" if explicit is not None else "visible",
+            claim_kind="visible",
             failure="forward_owner",
             raw_claim=raw_reference,
-            claim_labels=(claim_label,) if explicit is not None else (),
-            claim_type=requested_type if explicit is not None else owner_type,
-            claim_number=None if explicit is not None else number,
+            claim_type=owner_type,
+            claim_number=number,
         )
     if explicit is not None:
+        assert claim_label is not None
         return ProofOwnershipResolution(
             status="resolved",
             claim_kind="source_label",
@@ -470,6 +486,7 @@ def _ownership_from_title(
             claim_labels=(claim_label,),
             claim_type=requested_type,
         )
+    assert owner_type is not None and number is not None
     return ProofOwnershipResolution(
         status="resolved",
         claim_kind="visible",
@@ -1350,7 +1367,7 @@ def finalize_tex_analysis(
         if any(item.severity == "error" for item in prepared.diagnostics)
         else "available"
     )
-    return TexExtractionResult(
+    result = TexExtractionResult(
         schema_version=TEX_EXTRACTION_SCHEMA_VERSION,
         status=status,
         selected_root=graph.selected_root,
@@ -1363,6 +1380,22 @@ def finalize_tex_analysis(
         reference_targets=targets,
         aux=aux,
         diagnostics=_bounded_diagnostics([*prepared.diagnostics, *aux.diagnostics]),
+    )
+    # Display projection needs finalized graph references and extraction-local
+    # source/include context at the same time. Keep the renderer outside the
+    # source parser while attaching its immutable result before this context is
+    # discarded.
+    from doc_processing.tex_source.display_projection import (
+        build_tex_statement_display_projections,
+    )
+
+    return replace(
+        result,
+        statement_display_projections=build_tex_statement_display_projections(
+            result,
+            source_texts=prepared.source_texts,
+            source_graph=prepared.graph,
+        ),
     )
 
 

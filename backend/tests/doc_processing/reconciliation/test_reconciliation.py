@@ -7,13 +7,22 @@ from pathlib import Path
 
 import pytest
 
+import doc_processing.reconciliation.fidelity as fidelity_module
 import doc_processing.reconciliation.reconciler as reconciler_module
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
+from doc_processing.matching.content import (
+    ContentGateThresholds,
+    ContentMatchScores,
+)
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
+from doc_processing.references.resolver import resolve_references
+from doc_processing.reconciliation import (
+    ReconciliationPolicy,
+    reconcile_statements,
+)
 from doc_processing.reconciliation.location import (
     _structured_candidates,
     _token_range_for_raw_bounds,
@@ -28,12 +37,14 @@ from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     ProofOwnershipResolution,
     TexDocumentPosition,
+    TexDisplayDiagnostic,
     TexExtractionResult,
     TexProofCandidate,
     TexReferenceMention,
     TexReferenceTarget,
     TexSourceSpan,
     TexStatement,
+    TexStatementDisplayProjection,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
 
@@ -45,6 +56,7 @@ def _llm(
     statement_type: str = "Theorem",
     author_label: str | None = None,
     proof: str | None = None,
+    references: list[dict[str, object]] | None = None,
 ) -> FlattenedStatement:
     return FlattenedStatement.from_payload(
         {
@@ -55,7 +67,7 @@ def _llm(
             "statement": text,
             "proof": proof,
             "equations": [],
-            "references": [],
+            "references": references or [],
             "index": index,
             "part_file": "part.json",
             "part_statement_index": index,
@@ -137,6 +149,21 @@ def _tex(
     )
 
 
+def _tex_with_display(
+    statement: TexStatement,
+    display_text: str,
+) -> TexExtractionResult:
+    return replace(
+        _tex((statement,)),
+        statement_display_projections={
+            statement.tex_id: TexStatementDisplayProjection(
+                status="rendered",
+                markdown=display_text,
+            )
+        },
+    )
+
+
 def _extract_with_aux(
     source_root: Path,
     labels: dict[SourceLabelKey, str],
@@ -157,7 +184,7 @@ def _exact_group_rows(
     llm_types: tuple[str | None, ...],
 ) -> tuple[list[reconciler_module._TexRow], list[reconciler_module._LlmRow]]:
     text = "A repeated statement body used to exercise exact matching buckets."
-    normalized = reconciler_module.NormalizedContent.from_text(text)
+    normalized = reconciler_module.PreparedStatementContent.from_text(text)
     tex_rows = []
     for index, statement_type in enumerate(tex_types):
         statement = _statement(index, text, statement_type=statement_type)
@@ -180,7 +207,6 @@ def _exact_group_rows(
     ]
     llm_rows = reconciler_module._llm_rows(
         llm_sources,
-        markdown_text=text,
         locations={index: None for index in range(len(llm_sources))},
     )
     for row, statement_type in zip(llm_rows, llm_types, strict=True):
@@ -254,6 +280,279 @@ def test_structured_location_query_reads_only_the_bounded_heading_group() -> Non
 
 
 @pytest.mark.parametrize(
+    "heading",
+    [
+        "# Theorematic claim",
+        "# Theorem2",
+        "# Theorem_2",
+        "# Definitionally useful notes",
+        "# Proofreader note",
+        "# Proofreading notes",
+        "# Proof2",
+        "# Proof_note",
+    ],
+)
+def test_ocr_heading_keywords_require_a_real_word_boundary(heading: str) -> None:
+    index = build_ocr_location_index(f"{heading}\nOrdinary prose.")
+
+    assert len(index.headings) == 1
+    assert index.headings[0].kind == "section"
+
+
+def test_plain_statement_label_cannot_be_a_prefix_of_a_larger_token() -> None:
+    index = build_ocr_location_index("Theorem 1st ordinary prose")
+
+    assert index.headings == ()
+
+
+@pytest.mark.parametrize(
+    ("markdown", "kind"),
+    [
+        ("# Theorem 1st ordinary prose", "statement"),
+        ("# Proof of Theorem 4.2x", "proof"),
+    ],
+)
+def test_explicit_heading_labels_cannot_be_prefixes_of_larger_tokens(
+    markdown: str,
+    kind: str,
+) -> None:
+    index = build_ocr_location_index(markdown)
+
+    assert len(index.headings) == 1
+    assert index.headings[0].kind == kind
+    assert index.headings[0].label is None
+    assert index.headings[0].owner_label is None
+
+
+@pytest.mark.parametrize(
+    ("label", "separator"),
+    [
+        ("1", "."),
+        ("A1", ":"),
+        ("4.2", ")"),
+        ("A1.3", " -"),
+    ],
+)
+def test_supported_statement_labels_remain_complete_before_delimiters(
+    label: str,
+    separator: str,
+) -> None:
+    body = "Body text"
+    markdown = f"Theorem {label}{separator} {body}"
+    index = build_ocr_location_index(markdown)
+
+    assert len(index.headings) == 1
+    assert index.headings[0].label == label
+    assert index.headings[0].body_start == markdown.index(body)
+
+
+@pytest.mark.parametrize(
+    ("markdown", "kind", "canonical_type", "body"),
+    [
+        ("**Theorem 2**. Body text", "statement", "theorem", "Body text"),
+        ("__Lemma A1__: Body text", "statement", "lemma", "Body text"),
+        ("**Proof**: Work", "proof", None, "Work"),
+        ("**Theorem 2**.\nBody", "statement", "theorem", "Body"),
+    ],
+)
+def test_bold_outer_separator_is_not_part_of_the_candidate_body(
+    markdown: str,
+    kind: str,
+    canonical_type: str | None,
+    body: str,
+) -> None:
+    index = build_ocr_location_index(markdown)
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind=kind,  # type: ignore[arg-type]
+        canonical_type=canonical_type,
+        display_number=None,
+        location_index=index,
+    )
+
+    body_start = markdown.index(body)
+    assert [(candidate.start, candidate.end) for candidate in candidates] == [
+        (body_start, body_start + len(body))
+    ]
+
+
+def test_ocr_heading_scan_excludes_front_matter_fences_and_indented_code() -> None:
+    markdown = (
+        "---\n# Theorem 7\n---\n"
+        "```markdown\n# Theorem 8\n```\n"
+        "    # Theorem 9\n"
+        "# Theorem 10\nReal body."
+    )
+    index = build_ocr_location_index(markdown)
+
+    statement_headings = [
+        heading for heading in index.headings if heading.kind == "statement"
+    ]
+    assert [heading.label for heading in statement_headings] == ["10"]
+
+
+def test_atx_closing_marker_is_not_part_of_the_statement_body() -> None:
+    body = "The closing marker does not leak into this body."
+    markdown = f"# Theorem 1 #\n{body}"
+    index = build_ocr_location_index(markdown)
+
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="theorem",
+        display_number="1",
+        location_index=index,
+    )
+
+    assert [(item.start, item.end) for item in candidates] == [
+        (markdown.index(body), len(markdown))
+    ]
+
+
+def test_setext_statement_body_begins_after_the_underline() -> None:
+    body = "A Setext body begins on the following physical line."
+    markdown = f"Theorem 1\n=========\n{body}"
+    index = build_ocr_location_index(markdown)
+
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="theorem",
+        display_number="1",
+        location_index=index,
+    )
+
+    assert [(item.start, item.end) for item in candidates] == [
+        (markdown.index(body), len(markdown))
+    ]
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_indented_setext_text_is_not_a_structured_heading(indent: str) -> None:
+    markdown = f"{indent}Theorem 1\n=========\nOrdinary body."
+    index = build_ocr_location_index(markdown)
+
+    assert all(heading.kind != "statement" for heading in index.headings)
+
+
+@pytest.mark.parametrize(
+    ("heading", "body"),
+    [
+        ("# Proof of Theorem 4.2", "Proof body on the next line."),
+        ("# Proof of Theorem 4.2. Work", "Work"),
+    ],
+)
+def test_dotted_proof_owner_heading_preserves_the_complete_label_boundary(
+    heading: str,
+    body: str,
+) -> None:
+    markdown = heading if body == "Work" else f"{heading}\n{body}"
+    index = build_ocr_location_index(markdown)
+
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="proof",
+        canonical_type=None,
+        display_number=None,
+        location_index=index,
+    )
+
+    expected_start = markdown.rindex(body)
+    assert [(item.start, item.end) for item in candidates] == [
+        (expected_start, expected_start + len(body))
+    ]
+
+
+def test_structured_heading_label_comparison_is_canonicalized() -> None:
+    body = "Case-distinct labels still identify the same heading candidate."
+    markdown = f"# Theorem a1\n{body}"
+    index = build_ocr_location_index(markdown)
+
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="Theorem",
+        display_number="A1",
+        location_index=index,
+    )
+
+    assert [(item.start, item.end) for item in candidates] == [
+        (markdown.index(body), len(markdown))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "kind", "canonical_type", "display_number", "body"),
+    [
+        ("Theorem 1. Plain body", "statement", "theorem", "1", "Plain body"),
+        ("**Lemma 2.** Bold body", "statement", "lemma", "2", "Bold body"),
+        ("# Definition 3\nATX body", "statement", "definition", "3", "ATX body"),
+        ("Proof. Inline proof", "proof", None, None, "Inline proof"),
+    ],
+)
+def test_existing_plain_bold_atx_and_inline_ocr_forms_remain_supported(
+    markdown: str,
+    kind: str,
+    canonical_type: str | None,
+    display_number: str | None,
+    body: str,
+) -> None:
+    index = build_ocr_location_index(markdown)
+
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind=kind,  # type: ignore[arg-type]
+        canonical_type=canonical_type,
+        display_number=display_number,
+        location_index=index,
+    )
+
+    expected_start = markdown.index(body)
+    assert [(item.start, item.end) for item in candidates] == [
+        (expected_start, expected_start + len(body))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "kind", "body"),
+    [
+        (
+            "**Theorem 2. Body inside markers**",
+            "statement",
+            "Body inside markers",
+        ),
+        (
+            "__Proof: Work inside markers__",
+            "proof",
+            "Work inside markers",
+        ),
+    ],
+)
+def test_bold_body_inside_markers_keeps_its_inline_start(
+    markdown: str,
+    kind: str,
+    body: str,
+) -> None:
+    index = build_ocr_location_index(markdown)
+
+    assert [(heading.kind, heading.body_start) for heading in index.headings] == [
+        (kind, markdown.index(body))
+    ]
+
+
+@pytest.mark.parametrize(
     ("start", "end"),
     [(0, 0), (0, 1), (1, 7), (5, 25), (999, 10_000)],
 )
@@ -272,6 +571,70 @@ def test_ocr_location_token_range_matches_reference_scan(start: int, end: int) -
     assert _token_range_for_raw_bounds(location_index, start, end) == (
         expected_first,
         expected_last,
+    )
+
+
+def test_statement_and_proof_locations_use_their_named_content_gates() -> None:
+    statement_text = "Every compact metric space is sequentially compact."
+    proof_text = "The conclusion follows from the standard diagonal argument."
+    markdown = f"# Theorem 1\n{statement_text}\n# Proof\n{proof_text}"
+    policy = replace(
+        ReconciliationPolicy(),
+        statement_location_gate=ContentGateThresholds(100, 0.0, 0.0, 0.0),
+    )
+
+    rejected_statement = reconciler_module.locate_ocr_content(
+        markdown,
+        statement_text,
+        kind="statement",
+        canonical_type="theorem",
+        display_number="1",
+        policy=policy,
+    )
+    accepted_proof = reconciler_module.locate_ocr_content(
+        markdown,
+        proof_text,
+        kind="proof",
+        policy=policy,
+    )
+
+    assert rejected_statement.accepted is None
+    assert rejected_statement.reason == "completeness_gate"
+    assert accepted_proof.accepted is not None
+
+    proof_rejecting_policy = replace(
+        ReconciliationPolicy(),
+        proof_gate=ContentGateThresholds(100, 0.0, 0.0, 0.0),
+    )
+    rejected_proof = reconciler_module.locate_ocr_content(
+        markdown,
+        proof_text,
+        kind="proof",
+        policy=proof_rejecting_policy,
+    )
+
+    assert rejected_proof.accepted is None
+    assert rejected_proof.reason == "completeness_gate"
+
+
+def test_runner_up_completeness_uses_the_statement_location_gate() -> None:
+    scores = ContentMatchScores(4, 1.0, 1.0, 1.0)
+    policy = replace(
+        ReconciliationPolicy(),
+        statement_location_gate=ContentGateThresholds(5, 0.0, 0.0, 0.0),
+        proof_gate=ContentGateThresholds(1, 0.0, 0.0, 0.0),
+    )
+
+    assert fidelity_module._runner_up_is_complete(scores, policy) is False
+    assert (
+        fidelity_module._runner_up_is_complete(
+            scores,
+            replace(
+                policy,
+                statement_location_gate=ContentGateThresholds(4, 0.0, 0.0, 0.0),
+            ),
+        )
+        is True
     )
 
 
@@ -334,6 +697,368 @@ def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
     assert dict(result.statement_locations)[0].span == TextSpan(0, len(text))
 
 
+def test_fidelity_classifies_complete_ocr_without_mutating_when_disabled() -> None:
+    partial = "Every compact metric space has a finite epsilon net and one dense set."
+    complete = f"{partial} Uniqueness follows."
+    markdown = f"# Theorem 1\n{complete}\n# Proof\nImmediate."
+    start = markdown.index(partial)
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+        policy=ReconciliationPolicy(automatic_fidelity_repair_enabled=False),
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.outcome == "llm_incomplete_ocr_complete"
+    assert fidelity.action == "abstain"
+    assert fidelity.final_text_origin == "llm"
+    assert result.statements[0]["statement"] == partial
+
+
+def test_fidelity_decision_rejects_unknown_or_impossible_states() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex_with_display(_statement(0, text), text),
+        llm_spans={0: (0, len(text))},
+    )
+    decision = result.fidelity_decisions[0]
+
+    with pytest.raises(ValueError, match="unknown fidelity outcome"):
+        replace(decision, outcome="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="incompatible"):
+        replace(decision, action="replace_from_tex")
+
+
+def test_fidelity_replaces_incomplete_llm_with_unique_whole_ocr_body() -> None:
+    partial = "Every compact metric space has a finite epsilon net and one dense set."
+    complete = f"{partial} Uniqueness follows."
+    markdown = f"# Theorem 1\n{complete}\n# Proof\nImmediate."
+    start = markdown.index(partial)
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.outcome == "llm_incomplete_ocr_complete"
+    assert fidelity.action == "replace_from_ocr"
+    assert fidelity.final_text_origin == "ocr"
+    assert result.statements[0]["statement"] == complete
+    location = dict(result.statement_locations)[0]
+    assert markdown[location.span.start : location.span.end] == complete
+
+
+def test_fidelity_does_not_relocate_an_admitted_span_to_another_occurrence() -> None:
+    partial = (
+        "Every compact metric space has a finite epsilon net and one countable "
+        "dense subset under the stated regularity assumptions."
+    )
+    complete = f"{partial} Canonically."
+    markdown = f"{partial}\n\nRepeated discussion:\n{complete}"
+    statement = _statement(0, complete)
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: (0, len(partial))},
+        tex_source_trusted=True,
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.action == "abstain"
+    assert fidelity.reason_codes == ("ocr_candidate_does_not_contain_llm_content",)
+    assert result.statements[0]["statement"] == partial
+    assert dict(result.statement_locations)[0].span == TextSpan(0, len(partial))
+
+
+def test_fidelity_fails_fast_on_contradictory_admitted_statement_order() -> None:
+    first = "First unique theorem body."
+    second = "Second unique theorem body."
+    third = "Third unique theorem body."
+    markdown = f"{third}\n\n{second}\n\n{first}"
+    starts = {text: markdown.index(text) for text in (first, second, third)}
+
+    with pytest.raises(ValueError, match="contradict statement order"):
+        reconcile_statements(
+            [_llm(first, 0), _llm(second, 1), _llm(third, 2)],
+            markdown_text=markdown,
+            tex_result=_tex(
+                (
+                    _statement(0, first),
+                    _statement(1, second),
+                    _statement(2, third),
+                )
+            ),
+            llm_spans={
+                0: (starts[first], starts[first] + len(first)),
+                1: (starts[second], starts[second] + len(second)),
+                2: (starts[third], starts[third] + len(third)),
+            },
+        )
+
+
+def test_fidelity_replaces_a_middle_omission_from_whole_ocr_body() -> None:
+    complete = "Every compact metric space has a finite epsilon net and one dense set."
+    partial = "Every compact has a finite epsilon net and one dense set."
+    markdown = f"# Theorem 1\n{complete}\n# Proof\nImmediate."
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        tex_source_trusted=True,
+    )
+
+    assert result.fidelity_decisions[0].action == "replace_from_ocr"
+    assert result.statements[0]["statement"] == complete
+    location = dict(result.statement_locations)[0]
+    assert markdown[location.span.start : location.span.end] == complete
+
+
+def test_proof_attachment_uses_the_repaired_statement_boundary() -> None:
+    partial = "Every compact metric space has a finite epsilon net and one dense set."
+    complete = f"{partial} Uniqueness follows."
+    proof_text = "The conclusion follows from the preceding compactness argument."
+    markdown = f"# Theorem 1\n{complete}\n# Proof\n{proof_text}"
+    start = markdown.index(partial)
+    statement = _statement(0, complete, display_number="1")
+    proof = _proof(1, proof_text, owner_id=statement.tex_id)
+    tex_result = replace(
+        _tex((statement,), (proof,)),
+        statement_display_projections={
+            statement.tex_id: TexStatementDisplayProjection("rendered", complete)
+        },
+    )
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+    )
+
+    statement_span = dict(result.statement_locations)[0].span
+    proof_decision = result.proof_decisions[0]
+    assert proof_decision.decision == "attached"
+    assert proof_decision.markdown_start_offset is not None
+    assert proof_decision.markdown_start_offset >= statement_span.end
+
+
+def test_fidelity_expansion_blocks_overlapping_source_only_recovery() -> None:
+    partial = (
+        "Every compact metric space in this complete separable setting has one "
+        "finite epsilon net for every positive scale and admits a fixed countable "
+        "dense subset under the stated regularity assumptions and all compatible "
+        "maps preserve these objects throughout the canonical construction."
+    )
+    added = "The final uniqueness clause holds for every admissible construction."
+    complete = f"{partial} {added}"
+    markdown = f"# Theorem 1\n{complete}\n# Proof\nImmediate."
+    start = markdown.index(partial)
+    owner = _statement(0, complete, display_number="1")
+    duplicate = _statement(1, added)
+    tex_result = replace(
+        _tex((owner, duplicate)),
+        statement_display_projections={
+            owner.tex_id: TexStatementDisplayProjection("rendered", complete),
+            duplicate.tex_id: TexStatementDisplayProjection("rendered", added),
+        },
+    )
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+    )
+
+    assert result.fidelity_decisions[0].action == "replace_from_ocr"
+    assert result.statement_decisions[1].decision == "ambiguous"
+    assert len(result.statements) == 1
+    assert len(result.statement_locations) == 1
+
+
+def test_fidelity_abstains_when_part_of_missing_content_is_in_proof() -> None:
+    partial = (
+        "Every compact metric space in this complete setting has a finite epsilon "
+        "net at every positive scale and admits a countable dense subset under "
+        "the stated regularity assumptions while all compatible maps preserve "
+        "these objects throughout the canonical construction."
+    )
+    relocated = "The first omitted conclusion holds."
+    complete = f"{partial} {relocated} A second conclusion follows."
+    markdown = f"# Theorem 1\n{complete}\n# Proof\n{relocated}"
+    start = markdown.index(partial)
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(partial, 0, proof=relocated)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.outcome == "local_content_conflict"
+    assert fidelity.action == "abstain"
+    assert "missing_content_is_in_llm_related_field" in fidelity.reason_codes
+    assert result.statements[0]["statement"] == partial
+    assert result.statements[0]["proof"] == relocated
+
+
+def test_fidelity_replaces_from_tex_without_claiming_complete_ocr_geometry() -> None:
+    complete = (
+        "Every compact metric space has a finite epsilon net and one dense set. "
+        "Uniqueness follows."
+    )
+    partial = "Every compact metric space has a finite epsilon net and one dense set."
+    markdown = f"# Theorem 1\n{partial}\n# Proof\nImmediate."
+    start = markdown.index(partial)
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: (start, start + len(partial))},
+        tex_source_trusted=True,
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.outcome == "ocr_incomplete_tex_complete"
+    assert fidelity.action == "replace_from_tex"
+    assert fidelity.final_text_origin == "tex"
+    assert result.statements[0]["statement"] == complete
+    assert dict(result.statement_locations) == {}
+    assert fidelity.visible_ocr_start_offset == start
+    assert "complete_ocr_body_not_established" in fidelity.reason_codes
+    assert "ocr_locator:completeness_gate" in fidelity.reason_codes
+
+
+def test_fidelity_does_not_publish_a_high_scoring_but_incomplete_ocr_body() -> None:
+    words = [f"term{index}" for index in range(50)]
+    complete = " ".join(words) + "."
+    ocr_partial = " ".join(words[:-2]) + "."
+    llm_partial = " ".join(words[:-5]) + "."
+    markdown = f"# Theorem 1\n{ocr_partial}\n# Proof\nImmediate."
+    statement = _statement(0, complete, display_number="1")
+
+    result = reconcile_statements(
+        [_llm(llm_partial, 0)],
+        markdown_text=markdown,
+        tex_result=_tex_with_display(statement, complete),
+        llm_spans={0: None},
+        tex_source_trusted=True,
+    )
+
+    fidelity = result.fidelity_decisions[0]
+    assert fidelity.tex_ocr_scores is not None
+    assert fidelity.tex_ocr_scores.multiset_recall >= 0.94
+    assert fidelity.outcome == "ocr_incomplete_tex_complete"
+    assert fidelity.action == "replace_from_tex"
+    assert "ocr_candidate_incomplete_against_tex" in fidelity.reason_codes
+    assert result.statements[0]["statement"] == complete
+    assert dict(result.statement_locations) == {}
+
+
+def test_fidelity_abstains_when_strict_tex_projection_abstained() -> None:
+    text = "Every compact metric space has a finite epsilon net and one dense set."
+    statement = _statement(0, text)
+    tex_result = replace(
+        _tex((statement,)),
+        statement_display_projections={
+            statement.tex_id: TexStatementDisplayProjection(
+                status="abstained",
+                markdown=None,
+                diagnostics=(
+                    TexDisplayDiagnostic("complex_macro", "parameterized macro"),
+                ),
+            )
+        },
+    )
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=tex_result,
+        llm_spans={0: (0, len(text))},
+        tex_source_trusted=True,
+    )
+
+    assert result.fidelity_decisions[0].outcome == "not_evaluable"
+    assert result.fidelity_decisions[0].action == "abstain"
+    assert result.statements[0]["statement"] == text
+
+
+def test_unknown_commands_cannot_create_an_exact_or_fuzzy_identity() -> None:
+    shared = "Every sufficiently regular compact object has one canonical limit"
+    tex_text = rf"{shared} \Foo."
+    llm_text = rf"{shared} \Bar."
+
+    result = reconcile_statements(
+        [_llm(llm_text, 0, statement_type="Theorem")],
+        markdown_text=llm_text,
+        tex_result=_tex((_statement(0, tex_text, statement_type="lemma"),)),
+        llm_spans={0: (0, len(llm_text))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    decision = result.statement_decisions[0]
+    assert decision.decision in {"ambiguous", "unmatched"}
+    assert decision.method != "exact"
+    assert result.statements[0]["type"] == "Theorem"
+
+
+def test_shared_unknown_command_is_not_exact_but_can_match_by_full_body() -> None:
+    text = "Every sufficiently regular compact object has one canonical limit \\Foo."
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        llm_spans={0: (0, len(text))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    decision = result.statement_decisions[0]
+    assert decision.decision == "matched"
+    assert decision.method == "fuzzy"
+
+
+def test_conflicting_lossy_math_structures_do_not_match() -> None:
+    shared = "For every sufficiently regular compact object the canonical value is"
+    tex_text = rf"{shared} \frac{{n}}{{k}}."
+    llm_text = rf"{shared} \binom{{n}}{{k}}."
+
+    result = reconcile_statements(
+        [_llm(llm_text, 0)],
+        markdown_text=llm_text,
+        tex_result=_tex((_statement(0, tex_text),)),
+        llm_spans={0: (0, len(llm_text))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    assert result.statement_decisions[0].decision in {"ambiguous", "unmatched"}
+    assert result.statement_decisions[0].method != "exact"
+
+
 @pytest.mark.parametrize(
     ("tex_types", "llm_types", "decisions", "llm_assignments"),
     [
@@ -341,14 +1066,14 @@ def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
         (
             ("theorem", "lemma"),
             ("Theorem", "Lemma"),
-            ("matched", "matched"),
-            (0, 1),
+            ("ambiguous", "ambiguous"),
+            (None, None),
         ),
         (
             ("lemma", "theorem"),
             ("Theorem", "Lemma"),
-            ("matched", "matched"),
-            (1, 0),
+            ("ambiguous", "ambiguous"),
+            (None, None),
         ),
         (("theorem",), (None,), ("matched",), (0,)),
         (
@@ -366,10 +1091,10 @@ def test_exact_match_is_one_to_one_and_keeps_llm_payload() -> None:
         (
             ("theorem", "lemma"),
             ("Theorem",),
-            ("matched", "unmatched"),
-            (0,),
+            ("ambiguous", "ambiguous"),
+            (None,),
         ),
-        (("theorem",), ("Lemma",), ("unmatched",), (None,)),
+        (("theorem",), ("Lemma",), ("matched",), (0,)),
         (
             ("theorem", "lemma"),
             (None,),
@@ -392,30 +1117,14 @@ def test_exact_group_bucket_resolution(
     assert tuple(row.tex_index for row in llm_rows) == llm_assignments
 
 
-def test_exact_duplicate_group_uses_bucket_counts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_large_exact_duplicate_group_abstains() -> None:
     tex_rows, llm_rows = _exact_group_rows(
         ("theorem",) * 500,
         ("Theorem",) * 500,
     )
-    compatibility_calls = 0
-    original = reconciler_module._types_compatible
-
-    def counting_compatibility(tex_type: str, llm_type: str | None) -> bool:
-        nonlocal compatibility_calls
-        compatibility_calls += 1
-        return original(tex_type, llm_type)
-
-    monkeypatch.setattr(
-        reconciler_module,
-        "_types_compatible",
-        counting_compatibility,
-    )
 
     reconciler_module._claim_exact_matches(tex_rows, llm_rows)
 
-    assert compatibility_calls == 0
     assert all(row.decision.decision == "ambiguous" for row in tex_rows)
 
 
@@ -459,7 +1168,7 @@ def test_public_reconciliation_classifies_raw_locations_once(
     assert dict(result.statement_locations)[0].span == TextSpan(0, len(text))
 
 
-def test_exact_match_with_type_conflict_abstains() -> None:
+def test_exact_match_ignores_llm_type_and_publishes_tex_type() -> None:
     text = "Every compact metric space has a finite epsilon net."
     result = reconcile_statements(
         [_llm(text, 0, statement_type="Lemma")],
@@ -468,9 +1177,9 @@ def test_exact_match_with_type_conflict_abstains() -> None:
         llm_spans={0: (0, len(text))},
     )
 
-    assert result.tex_to_final_index == ()
-    assert result.statement_decisions[0].decision == "unmatched"
-    assert "incompatible" in (result.statement_decisions[0].reason or "")
+    assert result.tex_to_final_index == ((0, 0),)
+    assert result.statement_decisions[0].decision == "matched"
+    assert result.statements[0]["type"] == "Theorem"
 
 
 def test_repeated_exact_content_is_ambiguous() -> None:
@@ -484,7 +1193,7 @@ def test_repeated_exact_content_is_ambiguous() -> None:
     assert result.tex_to_final_index == ()
 
 
-def test_repeated_exact_content_is_claimed_by_unique_compatible_type() -> None:
+def test_repeated_exact_content_is_not_disambiguated_by_llm_type() -> None:
     text = "A shared body can occur under two distinct statement environments."
     result = reconcile_statements(
         [
@@ -500,10 +1209,10 @@ def test_repeated_exact_content_is_claimed_by_unique_compatible_type() -> None:
         ),
     )
     assert [row.decision for row in result.statement_decisions] == [
-        "matched",
-        "matched",
+        "ambiguous",
+        "ambiguous",
     ]
-    assert result.tex_to_final_index == ((0, 0), (1, 1))
+    assert result.tex_to_final_index == ()
 
 
 def test_fuzzy_match_obeys_threshold_and_order_evidence() -> None:
@@ -512,35 +1221,135 @@ def test_fuzzy_match_obeys_threshold_and_order_evidence() -> None:
         "Every bounded sequence in the real numbers has a convergent subsequence."
     )
     result = reconcile_statements(
-        [_llm(llm_text, 0)],
+        [_llm(llm_text, 0, statement_type="Lemma")],
         markdown_text=llm_text,
         tex_result=_tex((_statement(0, tex_text),)),
         llm_spans={0: (0, len(llm_text))},
         policy=replace(
             ReconciliationPolicy(),
-            duplicate_min_composite=0.75,
-            duplicate_min_recall=0.75,
-            duplicate_min_precision=0.75,
-            duplicate_min_order=0.75,
-            duplicate_min_char=0.75,
+            duplicate_gate=ContentGateThresholds(4, 0.75, 0.75, 0.75),
         ),
     )
     assert result.statement_decisions[0].decision == "matched"
     assert result.statement_decisions[0].method == "fuzzy"
+    assert result.statements[0]["type"] == "Theorem"
     assert dict(result.statement_locations)[0].span == TextSpan(0, len(llm_text))
+
+
+def test_fuzzy_match_requires_the_minimum_shared_token_evidence() -> None:
+    tex_text = "alpha beta gamma delta epsilon zeta eta theta"
+    llm_text = "alpha beta gamma delta epsilon zeta eta iota"
+    tex_result = _tex((_statement(0, tex_text),))
+
+    default = reconcile_statements(
+        [_llm(llm_text, 0)],
+        markdown_text=llm_text,
+        tex_result=tex_result,
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+    relaxed = reconcile_statements(
+        [_llm(llm_text, 0)],
+        markdown_text=llm_text,
+        tex_result=tex_result,
+        policy=replace(
+            ReconciliationPolicy(automatic_recovery_enabled=False),
+            duplicate_gate=ContentGateThresholds(7, 0.80, 0.70, 0.70),
+        ),
+    )
+
+    assert default.statement_decisions[0].decision == "unmatched"
+    assert relaxed.statement_decisions[0].decision == "matched"
+
+
+def test_fuzzy_matching_requires_a_unique_reciprocal_best(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tex_rows: list[reconciler_module._TexRow] = []
+    for index, text in enumerate(("tex zero", "tex one")):
+        normalized = reconciler_module.PreparedStatementContent.from_text(text)
+        statement = _statement(index, text)
+        tex_rows.append(
+            reconciler_module._TexRow(
+                position=index,
+                statement=statement,
+                matching_text=text,
+                normalized=normalized,
+                decision=reconciler_module._base_statement_decision(
+                    index, statement, normalized
+                ),
+            )
+        )
+    llm_rows = reconciler_module._llm_rows(
+        [_llm("llm zero", 0), _llm("llm one", 1)],
+        locations={0: None, 1: None},
+    )
+    ordered_scores = {
+        ("tex zero", "llm zero"): 0.95,
+        ("tex zero", "llm one"): 0.80,
+        ("tex one", "llm zero"): 0.90,
+        ("tex one", "llm one"): 0.85,
+    }
+
+    def fixed_scores(
+        source: reconciler_module.PreparedStatementContent,
+        candidate: reconciler_module.PreparedStatementContent,
+    ) -> reconciler_module.ContentMatchScores:
+        return reconciler_module.ContentMatchScores(
+            overlap_count=8,
+            multiset_recall=0.8,
+            multiset_precision=0.8,
+            ordered_similarity=ordered_scores[(source.text, candidate.text)],
+        )
+
+    monkeypatch.setattr(reconciler_module, "score_content", fixed_scores)
+
+    reconciler_module._claim_fuzzy_matches(tex_rows, llm_rows, ReconciliationPolicy())
+
+    assert tex_rows[0].decision.decision == "matched"
+    assert tex_rows[0].decision.llm_index == 0
+    assert tex_rows[1].decision.decision == "ambiguous"
+    assert tex_rows[1].decision.reason == "best fuzzy candidate is not reciprocal"
+    assert [row.tex_index for row in llm_rows] == [0, None]
+
+
+def test_fuzzy_matching_abstains_on_an_exact_best_score_tie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tex_rows, llm_rows = _exact_group_rows(("theorem",), ("Theorem", "Lemma"))
+
+    def tied_scores(
+        _source: reconciler_module.PreparedStatementContent,
+        _candidate: reconciler_module.PreparedStatementContent,
+    ) -> reconciler_module.ContentMatchScores:
+        return reconciler_module.ContentMatchScores(
+            overlap_count=8,
+            multiset_recall=0.8,
+            multiset_precision=0.8,
+            ordered_similarity=0.9,
+        )
+
+    monkeypatch.setattr(reconciler_module, "score_content", tied_scores)
+
+    reconciler_module._claim_fuzzy_matches(tex_rows, llm_rows, ReconciliationPolicy())
+
+    assert tex_rows[0].decision.decision == "ambiguous"
+    assert (
+        tex_rows[0].decision.reason == "fuzzy candidates have an exact best-score tie"
+    )
+    assert [row.tex_index for row in llm_rows] == [None, None]
 
 
 def test_safe_recovery_changes_only_union_admission() -> None:
     body = "Every continuous function on a compact set is uniformly continuous."
     markdown = f"# Theorem 1\n{body}"
     tex_result = _tex((_statement(0, body, display_number="1"),))
-    disabled = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
-    enabled = reconcile_statements(
+    disabled = reconcile_statements(
         [],
         markdown_text=markdown,
         tex_result=tex_result,
-        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
     )
+    enabled = reconcile_statements([], markdown_text=markdown, tex_result=tex_result)
     assert disabled.statement_decisions[0].decision == "recovered"
     assert enabled.statement_decisions[0].decision == "recovered"
     assert (
@@ -569,6 +1378,67 @@ def test_recovery_classifies_the_final_ocr_payload() -> None:
     assert result.statement_decisions[0].decision == "recovered"
     assert result.statements[0]["statement"] == ocr_body
     assert dict(result.statement_locations)[0].validation.kind == "exact"
+
+
+def test_default_recovery_projects_resolved_tex_references() -> None:
+    first = _statement(
+        0,
+        "Every compact metric space is complete.",
+        display_number="1",
+    )
+    second = _statement(
+        1,
+        "Every finite metric space is compact.",
+        display_number="2",
+    )
+    target = TexReferenceTarget(
+        target_id="target-first",
+        target_kind="statement",
+        latex_label=first.latex_label,
+        display_number=first.display_number,
+        statement_id=first.tex_id,
+    )
+    mention = TexReferenceMention(
+        mention_id="mention-second-to-first",
+        owner_kind="statement",
+        owner_id=second.tex_id,
+        raw_tex=r"\ref{thm:0}",
+        command="ref",
+        labels=("thm:0",),
+        span=_span(40),
+        resolution_status="linked",
+        target_ids=(target.target_id,),
+    )
+    tex_result = replace(
+        _tex((first, second)),
+        reference_mentions=(mention,),
+        reference_targets=(target,),
+    )
+    markdown = f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
+
+    reconciliation = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=tex_result,
+    )
+    projection = project_reconciled_tex_statement_reference_edges(
+        reconciliation.statements,
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+
+    assert reconciliation.tex_to_final_index == ((0, 0), (1, 1))
+    assert [row.decision for row in reconciliation.statement_decisions] == [
+        "recovered",
+        "recovered",
+    ]
+    assert [row["statement"] for row in projection.statements] == [
+        first.raw_tex,
+        second.raw_tex,
+    ]
+    assert projection.decisions[0].decision == "projected"
+    assert projection.statements[1]["references"][0]["resolved_index"] == 0
+    assert projection.statements[0]["used_by"][0]["statement_index"] == 1
 
 
 def test_recovery_rejects_template_provenance() -> None:
@@ -655,11 +1525,7 @@ def test_overlapping_recovery_claims_all_abstain() -> None:
     similar = "Each continuous function on a compact set is uniformly continuous."
     policy = replace(
         ReconciliationPolicy(automatic_recovery_enabled=True),
-        location_min_composite=0.70,
-        location_min_recall=0.70,
-        location_min_precision=0.70,
-        location_min_order=0.70,
-        location_min_char=0.70,
+        statement_location_gate=ContentGateThresholds(1, 0.70, 0.70, 0.70),
     )
     result = reconcile_statements(
         [],
@@ -944,6 +1810,132 @@ def test_recovered_latex_label_is_not_visible_owner_evidence() -> None:
     assert enabled.statements[0]["author_label"] is None
 
 
+def test_matched_tex_display_number_recovers_missing_visible_author_label() -> None:
+    statement = _statement(
+        0,
+        "An algorithm whose explicit caption number is two.",
+        statement_type="algorithm",
+        display_number="2",
+    )
+
+    result = reconcile_statements(
+        [_llm(statement.raw_tex, 0, statement_type="Algorithm")],
+        markdown_text=statement.raw_tex,
+        tex_result=_tex((statement,)),
+        llm_spans={0: (0, len(statement.raw_tex))},
+    )
+
+    assert result.statements[0]["type"] == "Algorithm"
+    assert result.statements[0]["author_label"] == "2"
+    assert result.statements[0]["system_number"] == "1"
+
+
+def test_structural_ocr_lead_in_recovers_missing_visible_author_label() -> None:
+    body = "Input: Execute the following explicitly captioned procedure."
+    markdown = f"This procedure is formalized in Algorithm 2.\n\n{body}"
+    start = markdown.index(body)
+
+    result = reconcile_statements(
+        [_llm(body, 0, statement_type="Algorithm")],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, len(markdown))},
+    )
+
+    assert result.statements[0]["author_label"] == "2"
+    assert result.statements[0]["system_number"] == "1"
+
+
+def test_structural_ocr_heading_recovers_missing_visible_author_label() -> None:
+    body = "Input: Execute the captioned procedure."
+    markdown = f"**Algorithm 4 Identification procedure**\n\n{body}"
+    start = markdown.index(body)
+
+    result = reconcile_statements(
+        [_llm(body, 0, statement_type="Algorithm")],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, len(markdown))},
+    )
+
+    assert result.statements[0]["author_label"] == "4"
+    assert result.statements[0]["system_number"] == "1"
+
+
+def test_bold_inline_body_recovers_missing_visible_author_label() -> None:
+    body = "Every input has a unique output."
+    markdown = f"**Theorem 2. {body}**"
+    start = markdown.index(body)
+
+    result = reconcile_statements(
+        [_llm(body, 0)],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, start + len(body))},
+    )
+
+    assert result.statements[0]["author_label"] == "2"
+    assert result.statements[0]["system_number"] == "1"
+
+
+def test_bold_heading_cannot_publish_a_partial_author_label() -> None:
+    body = "Input: Execute the procedure without a declared number."
+    markdown = f"**Algorithm 1st.** {body}"
+    start = markdown.index(body)
+
+    result = reconcile_statements(
+        [_llm(body, 0, statement_type="Algorithm")],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, len(markdown))},
+    )
+
+    assert result.statements[0]["author_label"] is None
+
+
+def test_location_and_author_label_recovery_share_one_rendered_heading_parse() -> None:
+    body = "Input: Execute the case-labeled procedure."
+    markdown = f"# Algorithm a1\n{body}"
+    start = markdown.index(body)
+    location_index = build_ocr_location_index(markdown)
+    candidates = _structured_candidates(
+        markdown,
+        start=0,
+        end=len(markdown),
+        kind="statement",
+        canonical_type="algorithm",
+        display_number="A1",
+        location_index=location_index,
+    )
+
+    result = reconcile_statements(
+        [_llm(body, 0, statement_type="Algorithm")],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, len(markdown))},
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].heading_label == "a1"
+    assert result.statements[0]["author_label"] == "a1"
+
+
+def test_incidental_ocr_mention_does_not_infer_an_author_label() -> None:
+    body = "Input: Execute an otherwise unlabeled procedure."
+    markdown = f"We compare this with Algorithm 2.\n\n{body}"
+    start = markdown.index(body)
+
+    result = reconcile_statements(
+        [_llm(body, 0, statement_type="Algorithm")],
+        markdown_text=markdown,
+        tex_result=None,
+        llm_spans={0: (start, len(markdown))},
+    )
+
+    assert result.statements[0]["author_label"] is None
+    assert result.statements[0]["system_number"] == "1"
+
+
 def test_matched_llm_number_cannot_override_conflicting_tex_display_number() -> None:
     statement = _statement(
         0,
@@ -976,6 +1968,8 @@ def test_matched_llm_number_cannot_override_conflicting_tex_display_number() -> 
     assert decision.ownership.status == "failed"
     assert decision.ownership.failure == "conflicting"
     assert decision.ownership.claim_number == "3"
+    assert result.statements[0]["author_label"] == "3"
+    assert result.statements[0]["system_number"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -1270,6 +2264,30 @@ def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
     assert result.proof_decisions[0].decision == "already_complete"
     assert result.proof_decisions[0].location_method is None
     assert result.proof_decisions[0].markdown_start_offset is None
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_existing_proof_compatibility_uses_the_proof_content_gate() -> None:
+    owner_text = "Every compact metric space is complete."
+    proof_text = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=proof_text)],
+        markdown_text=owner_text,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+        policy=replace(
+            ReconciliationPolicy(),
+            proof_gate=ContentGateThresholds(100, 0.0, 0.0, 0.0),
+        ),
+    )
+
+    assert result.proof_decisions[0].decision == "attachment_conflict"
     assert result.statements[0]["proof"] == proof_text
 
 
@@ -1587,7 +2605,21 @@ def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:
     first_start = markdown.index(first)
     last_start = markdown.index(last)
     result = reconcile_statements(
-        [_llm(first, 0), _llm(last, 1)],
+        [
+            _llm(
+                first,
+                0,
+                references=[
+                    {
+                        "raw": "the later result",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "2",
+                    }
+                ],
+            ),
+            _llm(last, 1),
+        ],
         markdown_text=markdown,
         tex_result=_tex(
             (
@@ -1604,6 +2636,25 @@ def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:
     )
     assert result.tex_to_final_index == ((0, 0), (1, 1), (2, 2))
     assert [row["system_number"] for row in result.statements] == ["1", "2", "3"]
+    assert result.statements[0]["references"][0]["target_identity"] == {
+        "namespace": "chunk_system_number",
+        "source_part": "part.json",
+        "source_statement_index": 0,
+        "source_system_number": "2",
+        "status": "resolved",
+        "statement_index": 2,
+    }
+    resolved = resolve_references(
+        result.statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+    reference = resolved.statements[0]["references"][0]
+    assert reference["resolved_index"] == 2
+    assert reference["resolution_method"] == "exact_remapped_target"
 
 
 def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
@@ -1651,6 +2702,83 @@ def test_typed_llm_input_is_preserved_when_tex_is_missing() -> None:
     assert result.statements == (source.to_payload(),)
 
 
+def test_nullable_source_system_number_is_finalized_without_tex() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    source = FlattenedStatement.from_payload(
+        {
+            "type": "Theorem",
+            "author_label": None,
+            "system_number": None,
+            "inferred": False,
+            "statement": text,
+            "proof": None,
+            "equations": [],
+            "references": [],
+            "index": 0,
+            "part_file": "part.json",
+            "part_statement_index": 0,
+        }
+    )
+
+    assert source.system_number is None
+    result = reconcile_statements([source], markdown_text=text, tex_result=None)
+    assert result.statements[0]["system_number"] == "1"
+
+
+def test_nullable_source_numbers_are_finalized_when_tex_recovery_inserts_a_row() -> (
+    None
+):
+    first = "Every compact metric space is complete."
+    middle = "Every continuous function on a compact set is uniformly continuous."
+    last = "Every finite metric space is compact."
+    markdown = f"# Theorem 1\n{first}\n# Theorem 2\n{middle}\n# Theorem 3\n{last}"
+
+    def source(text: str, index: int) -> FlattenedStatement:
+        return FlattenedStatement.from_payload(
+            {
+                "type": "Theorem",
+                "author_label": None,
+                "system_number": None,
+                "inferred": False,
+                "statement": text,
+                "proof": None,
+                "equations": [],
+                "references": [],
+                "index": index,
+                "part_file": "part.json",
+                "part_statement_index": index,
+            }
+        )
+
+    result = reconcile_statements(
+        [source(first, 0), source(last, 1)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (
+                _statement(0, first, display_number="1"),
+                _statement(1, middle, display_number="2"),
+                _statement(2, last, display_number="3"),
+            )
+        ),
+        llm_spans={
+            0: (markdown.index(first), markdown.index(first) + len(first)),
+            1: (markdown.index(last), markdown.index(last) + len(last)),
+        },
+    )
+
+    assert [item["system_number"] for item in result.statements] == ["1", "2", "3"]
+
+
+def test_result_rejects_nullable_final_system_number() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    result = reconcile_statements([_llm(text, 0)], markdown_text=text, tex_result=None)
+    malformed = dict(result.statements[0])
+    malformed["system_number"] = None
+
+    with pytest.raises(ValueError, match="inconsistent system numbers"):
+        replace(result, statements=(malformed,))  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     "span",
     [
@@ -1687,6 +2815,17 @@ def test_reconciliation_rejects_unknown_span_identity() -> None:
         )
 
 
+def test_reconciliation_rejects_noncontiguous_llm_indices_at_admission() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+
+    with pytest.raises(ValueError, match="contiguous and zero-based"):
+        reconcile_statements(
+            [_llm(text, 1)],
+            markdown_text=text,
+            tex_result=None,
+        )
+
+
 def test_invalid_result_mapping_is_rejected() -> None:
     text = "Every compact metric space has a finite epsilon net."
     result = reconcile_statements(
@@ -1713,20 +2852,33 @@ def test_result_rejects_non_integer_mapping_indices(invalid_index: object) -> No
         replace(result, tex_to_final_index=((0, invalid_index),))
 
 
+def test_policy_default_content_gates_preserve_current_thresholds() -> None:
+    policy = ReconciliationPolicy()
+
+    assert policy.duplicate_gate == ContentGateThresholds(8, 0.80, 0.70, 0.70)
+    assert policy.statement_location_gate == ContentGateThresholds(1, 0.94, 0.90, 0.84)
+    assert policy.proof_gate == ContentGateThresholds(1, 0.92, 0.88, 0.80)
+
+
+def test_content_gate_accepts_only_scores_meeting_every_threshold() -> None:
+    gate = ContentGateThresholds(8, 0.80, 0.70, 0.70)
+    passing = ContentMatchScores(8, 0.80, 0.70, 0.70)
+
+    assert gate.accepts(passing) is True
+    assert gate.accepts(replace(passing, overlap_count=7)) is False
+    assert gate.accepts(replace(passing, multiset_recall=0.79)) is False
+    assert gate.accepts(replace(passing, multiset_precision=0.69)) is False
+    assert gate.accepts(replace(passing, ordered_similarity=0.69)) is False
+
+
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
-        ("duplicate_min_composite", -0.01, "thresholds and margins"),
-        ("location_min_recall", 1.01, "thresholds and margins"),
-        ("proof_min_precision", math.nan, "thresholds and margins"),
-        ("duplicate_ambiguity_margin", -0.01, "thresholds and margins"),
-        ("location_ambiguity_margin", math.inf, "thresholds and margins"),
-        ("duplicate_min_length_ratio", 0.0, "length ratios"),
         ("location_max_length_ratio", math.inf, "length ratios"),
         ("proof_min_length_ratio", -1.0, "length ratios"),
     ],
 )
-def test_policy_rejects_invalid_numeric_boundaries(
+def test_policy_rejects_invalid_length_ratio_boundaries(
     field: str, value: float, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
@@ -1736,7 +2888,6 @@ def test_policy_rejects_invalid_numeric_boundaries(
 @pytest.mark.parametrize(
     ("minimum", "maximum"),
     [
-        ("duplicate_min_length_ratio", "duplicate_max_length_ratio"),
         ("location_min_length_ratio", "location_max_length_ratio"),
         ("proof_min_length_ratio", "proof_max_length_ratio"),
     ],
@@ -1744,6 +2895,34 @@ def test_policy_rejects_invalid_numeric_boundaries(
 def test_policy_rejects_inverted_length_bounds(minimum: str, maximum: str) -> None:
     with pytest.raises(ValueError, match="cannot exceed"):
         ReconciliationPolicy(**{minimum: 2.0, maximum: 1.0})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("min_overlap", 0, "overlap"),
+        ("min_overlap", -1, "overlap"),
+        ("min_overlap", True, "overlap"),
+        ("min_overlap", 2.5, "overlap"),
+        ("min_recall", -0.01, "similarities"),
+        ("min_precision", 1.01, "similarities"),
+        ("min_order", math.nan, "similarities"),
+        ("min_order", math.inf, "similarities"),
+    ],
+)
+def test_content_gate_rejects_invalid_thresholds_once(
+    field: str, value: object, message: str
+) -> None:
+    values: dict[str, object] = {
+        "min_overlap": 1,
+        "min_recall": 0.8,
+        "min_precision": 0.7,
+        "min_order": 0.6,
+    }
+    values[field] = value
+
+    with pytest.raises(ValueError, match=message):
+        ContentGateThresholds(**values)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("sizes", [(), (2,), (4, True), (4, 3.5)])
@@ -1894,8 +3073,10 @@ def test_aux_token_materially_improves_a_non_exact_fuzzy_match(
     assert enriched_decision.score is not None
     assert enriched_decision.scores is not None
     assert enriched_decision.scores.multiset_precision > 0.92
-    assert fallback_decision.method != "fuzzy"
-    assert fallback_decision.decision == "unmatched"
+    assert fallback_decision.method == "fuzzy"
+    assert fallback_decision.score is not None
+    assert enriched_decision.score > fallback_decision.score
+    assert fallback_decision.decision == "matched"
 
 
 def test_secondary_source_label_alias_renders_primary_target_display(
@@ -2115,7 +3296,7 @@ def test_aux_reference_suffix_disambiguates_recovery_edge_and_completeness(
     assert enriched_theorem.decision == "recovered"
     assert enriched_theorem.scores is not None
     assert enriched_theorem.scores.multiset_recall == 1.0
-    assert enriched_theorem.scores.suffix_similarity == 1.0
+    assert enriched_theorem.scores.ordered_similarity == 1.0
     assert fallback_theorem.decision != "recovered"
 
 

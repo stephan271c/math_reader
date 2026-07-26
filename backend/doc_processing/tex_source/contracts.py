@@ -328,6 +328,14 @@ class AuxCompiler(Protocol):
     def __call__(self, source_root: Path) -> AuxCompilationResult: ...
 
 
+def proof_owner_type_is_compatible(*, claim_type: str, owner_type: str) -> bool:
+    """Whether one canonical statement type can satisfy a proof-owner claim."""
+
+    return owner_type == claim_type or (
+        claim_type == "theorem" and owner_type == "claim"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ProofOwnershipResolution:
     """A coherent proof-owner result with bounded claim and failure state."""
@@ -574,6 +582,43 @@ class TexReferenceMention:
 
 
 @dataclass(frozen=True, slots=True)
+class TexDisplayDiagnostic:
+    """One machine-readable reason a statement was unsafe to display-project."""
+
+    code: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class TexStatementDisplayProjection:
+    """Markdown-ready canonical TeX content, or an explicit abstention."""
+
+    status: Literal["rendered", "abstained"]
+    markdown: str | None
+    diagnostics: tuple[TexDisplayDiagnostic, ...] = ()
+    expanded_macros: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.status not in {"rendered", "abstained"}:
+            raise ValueError("unknown TeX display-projection status")
+        if (self.status == "rendered") != (self.markdown is not None):
+            raise ValueError("rendered status and Markdown presence must agree")
+        if self.status == "abstained" and not self.diagnostics:
+            raise ValueError("display-projection abstention requires a diagnostic")
+        if self.markdown is not None and not self.markdown.strip():
+            raise ValueError("rendered TeX display projection cannot be empty")
+        if any(
+            not isinstance(item, TexDisplayDiagnostic)
+            or not item.code.strip()
+            or not item.detail.strip()
+            for item in self.diagnostics
+        ):
+            raise ValueError("TeX display diagnostics must be typed and non-empty")
+        if any(not isinstance(name, str) or not name for name in self.expanded_macros):
+            raise ValueError("expanded TeX macro names must be non-empty strings")
+
+
+@dataclass(frozen=True, slots=True)
 class TexExtractionResult:
     schema_version: int
     status: Literal["available", "partial", "unavailable", "invalid"]
@@ -586,6 +631,9 @@ class TexExtractionResult:
     reference_mentions: tuple[TexReferenceMention, ...]
     reference_targets: tuple[TexReferenceTarget, ...]
     aux: AuxCompilationResult
+    statement_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
+        default_factory=dict
+    )
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
 
     def __post_init__(self) -> None:
@@ -657,6 +705,20 @@ class TexExtractionResult:
             if len(identities) != len(set(identities)):
                 raise ValueError(f"TeX {name} identities must be unique")
 
+        projections = dict(self.statement_display_projections)
+        if projections and set(projections) != set(statement_ids):
+            raise ValueError(
+                "TeX display projections must cover every statement exactly once"
+            )
+        if any(
+            not isinstance(projection, TexStatementDisplayProjection)
+            for projection in projections.values()
+        ):
+            raise ValueError("TeX display projections must use the typed contract")
+        object.__setattr__(
+            self, "statement_display_projections", MappingProxyType(projections)
+        )
+
         known_statements = set(statement_ids)
         statements_by_id = {
             statement.tex_id: statement for statement in self.statements
@@ -689,24 +751,34 @@ class TexExtractionResult:
                     )
                 if ownership.claim_type is not None:
                     claim_type = normalize_type(ownership.claim_type)
-                    compatible_types = (
-                        {"theorem", "claim"}
-                        if claim_type == "theorem"
-                        else {claim_type}
-                    )
-                    if normalize_type(owner.canonical_type) not in compatible_types:
+                    owner_type = normalize_type(owner.canonical_type)
+                    if (
+                        claim_type is None
+                        or owner_type is None
+                        or not (
+                            proof_owner_type_is_compatible(
+                                claim_type=claim_type,
+                                owner_type=owner_type,
+                            )
+                        )
+                    ):
                         raise ValueError(
                             f"TeX proof {proof.proof_id!r} type claim disagrees with owner"
                         )
             if owner is not None and ownership.claim_kind == "visible":
                 owner_type = normalize_type(owner.canonical_type)
                 claim_type = normalize_type(ownership.claim_type)
-                compatible_types = (
-                    {"theorem", "claim"} if claim_type == "theorem" else {claim_type}
-                )
                 owner_number = normalize_label_canonical(owner.display_number)
                 claim_number = normalize_label_canonical(ownership.claim_number)
-                if owner_type not in compatible_types or owner_number != claim_number:
+                if (
+                    claim_type is None
+                    or owner_type is None
+                    or not proof_owner_type_is_compatible(
+                        claim_type=claim_type,
+                        owner_type=owner_type,
+                    )
+                    or owner_number != claim_number
+                ):
                     raise ValueError(
                         f"TeX proof {proof.proof_id!r} visible claim disagrees with owner"
                     )
@@ -786,6 +858,7 @@ __all__ = [
     "ProofOwnershipMethod",
     "ProofOwnershipResolution",
     "ProofOwnershipStatus",
+    "proof_owner_type_is_compatible",
     "SourceGraph",
     "SourceSegment",
     "TEX_EXTRACTION_SCHEMA_VERSION",

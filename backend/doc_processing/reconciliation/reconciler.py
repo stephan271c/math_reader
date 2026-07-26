@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
+from typing import Any, cast
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import FlattenedStatement
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    LocatedSpan,
+)
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
+from doc_processing.matching.content import (
+    ContentMatchScores,
+    PreparedStatementContent,
+    score_content,
+)
+from doc_processing.references.identity import StructuredTargetIdentity
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
@@ -22,31 +33,34 @@ from doc_processing.tex_source.contracts import (
     TexExtractionResult,
     TexProofCandidate,
     TexStatement,
+    proof_owner_type_is_compatible,
 )
-
-from .contracts import (
-    _CanonicalStatementLocation,
-    ProofDecision,
-    ReconciliationPolicy,
-    ReconciliationResult,
-    ReconciliationScores,
-    StatementDecision,
-)
-from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
-from .rendered_text import (
+from doc_processing.tex_source.rendered_text import (
     RenderedTexMatchingProjection,
     build_rendered_tex_matching_projection,
 )
-from .scoring import NormalizedContent, passes_completeness_gate, score_content
+
+from .contracts import (
+    ProofDecision,
+    ReconciliationPolicy,
+    ReconciliationResult,
+    ReconciledStatementPayload,
+    StatementDecision,
+    StatementFidelityDecision,
+    StatementTextOrigin,
+)
+from .fidelity import plan_statement_fidelity
+from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
+from .scoring import has_conflicting_command_evidence
 
 
 @dataclass(slots=True)
 class _LlmRow:
     position: int
     payload: FlattenedStatement
-    normalized: NormalizedContent
+    normalized: PreparedStatementContent
     canonical_type: str | None
-    location: _CanonicalStatementLocation | None
+    location: CanonicalStatementLocation | None
     tex_index: int | None = None
 
     @property
@@ -59,19 +73,32 @@ class _TexRow:
     position: int
     statement: TexStatement
     matching_text: str
-    normalized: NormalizedContent
+    normalized: PreparedStatementContent
     decision: StatementDecision
     recovery_span: TextSpan | None = None
-    canonical_location: _CanonicalStatementLocation | None = None
+    canonical_location: CanonicalStatementLocation | None = None
     insertion_slot: int | None = None
+    fidelity_decision: StatementFidelityDecision | None = None
+    replacement_text: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _RecoveryEvidence:
     span: TextSpan
     method: str
-    scores: ReconciliationScores
+    scores: ContentMatchScores
     runner_up_score: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _FuzzyMatchCandidate:
+    tex_index: int
+    llm_index: int
+    scores: ContentMatchScores
+
+    @property
+    def score(self) -> float:
+        return self.scores.ordered_similarity
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +185,7 @@ def _canonical_llm_location(
     markdown_text: str,
     statement_text: str,
     proposed: TextSpan | None,
-) -> _CanonicalStatementLocation | None:
+) -> CanonicalStatementLocation | None:
     """Accept only complete spans; prefix-only locations are order hints, not facts."""
 
     if proposed is None:
@@ -169,10 +196,15 @@ def _canonical_llm_location(
         start=proposed.start,
         end=proposed.end,
     )
-    return (
-        _CanonicalStatementLocation(span=proposed, validation=validation)
-        if validation.accepted
-        else None
+    return CanonicalStatementLocation.admit(
+        location=LocatedSpan(
+            source_span=None,
+            document_span=(proposed.start, proposed.end),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+        validation=validation,
     )
 
 
@@ -181,8 +213,8 @@ def _admit_raw_llm_locations(
     *,
     markdown_text: str,
     llm_spans: Mapping[int, tuple[int, int] | None],
-) -> tuple[dict[int, _CanonicalStatementLocation | None], list[str]]:
-    locations: dict[int, _CanonicalStatementLocation | None] = {}
+) -> tuple[dict[int, CanonicalStatementLocation | None], list[str]]:
+    locations: dict[int, CanonicalStatementLocation | None] = {}
     diagnostics: list[str] = []
     expected_indices = set(range(len(statements)))
     unknown_span_indices = set(llm_spans) - expected_indices
@@ -218,35 +250,20 @@ def _admit_raw_llm_locations(
 def _llm_rows(
     statements: Sequence[FlattenedStatement],
     *,
-    markdown_text: str,
-    locations: Mapping[int, _CanonicalStatementLocation | None],
+    locations: Mapping[int, CanonicalStatementLocation | None],
 ) -> list[_LlmRow]:
-    expected_indices = set(range(len(statements)))
-    unknown_location_indices = set(locations) - expected_indices
-    if unknown_location_indices:
-        raise ValueError(
-            f"LLM locations name unknown indices: {sorted(unknown_location_indices)}"
-        )
     rows: list[_LlmRow] = []
     for position, source in enumerate(statements):
         source_index = source.index
-        if source_index != position:
-            raise ValueError("LLM statement indices must be contiguous and zero-based")
         text = source.statement
         if not text.strip():
             raise ValueError(f"invalid LLM statement text at position {position}")
-        location = locations.get(source_index)
-        if location is not None and (
-            not location.validation.accepted or location.span.end > len(markdown_text)
-        ):
-            raise ValueError(
-                f"LLM statement location at index {source_index} is not admitted"
-            )
+        location = locations[source_index]
         rows.append(
             _LlmRow(
                 position=len(rows),
                 payload=source,
-                normalized=NormalizedContent.from_text(text),
+                normalized=PreparedStatementContent.from_text(text),
                 canonical_type=normalize_type(source.type),
                 location=location,
             )
@@ -257,7 +274,7 @@ def _llm_rows(
 def _base_statement_decision(
     index: int,
     statement: TexStatement,
-    normalized: NormalizedContent,
+    normalized: PreparedStatementContent,
 ) -> StatementDecision:
     return StatementDecision(
         tex_index=index,
@@ -271,75 +288,22 @@ def _base_statement_decision(
     )
 
 
-def _types_compatible(tex_type: str, llm_type: str | None) -> bool:
-    return llm_type is None or normalize_type(tex_type) == llm_type
-
-
 def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> None:
-    tex_groups: dict[str, list[_TexRow]] = defaultdict(list)
-    llm_groups: dict[str, list[_LlmRow]] = defaultdict(list)
+    tex_groups: dict[tuple[str, tuple[str, ...]], list[_TexRow]] = defaultdict(list)
+    llm_groups: dict[tuple[str, tuple[str, ...]], list[_LlmRow]] = defaultdict(list)
     for row in tex_rows:
-        if row.decision.decision != "invalid":
-            tex_groups[row.normalized.text].append(row)
+        exact_key = row.normalized.exact_key
+        if row.decision.decision != "invalid" and exact_key is not None:
+            tex_groups[exact_key].append(row)
     for row in llm_rows:
-        llm_groups[row.normalized.text].append(row)
-    for text, candidates in tex_groups.items():
-        llm_candidates = llm_groups.get(text, [])
-        tex_by_type: dict[str | None, list[_TexRow]] = defaultdict(list)
-        llm_by_type: dict[str | None, list[_LlmRow]] = defaultdict(list)
-        for tex in candidates:
-            tex_by_type[normalize_type(tex.statement.canonical_type)].append(tex)
-        for llm in llm_candidates:
-            llm_by_type[llm.canonical_type].append(llm)
-
-        remaining_tex_positions = {row.position for row in candidates}
-        remaining_llm_positions = {row.position for row in llm_candidates}
-        claimed: list[tuple[_TexRow, _LlmRow]] = []
-        total_tex = len(candidates)
-        pending_types = deque(tex_by_type)
-        while pending_types:
-            tex_type = pending_types.popleft()
-            tex_bucket = tex_by_type.get(tex_type)
-            if tex_bucket is None or len(tex_bucket) != 1:
-                continue
-
-            typed_llm = llm_by_type.get(tex_type, []) if tex_type is not None else []
-            wildcard_llm = llm_by_type.get(None, [])
-            compatible_llm_count = len(typed_llm) + len(wildcard_llm)
-            if compatible_llm_count != 1:
-                continue
-            llm = typed_llm[0] if typed_llm else wildcard_llm[0]
-            compatible_tex_count = (
-                total_tex
-                if llm.canonical_type is None
-                else len(tex_by_type.get(llm.canonical_type, []))
-            )
-            if compatible_tex_count != 1:
-                continue
-
-            # Typed buckets are disjoint; the wildcard bucket touches every TeX
-            # type. Removing a mutual singleton only requeues the bucket whose
-            # count can change, preserving the old iterative uniqueness peeling.
-            tex = tex_bucket[0]
-            claimed.append((tex, llm))
-            remaining_tex_positions.remove(tex.position)
-            remaining_llm_positions.remove(llm.position)
-            del tex_by_type[tex_type]
-            del llm_by_type[llm.canonical_type]
-            total_tex -= 1
-            if llm.canonical_type is None:
-                pending_types.extend(tex_by_type)
-            elif total_tex == 1 and None in llm_by_type:
-                pending_types.extend(tex_by_type)
-
-        remaining_tex = [
-            row for row in candidates if row.position in remaining_tex_positions
-        ]
-        remaining_llm = [
-            row for row in llm_candidates if row.position in remaining_llm_positions
-        ]
-
-        for tex, llm in claimed:
+        exact_key = row.normalized.exact_key
+        if exact_key is not None:
+            llm_groups[exact_key].append(row)
+    for exact_key, tex_candidates in tex_groups.items():
+        llm_candidates = llm_groups.get(exact_key, [])
+        if len(tex_candidates) == 1 and len(llm_candidates) == 1:
+            tex = tex_candidates[0]
+            llm = llm_candidates[0]
             scores = score_content(tex.normalized, llm.normalized)
             llm.tex_index = tex.position
             tex.canonical_location = llm.location
@@ -353,120 +317,96 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
                 markdown_start_offset=llm.span.start if llm.span else None,
                 markdown_end_offset=llm.span.end if llm.span else None,
             )
-        if remaining_tex and remaining_llm:
-            remaining_tex_types = {
-                normalize_type(tex.statement.canonical_type) for tex in remaining_tex
-            }
-            remaining_llm_types = {llm.canonical_type for llm in remaining_llm}
-            any_compatible = None in remaining_llm_types or bool(
-                remaining_tex_types & remaining_llm_types
-            )
-            reason = (
-                "exact content has an incompatible statement type"
-                if not any_compatible
-                else "repeated exact content is not one-to-one"
-            )
-            for tex in remaining_tex:
+            continue
+        if tex_candidates and llm_candidates:
+            for tex in tex_candidates:
                 tex.decision = replace(
                     tex.decision,
-                    decision="ambiguous" if any_compatible else "unmatched",
+                    decision="ambiguous",
                     method="exact",
                     score=1.0,
-                    reason=reason,
+                    reason="repeated exact content is not a mutual singleton",
                 )
 
 
-def _passes_match(scores: ReconciliationScores, policy: ReconciliationPolicy) -> bool:
-    return passes_completeness_gate(
-        scores,
-        min_composite=policy.duplicate_min_composite,
-        min_recall=policy.duplicate_min_recall,
-        min_precision=policy.duplicate_min_precision,
-        min_order=policy.duplicate_min_order,
-        min_char=policy.duplicate_min_char,
-        min_length_ratio=policy.duplicate_min_length_ratio,
-        max_length_ratio=policy.duplicate_max_length_ratio,
+def _unique_best(
+    candidates: list[_FuzzyMatchCandidate],
+) -> _FuzzyMatchCandidate | None:
+    ordered = sorted(
+        candidates,
+        key=lambda candidate: (
+            -candidate.score,
+            candidate.tex_index,
+            candidate.llm_index,
+        ),
     )
+    if len(ordered) > 1 and ordered[0].score == ordered[1].score:
+        return None
+    return ordered[0]
 
 
 def _claim_fuzzy_matches(
     tex_rows: list[_TexRow], llm_rows: list[_LlmRow], policy: ReconciliationPolicy
 ) -> None:
-    candidates: list[tuple[float, int, int, ReconciliationScores]] = []
-    by_tex: dict[int, list[tuple[float, int]]] = defaultdict(list)
-    by_llm: dict[int, list[tuple[float, int]]] = defaultdict(list)
-    tex_denominator = max(1, len(tex_rows) - 1)
-    llm_denominator = max(1, len(llm_rows) - 1)
+    by_tex: dict[int, list[_FuzzyMatchCandidate]] = defaultdict(list)
+    by_llm: dict[int, list[_FuzzyMatchCandidate]] = defaultdict(list)
     for tex in tex_rows:
         if tex.decision.decision != "unmatched" or tex.decision.method == "exact":
             continue
         for llm in llm_rows:
-            if llm.tex_index is not None or not _types_compatible(
-                tex.statement.canonical_type, llm.canonical_type
-            ):
+            if llm.tex_index is not None:
                 continue
-            proximity = 1.0 - abs(
-                tex.position / tex_denominator - llm.position / llm_denominator
-            )
-            scores = score_content(
-                tex.normalized, llm.normalized, order_proximity=proximity
-            )
-            if not _passes_match(scores, policy):
+            if has_conflicting_command_evidence(tex.normalized, llm.normalized):
                 continue
-            candidates.append((scores.composite, tex.position, llm.position, scores))
-            by_tex[tex.position].append((scores.composite, llm.position))
-            by_llm[llm.position].append((scores.composite, tex.position))
+            scores = score_content(tex.normalized, llm.normalized)
+            if not policy.duplicate_gate.accepts(scores):
+                continue
+            candidate = _FuzzyMatchCandidate(tex.position, llm.position, scores)
+            by_tex[tex.position].append(candidate)
+            by_llm[llm.position].append(candidate)
 
-    ambiguous_tex: set[int] = set()
-    for tex_index, options in by_tex.items():
-        options.sort(reverse=True)
-        if (
-            len(options) > 1
-            and options[0][0] - options[1][0] < policy.duplicate_ambiguity_margin
-        ):
-            ambiguous_tex.add(tex_index)
-    ambiguous_llm: set[int] = set()
-    for llm_index, options in by_llm.items():
-        options.sort(reverse=True)
-        if (
-            len(options) > 1
-            and options[0][0] - options[1][0] < policy.duplicate_ambiguity_margin
-        ):
-            ambiguous_llm.add(llm_index)
-
-    used_tex: set[int] = set()
-    used_llm: set[int] = set()
-    for score, tex_index, llm_index, scores in sorted(
-        candidates, key=lambda item: (-item[0], item[1], item[2])
-    ):
+    tex_best = {
+        tex_index: _unique_best(candidates) for tex_index, candidates in by_tex.items()
+    }
+    llm_best = {
+        llm_index: _unique_best(candidates) for llm_index, candidates in by_llm.items()
+    }
+    for tex_index, options in sorted(by_tex.items()):
         tex = tex_rows[tex_index]
-        if tex_index in ambiguous_tex:
-            options = sorted(by_tex[tex_index], reverse=True)
+        best = tex_best[tex_index]
+        ranked = sorted(options, key=lambda candidate: candidate.score, reverse=True)
+        if best is None:
             tex.decision = replace(
                 tex.decision,
                 decision="ambiguous",
                 method="fuzzy",
-                score=options[0][0],
-                runner_up_score=options[1][0],
-                reason="fuzzy candidates are within the ambiguity margin",
+                score=ranked[0].score,
+                runner_up_score=ranked[1].score,
+                reason="fuzzy candidates have an exact best-score tie",
             )
             continue
-        if llm_index in ambiguous_llm or tex_index in used_tex or llm_index in used_llm:
+        if llm_best[best.llm_index] != best:
+            tex.decision = replace(
+                tex.decision,
+                decision="ambiguous",
+                method="fuzzy",
+                scores=best.scores,
+                score=best.score,
+                runner_up_score=ranked[1].score if len(ranked) > 1 else None,
+                reason="best fuzzy candidate is not reciprocal",
+            )
             continue
-        llm = llm_rows[llm_index]
+        llm = llm_rows[best.llm_index]
         llm.tex_index = tex_index
         tex.canonical_location = llm.location
-        used_tex.add(tex_index)
-        used_llm.add(llm_index)
-        runner = sorted(by_tex[tex_index], reverse=True)
         tex.decision = replace(
             tex.decision,
             decision="matched",
-            llm_index=llm_index,
+            llm_index=best.llm_index,
             method="fuzzy",
-            scores=scores,
-            score=score,
-            runner_up_score=runner[1][0] if len(runner) > 1 else None,
+            scores=best.scores,
+            score=best.score,
+            runner_up_score=ranked[1].score if len(ranked) > 1 else None,
             markdown_start_offset=llm.span.start if llm.span else None,
             markdown_end_offset=llm.span.end if llm.span else None,
         )
@@ -530,7 +470,15 @@ def _plan_recoveries(
     location_index: OcrLocationIndex,
 ) -> None:
     llm_span_index = _SpanIndex.build(
-        (row.span, row.position) for row in llm_rows if row.span is not None
+        [(row.span, row.position) for row in llm_rows if row.span is not None]
+        + [
+            (row.canonical_location.span, row.decision.llm_index)
+            for row in tex_rows
+            if row.decision.decision == "matched"
+            and row.decision.llm_index is not None
+            and row.canonical_location is not None
+            and (llm_rows[row.decision.llm_index].span != row.canonical_location.span)
+        ]
     )
     normalized_counts = Counter(
         row.normalized.text
@@ -569,13 +517,17 @@ def _plan_recoveries(
             row.decision = replace(
                 row.decision,
                 decision="ambiguous"
-                if decision.reason == "ambiguous_margin"
+                if decision.reason == "ambiguous_tie"
                 else "unmatched",
                 method="recovery",
                 scores=decision.best.scores if decision.best else None,
-                score=decision.best.scores.composite if decision.best else None,
+                score=(
+                    decision.best.scores.ordered_similarity if decision.best else None
+                ),
                 runner_up_score=(
-                    decision.runner_up.scores.composite if decision.runner_up else None
+                    decision.runner_up.scores.ordered_similarity
+                    if decision.runner_up
+                    else None
                 ),
                 reason=f"OCR recovery abstained: {decision.reason}",
             )
@@ -591,7 +543,7 @@ def _plan_recoveries(
                 row.decision,
                 method="recovery",
                 scores=decision.accepted.scores,
-                score=decision.accepted.scores.composite,
+                score=decision.accepted.scores.ordered_similarity,
                 reason="OCR recovery is under an incompatible statement heading",
             )
             continue
@@ -601,7 +553,7 @@ def _plan_recoveries(
                 decision="ambiguous",
                 method="recovery",
                 scores=decision.accepted.scores,
-                score=decision.accepted.scores.composite,
+                score=decision.accepted.scores.ordered_similarity,
                 reason="recovery span overlaps finalized statement content",
             )
             continue
@@ -609,7 +561,11 @@ def _plan_recoveries(
             span,
             candidate.method,
             decision.accepted.scores,
-            decision.runner_up.scores.composite if decision.runner_up else None,
+            (
+                decision.runner_up.scores.ordered_similarity
+                if decision.runner_up
+                else None
+            ),
         )
 
     conflicting = _conflicting_span_indices(
@@ -623,7 +579,7 @@ def _plan_recoveries(
                 decision="ambiguous",
                 method="recovery",
                 scores=evidence.scores,
-                score=evidence.scores.composite,
+                score=evidence.scores.ordered_similarity,
                 reason="recovery claims overlap; every claimant abstained",
             )
             continue
@@ -636,13 +592,19 @@ def _plan_recoveries(
                 row.decision,
                 method="recovery",
                 scores=evidence.scores,
-                score=evidence.scores.composite,
+                score=evidence.scores.ordered_similarity,
                 reason=reason,
             )
             continue
         row.recovery_span = evidence.span
-        row.canonical_location = _CanonicalStatementLocation(
-            span=evidence.span,
+        row.canonical_location = CanonicalStatementLocation.admit(
+            location=LocatedSpan(
+                source_span=None,
+                document_span=(evidence.span.start, evidence.span.end),
+                location_method="exact_raw",
+                start_evidence="raw_exact",
+                end_evidence="raw_exact",
+            ),
             validation=classify_statement_span_offsets(
                 document_markdown=markdown_text,
                 statement_text=markdown_text[evidence.span.start : evidence.span.end],
@@ -656,12 +618,95 @@ def _plan_recoveries(
             decision="recovered",
             method=f"recovery:{evidence.method}",
             scores=evidence.scores,
-            score=evidence.scores.composite,
+            score=evidence.scores.ordered_similarity,
             runner_up_score=evidence.runner_up_score,
             markdown_start_offset=evidence.span.start,
             markdown_end_offset=evidence.span.end,
             reason=None,
         )
+
+
+def _fidelity_search_bounds(
+    llm_rows: Sequence[_LlmRow],
+    llm_index: int,
+    markdown_length: int,
+) -> tuple[int, int]:
+    previous = next(
+        (row.span for row in reversed(llm_rows[:llm_index]) if row.span is not None),
+        None,
+    )
+    following = next(
+        (row.span for row in llm_rows[llm_index + 1 :] if row.span is not None),
+        None,
+    )
+    start = previous.end if previous is not None else 0
+    end = following.start if following is not None else markdown_length
+    current = llm_rows[llm_index].span
+    if start >= end or (
+        current is not None and not (start <= current.start < current.end <= end)
+    ):
+        raise ValueError("admitted LLM statement locations contradict statement order")
+    return start, end
+
+
+def _plan_fidelity(
+    *,
+    tex_rows: list[_TexRow],
+    llm_rows: list[_LlmRow],
+    tex_result: TexExtractionResult,
+    markdown_text: str,
+    source_trusted: bool,
+    policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
+) -> None:
+    assert tex_result.source_tree_hash is not None
+    for row in tex_rows:
+        llm_index = row.decision.llm_index
+        if row.decision.decision != "matched" or llm_index is None:
+            continue
+        llm = llm_rows[llm_index]
+        start, end = _fidelity_search_bounds(
+            llm_rows,
+            llm_index,
+            len(markdown_text),
+        )
+        proposal = plan_statement_fidelity(
+            tex_index=row.position,
+            statement=row.statement,
+            identity_text=row.matching_text,
+            projection=tex_result.statement_display_projections.get(
+                row.statement.tex_id
+            ),
+            llm=llm.payload,
+            llm_location=llm.location,
+            other_llm_spans=tuple(
+                other.span
+                for other in llm_rows
+                if other.position != llm_index and other.span is not None
+            ),
+            other_record_texts=tuple(
+                text
+                for other in llm_rows
+                if other.position != llm_index
+                for text in (other.payload.statement, other.payload.proof)
+                if isinstance(text, str) and text.strip()
+            ),
+            markdown_text=markdown_text,
+            search_start=start,
+            search_end=end,
+            source_tree_hash=tex_result.source_tree_hash,
+            source_trusted=source_trusted,
+            repair_enabled=policy.automatic_fidelity_repair_enabled,
+            policy=policy,
+            location_index=location_index,
+        )
+        row.fidelity_decision = proposal.decision
+        row.replacement_text = proposal.replacement_text
+        if proposal.decision.action == "replace_from_ocr":
+            assert proposal.canonical_location is not None
+            row.canonical_location = proposal.canonical_location
+        elif proposal.decision.action == "replace_from_tex":
+            row.canonical_location = None
 
 
 def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPayload:
@@ -681,15 +726,121 @@ def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPay
     )
 
 
+def _remap_structured_reference_targets(
+    *,
+    statements: Sequence[ReconciledStatementPayload],
+    llm_rows: Sequence[_LlmRow],
+    llm_to_final: Mapping[int, int],
+) -> None:
+    """Translate chunk-local target numbers into final statement identities."""
+
+    source_positions: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for row in llm_rows:
+        source_system_number = normalize_label_canonical(row.payload.system_number)
+        if source_system_number is None:
+            continue
+        source_positions[(row.payload.part_file, source_system_number)].append(
+            row.position
+        )
+
+    for row in llm_rows:
+        final_source_index = llm_to_final[row.position]
+        references = statements[final_source_index]["references"]
+        for reference in references:
+            reference_payload = cast(dict[str, Any], reference)
+            citation = reference_payload.get("citation")
+            if isinstance(citation, str) and citation.strip():
+                reference_payload.pop("target_identity", None)
+                continue
+            raw_target = reference_payload.get("target")
+            normalized_target = normalize_label_canonical(raw_target)
+            if normalized_target is None or not isinstance(raw_target, str):
+                reference_payload.pop("target_identity", None)
+                continue
+            candidate_indices = tuple(
+                sorted(
+                    {
+                        llm_to_final[position]
+                        for position in source_positions.get(
+                            (row.payload.part_file, normalized_target), []
+                        )
+                    }
+                )
+            )
+            if len(candidate_indices) == 1:
+                identity = StructuredTargetIdentity(
+                    source_part=row.payload.part_file,
+                    source_statement_index=row.payload.part_statement_index,
+                    source_system_number=raw_target.strip(),
+                    status="resolved",
+                    statement_index=candidate_indices[0],
+                )
+            elif candidate_indices:
+                identity = StructuredTargetIdentity(
+                    source_part=row.payload.part_file,
+                    source_statement_index=row.payload.part_statement_index,
+                    source_system_number=raw_target.strip(),
+                    status="ambiguous",
+                    candidate_statement_indices=candidate_indices,
+                )
+            else:
+                identity = StructuredTargetIdentity(
+                    source_part=row.payload.part_file,
+                    source_statement_index=row.payload.part_statement_index,
+                    source_system_number=raw_target.strip(),
+                    status="not_found",
+                )
+            reference_payload["target_identity"] = identity.to_dict()
+
+
+def _explicit_ocr_author_label(
+    markdown_text: str,
+    *,
+    location: CanonicalStatementLocation | None,
+    statement_type: str | None,
+    location_index: OcrLocationIndex,
+) -> str | None:
+    """Read a label only from the structural text immediately before a body."""
+
+    if location is None or statement_type is None:
+        return None
+    heading = location_index.preceding_heading(location.span.start)
+    if (
+        heading is not None
+        and heading.kind == "statement"
+        and heading.label is not None
+        and normalize_type(heading.statement_type) == normalize_type(statement_type)
+        and heading.body_start <= location.span.start
+    ):
+        return heading.label
+
+    prefix = markdown_text[max(0, location.span.start - 600) : location.span.start]
+    stripped = prefix.rstrip()
+    if not stripped:
+        return None
+    escaped_type = re.escape(statement_type)
+    label_pattern = r"(?P<label>[A-Za-z]?\d+(?:\.\d+)*)"
+    structural_lead_in = re.search(
+        rf"\b(?:formalized|presented|stated|given|described|summarized)\s+"
+        rf"(?:as|in)\s+(?:the\s+)?{escaped_type}\s+{label_pattern}"
+        r"\s*[.:]?\s*$",
+        stripped,
+        flags=re.IGNORECASE,
+    )
+    return structural_lead_in.group("label") if structural_lead_in is not None else None
+
+
 def _build_union(
     tex_rows: list[_TexRow],
     llm_rows: list[_LlmRow],
     markdown_text: str,
     include_recoveries: bool,
+    location_index: OcrLocationIndex,
 ) -> tuple[
-    list[FlattenedStatementPayload],
+    list[ReconciledStatementPayload],
+    list[StatementTextOrigin],
     dict[int, int],
-    dict[int, _CanonicalStatementLocation],
+    dict[int, CanonicalStatementLocation],
 ]:
     by_slot: dict[int, list[_TexRow]] = defaultdict(list)
     if include_recoveries:
@@ -697,8 +848,10 @@ def _build_union(
             if row.recovery_span is not None and row.insertion_slot is not None:
                 by_slot[row.insertion_slot].append(row)
     statements: list[FlattenedStatementPayload] = []
+    origins: list[StatementTextOrigin] = []
     mapping: dict[int, int] = {}
-    locations: dict[int, _CanonicalStatementLocation] = {}
+    llm_to_final: dict[int, int] = {}
+    locations: dict[int, CanonicalStatementLocation] = {}
     for slot in range(len(llm_rows) + 1):
         for row in sorted(
             by_slot[slot],
@@ -714,19 +867,60 @@ def _build_union(
             if row.canonical_location is not None:
                 locations[len(statements)] = row.canonical_location
             statements.append(payload)
+            origins.append("ocr")
         if slot < len(llm_rows):
             llm = llm_rows[slot]
             payload = llm.payload.to_payload()
             payload["index"] = len(statements)
+            llm_to_final[llm.position] = len(statements)
+            if normalize_label_canonical(payload.get("author_label")) is None:
+                ocr_label = _explicit_ocr_author_label(
+                    markdown_text,
+                    location=llm.location,
+                    statement_type=llm.canonical_type,
+                    location_index=location_index,
+                )
+                if ocr_label is not None:
+                    payload["author_label"] = ocr_label
             if llm.tex_index is not None:
+                tex_row = tex_rows[llm.tex_index]
                 mapping[llm.tex_index] = len(statements)
-            if llm.location is not None:
+                payload["type"] = tex_row.statement.canonical_type.title()
+                if (
+                    normalize_label_canonical(payload.get("author_label")) is None
+                    and normalize_label_canonical(tex_row.statement.display_number)
+                    is not None
+                ):
+                    # A matched TeX environment is structural identity evidence.
+                    # Fill only an omitted visible label; never synthesize from
+                    # the generated system number or overwrite an extracted label.
+                    assert tex_row.statement.display_number is not None
+                    payload["author_label"] = tex_row.statement.display_number.strip()
+                if tex_row.replacement_text is not None:
+                    payload["statement"] = tex_row.replacement_text
+                    payload["equations"] = []
+                if tex_row.canonical_location is not None:
+                    locations[len(statements)] = tex_row.canonical_location
+                if tex_row.fidelity_decision is None:
+                    raise ValueError("matched statement has no fidelity decision")
+                origin = tex_row.fidelity_decision.final_text_origin
+            elif llm.location is not None:
                 locations[len(statements)] = llm.location
+                origin = "llm"
+            else:
+                origin = "llm"
             statements.append(payload)
+            origins.append(origin)
     for final_index, payload in enumerate(statements):
         payload["index"] = final_index
         payload["system_number"] = str(final_index + 1)
-    return statements, mapping, locations
+    finalized = cast(list[ReconciledStatementPayload], statements)
+    _remap_structured_reference_targets(
+        statements=finalized,
+        llm_rows=llm_rows,
+        llm_to_final=llm_to_final,
+    )
+    return finalized, origins, mapping, locations
 
 
 def _source_precedes(statement: TexStatement, proof: TexProofCandidate) -> bool:
@@ -748,7 +942,6 @@ def _proof_owner(
     claim_number = normalize_label_canonical(ownership.claim_number)
     if claim_type is None or claim_number is None:
         return replace(ownership, failure="unresolved")
-    compatible_types = {"theorem", "claim"} if claim_type == "theorem" else {claim_type}
     methods_by_candidate: dict[int, str] = {}
     conflicting_evidence = False
     wrong_type_evidence = False
@@ -759,7 +952,11 @@ def _proof_owner(
         evidence_methods: list[str] = []
         display_number = normalize_label_canonical(statement.display_number)
         if display_number == claim_number:
-            if normalize_type(statement.canonical_type) in compatible_types:
+            statement_type = normalize_type(statement.canonical_type)
+            if statement_type is not None and proof_owner_type_is_compatible(
+                claim_type=claim_type,
+                owner_type=statement_type,
+            ):
                 evidence_methods.append("tex_visible")
             else:
                 wrong_type_evidence = True
@@ -771,8 +968,17 @@ def _proof_owner(
                 if display_number is not None and display_number != claim_number:
                     conflicting_evidence = True
                 elif (
-                    normalize_type(statement.canonical_type) in compatible_types
-                    and llm.canonical_type in compatible_types
+                    (statement_type := normalize_type(statement.canonical_type))
+                    is not None
+                    and llm.canonical_type is not None
+                    and proof_owner_type_is_compatible(
+                        claim_type=claim_type,
+                        owner_type=statement_type,
+                    )
+                    and proof_owner_type_is_compatible(
+                        claim_type=claim_type,
+                        owner_type=llm.canonical_type,
+                    )
                 ):
                     evidence_methods.append("matched_llm_author_label")
                 else:
@@ -816,20 +1022,25 @@ def _proof_decisions(
     tex_result: TexExtractionResult,
     tex_rows: list[_TexRow],
     llm_rows: Sequence[_LlmRow],
-    statements: list[FlattenedStatementPayload],
+    statements: list[ReconciledStatementPayload],
     mapping: Mapping[int, int],
+    statement_locations: Mapping[int, CanonicalStatementLocation],
     markdown_text: str,
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
     matching_projection: RenderedTexMatchingProjection,
-) -> tuple[list[ProofDecision], list[FlattenedStatementPayload]]:
+) -> tuple[list[ProofDecision], list[ReconciledStatementPayload]]:
     decisions: list[ProofDecision] = []
     finalized_span_index = _SpanIndex.build(
-        (span, position)
-        for position, span in enumerate(
-            [row.span for row in llm_rows if row.span is not None]
-            + [row.recovery_span for row in tex_rows if row.recovery_span is not None]
-        )
+        [
+            (location.span, final_index)
+            for final_index, location in statement_locations.items()
+        ]
+        + [
+            (row.recovery_span, len(statements) + row.position)
+            for row in tex_rows
+            if row.recovery_span is not None
+        ]
     )
     occupied_proof_owners: set[int] = set()
     owner_index_by_id = {row.statement.tex_id: row.position for row in tex_rows}
@@ -861,16 +1072,12 @@ def _proof_decisions(
         owner_index = owner_index_by_id[ownership.owner_statement_id]
         owner = tex_rows[owner_index].statement
         final_index = mapping.get(owner_index)
-        owner_row = tex_rows[owner_index]
-        owner_span = (
-            TextSpan(
-                owner_row.decision.markdown_start_offset,
-                owner_row.decision.markdown_end_offset,
-            )
-            if owner_row.decision.markdown_start_offset is not None
-            and owner_row.decision.markdown_end_offset is not None
-            else None
+        owner_location = (
+            statement_locations.get(final_index) if final_index is not None else None
         )
+        if owner_location is None:
+            owner_location = tex_rows[owner_index].canonical_location
+        owner_span = owner_location.span if owner_location is not None else None
         if not _source_precedes(owner, proof):
             failed_ownership = replace(
                 ownership,
@@ -910,19 +1117,10 @@ def _proof_decisions(
         )
         if isinstance(existing, str) and existing.strip():
             existing_score = score_content(
-                NormalizedContent.from_text(proof_matching_text),
-                NormalizedContent.from_text(existing),
+                PreparedStatementContent.from_text(proof_matching_text),
+                PreparedStatementContent.from_text(existing),
             )
-            compatible = passes_completeness_gate(
-                existing_score,
-                min_composite=policy.proof_min_composite,
-                min_recall=policy.proof_min_recall,
-                min_precision=policy.proof_min_precision,
-                min_order=policy.proof_min_order,
-                min_char=policy.proof_min_char,
-                min_length_ratio=policy.proof_min_length_ratio,
-                max_length_ratio=policy.proof_max_length_ratio,
-            )
+            compatible = policy.proof_gate.accepts(existing_score)
             occupied_proof_owners.add(owner_index)
             decisions.append(
                 ProofDecision(
@@ -934,7 +1132,7 @@ def _proof_decisions(
                     else "attachment_conflict",
                     owner_final_index=final_index,
                     location_method=None,
-                    score=existing_score.composite,
+                    score=existing_score.ordered_similarity,
                     reason=(
                         "existing LLM proof is complete"
                         if compatible
@@ -973,12 +1171,12 @@ def _proof_decisions(
                     ownership=ownership,
                     owner_tex_index=owner_index,
                     decision="ambiguous"
-                    if location.reason == "ambiguous_margin"
+                    if location.reason == "ambiguous_tie"
                     else "unmatched",
                     owner_final_index=final_index,
                     location_method=best.candidate.method if best else None,
-                    score=best.scores.composite if best else None,
-                    runner_up_score=location.runner_up.scores.composite
+                    score=best.scores.ordered_similarity if best else None,
+                    runner_up_score=location.runner_up.scores.ordered_similarity
                     if location.runner_up
                     else None,
                     reason=f"proof OCR location abstained: {location.reason}",
@@ -1011,9 +1209,11 @@ def _proof_decisions(
                 location_method=candidate.method,
                 markdown_start_offset=span.start,
                 markdown_end_offset=span.end,
-                score=location.accepted.scores.composite,
+                score=location.accepted.scores.ordered_similarity,
                 runner_up_score=(
-                    location.runner_up.scores.composite if location.runner_up else None
+                    location.runner_up.scores.ordered_similarity
+                    if location.runner_up
+                    else None
                 ),
                 reason=reason,
             )
@@ -1026,24 +1226,29 @@ def _reconcile_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, _CanonicalStatementLocation | None],
+    llm_locations: Mapping[int, CanonicalStatementLocation | None],
     diagnostics: Sequence[str],
     policy: ReconciliationPolicy | None = None,
+    tex_source_trusted: bool = False,
 ) -> ReconciliationResult:
     """Match admitted LLM locations, recover TeX, and attach proofs."""
 
     selected_policy = policy or ReconciliationPolicy()
     llm_rows = _llm_rows(
         statements,
-        markdown_text=markdown_text,
         locations=llm_locations,
     )
+    location_index = build_ocr_location_index(markdown_text)
     if tex_result is None or tex_result.status not in {"available", "partial"}:
-        union, _, statement_locations = _build_union([], llm_rows, markdown_text, False)
+        union, origins, _, statement_locations = _build_union(
+            [], llm_rows, markdown_text, False, location_index
+        )
         return ReconciliationResult(
             statements=tuple(union),
+            statement_text_origins=tuple(origins),
             tex_to_final_index=(),
             statement_decisions=(),
+            fidelity_decisions=(),
             proof_decisions=(),
             diagnostics=tuple(diagnostics),
             statement_locations=tuple(sorted(statement_locations.items())),
@@ -1053,7 +1258,7 @@ def _reconcile_statements(
     tex_rows: list[_TexRow] = []
     for index, statement in enumerate(tex_result.statements):
         matching_text = matching_projection.statement_text(statement)
-        normalized = NormalizedContent.from_text(matching_text)
+        normalized = PreparedStatementContent.from_text(matching_text)
         tex_rows.append(
             _TexRow(
                 position=index,
@@ -1065,13 +1270,22 @@ def _reconcile_statements(
         )
     _claim_exact_matches(tex_rows, llm_rows)
     _claim_fuzzy_matches(tex_rows, llm_rows, selected_policy)
-    location_index = build_ocr_location_index(markdown_text)
+    _plan_fidelity(
+        tex_rows=tex_rows,
+        llm_rows=llm_rows,
+        tex_result=tex_result,
+        markdown_text=markdown_text,
+        source_trusted=tex_source_trusted,
+        policy=selected_policy,
+        location_index=location_index,
+    )
     _plan_recoveries(tex_rows, llm_rows, markdown_text, selected_policy, location_index)
-    union, mapping, statement_locations = _build_union(
+    union, origins, mapping, statement_locations = _build_union(
         tex_rows,
         llm_rows,
         markdown_text,
         selected_policy.automatic_recovery_enabled,
+        location_index,
     )
     proof_decisions, union = _proof_decisions(
         tex_result=tex_result,
@@ -1079,6 +1293,7 @@ def _reconcile_statements(
         llm_rows=llm_rows,
         statements=union,
         mapping=mapping,
+        statement_locations=statement_locations,
         markdown_text=markdown_text,
         policy=selected_policy,
         location_index=location_index,
@@ -1087,10 +1302,20 @@ def _reconcile_statements(
     final_decisions = [
         replace(row.decision, final_index=mapping.get(row.position)) for row in tex_rows
     ]
+    final_fidelity_decisions = [
+        replace(
+            row.fidelity_decision,
+            final_index=mapping.get(row.position),
+        )
+        for row in tex_rows
+        if row.fidelity_decision is not None
+    ]
     return ReconciliationResult(
         statements=tuple(union),
+        statement_text_origins=tuple(origins),
         tex_to_final_index=tuple(sorted(mapping.items())),
         statement_decisions=tuple(final_decisions),
+        fidelity_decisions=tuple(final_fidelity_decisions),
         proof_decisions=tuple(proof_decisions),
         diagnostics=tuple(diagnostics),
         statement_locations=tuple(sorted(statement_locations.items())),
@@ -1104,6 +1329,7 @@ def reconcile_statements(
     tex_result: TexExtractionResult | None,
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
+    tex_source_trusted: bool = False,
 ) -> ReconciliationResult:
     """Validate raw caller offsets, then reconcile in one deterministic pass."""
 
@@ -1119,6 +1345,7 @@ def reconcile_statements(
         llm_locations=locations,
         diagnostics=diagnostics,
         policy=policy,
+        tex_source_trusted=tex_source_trusted,
     )
 
 
@@ -1127,8 +1354,9 @@ def _reconcile_admitted_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, _CanonicalStatementLocation | None],
+    llm_locations: Mapping[int, CanonicalStatementLocation | None],
     policy: ReconciliationPolicy | None = None,
+    tex_source_trusted: bool = False,
 ) -> ReconciliationResult:
     """Reconcile locations already admitted by the live extraction boundary."""
 
@@ -1139,6 +1367,7 @@ def _reconcile_admitted_statements(
         llm_locations=llm_locations,
         diagnostics=(),
         policy=policy,
+        tex_source_trusted=tex_source_trusted,
     )
 
 

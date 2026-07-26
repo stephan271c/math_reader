@@ -4,11 +4,14 @@ from dataclasses import replace
 
 import pytest
 
+from doc_processing.matching.content import ContentMatchScores
+
 from doc_processing.reconciliation.contracts import (
     RECONCILIATION_POLICY_VERSION,
     ProofDecision,
     ReconciliationResult,
     StatementDecision,
+    StatementFidelityDecision,
 )
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
@@ -141,8 +144,23 @@ def _reconciliation_result() -> ReconciliationResult:
     )
     return ReconciliationResult(
         statements=(_statement(0), _statement(1)),  # type: ignore[arg-type]
+        statement_text_origins=("llm", "ocr"),
         tex_to_final_index=((0, 0), (1, 1)),
         statement_decisions=decisions,
+        fidelity_decisions=(
+            StatementFidelityDecision(
+                tex_index=0,
+                tex_id="tex-0",
+                llm_index=0,
+                final_index=0,
+                outcome="equivalent",
+                action="keep_llm",
+                final_text_origin="llm",
+                reason_codes=("fixture",),
+                tex_llm_scores=ContentMatchScores(4, 1, 1, 1),
+                tex_source_tree_hash="fixture-hash",
+            ),
+        ),
         proof_decisions=proofs,
     )
 
@@ -179,6 +197,17 @@ def test_summary_derives_exact_counts_and_compatibility_payload() -> None:
             "unowned": 2,
             "before_owner": 1,
         },
+        "fidelity_counts": {
+            "equivalent": 1,
+            "llm_incomplete_ocr_complete": 0,
+            "ocr_incomplete_tex_complete": 0,
+            "local_content_conflict": 0,
+            "ambiguous": 0,
+            "not_evaluable": 0,
+            "replaced_from_ocr": 0,
+            "replaced_from_tex": 0,
+            "abstained": 0,
+        },
         "reference_projection_totals": {
             "mentions_considered": 8,
             "eligible_statement_edges": 7,
@@ -188,6 +217,7 @@ def test_summary_derives_exact_counts_and_compatibility_payload() -> None:
             "self_targets_dropped": 3,
             "non_statement_targets_dropped": 2,
             "missing_or_excluded_targets": 1,
+            "equation_targets_retained": 0,
         },
     }
     assert summary.reconciliation_event_payload() == {
@@ -205,6 +235,15 @@ def test_summary_derives_exact_counts_and_compatibility_payload() -> None:
         "proof_ambiguous_count": 1,
         "proof_unowned_count": 2,
         "proof_before_owner_rejection_count": 1,
+        "fidelity_equivalent_count": 1,
+        "fidelity_llm_incomplete_ocr_complete_count": 0,
+        "fidelity_ocr_incomplete_tex_complete_count": 0,
+        "fidelity_conflict_count": 0,
+        "fidelity_ambiguous_count": 0,
+        "fidelity_not_evaluable_count": 0,
+        "fidelity_ocr_replacement_count": 0,
+        "fidelity_tex_replacement_count": 0,
+        "fidelity_abstained_count": 0,
     }
     assert summary.reference_projection_event_payload() == {
         "reference_mention_count": 8,

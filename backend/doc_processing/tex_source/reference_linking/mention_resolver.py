@@ -15,6 +15,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
     normalize_source_label_key,
 )
+from doc_processing.references.equation_locator import canonical_equation_label
 
 from .mention_contracts import ReferenceMention
 from .contracts import (
@@ -289,7 +290,7 @@ def resolve_reference_mention(
 
     equation_labels = mention.equation_labels
     if equation_labels:
-        eq_label = normalize_reference_label_canonical(equation_labels[0])
+        eq_label = canonical_equation_label(equation_labels[0])
         if eq_label:
             # Equation-number mentions first try statement-owned equations, then
             # standalone TeX equation candidates, then aux number-to-label links.

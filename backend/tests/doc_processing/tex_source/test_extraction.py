@@ -12,6 +12,10 @@ from doc_processing.tex_source.latex_parser import statement_extraction
 from doc_processing.tex_source.latex_utils.references import bibliography
 import doc_processing.tex_source.source_graph as source_graph_module
 from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.statements.types import (
+    CANONICAL_STATEMENT_TYPES,
+    TYPE_ALIASES,
+)
 from doc_processing.tex_source import (
     AuxCompilationResult,
     TEX_EXTRACTION_SCHEMA_VERSION,
@@ -21,6 +25,7 @@ from doc_processing.tex_source import (
     select_source_graph,
 )
 from doc_processing.tex_source.extraction import _unavailable_result
+from doc_processing.tex_source.contracts import proof_owner_type_is_compatible
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
@@ -36,6 +41,92 @@ class FakeAuxCompiler:
         self.received = source_root
         self.calls.append(self.received)
         return self.result
+
+
+@pytest.mark.parametrize("canonical_type", CANONICAL_STATEMENT_TYPES)
+def test_visible_proof_owner_titles_accept_every_canonical_statement_type(
+    tmp_path: Path,
+    canonical_type: str,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        f"\\begin{{{canonical_type}}}\\label{{named}}Named."
+        f"\\end{{{canonical_type}}}"
+        f"\\begin{{{canonical_type}}}\\label{{adjacent}}Adjacent."
+        f"\\end{{{canonical_type}}}"
+        f"\\begin{{proof}}[Proof of {canonical_type.title()} 4.2]"
+        "Proof body.\\end{proof}",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            label_to_display_number={"named": "4.2", "adjacent": "4.3"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    ownership = result.proof_candidates[0].ownership
+
+    assert ownership.status == "resolved"
+    assert ownership.claim_kind == "visible"
+    assert ownership.claim_type == canonical_type
+    assert ownership.owner_statement_id == result.statements[0].tex_id
+
+
+@pytest.mark.parametrize(
+    "alias",
+    sorted(set(TYPE_ALIASES) - set(CANONICAL_STATEMENT_TYPES)),
+)
+def test_visible_proof_owner_titles_reject_statement_type_aliases(
+    tmp_path: Path,
+    alias: str,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        "\\begin{theorem}\\label{named}Named.\\end{theorem}"
+        "\\begin{theorem}\\label{adjacent}Adjacent.\\end{theorem}"
+        f"\\begin{{proof}}[Proof of {alias.title()} 4.2]"
+        "Proof body.\\end{proof}",
+        encoding="utf-8",
+    )
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            label_to_display_number={"named": "4.2", "adjacent": "4.3"},
+        )
+    )
+
+    ownership = (
+        extract_tex_directory(tmp_path, aux_compiler=compiler)
+        .proof_candidates[0]
+        .ownership
+    )
+
+    assert ownership.claim_kind != "visible"
+    assert ownership.raw_claim is None
+
+
+def test_proof_owner_type_compatibility_is_exact_except_theorem_claim() -> None:
+    assert all(
+        proof_owner_type_is_compatible(
+            claim_type=canonical_type,
+            owner_type=canonical_type,
+        )
+        for canonical_type in CANONICAL_STATEMENT_TYPES
+    )
+    assert proof_owner_type_is_compatible(
+        claim_type="theorem",
+        owner_type="claim",
+    )
+    assert not proof_owner_type_is_compatible(
+        claim_type="claim",
+        owner_type="theorem",
+    )
+    assert not proof_owner_type_is_compatible(
+        claim_type="lemma",
+        owner_type="claim",
+    )
 
 
 def _tex_result(**overrides: object) -> TexExtractionResult:
