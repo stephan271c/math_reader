@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
@@ -210,20 +210,47 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
     return labels
 
 
-def extract_programmatic_references(
-    statement: dict[str, Any],
-) -> list[ProgrammaticReferencePayload]:
-    """Extract comparable references from statement text while dropping self refs.
+def _located_extracted_references(
+    text: str,
+    extracted_refs: list[dict[str, Any]],
+) -> list[tuple[int, int, dict[str, Any]]]:
+    """Locate repeated raw mentions without collapsing equal surface strings."""
+    raw_occurrences: dict[str, list[int]] = {}
+    raw_cursors: dict[str, int] = {}
+    located: list[tuple[int, int, dict[str, Any]]] = []
+    for construction_index, raw_ref in enumerate(extracted_refs):
+        raw = raw_ref.get("raw")
+        if not isinstance(raw, str) or not raw:
+            located.append(
+                (len(text) + construction_index, construction_index, raw_ref)
+            )
+            continue
+        if raw not in raw_occurrences:
+            raw_occurrences[raw] = [
+                match.start() for match in re.finditer(re.escape(raw), text)
+            ]
+        occurrence = raw_cursors.get(raw, 0)
+        positions = raw_occurrences[raw]
+        position = (
+            positions[min(occurrence, len(positions) - 1)]
+            if positions
+            else len(text) + construction_index
+        )
+        raw_cursors[raw] = occurrence + 1
+        located.append((position, construction_index, raw_ref))
+    return sorted(located)
 
-    The persisted programmatic payload is intentionally narrower than the raw
-    extractor output: only validated fields plus comparison identities survive,
-    and references to the current statement/equations are not audit evidence.
-    """
+
+def _extract_programmatic_references(
+    statement: dict[str, Any],
+    *,
+    preserve_occurrences: bool,
+) -> list[ProgrammaticReferencePayload] | list[dict[str, Any]]:
     own_type, own_labels = _statement_self_identity(statement)
     own_equations = _statement_self_equations(statement)
 
-    refs: list[ProgrammaticReferencePayload] = []
-    seen: set[tuple[str, str, str | None, str]] = set()
+    refs: list[ProgrammaticReferencePayload] | list[dict[str, Any]] = []
+    seen: set[tuple[object, ...]] = set()
     for source_field in ("statement", "proof"):
         text = statement.get(source_field)
         if not isinstance(text, str) or not text.strip():
@@ -234,7 +261,15 @@ def extract_programmatic_references(
         )
         extracted_refs.extend(_extract_semantic_locator_references_from_text(text))
 
-        for raw_ref in extracted_refs:
+        located_refs = (
+            _located_extracted_references(text, extracted_refs)
+            if preserve_occurrences
+            else [
+                (construction_index, construction_index, raw_ref)
+                for construction_index, raw_ref in enumerate(extracted_refs)
+            ]
+        )
+        for source_position, _construction_index, raw_ref in located_refs:
             if not isinstance(raw_ref, dict):
                 continue
 
@@ -266,7 +301,7 @@ def extract_programmatic_references(
             if filtered_identities:
                 ref_copy["comparison_identities"] = filtered_identities
 
-            dedupe_key = (
+            legacy_dedupe_key: tuple[object, ...] = (
                 str(ref_copy.get("kind") or ""),
                 str(ref_copy.get("raw") or ""),
                 ref_copy.get("citation")
@@ -274,14 +309,49 @@ def extract_programmatic_references(
                 else None,
                 source_field,
             )
+            dedupe_key = (
+                (*legacy_dedupe_key, source_position)
+                if preserve_occurrences
+                else legacy_dedupe_key
+            )
             if dedupe_key in seen:
                 continue
             seen.add(dedupe_key)
             programmatic_ref = _as_programmatic_reference_payload(ref_copy)
             if programmatic_ref is not None:
-                refs.append(programmatic_ref)
+                if preserve_occurrences:
+                    relation_ref = dict(programmatic_ref)
+                    relation_ref["_relation_source_position"] = source_position
+                    cast_refs = cast(list[dict[str, Any]], refs)
+                    cast_refs.append(relation_ref)
+                else:
+                    cast_refs = cast(list[ProgrammaticReferencePayload], refs)
+                    cast_refs.append(programmatic_ref)
 
     return refs
 
 
-__all__ = ["extract_programmatic_references"]
+def extract_programmatic_references(
+    statement: dict[str, Any],
+) -> list[ProgrammaticReferencePayload]:
+    """Extract the frozen legacy audit payload while dropping self references."""
+    return cast(
+        list[ProgrammaticReferencePayload],
+        _extract_programmatic_references(statement, preserve_occurrences=False),
+    )
+
+
+def extract_programmatic_references_for_relation_audit(
+    statement: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Extract V2 inputs with field-local source positions and duplicate mentions."""
+    return cast(
+        list[dict[str, Any]],
+        _extract_programmatic_references(statement, preserve_occurrences=True),
+    )
+
+
+__all__ = [
+    "extract_programmatic_references",
+    "extract_programmatic_references_for_relation_audit",
+]

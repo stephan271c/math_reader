@@ -24,6 +24,7 @@ from doc_processing.references.identity import (
 
 
 ReferenceOrigin = Literal["structured", "programmatic"]
+RelationSourceField = Literal["structured", "statement", "proof"]
 ProgrammaticReferenceKind = Literal["absolute", "relative", "semantic"]
 ProgrammaticReferenceSourceField = Literal["statement", "proof"]
 StructuredReferenceValidationState = Literal[
@@ -104,6 +105,27 @@ class ComparableReferenceEntryPayload(TypedDict, total=False):
     locator: str
     citation_items: list[str]
     source_field: str
+
+
+class RelationComparableReferenceEntryPayload(TypedDict, total=False):
+    """One relation occurrence with a single stable source ordinal.
+
+    ``locator`` is the canonical locator. ``raw_locator`` preserves the observed
+    surface. Statement ownership belongs to the enclosing audit provenance, so
+    it is intentionally not repeated on every occurrence.
+    """
+
+    origin: Required[ReferenceOrigin]
+    raw: Required[str]
+    raw_locator: Required[str | None]
+    category: Required[str]
+    signature: Required[str]
+    normalized_identity: Required[str]
+    source_field: Required[RelationSourceField]
+    occurrence_index: Required[int]
+    statement_type: str
+    locator: str
+    citation_items: list[str]
 
 
 class ReferenceMismatchRecordPayload(TypedDict, total=False):
@@ -652,6 +674,202 @@ def to_programmatic_comparable_entries(
     return to_identity_comparable_entries(carriers, origin="programmatic")
 
 
+def _explicit_mention_position(ref: Mapping[str, Any]) -> int | None:
+    for field_name in (
+        "mention_position",
+        "source_position",
+        "char_start",
+        "start_offset",
+    ):
+        value = ref.get(field_name)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
+
+
+def _raw_locator_for_relation(
+    ref: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    *,
+    identity_index: int,
+) -> str | None:
+    category = identity.get("category")
+    if category == "equation":
+        equation_labels = ref.get("equation_labels") or ref.get("_equation_labels")
+        if isinstance(equation_labels, list) and identity_index < len(equation_labels):
+            candidate = equation_labels[identity_index]
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate
+    for field_name in (
+        "target",
+        "parsed_statement_number",
+        "_parsed_label",
+        "citation_locator",
+        "citation_statement_number",
+        "locator",
+    ):
+        candidate = ref.get(field_name)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    locator = identity.get("locator")
+    return locator if isinstance(locator, str) and locator.strip() else None
+
+
+def _relation_entry(
+    *,
+    entry: ComparableReferenceEntryPayload,
+    ref: Mapping[str, Any],
+    identity_index: int,
+    occurrence_index: int,
+) -> RelationComparableReferenceEntryPayload:
+    relation_entry = cast(RelationComparableReferenceEntryPayload, dict(entry))
+    relation_entry["raw_locator"] = _raw_locator_for_relation(
+        ref,
+        entry,
+        identity_index=identity_index,
+    )
+    relation_entry["source_field"] = cast(
+        RelationSourceField,
+        entry.get("source_field") or "structured",
+    )
+    relation_entry["occurrence_index"] = occurrence_index
+    return relation_entry
+
+
+def relation_comparable_entries_from_structured_validations(
+    validations: list[StructuredReferenceValidationPayload],
+) -> list[RelationComparableReferenceEntryPayload]:
+    """Preserve structured list/group order for the relation-policy audit."""
+    entries: list[RelationComparableReferenceEntryPayload] = []
+    occurrence_index = 0
+    for group_index, validation in enumerate(validations):
+        ref = validation["reference"]
+        if "comparison_identities" in ref:
+            identities = validate_reference_identity_payloads(
+                ref["comparison_identities"],
+                context=f"structured relation reference {group_index}",
+            )
+        else:
+            identities = _structured_comparable_identities(ref)
+        ordered_entries = [
+            _comparison_entry(ref=ref, identity=identity, origin="structured")
+            for identity in identities
+        ]
+        for identity_index, entry in enumerate(ordered_entries):
+            relation_entry = _relation_entry(
+                entry=entry,
+                ref=ref,
+                identity_index=identity_index,
+                occurrence_index=occurrence_index,
+            )
+            if len(ordered_entries) > 1:
+                relation_entry["raw_locator"] = entry.get("locator")
+            entries.append(relation_entry)
+            occurrence_index += 1
+    return entries
+
+
+def to_relation_structured_comparable_entries(
+    refs: list[Mapping[str, Any]],
+) -> list[RelationComparableReferenceEntryPayload]:
+    validations = validate_structured_references_for_audit(
+        refs,
+        context="structured reference",
+    )
+    return relation_comparable_entries_from_structured_validations(validations)
+
+
+def _programmatic_mention_position(
+    ref: Mapping[str, Any],
+    *,
+    source_texts: Mapping[str, str] | None,
+    search_offsets: dict[tuple[str, str], int],
+    fallback: int,
+) -> int:
+    explicit = _explicit_mention_position(ref)
+    if explicit is not None:
+        return explicit
+    source_field = ref.get("source_field")
+    raw = ref.get("raw")
+    if (
+        source_texts is None
+        or not isinstance(source_field, str)
+        or not isinstance(raw, str)
+        or not raw
+    ):
+        return fallback
+    text = source_texts.get(source_field)
+    if not isinstance(text, str):
+        return fallback
+    key = (source_field, raw)
+    start = search_offsets.get(key, 0)
+    found = text.find(raw, start)
+    if found < 0:
+        found = text.find(raw)
+    if found < 0:
+        return fallback
+    search_offsets[key] = found + max(len(raw), 1)
+    return found
+
+
+def to_relation_programmatic_comparable_entries(
+    refs: list[Mapping[str, Any]],
+    *,
+    source_texts: Mapping[str, str] | None = None,
+) -> list[RelationComparableReferenceEntryPayload]:
+    """Project extracted refs without replacing mention order with locator order."""
+    drafts: list[
+        tuple[int, int, int, int, RelationComparableReferenceEntryPayload]
+    ] = []
+    search_offsets: dict[tuple[str, str], int] = {}
+    for group_index, ref in enumerate(refs):
+        ref_payload = validate_programmatic_reference_payload(
+            ref,
+            context=f"programmatic reference {group_index}",
+        )
+        identities = ref_payload.get("comparison_identities")
+        if identities is None:
+            identity_ref = dict(ref_payload)
+            annotate_programmatic_reference_identity(identity_ref)
+            identities = to_programmatic_reference_identities(identity_ref)
+        mention_position = _programmatic_mention_position(
+            ref,
+            source_texts=source_texts,
+            search_offsets=search_offsets,
+            fallback=group_index,
+        )
+        for identity_index, identity in enumerate(identities):
+            entry = _comparison_entry(
+                ref=ref_payload,
+                identity=identity,
+                origin="programmatic",
+            )
+            relation_entry = _relation_entry(
+                entry=entry,
+                ref=ref,
+                identity_index=identity_index,
+                occurrence_index=0,
+            )
+            if len(identities) > 1:
+                relation_entry["raw_locator"] = identity.get("locator")
+            source_field = str(relation_entry["source_field"])
+            drafts.append(
+                (
+                    {"statement": 0, "proof": 1}.get(source_field, 2),
+                    mention_position,
+                    group_index,
+                    identity_index,
+                    relation_entry,
+                )
+            )
+
+    drafts.sort(key=lambda item: item[:4])
+    entries = [item[4] for item in drafts]
+    for occurrence_index, entry in enumerate(entries):
+        entry["occurrence_index"] = occurrence_index
+    return entries
+
+
 def expand_comparable_entries(
     refs: list[Mapping[str, Any]], *, origin: ReferenceOrigin
 ) -> list[ComparableReferenceEntryPayload]:
@@ -714,15 +932,19 @@ __all__ = [
     "ReferenceIdentityPayload",
     "ReferenceMismatchRecordPayload",
     "ReferenceOrigin",
+    "RelationComparableReferenceEntryPayload",
     "StructuredReferenceValidationPayload",
     "StructuredReferenceValidationState",
     "annotate_programmatic_reference_identity",
     "build_mismatch_record",
     "expand_comparable_entries",
     "structured_comparable_entries_from_validations",
+    "relation_comparable_entries_from_structured_validations",
     "to_identity_comparable_entries",
     "to_programmatic_comparable_entries",
     "to_programmatic_reference_identities",
+    "to_relation_programmatic_comparable_entries",
+    "to_relation_structured_comparable_entries",
     "to_structured_comparable_entries",
     "validate_programmatic_reference_payload",
     "validate_reference_identity_payload",

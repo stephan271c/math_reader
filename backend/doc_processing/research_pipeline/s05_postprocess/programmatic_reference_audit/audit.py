@@ -10,18 +10,23 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
-from .audit_config import (
-    ReferenceFuzzyConfig,
-)
+from .audit_config import ReferenceFuzzyConfig, ReferenceRelationConfig
 from .comparable_entries import (
     ComparableReferenceEntryPayload,
     ProgrammaticReferencePayload,
     ReferenceMismatchRecordPayload,
+    RelationComparableReferenceEntryPayload,
     StructuredReferenceValidationPayload,
     build_mismatch_record,
+    relation_comparable_entries_from_structured_validations,
     structured_comparable_entries_from_validations,
+    to_relation_programmatic_comparable_entries,
     to_programmatic_comparable_entries,
     validate_structured_references_for_audit,
+)
+from .locator_relations import (
+    ReferenceRelationAuditPayload,
+    audit_reference_locator_relations,
 )
 from .locator_matching import (
     LocatorCandidateEdge,
@@ -33,6 +38,7 @@ from .locator_matching import (
 )
 from .semantic_extraction import (
     extract_programmatic_references,
+    extract_programmatic_references_for_relation_audit,
 )
 
 
@@ -78,6 +84,24 @@ def audit_comparable_reference_entries(
         exact_match_total=exact_matches,
         same_locator_wrong_type_mismatches=wrong_type,
         fuzzy_config=fuzzy_config,
+    )
+
+
+def audit_comparable_reference_entries_v2(
+    structured_entries: list[RelationComparableReferenceEntryPayload],
+    programmatic_entries: list[RelationComparableReferenceEntryPayload],
+    config: ReferenceRelationConfig | None = None,
+    *,
+    input_provenance: Mapping[str, object] | None = None,
+    label_set_provenance: Mapping[str, object] | None = None,
+) -> ReferenceRelationAuditPayload:
+    """Run the named-relation policy; non-exact suggestions stay one-sided."""
+    return audit_reference_locator_relations(
+        structured_entries,
+        programmatic_entries,
+        config,
+        input_provenance=input_provenance,
+        label_set_provenance=label_set_provenance,
     )
 
 
@@ -204,6 +228,55 @@ def audit_references_for_statement(
     )
 
 
+def audit_references_for_statement_v2(
+    statement: dict[str, Any],
+    structured_refs: list[Mapping[str, Any]],
+    config: ReferenceRelationConfig | None = None,
+    *,
+    statement_position: int,
+    input_provenance: Mapping[str, object] | None = None,
+    label_set_provenance: Mapping[str, object] | None = None,
+) -> tuple[list[dict[str, Any]], ReferenceRelationAuditPayload]:
+    """Extract occurrence-preserving mentions and run the V2 research audit."""
+    if (
+        not isinstance(statement_position, int)
+        or isinstance(statement_position, bool)
+        or statement_position < 0
+    ):
+        raise ValueError("relation audit requires a non-negative statement_position")
+    validations = validate_structured_references_for_audit(
+        structured_refs,
+        context="structured_refs",
+    )
+    structured_entries = relation_comparable_entries_from_structured_validations(
+        validations
+    )
+    programmatic_refs = extract_programmatic_references_for_relation_audit(statement)
+    source_texts = {
+        field_name: value
+        for field_name in ("statement", "proof")
+        if isinstance((value := statement.get(field_name)), str)
+    }
+    programmatic_entries = to_relation_programmatic_comparable_entries(
+        programmatic_refs,
+        source_texts=source_texts,
+    )
+    provenance: dict[str, object] = {
+        "source": "statement_structured_and_text_extraction",
+        "statement_position": statement_position,
+    }
+    if input_provenance:
+        provenance.update(input_provenance)
+    audit = audit_comparable_reference_entries_v2(
+        structured_entries,
+        programmatic_entries,
+        config,
+        input_provenance=provenance,
+        label_set_provenance=label_set_provenance,
+    )
+    return programmatic_refs, audit
+
+
 def build_reference_audit_attachment(
     statement: dict[str, Any],
     structured_refs: list[Mapping[str, Any]],
@@ -298,9 +371,12 @@ __all__ = [
     "AUDIT_STAT_FIELDS",
     "ReferenceAuditAttachmentPayload",
     "ReferenceAuditPayload",
+    "ReferenceRelationAuditPayload",
     "attach_reference_audits_to_statements",
     "audit_comparable_reference_entries",
+    "audit_comparable_reference_entries_v2",
     "audit_references_for_statement",
+    "audit_references_for_statement_v2",
     "build_reference_audit_attachment",
     "fold_reference_audit_totals",
     "new_reference_audit_totals",
