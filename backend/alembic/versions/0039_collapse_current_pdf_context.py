@@ -28,6 +28,7 @@ _LEGACY_BASELINE_KEYS = frozenset(
         "initialCurrentPdfPage",
     }
 )
+_LEGACY_UNVERSIONED_BASELINE_KEYS = _LEGACY_BASELINE_KEYS - {"schemaVersion"}
 _PROJECT_DOCUMENTS_KEYS = frozenset(
     {"total_count", "rendered_count", "truncated", "items"}
 )
@@ -61,6 +62,7 @@ _LEGACY_PAGE_MAPPING_KEYS = frozenset(
         "confidence",
     }
 )
+_LEGACY_PAGE_MAPPING_METHODS = frozenset({"alignment", "selection_alignment"})
 _LEGACY_READING_POSITION_KEYS = frozenset({"current_pdf_name", "document_id"})
 _LEGACY_READING_POSITION_METADATA_KEYS = frozenset(
     {"reading_position", "current_pdf_page"}
@@ -88,11 +90,14 @@ def _require_exact_keys(
 def _validate_legacy_baseline(baseline: object) -> dict[str, Any]:
     if not isinstance(baseline, dict):
         raise RuntimeError("stored chat context baseline is not an object")
-    _require_exact_keys(
-        baseline,
-        _LEGACY_BASELINE_KEYS,
-        context="stored chat context baseline",
-    )
+    if frozenset(baseline) == _LEGACY_UNVERSIONED_BASELINE_KEYS:
+        baseline = {**baseline, "schemaVersion": 1}
+    else:
+        _require_exact_keys(
+            baseline,
+            _LEGACY_BASELINE_KEYS,
+            context="stored chat context baseline",
+        )
     if type(baseline["schemaVersion"]) is not int or baseline["schemaVersion"] != 1:
         raise RuntimeError("unsupported stored chat context baseline")
 
@@ -196,7 +201,7 @@ def _new_page(raw_page: object, outer_document_id: object) -> dict[str, Any] | N
             and _is_strict_int(end_line)
             and start_line >= 1
             and end_line >= start_line
-            and mapping_method == "alignment"
+            and mapping_method in _LEGACY_PAGE_MAPPING_METHODS
             and isinstance(confidence, str)
             and confidence in {"high", "medium"}
         ):

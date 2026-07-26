@@ -150,6 +150,79 @@ def test_current_pdf_context_collapse_migration_rewrites_canonical_rows(
     assert message_metadata == {"current_pdf": current_pdf}
 
 
+def test_current_pdf_context_collapse_migration_rewrites_historical_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "historical-current-pdf-collapse.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, "0038_index_submitted_selection_chat_anchors")
+        project_id = uuid4()
+        thread_id = uuid4()
+        document_id = str(uuid4())
+        projects, threads, _ = _legacy_tables()
+        with engine.begin() as connection:
+            connection.execute(projects.insert().values(id=project_id, name="Project"))
+            connection.execute(
+                threads.insert().values(
+                    id=thread_id,
+                    project_id=project_id,
+                    title="Historical thread",
+                    metadata_json={
+                        "context_baseline": {
+                            "projectDocuments": {
+                                "total_count": 0,
+                                "rendered_count": 0,
+                                "truncated": False,
+                                "items": [],
+                            },
+                            "projectDocumentSnapshots": [],
+                            "initialCurrentPdfName": "Paper.pdf",
+                            "initialCurrentPdfDocumentId": document_id,
+                            "initialCurrentPdfPage": {
+                                "document_id": document_id,
+                                "page_index": 4,
+                                "page_number": 5,
+                                "markdown_start_line": 21,
+                                "markdown_end_line": 30,
+                                "mapping_method": "selection_alignment",
+                                "confidence": "high",
+                            },
+                        }
+                    },
+                )
+            )
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            thread_metadata = connection.scalar(
+                select(threads.c.metadata_json).where(threads.c.id == thread_id)
+            )
+
+    assert thread_metadata == {
+        "context_baseline": {
+            "schemaVersion": 3,
+            "projectDocumentSnapshots": [],
+            "initialCurrentPdf": {
+                "name": "Paper.pdf",
+                "document_id": document_id,
+                "page": {
+                    "page_index": 4,
+                    "markdown_window": {
+                        "start_line": 21,
+                        "end_line": 30,
+                        "confidence": "high",
+                    },
+                },
+            },
+        }
+    }
+
+
 @pytest.mark.parametrize(
     "optional_mapping",
     [
