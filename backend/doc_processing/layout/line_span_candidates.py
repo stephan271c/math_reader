@@ -8,7 +8,10 @@ from .layout_region_helpers import (
     sorted_top_line_span_candidates,
     upsert_best_line_span_candidate,
 )
-from .layout_region_types import CandidateLine, LineSpanCandidate
+from .layout_region_types import (
+    CandidateLine,
+    LineSpanCandidate,
+)
 from .line_match_modes import (
     LineFuzzyCandidateMode,
 )
@@ -19,7 +22,7 @@ from doc_processing.matching.tokens import (
 )
 
 # ---------------------------------------------------------------------------
-# Candidate policy
+# Candidate generation
 # ---------------------------------------------------------------------------
 #
 # Ordinary block-window alignment emits exact, fuzzy, and compact candidates.
@@ -337,19 +340,13 @@ def _variant_span_candidates(
     return sorted_top_line_span_candidates(by_span.values())
 
 
-def line_span_candidates_for_window(
+def _line_candidates(
     line: CandidateLine,
     *,
     line_offset: int,
     token_window: TokenWindow,
-    include_gapped_edge: bool = False,
+    include_gapped_edge: bool,
 ) -> list[LineSpanCandidate]:
-    """Generate line-to-markdown token candidates for a bounded OCR window.
-
-    Ordinary block-window alignment tries exact, fuzzy, and compact candidates.
-    Later fragment-splitting passes may opt into gapped-edge candidates because
-    geometry and earlier anchors have already narrowed the search window.
-    """
     if not token_window.has_tokens:
         return []
 
@@ -358,7 +355,6 @@ def line_span_candidates_for_window(
         return []
 
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
-
     for mode, variant_tokens, _token_count in variants:
         for candidate in _variant_span_candidates(
             line=line,
@@ -385,3 +381,26 @@ def line_span_candidates_for_window(
             upsert_best_line_span_candidate(by_span, candidate)
 
     return sorted_top_line_span_candidates(by_span.values())
+
+
+def line_span_candidates_for_window(
+    line: CandidateLine,
+    *,
+    line_offset: int,
+    token_window: TokenWindow,
+    include_gapped_edge: bool = False,
+) -> list[LineSpanCandidate]:
+    """Generate scored line-to-Markdown candidates for a bounded token window."""
+    return _line_candidates(
+        line,
+        line_offset=line_offset,
+        token_window=token_window,
+        include_gapped_edge=include_gapped_edge,
+    )
+
+
+__all__ = [
+    "compact_line_span_candidates",
+    "gapped_edge_line_span_candidates",
+    "line_span_candidates_for_window",
+]

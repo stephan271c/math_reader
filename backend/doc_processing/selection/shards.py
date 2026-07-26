@@ -13,16 +13,47 @@ from dataclasses import InitVar, dataclass, field as dataclass_field
 import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+)
 from doc_processing.layout.pdf_line_index import PdfPageMetaPayload
-from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.layout_region_types import (
+    ContextEnvelopeKind,
+    LineRegion,
+    PdfRegion,
+)
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceHashesJson,
 )
 from doc_processing.text_spans import SpanOverlapIndex
 
-ALIGNMENT_VERSION = 8
-ALIGNMENT_SHARD_VERSION = 3
+ALIGNMENT_VERSION = 12
+ALIGNMENT_SHARD_VERSION = 6
+
+_ALIGNMENT_FRAGMENT_PROVENANCE_STAGES = frozenset(
+    {
+        "direct_or_compact_evidence",
+        "fuzzy_or_approximate_evidence",
+        "gapped_edge_recovery",
+        "anchored_interpolation",
+        "unanchored_interpolation",
+        "final_multiline_split",
+    }
+)
+_CONTEXT_ENVELOPE_KINDS = frozenset(
+    {
+        "core",
+        "containing_sentence",
+        "adjacent_sentences",
+        "formula_environment",
+        "ocr_block",
+    }
+)
 
 
 class AlignmentShardInvariantError(ValueError):
@@ -34,10 +65,22 @@ class AlignmentMarkdownOffsetsJson(TypedDict):
     end: int
 
 
+class AlignmentFragmentProvenanceJson(TypedDict):
+    stages: list[str]
+    unanchored_interpolation: bool
+
+
+class AlignmentFragmentContextJson(TypedDict):
+    core_markdown_offsets: AlignmentMarkdownOffsetsJson
+    envelope_kind: ContextEnvelopeKind
+
+
 class AlignmentFragmentJson(TypedDict):
     text: NotRequired[str]
     markdown_offsets: NotRequired[AlignmentMarkdownOffsetsJson]
     sentence_indices: NotRequired[list[int]]
+    provenance: NotRequired[AlignmentFragmentProvenanceJson]
+    context: NotRequired[AlignmentFragmentContextJson]
 
 
 class AlignmentLineJson(TypedDict):
@@ -57,12 +100,17 @@ class AlignmentBuildSummaryJson(TypedDict):
 
 
 class AlignmentPageShardJson(TypedDict):
+    version: int
     source_alignment_version: int
+    alignment_policy_id: str
+    alignment_policy_provenance_version: int
+    alignment_policy_implementation_version: str
+    normalization_profile_id: str
+    pdf_line_index_version: int
     source_hashes: AlignmentSourceHashesJson
     page_index: int
     page: PdfPageMetaPayload
     lines: list[AlignmentLineJson]
-    version: NotRequired[int]
     document_id: NotRequired[str]
     build_summary: NotRequired[AlignmentBuildSummaryJson]
 
@@ -79,6 +127,9 @@ class AlignmentFragmentReadModel:
     markdown_start: int | None
     markdown_end: int | None
     sentence_indices: tuple[int, ...]
+    core_markdown_start: int | None = None
+    core_markdown_end: int | None = None
+    envelope_kind: ContextEnvelopeKind | None = None
 
     def __post_init__(self) -> None:
         if self.text is not None and not isinstance(self.text, str):
@@ -108,6 +159,32 @@ class AlignmentFragmentReadModel:
             raise AlignmentShardInvariantError(
                 "AlignmentFragmentReadModel.sentence_indices must contain only integers"
             )
+        context_values = (
+            self.core_markdown_start,
+            self.core_markdown_end,
+            self.envelope_kind,
+        )
+        if any(value is not None for value in context_values):
+            if any(value is None for value in context_values):
+                raise AlignmentShardInvariantError(
+                    "AlignmentFragmentReadModel context fields must be set together"
+                )
+            assert self.markdown_start is not None and self.markdown_end is not None
+            assert self.core_markdown_start is not None
+            assert self.core_markdown_end is not None
+            if not (
+                self.markdown_start
+                <= self.core_markdown_start
+                < self.core_markdown_end
+                <= self.markdown_end
+            ):
+                raise AlignmentShardInvariantError(
+                    "AlignmentFragmentReadModel core must be contained by its envelope"
+                )
+            if self.envelope_kind not in _CONTEXT_ENVELOPE_KINDS:
+                raise AlignmentShardInvariantError(
+                    "AlignmentFragmentReadModel envelope_kind is invalid"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,6 +629,16 @@ def _hydrate_current_page_shard_lines(
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} alignment_json must be a mapping"
         )
+    shard_version = shard.get("version")
+    _require_non_bool_int(
+        shard_version,
+        f"current alignment page {page_index} alignment_json.version",
+    )
+    if shard_version != ALIGNMENT_SHARD_VERSION:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} alignment_json.version "
+            f"must be {ALIGNMENT_SHARD_VERSION}"
+        )
     version = shard.get("source_alignment_version")
     _require_non_bool_int(
         version,
@@ -561,6 +648,46 @@ def _hydrate_current_page_shard_lines(
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} alignment_json.source_alignment_version "
             f"must be {ALIGNMENT_VERSION}"
+        )
+    policy_value = shard.get("alignment_policy_id")
+    if policy_value != ALIGNMENT_POLICY_ID:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} "
+            "alignment_json.alignment_policy_id must identify the canonical strategy"
+        )
+    policy_provenance_version = shard.get("alignment_policy_provenance_version")
+    _require_non_bool_int(
+        policy_provenance_version,
+        f"current alignment page {page_index} "
+        "alignment_json.alignment_policy_provenance_version",
+    )
+    if policy_provenance_version != ALIGNMENT_POLICY_PROVENANCE_VERSION:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} "
+            "alignment_json.alignment_policy_provenance_version "
+            f"must be {ALIGNMENT_POLICY_PROVENANCE_VERSION}"
+        )
+    implementation_version = shard.get("alignment_policy_implementation_version")
+    if implementation_version != ALIGNMENT_POLICY_IMPLEMENTATION_VERSION:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} "
+            "alignment_json.alignment_policy_implementation_version is stale"
+        )
+    normalization_profile_id = shard.get("normalization_profile_id")
+    if normalization_profile_id != ALIGNMENT_NORMALIZATION_PROFILE_ID:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} "
+            "alignment_json.normalization_profile_id is stale"
+        )
+    pdf_line_index_version = shard.get("pdf_line_index_version")
+    _require_non_bool_int(
+        pdf_line_index_version,
+        f"current alignment page {page_index} alignment_json.pdf_line_index_version",
+    )
+    if pdf_line_index_version != PDF_LINE_INDEX_VERSION:
+        raise AlignmentShardInvariantError(
+            f"current alignment page {page_index} "
+            f"alignment_json.pdf_line_index_version must be {PDF_LINE_INDEX_VERSION}"
         )
     shard_hashes = shard.get("source_hashes")
     if shard_hashes != source_hashes.as_alignment_json():
@@ -748,6 +875,19 @@ def _parse_alignment_fragment_read_models(
             else None
         )
         text = item.get("text")
+        if "provenance" in item:
+            _validate_fragment_provenance(
+                item["provenance"],
+                context=f"{fragment_context}.provenance",
+                error_cls=error_cls,
+            )
+        context = _parse_fragment_context(
+            item.get("context"),
+            envelope_offsets=offsets,
+            context=f"{fragment_context}.context",
+            markdown_text=markdown_text,
+            error_cls=error_cls,
+        )
         try:
             fragments.append(
                 AlignmentFragmentReadModel(
@@ -759,11 +899,68 @@ def _parse_alignment_fragment_read_models(
                         f"{fragment_context}.sentence_indices",
                         error_cls=error_cls,
                     ),
+                    core_markdown_start=(context[0] if context is not None else None),
+                    core_markdown_end=(context[1] if context is not None else None),
+                    envelope_kind=(context[2] if context is not None else None),
                 )
             )
         except AlignmentShardInvariantError as exc:
             raise error_cls(f"{fragment_context}: {exc}") from exc
     return tuple(fragments)
+
+
+def _parse_fragment_context(
+    value: object,
+    *,
+    envelope_offsets: tuple[int, int] | None,
+    context: str,
+    markdown_text: str | None,
+    error_cls: type[ValueError],
+) -> tuple[int, int, ContextEnvelopeKind] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise error_cls(f"{context} must be a mapping.")
+    if envelope_offsets is None:
+        raise error_cls(f"{context} requires envelope markdown offsets.")
+    core = _parse_fragment_offsets(
+        value.get("core_markdown_offsets"),
+        f"{context}.core_markdown_offsets",
+        markdown_text=markdown_text,
+        error_cls=error_cls,
+    )
+    if not (envelope_offsets[0] <= core[0] < core[1] <= envelope_offsets[1]):
+        raise error_cls(f"{context} core must be contained by markdown_offsets.")
+    envelope_kind = value.get("envelope_kind")
+    if envelope_kind not in _CONTEXT_ENVELOPE_KINDS:
+        raise error_cls(f"{context}.envelope_kind is invalid.")
+    return cast(
+        tuple[int, int, ContextEnvelopeKind],
+        (core[0], core[1], envelope_kind),
+    )
+
+
+def _validate_fragment_provenance(
+    value: object,
+    *,
+    context: str,
+    error_cls: type[ValueError],
+) -> None:
+    if not isinstance(value, dict):
+        raise error_cls(f"{context} must be a mapping.")
+    stages = value.get("stages")
+    if not isinstance(stages, list) or not all(
+        isinstance(stage, str) and stage in _ALIGNMENT_FRAGMENT_PROVENANCE_STAGES
+        for stage in stages
+    ):
+        raise error_cls(f"{context}.stages contains an unknown provenance stage.")
+    unanchored_interpolation = value.get("unanchored_interpolation")
+    if not isinstance(unanchored_interpolation, bool):
+        raise error_cls(f"{context}.unanchored_interpolation must be a boolean.")
+    if unanchored_interpolation != ("unanchored_interpolation" in stages):
+        raise error_cls(
+            f"{context}.unanchored_interpolation must agree with provenance stages."
+        )
 
 
 def _parse_fragment_offsets(

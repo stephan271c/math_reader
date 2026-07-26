@@ -10,6 +10,7 @@ from doc_processing.layout.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
+    is_formula_classified_bbox_block,
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
     parse_external_ocr_blocks_payload,
@@ -210,6 +211,35 @@ def test_is_equation_like_bbox_block_uses_label_native_label_and_content() -> No
     assert not is_equation_like_bbox_block(
         _block(content="plain theorem text"),
     )
+    assert not is_equation_like_bbox_block(
+        _block(content="ordinary hyphenated prose (4)"),
+    )
+    assert is_formula_classified_bbox_block(
+        _block(label="formula", content="Displayed expression."),
+    )
+    assert is_formula_classified_bbox_block(
+        _block(native_label="Equation", content="Displayed expression."),
+    )
+    assert not is_formula_classified_bbox_block(
+        _block(content="mathy prose x = y mentioning (4)"),
+    )
+
+
+def test_simple_parenthetical_is_indexed_only_in_equation_like_geometry() -> None:
+    index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _block(index=0, content="ordinary prose (4)"),
+                _block(index=1, content="ordinary hyphenated prose (4)"),
+                _block(index=2, label="formula", content="x = y \\quad (4)"),
+                _block(index=3, label="formula", content=r"x = y \tag*{4}"),
+            ]
+        ],
+    )
+
+    assert index["paren_eq_to_blocks"] == {"4": [2]}
+    assert index["tag_to_blocks"] == {"4": [3]}
 
 
 def test_parse_external_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:

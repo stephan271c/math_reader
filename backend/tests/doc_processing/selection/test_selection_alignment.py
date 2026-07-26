@@ -15,6 +15,13 @@ from typing import Any, cast
 import pymupdf
 import pytest
 
+import doc_processing.layout.fragment_span_builder as fragment_builder_module
+import doc_processing.selection.alignment as alignment_module
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+)
 from doc_processing.layout.bbox_index import (
     OcrTextBlock,
     OcrBlocksPayload,
@@ -28,6 +35,7 @@ from doc_processing.layout.layout_region_types import (
 )
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
     PdfLine,
     PdfLineIndex,
     PdfPageMeta,
@@ -328,6 +336,50 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
     }
 
 
+def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -> None:
+    markdown_text = "Alpha beta."
+    line = _pdf_line(text=markdown_text, bbox_2d=[0, 0, 100, 20])
+    common_region: dict[str, object] = {
+        "global_line_index": 0,
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "bbox_2d": [0, 0, 100, 20],
+        "text_excerpt": markdown_text,
+        "match_mode": "inferred",
+    }
+    fragments = [
+        DocumentFragmentSpan(
+            start=0,
+            end=len(markdown_text),
+            pdf_block_region=None,
+            ocr_block_region=None,
+            line_regions=(
+                cast(LineRegion, {**common_region, "inference_reason": reason}),
+            ),
+        )
+        for reason in ("fuzzy_anchor", "gapped_edge")
+    ]
+
+    shard = build_alignment_page_shard_from_fragments(
+        document_id="test-doc",
+        page_index=0,
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        markdown_text=markdown_text,
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=100.0, height=20.0)],
+            lines=[line],
+        ),
+        fragment_spans=fragments,
+    )
+
+    [fragment] = shard.alignment_json["lines"][0]["markdown_fragments"]
+    assert fragment["provenance"] == {
+        "stages": ["fuzzy_or_approximate_evidence", "gapped_edge_recovery"],
+        "unanchored_interpolation": False,
+    }
+
+
 def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload:
     line_index = build_pdf_line_index(pdf_bytes)
     page: OcrPageBlocks = [
@@ -384,6 +436,7 @@ def _build_page_alignment_for_fragment_lines(
     *,
     markdown_text: str,
     line_texts: list[str],
+    line_region_overrides: list[dict[str, object]] | None = None,
 ) -> dict[str, Any]:
     lines = [
         _pdf_line(
@@ -405,9 +458,14 @@ def _build_page_alignment_for_fragment_lines(
                 "bbox_2d": line.bbox_2d.to_list(),
                 "text_excerpt": line.text,
                 "match_mode": "inferred",
+                **(
+                    line_region_overrides[index]
+                    if line_region_overrides is not None
+                    else {}
+                ),
             },
         )
-        for line in lines
+        for index, line in enumerate(lines)
     )
     fragment = DocumentFragmentSpan(
         start=0,
@@ -474,6 +532,13 @@ class TestIterAlignmentPageShards:
         assert shard.page_index == 0
         assert payload["version"] == ALIGNMENT_SHARD_VERSION
         assert payload["source_alignment_version"] == ALIGNMENT_VERSION
+        assert payload["alignment_policy_id"] == ALIGNMENT_POLICY_ID
+        assert (
+            payload["alignment_policy_provenance_version"]
+            == ALIGNMENT_POLICY_PROVENANCE_VERSION
+        )
+        assert payload["normalization_profile_id"] == ALIGNMENT_NORMALIZATION_PROFILE_ID
+        assert payload["pdf_line_index_version"] == PDF_LINE_INDEX_VERSION
         assert payload["document_id"] == "test-doc"
         assert payload["page_index"] == 0
         assert "source_hashes" in payload
@@ -756,7 +821,136 @@ class TestIterAlignmentPageShards:
         fragments = payload["lines"][0]["markdown_fragments"]
         assert fragments
         assert fragments[0]["markdown_offsets"] == {"start": 0, "end": len(md)}
-        assert set(fragments[0]) == {"markdown_offsets"}
+        assert fragments[0]["provenance"] == {
+            "stages": ["direct_or_compact_evidence"],
+            "unanchored_interpolation": False,
+        }
+
+    def test_candidate_generation_has_no_runtime_policy_switch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source_fixture = alignment_source_fixture("Alpha beta gamma.")
+        observed: list[dict[str, object]] = []
+        original = fragment_builder_module.line_span_candidates_for_window
+
+        def recording_candidates(*args: object, **kwargs: object) -> object:
+            observed.append(kwargs)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(
+            fragment_builder_module,
+            "line_span_candidates_for_window",
+            recording_candidates,
+        )
+
+        list(
+            iter_alignment_page_shards(
+                document_id="test-doc",
+                source=AlignmentSourceSnapshot(
+                    content=CanonicalOcrContent.from_admitted(
+                        markdown=source_fixture.markdown_text,
+                        blocks=source_fixture.ocr_blocks,
+                    ),
+                    source_pdf=source_fixture.source_pdf,
+                ),
+                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
+            )
+        )
+
+        assert observed
+        assert all("policy_id" not in kwargs for kwargs in observed)
+
+    def test_canonical_strategy_expands_only_the_envelope(self) -> None:
+        selected = "selected core"
+        markdown = f"Prefix {selected} suffix."
+        pdf_bytes = _build_pdf_bytes([selected])
+        blocks = _ocr_blocks_for_pdf_text(pdf_bytes, markdown)
+
+        payload = _page_alignment_json(
+            document_id="test-doc",
+            markdown_text=markdown,
+            ocr_blocks=blocks,
+            source_pdf=pdf_bytes,
+        )
+
+        [fragment] = payload["lines"][0]["markdown_fragments"]
+        assert fragment["markdown_offsets"] == {
+            "start": 0,
+            "end": len(markdown),
+        }
+        core_offsets = fragment["context"]["core_markdown_offsets"]
+        assert markdown[core_offsets["start"] : core_offsets["end"]] == selected
+        assert fragment["context"]["envelope_kind"] == "containing_sentence"
+
+    def test_canonical_strategy_reaches_final_multiline_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        observed: list[dict[str, object]] = []
+        original = alignment_module.line_span_candidates_for_window
+
+        def recording_candidates(*args: object, **kwargs: object) -> object:
+            observed.append(kwargs)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(
+            alignment_module,
+            "line_span_candidates_for_window",
+            recording_candidates,
+        )
+
+        payload = _build_page_alignment_for_fragment_lines(
+            markdown_text="Alpha $x + y$\nBeta $z$ conclusion.",
+            line_texts=["Alpha x + y", "Beta z conclusion."],
+        )
+
+        assert observed
+        assert all("policy_id" not in kwargs for kwargs in observed)
+        assert payload["alignment_policy_id"] == ALIGNMENT_POLICY_ID
+        assert all(
+            "final_multiline_split" in fragment["provenance"]["stages"]
+            for line in payload["lines"]
+            for fragment in line["markdown_fragments"]
+        )
+
+    @pytest.mark.parametrize(
+        ("match_mode", "inference_reason", "anchor_status", "expected_stage"),
+        [
+            ("direct", None, None, "direct_or_compact_evidence"),
+            ("inferred", "fuzzy_anchor", None, "fuzzy_or_approximate_evidence"),
+            ("inferred", "gapped_edge", None, "gapped_edge_recovery"),
+            ("inferred", "anchor_interpolation", "anchored", "anchored_interpolation"),
+            (
+                "inferred",
+                "anchor_interpolation",
+                "unanchored",
+                "unanchored_interpolation",
+            ),
+        ],
+    )
+    def test_single_line_fragment_records_evidence_provenance(
+        self,
+        match_mode: str,
+        inference_reason: str | None,
+        anchor_status: str | None,
+        expected_stage: str,
+    ) -> None:
+        overrides: dict[str, object] = {"match_mode": match_mode}
+        if inference_reason is not None:
+            overrides["inference_reason"] = inference_reason
+        if anchor_status is not None:
+            overrides["interpolation_anchor_status"] = anchor_status
+
+        payload = _build_page_alignment_for_fragment_lines(
+            markdown_text="Alpha.",
+            line_texts=["Alpha."],
+            line_region_overrides=[overrides],
+        )
+
+        provenance = payload["lines"][0]["markdown_fragments"][0]["provenance"]
+        assert provenance["stages"] == [expected_stage]
+        assert provenance["unanchored_interpolation"] is (
+            expected_stage == "unanchored_interpolation"
+        )
 
     def test_ocr_1000_unit_bboxes_are_scaled_to_pdf_page_space(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
@@ -803,6 +997,8 @@ class TestIterAlignmentPageShards:
         assert first_text == "Alpha $x + y$"
         assert second_text == "Beta $z$ conclusion."
         assert first_text not in second_text
+        assert "final_multiline_split" in first_fragment["provenance"]["stages"]
+        assert "final_multiline_split" in second_fragment["provenance"]["stages"]
 
     def test_compact_pdf_line_maps_to_spaced_markdown_span(self) -> None:
         # Project-owned synthetic prose with deliberate cross-line hyphenation.
@@ -869,6 +1065,14 @@ class TestIterAlignmentPageShards:
             "$$\na^2 + b^2 = c^2\n$$",
             "End anchor.",
         ]
+        assert payload["lines"][1]["markdown_fragments"][0]["provenance"] == {
+            "stages": [
+                "fuzzy_or_approximate_evidence",
+                "anchored_interpolation",
+                "final_multiline_split",
+            ],
+            "unanchored_interpolation": False,
+        }
 
     def test_unbounded_unmatched_line_remains_unmapped(self) -> None:
         md = "$$\na^2 + b^2 = c^2\n$$\nEnd anchor."

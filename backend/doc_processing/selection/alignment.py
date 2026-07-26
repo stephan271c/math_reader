@@ -20,16 +20,23 @@ from doc_processing.layout.bbox_index import (
     build_selection_page_geometry_bbox_index,
     retained_ocr_block_starts_by_page,
 )
+from doc_processing.layout.alignment_policy import (
+    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+    ALIGNMENT_POLICY_ID,
+    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+    ALIGNMENT_POLICY_PROVENANCE_VERSION,
+)
 from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_page_fragment_spans,
 )
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
+    ContextEnvelopeKind,
     DocumentFragmentSpan,
-    LineSpanCandidate,
     LineRegion,
     LineRegionSourceMode,
     PdfRegion,
+    LineSpanCandidate,
 )
 from doc_processing.layout.line_region_contracts import (
     LineRegionContractError,
@@ -45,6 +52,7 @@ from doc_processing.layout.line_candidate_selection import (
 )
 from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
 from doc_processing.layout.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
     PdfLine,
     PdfLineIndex,
     PdfPageMeta,
@@ -97,6 +105,10 @@ class _LineMarkdownSlice:
     slice: TextSlice
     match_mode: object
     sort_key: tuple[int, int, int, int]
+    provenance_stages: tuple[str, ...]
+    core_start: int
+    core_end: int
+    envelope_kind: ContextEnvelopeKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,13 +187,63 @@ def _line_markdown_slice_from_candidate(
     *,
     markdown_slice: TextSlice,
     mode: LineRegionSourceMode,
+    provenance_stages: tuple[str, ...] = (),
+    final_multiline_split: bool = False,
 ) -> _LineMarkdownSlice:
+    final_stage = ("final_multiline_split",) if final_multiline_split else ()
+    stages = _ordered_unique_stages(
+        (
+            *provenance_stages,
+            _provenance_stage_from_candidate_mode(mode),
+            *final_stage,
+        )
+    )
     return _LineMarkdownSlice(
         line=candidate_line.line,
         slice=markdown_slice,
         match_mode=line_match_kind_from_region_source_mode(mode).match_mode,
         sort_key=line_sort_key(candidate_line.line),
+        provenance_stages=stages,
+        core_start=markdown_slice.start,
+        core_end=markdown_slice.end,
+        envelope_kind="core",
     )
+
+
+def _ordered_unique_stages(stages: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(stage for stage in stages if stage))
+
+
+def _provenance_stage_from_candidate_mode(mode: LineRegionSourceMode) -> str:
+    if mode in {"full", "compact_full", "prefix", "suffix"}:
+        return "direct_or_compact_evidence"
+    if mode in {"fuzzy_full", "fuzzy_prefix", "fuzzy_suffix"}:
+        return "fuzzy_or_approximate_evidence"
+    if mode == "gapped_edge":
+        return "gapped_edge_recovery"
+    if mode == "interpolated":
+        return "anchored_interpolation"
+    raise ValueError(f"Unknown line-region source mode: {mode!r}")
+
+
+def _provenance_stages_from_region(region: ResolvedLineRegion) -> tuple[str, ...]:
+    if region.inference_reason == "anchor_interpolation":
+        return (
+            "unanchored_interpolation"
+            if region.interpolation_anchor_status == "unanchored"
+            else "anchored_interpolation",
+        )
+    if region.inference_reason == "gapped_edge":
+        return ("gapped_edge_recovery",)
+    if region.inference_reason == "fuzzy_anchor":
+        return ("fuzzy_or_approximate_evidence",)
+    if region.inference_reason == "anchor_closure":
+        return ("anchored_interpolation",)
+    if region.match_mode == "direct" or region.inference_reason == "edge_match":
+        return ("direct_or_compact_evidence",)
+    if region.match_mode == "inferred":
+        return ("fuzzy_or_approximate_evidence",)
+    return ()
 
 
 def _ordered_unique_line_regions(
@@ -206,7 +268,7 @@ def _line_span_candidates_for_selection(
     line_offset: int,
     token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
-    """Candidate policy for splitting a shard fragment back onto PDF lines.
+    """Generate candidates for splitting a shard fragment back onto PDF lines.
 
     This second pass is stricter than block-window alignment for fuzzy matches
     and allows gapped-edge candidates because the fragment is already bounded by
@@ -257,6 +319,7 @@ def _interpolate_bounded_line_slices(
     token_window: TokenWindow,
     candidate_lines: list[CandidateLine],
     selected: list[LineSpanCandidate | None],
+    source_regions: Sequence[ResolvedLineRegion],
 ) -> list[_LineMarkdownSlice]:
     """Fill only unresolved line slices bounded by mapped neighbors.
 
@@ -331,6 +394,10 @@ def _interpolate_bounded_line_slices(
                         candidate_lines[index],
                         markdown_slice=markdown_slice,
                         mode="interpolated",
+                        provenance_stages=_provenance_stages_from_region(
+                            source_regions[index]
+                        ),
+                        final_multiline_split=True,
                     )
                 )
             token_cursor = token_end
@@ -355,6 +422,10 @@ def _split_multiline_fragment_by_pdf_lines(
                 slice=fragment,
                 match_mode=line_regions[0].match_mode,
                 sort_key=line_regions[0].sort_key,
+                provenance_stages=_provenance_stages_from_region(line_regions[0]),
+                core_start=fragment.start,
+                core_end=fragment.end,
+                envelope_kind="core",
             )
         ]
 
@@ -369,16 +440,17 @@ def _split_multiline_fragment_by_pdf_lines(
     if not token_window.has_tokens:
         return []
 
-    candidate_lines = [
-        CandidateLine(
-            line=region.effective_line,
-            group_index=0,
-            line_index_in_group=index,
-            spatial_score=1.0,
-            geometry_relation=region.geometry_relation,
+    candidate_lines: list[CandidateLine] = []
+    for index, region in enumerate(ordered_regions):
+        candidate_lines.append(
+            CandidateLine(
+                line=region.effective_line,
+                group_index=0,
+                line_index_in_group=index,
+                spatial_score=1.0,
+                geometry_relation=region.geometry_relation,
+            )
         )
-        for index, region in enumerate(ordered_regions)
-    ]
     candidates_by_line = [
         _line_span_candidates_for_selection(
             candidate_line,
@@ -415,6 +487,10 @@ def _split_multiline_fragment_by_pdf_lines(
                 candidate_line,
                 markdown_slice=markdown_slice,
                 mode=candidate.mode,
+                provenance_stages=_provenance_stages_from_region(
+                    ordered_regions[candidate_line.line_index_in_group]
+                ),
+                final_multiline_split=True,
             )
         )
 
@@ -424,6 +500,7 @@ def _split_multiline_fragment_by_pdf_lines(
             token_window=token_window,
             candidate_lines=candidate_lines,
             selected=monotonic_mapping,
+            source_regions=ordered_regions,
         )
     )
     slices.sort(
@@ -459,9 +536,9 @@ def _attach_fragment_spans_to_pdf_line_records(
     page_index: int,
 ) -> None:
     """Attach markdown offsets to page line records without changing shard shape."""
-    fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
-        line_index: set() for line_index in line_records_by_index
-    }
+    fragments_by_line_and_key: dict[
+        int, dict[tuple[int, int, str], AlignmentFragmentJson]
+    ] = {line_index: {} for line_index in line_records_by_index}
 
     for frag in fragment_spans:
         line_regions: list[ResolvedLineRegion] = []
@@ -486,10 +563,31 @@ def _attach_fragment_spans_to_pdf_line_records(
         fragment = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
         if fragment is None:
             continue
-        split_fragments = _split_multiline_fragment_by_pdf_lines(
-            fragment=fragment,
-            line_regions=line_regions,
-        )
+        if frag.occurrence_core is not None:
+            core_start = max(fragment.start, frag.occurrence_core.start)
+            core_end = min(fragment.end, frag.occurrence_core.end)
+            if core_start >= core_end:
+                raise AlignmentBuildInvariantError(
+                    "Hybrid occurrence core was removed while trimming its envelope."
+                )
+            split_fragments = [
+                _LineMarkdownSlice(
+                    line=region.line,
+                    slice=fragment,
+                    match_mode=region.match_mode,
+                    sort_key=region.sort_key,
+                    provenance_stages=_provenance_stages_from_region(region),
+                    core_start=core_start,
+                    core_end=core_end,
+                    envelope_kind=frag.envelope_kind,
+                )
+                for region in _ordered_unique_line_regions(line_regions)
+            ]
+        else:
+            split_fragments = _split_multiline_fragment_by_pdf_lines(
+                fragment=fragment,
+                line_regions=line_regions,
+            )
         for line_fragment in split_fragments:
             global_line_index = line_fragment.line.global_line_index
             line_record = line_records_by_index[global_line_index]
@@ -501,10 +599,23 @@ def _attach_fragment_spans_to_pdf_line_records(
                 markdown_slice.end,
                 str(match_mode or ""),
             )
-            seen = fragment_seen_by_line.setdefault(global_line_index, set())
-            if dedupe_key in seen:
+            fragments_by_key = fragments_by_line_and_key.setdefault(
+                global_line_index, {}
+            )
+            if existing_fragment := fragments_by_key.get(dedupe_key):
+                existing_provenance = existing_fragment.get("provenance")
+                assert existing_provenance is not None
+                merged_stages = _ordered_unique_stages(
+                    (
+                        *existing_provenance["stages"],
+                        *line_fragment.provenance_stages,
+                    )
+                )
+                existing_provenance["stages"] = list(merged_stages)
+                existing_provenance["unanchored_interpolation"] = (
+                    "unanchored_interpolation" in merged_stages
+                )
                 continue
-            seen.add(dedupe_key)
 
             if (
                 isinstance(match_mode, str)
@@ -512,14 +623,27 @@ def _attach_fragment_spans_to_pdf_line_records(
             ):
                 line_record["match_modes"].append(match_mode)
 
-            line_record["markdown_fragments"].append(
-                {
-                    "markdown_offsets": {
-                        "start": markdown_slice.start,
-                        "end": markdown_slice.end,
+            fragment_json: AlignmentFragmentJson = {
+                "markdown_offsets": {
+                    "start": markdown_slice.start,
+                    "end": markdown_slice.end,
+                },
+                "provenance": {
+                    "stages": list(line_fragment.provenance_stages),
+                    "unanchored_interpolation": (
+                        "unanchored_interpolation" in line_fragment.provenance_stages
+                    ),
+                },
+                "context": {
+                    "core_markdown_offsets": {
+                        "start": line_fragment.core_start,
+                        "end": line_fragment.core_end,
                     },
-                }
-            )
+                    "envelope_kind": line_fragment.envelope_kind,
+                },
+            }
+            line_record["markdown_fragments"].append(fragment_json)
+            fragments_by_key[dedupe_key] = fragment_json
 
 
 def _finalize_line_records(
@@ -714,8 +838,8 @@ def _build_alignment_shard_for_page(
         global_block_start=global_block_start,
     )
 
-    # Fragment-span construction owns the OCR-block/window line-alignment
-    # policy; this layer attaches those spans to stable page-shard records.
+    # Fragment-span construction owns OCR-block/window line alignment; this
+    # layer attaches those spans to stable page-shard records.
     def page_line_region_matcher(
         text: str,
         bbox_regions: Sequence[PdfRegion],
@@ -863,6 +987,11 @@ def build_alignment_page_shard_from_fragments(
     alignment_json: AlignmentPageShardJson = {
         "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": ALIGNMENT_VERSION,
+        "alignment_policy_id": ALIGNMENT_POLICY_ID,
+        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
+        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
+        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
+        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
         "document_id": document_id,
         "page_index": page_index,
         "page": page_meta.to_dict(),

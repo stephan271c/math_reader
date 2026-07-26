@@ -31,6 +31,7 @@ from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
+from .ordered_context import project_candidate_context
 from doc_processing.matching.text_spans import find_strict_full_text_span
 from doc_processing.matching.tokens import TokenizedText
 
@@ -163,7 +164,7 @@ def _align_block_line_fragments(
                 monotonic_mapping[line_index] = candidate
         segment_start = segment_end
 
-    fragments: list[DocumentFragmentSpan] = []
+    fragments = []
     unresolved: list[int] = []
     for line_index, (line, candidate) in enumerate(
         zip(lines, monotonic_mapping, strict=True)
@@ -186,18 +187,36 @@ def _align_block_line_fragments(
             )
             unresolved = []
 
+        candidate_start = window_start + candidate.raw_start
+        candidate_end = window_start + candidate.raw_end
+        context = project_candidate_context(
+            document_markdown=document_markdown,
+            block_spans=block_spans,
+            core_start=candidate_start,
+            core_end=candidate_end,
+            pdf_text=line.line.text,
+        )
+        fragment_start = context.envelope.start
+        fragment_end = context.envelope.end
         fragments.append(
             DocumentFragmentSpan(
-                start=window_start + candidate.raw_start,
-                end=window_start + candidate.raw_end,
+                start=fragment_start,
+                end=fragment_end,
                 pdf_block_region=fragment_owner_region(
-                    window_start + candidate.raw_start,
-                    window_start + candidate.raw_end,
+                    fragment_start,
+                    fragment_end,
                     block_spans,
                     pdf_region_for_block,
                 ),
                 ocr_block_region=None,
-                line_regions=(line_region_from_candidate(line, mode=candidate.mode),),
+                line_regions=(
+                    line_region_from_candidate(
+                        line,
+                        mode=candidate.mode,
+                    ),
+                ),
+                occurrence_core=context.core,
+                envelope_kind=context.envelope_kind,
             )
         )
 
@@ -224,12 +243,13 @@ def _align_block_line_fragments(
 
 def _window_alignment_score(
     fragments: list[DocumentFragmentSpan],
-) -> tuple[int, int, int]:
+) -> tuple[int, ...]:
     anchors = 0
     lines = 0
     covered_chars = 0
     for fragment in fragments:
-        covered_chars += max(0, fragment.end - fragment.start)
+        scoring_span = fragment.occurrence_core or fragment
+        covered_chars += max(0, scoring_span.end - scoring_span.start)
         for line_region in fragment.line_regions:
             if not isinstance(line_region, dict):
                 continue

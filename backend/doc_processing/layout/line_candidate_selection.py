@@ -1,22 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import lru_cache
 
 from .layout_region_types import LineSpanCandidate
 
 
 def select_monotonic_line_candidates(
-    candidates_by_line: list[list[LineSpanCandidate]],
+    candidates_by_line: Sequence[Sequence[LineSpanCandidate]],
 ) -> list[LineSpanCandidate | None]:
-    """Choose a line-to-token mapping that preserves rendered line order.
-
-    Candidate generation can produce plausible fuzzy or edge matches in several
-    places. This guardrail rejects any sequence that would move backward in OCR
-    token order, then optimizes for the most mapped lines and total score.
-    """
+    """Choose the highest-scoring line mapping without reversing OCR order."""
 
     @lru_cache(maxsize=None)
-    def solve(line_index: int, next_token: int) -> tuple[LineSpanCandidate | None, ...]:
+    def solve(
+        line_index: int,
+        next_token: int,
+    ) -> tuple[LineSpanCandidate | None, ...]:
         if line_index >= len(candidates_by_line):
             return ()
 
@@ -41,3 +40,6 @@ def select_monotonic_line_candidates(
         return best
 
     return list(solve(0, 0))
+
+
+__all__ = ["select_monotonic_line_candidates"]

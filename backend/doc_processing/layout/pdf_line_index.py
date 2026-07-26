@@ -10,88 +10,15 @@ from typing import Any, NotRequired, TypedDict, cast
 import pymupdf
 
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-
-_RENDERED_CHAR_TRANSLATIONS = str.maketrans(
-    {
-        "\u00a0": " ",
-        "\u00ad": "",
-        "\u2010": "-",
-        "\u2011": "-",
-        "\u2012": "-",
-        "\u2013": "-",
-        "\u2014": "-",
-        "\u2212": "-",
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u00d7": " x ",
-        "\u00f7": " / ",
-        "\u2264": " le ",
-        "\u2265": " ge ",
-        "\u2260": " ne ",
-        "\u221e": " infty ",
-        "\u2211": " sum ",
-        "\u220f": " prod ",
-        "\u222b": " int ",
-        "\u221a": " sqrt ",
-        "\u2248": " approx ",
-        "\u221d": " prop ",
-        "\u2192": " to ",
-        "\u2190": " from ",
-        "\u2194": " iff ",
-        "\u21d2": " implies ",
-        "\u21d4": " iff ",
-        "\u2208": " in ",
-        "\u2209": " notin ",
-        "\u2282": " subset ",
-        "\u2286": " subseteq ",
-        "\u2283": " supset ",
-        "\u2287": " supseteq ",
-        "\u2229": " cap ",
-        "\u222a": " cup ",
-        "\u2200": " forall ",
-        "\u2203": " exists ",
-        "\u2205": " emptyset ",
-        "\u03b1": " alpha ",
-        "\u03b2": " beta ",
-        "\u03b3": " gamma ",
-        "\u03b4": " delta ",
-        "\u03b5": " epsilon ",
-        "\u03b6": " zeta ",
-        "\u03b7": " eta ",
-        "\u03b8": " theta ",
-        "\u03b9": " iota ",
-        "\u03ba": " kappa ",
-        "\u03bb": " lambda ",
-        "\u03bc": " mu ",
-        "\u03bd": " nu ",
-        "\u03be": " xi ",
-        "\u03bf": " omicron ",
-        "\u03c0": " pi ",
-        "\u03c1": " rho ",
-        "\u03c3": " sigma ",
-        "\u03c4": " tau ",
-        "\u03c5": " upsilon ",
-        "\u03c6": " phi ",
-        "\u03c7": " chi ",
-        "\u03c8": " psi ",
-        "\u03c9": " omega ",
-        "\u0393": " gamma ",
-        "\u0394": " delta ",
-        "\u0398": " theta ",
-        "\u039b": " lambda ",
-        "\u039e": " xi ",
-        "\u03a0": " pi ",
-        "\u03a3": " sigma ",
-        "\u03a6": " phi ",
-        "\u03a8": " psi ",
-        "\u03a9": " omega ",
-    }
+from doc_processing.latex_utils.syntax.text import (
+    SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
+    normalize_latex_text,
+)
+from doc_processing.latex_utils.syntax.rendered import (
+    RENDERED_CHARACTER_TRANSLATION,
 )
 
-PDF_LINE_INDEX_VERSION = 1
+PDF_LINE_INDEX_VERSION = 2
 
 
 class PdfLineIndexBuildError(ValueError):
@@ -325,12 +252,15 @@ class PdfLineIndex:
 
 
 def normalize_geometry_match_text(text: Any) -> str:
-    """Normalize rendered PDF/OCR text into the comparison form used for geometry."""
+    """Normalize OCR markup and rendered PDF text for geometric alignment."""
     normalized = unicodedata.normalize("NFKC", str(text or ""))
-    normalized = normalized.translate(_RENDERED_CHAR_TRANSLATIONS)
+    normalized = normalized.translate(RENDERED_CHARACTER_TRANSLATION)
     normalized = normalized.replace("\r", "\n")
     normalized = normalized.replace("-\n", "")
-    return normalize_statement_text(normalized)
+    return normalize_latex_text(
+        normalized,
+        command_token_map=SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
+    )
 
 
 def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:

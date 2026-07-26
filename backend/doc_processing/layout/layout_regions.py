@@ -88,7 +88,16 @@ def _fragment_spans_for_markdown_span(
         and 0 <= start < end <= len(document_markdown)
     ):
         return []
-    return list(fragment_span_index.overlapping(start, end))
+    overlapping_fragments: list[_SpanT] = []
+    for fragment in fragment_span_index.overlapping(start, end):
+        if isinstance(fragment, DocumentFragmentSpan):
+            occurrence = fragment.occurrence_core
+            if occurrence is not None and not (
+                occurrence.start < end and start < occurrence.end
+            ):
+                continue
+        overlapping_fragments.append(fragment)
+    return overlapping_fragments
 
 
 @dataclass(frozen=True, slots=True)

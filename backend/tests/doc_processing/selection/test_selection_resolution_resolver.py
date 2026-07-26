@@ -98,13 +98,14 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     )
 
     assert result is not None
-    assert result.text == (
-        "Unmapped Line 0 This is the clean mapped line. Unmapped Line 2"
+    assert result.text == "Unmapped Line 0 Mapped Line 1 Unmapped Line 2"
+    assert result.debug_metrics.raw_edge_outcome_reason == (
+        "raw_middle_missing_used_raw"
     )
-    assert result.sentence_indices == (0,)
-    assert result.matched_page_indices == (0,)
-    assert result.source_offsets == SelectionOffsets(start=10, end=40)
-    assert result.resolution_method == "alignment_mixed"
+    assert result.sentence_indices == ()
+    assert result.matched_page_indices == ()
+    assert result.source_offsets == SelectionOffsets(start=None, end=None)
+    assert result.resolution_method == "raw_pdf_text"
 
 
 def test_resolve_from_alignment_index_orders_selected_mapped_lines_across_pages():
@@ -224,6 +225,30 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
     assert result.text == fragment
     assert result.source_offsets == SelectionOffsets(start=0, end=len(fragment))
     assert result.resolution_method == "alignment"
+    assert result.debug_metrics.partial_line_genuinely_partial_width is True
+
+
+def test_resolve_from_alignment_index_keeps_partial_raw_text_when_line_is_unmapped():
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "A much longer raw PDF line with selected words.",
+                global_line_index=0,
+                bbox_2d=(0, 0, 300, 20),
+            )
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
+        raw_text="selected words",
+    )
+
+    assert result is not None
+    assert result.text == "selected words"
+    assert result.resolution_method == "raw_pdf_text"
+    assert result.debug_metrics.partial_line_outcome == "raw_selected_text"
 
 
 def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped():
@@ -304,7 +329,7 @@ def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
     assert result.resolution_method == "raw_pdf_text"
 
 
-def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
+def test_resolve_from_alignment_index_chooses_smallest_explaining_fragment():
     markdown = "Alpha term. Another alpha term."
     alignment = alignment_page(
         [
@@ -338,14 +363,75 @@ def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
     )
 
     assert result is not None
-    assert result.text == "Alpha term. Another alpha term."
+    assert result.text == "Alpha term."
     assert result.resolution_method == "alignment"
     assert result.source_offsets.start == 0
-    assert result.source_offsets.end == len(markdown)
-    assert result.sentence_indices == (0, 1)
-    assert result.debug_metrics.partial_line_expanded is False
-    assert result.debug_metrics.partial_line_expansion_count == 0
+    assert result.source_offsets.end == 11
+    assert result.sentence_indices == (0,)
+    assert result.debug_metrics.partial_line_expanded is True
+    assert result.debug_metrics.partial_line_expansion_count == 1
+    assert result.debug_metrics.partial_line_outcome == "smallest_mapped_fragment"
+    assert result.debug_metrics.partial_line_ambiguous is False
+    assert result.debug_metrics.partial_line_genuinely_partial_width is False
     assert result.debug_metrics.fell_back_to_raw is False
+
+
+def test_partial_width_prose_keeps_recall_first_mapped_fragment_with_local_context():
+    candidate = "Before the selected words, useful local context remains after them."
+    alignment = alignment_page(
+        [
+            alignment_line(
+                candidate,
+                global_line_index=0,
+                bbox_2d=(0, 0, 300, 20),
+                markdown_fragments=[
+                    mapped_fragment(candidate, start=0, end=len(candidate))
+                ],
+            )
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x0=100, x1=200, y1=20)])),
+        raw_text="selected words",
+        markdown_text=candidate,
+    )
+
+    assert result is not None
+    assert result.text == candidate
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.partial_line_outcome == "smallest_mapped_fragment"
+    assert result.debug_metrics.partial_line_genuinely_partial_width is True
+
+
+def test_resolve_from_alignment_index_records_ambiguous_fragments_before_whole_line():
+    markdown = "Alpha one. Alpha two."
+    alignment = alignment_page(
+        [
+            alignment_line(
+                markdown,
+                global_line_index=0,
+                bbox_2d=(0, 0, 300, 20),
+                markdown_fragments=[
+                    mapped_fragment("Alpha one.", start=0, end=10),
+                    mapped_fragment("Alpha two.", start=11, end=len(markdown)),
+                ],
+            )
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=300, y1=20)])),
+        raw_text="alpha",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.partial_line_outcome == "whole_mapped_line"
+    assert result.debug_metrics.partial_line_ambiguous is True
 
 
 def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once():
@@ -494,13 +580,14 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
     )
 
     assert result is not None
-    assert result.text.startswith("display stable behavior on unseen trays. Thus,")
+    assert result.text.startswith("Thus,")
+    assert "display stable behavior" not in result.text
     assert "question is understanding the nature of the selection rule" in result.text
     assert result.source_offsets == SelectionOffsets(
         start=thus_start,
         end=properties_start - 1,
     )
-    assert result.resolution_method == "alignment_mixed"
+    assert result.resolution_method == "alignment"
 
 
 def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle():
@@ -612,6 +699,7 @@ def test_resolve_from_alignment_index_keeps_related_superset_result():
     assert result is not None
     assert result.text == markdown
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
     assert result.sentence_indices == (0,)
     assert result.resolution_method == "alignment"
 
@@ -671,6 +759,11 @@ def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_gro
     assert result is not None
     assert result.text == markdown
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.raw_line_count == 0
+    assert result.debug_metrics.inpainting_accepted_gap_count == 0
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
+    assert result.debug_metrics.raw_edge_outcome_reason == "raw_fully_explained"
 
 
 def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_span():
@@ -722,10 +815,15 @@ def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_spa
 
     assert result is not None
     assert result.text == markdown
-    assert "Raw OCR middle line" not in result.text
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
-    assert result.sentence_indices == (0, 2)
+    assert result.sentence_indices == (0, 1, 2)
     assert result.resolution_method == "alignment"
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.mapped_line_count == 3
+    assert result.debug_metrics.raw_line_count == 0
+    assert result.debug_metrics.raw_edge_outcome_reason == (
+        "inpainted_markdown_preserved"
+    )
 
 
 def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
@@ -791,10 +889,18 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
     )
 
     assert result is not None
-    assert result.text == f"Raw prefix 0 Raw prefix 1 {markdown} Raw suffix"
-    assert "Raw middle" not in result.text
+    assert result.text == (
+        "Raw prefix 0 Raw prefix 1 "
+        "Mapped A.\nInferred markdown middle.\nMapped B. Raw suffix"
+    )
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
     assert result.resolution_method == "alignment_mixed"
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.mapped_line_count == 3
+    assert result.debug_metrics.raw_line_count == 3
+    assert result.debug_metrics.raw_edge_outcome_reason == (
+        "inpainted_markdown_preserved"
+    )
 
 
 def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
@@ -837,7 +943,7 @@ def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
     assert result.resolution_method == "alignment_mixed"
 
 
-def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
+def test_resolve_from_alignment_index_inpaints_large_bounded_span():
     markdown = "A" + ("x" * 1998) + "B"
     alignment = alignment_page(
         [
@@ -874,6 +980,696 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
     )
 
     assert result is not None
-    assert result.text == "A short raw middle B"
-    assert result.source_offsets == SelectionOffsets(start=0, end=2000)
-    assert result.resolution_method == "alignment_mixed"
+    assert result.text == markdown
+    assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.inpainting_rejected_gap_count == 0
+    assert result.debug_metrics.raw_line_count == 0
+
+
+def test_resolve_from_alignment_index_inpaints_every_ordered_anchor_gap():
+    markdown = "A" + ("x" * 998) + "B C"
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "A",
+                global_line_index=0,
+                markdown_fragments=[mapped_fragment("A", start=0, end=1)],
+            ),
+            alignment_line(
+                "raw gap",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+            ),
+            alignment_line(
+                "B",
+                global_line_index=2,
+                line_index=2,
+                bbox_2d=(0, 40, 100, 60),
+                markdown_fragments=[mapped_fragment("B", start=999, end=1000)],
+            ),
+            alignment_line(
+                "C",
+                global_line_index=3,
+                line_index=3,
+                bbox_2d=(0, 60, 100, 80),
+                markdown_fragments=[mapped_fragment("C", start=1001, end=1002)],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=80)])),
+        raw_text="A raw gap B C",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.inpainting_gap_count == 2
+    assert result.debug_metrics.inpainting_rejected_gap_count == 0
+    assert result.debug_metrics.inpainting_accepted_gap_count == 2
+    assert result.debug_metrics.inpainting_rejected_gap_count == (
+        result.debug_metrics.inpainting_crossing_gap_count
+        + result.debug_metrics.inpainting_over_budget_gap_count
+    )
+    assert result.debug_metrics.inpainting_gap_count == (
+        result.debug_metrics.inpainting_accepted_gap_count
+        + result.debug_metrics.inpainting_rejected_gap_count
+    )
+    assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
+
+
+def test_resolve_from_alignment_index_deduplicates_shared_context_envelope() -> None:
+    markdown = "Alpha beta gamma delta."
+    shared = mapped_fragment(markdown, start=0, end=len(markdown))
+    shared["context"] = {
+        "core_markdown_offsets": {"start": 0, "end": len(markdown)},
+        "envelope_kind": "adjacent_sentences",
+    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Alpha beta",
+                global_line_index=0,
+                markdown_fragments=[shared],
+            ),
+            alignment_line(
+                "gamma delta.",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[shared],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text=markdown,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.mapped_line_count == 2
+    assert result.debug_metrics.inpainting_accepted_gap_count == 0
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
+    assert result.debug_metrics.alignment_context_widened is True
+
+
+def test_resolve_from_alignment_index_orders_overlapping_envelopes_by_core() -> None:
+    markdown = "Alpha sentence. Beta sentence. Gamma sentence."
+    beta_start = markdown.index("Beta")
+    gamma_start = markdown.index("Gamma")
+    first = mapped_fragment(markdown[:gamma_start], start=0, end=gamma_start)
+    first["context"] = {
+        "core_markdown_offsets": {"start": 0, "end": len("Alpha sentence.")},
+        "envelope_kind": "adjacent_sentences",
+    }
+    second = mapped_fragment(markdown[beta_start:], start=beta_start, end=len(markdown))
+    second["context"] = {
+        "core_markdown_offsets": {
+            "start": gamma_start,
+            "end": len(markdown),
+        },
+        "envelope_kind": "adjacent_sentences",
+    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Alpha sentence.",
+                global_line_index=0,
+                markdown_fragments=[first],
+            ),
+            alignment_line(
+                "Gamma sentence.",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[second],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text="Alpha sentence. Gamma sentence.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.mapped_line_count == 2
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
+    assert result.debug_metrics.alignment_context_widened is True
+
+
+def test_resolve_from_alignment_index_retries_rejected_envelope_core() -> None:
+    raw_text = "selected core"
+    prefix = "Context " * 20
+    suffix = " suffix" * 20
+    markdown = f"{prefix}{raw_text}{suffix}"
+    core_start = len(prefix)
+    core_end = core_start + len(raw_text)
+    fragment = mapped_fragment(markdown, start=0, end=len(markdown))
+    fragment["context"] = {
+        "core_markdown_offsets": {"start": core_start, "end": core_end},
+        "envelope_kind": "containing_sentence",
+    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                raw_text,
+                global_line_index=0,
+                markdown_fragments=[fragment],
+            )
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
+        raw_text=raw_text,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == raw_text
+    assert result.resolution_method == "alignment"
+    assert result.source_offsets == SelectionOffsets(start=core_start, end=core_end)
+    assert result.debug_metrics.fell_back_to_raw is False
+    assert result.debug_metrics.alignment_context_widened is False
+
+
+def test_resolve_from_alignment_index_inpaints_long_selected_multiline_block() -> None:
+    top = "Top anchor."
+    bottom = "Bottom anchor."
+    middle_lines = [
+        f"Intermediate selected line {index} " + ("content " * 15) for index in range(8)
+    ]
+    selected_parts = [top, *middle_lines, bottom]
+    markdown = " ".join(selected_parts)
+    bottom_start = markdown.index(bottom)
+    assert bottom_start - len(top) > 512
+    lines = [
+        alignment_line(
+            top,
+            global_line_index=0,
+            markdown_fragments=[mapped_fragment(top, start=0, end=len(top))],
+        )
+    ]
+    lines.extend(
+        alignment_line(
+            text,
+            global_line_index=index,
+            line_index=index,
+            bbox_2d=(0, index * 20, 100, (index + 1) * 20),
+        )
+        for index, text in enumerate(middle_lines, start=1)
+    )
+    bottom_index = len(middle_lines) + 1
+    lines.append(
+        alignment_line(
+            bottom,
+            global_line_index=bottom_index,
+            line_index=bottom_index,
+            bbox_2d=(0, bottom_index * 20, 100, (bottom_index + 1) * 20),
+            markdown_fragments=[
+                mapped_fragment(
+                    bottom,
+                    start=bottom_start,
+                    end=len(markdown),
+                )
+            ],
+        )
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment_page(lines),
+        pages=selection_geometry(
+            selection_page(rects=[rect(x1=100, y1=(bottom_index + 1) * 20)])
+        ),
+        raw_text=markdown,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.inpainting_rejected_gap_count == 0
+    assert result.debug_metrics.mapped_line_count == len(selected_parts)
+    assert result.debug_metrics.raw_line_count == 0
+
+
+def test_resolve_from_alignment_index_inpaints_each_rectangle_without_bridging() -> (
+    None
+):
+    first_top = "First top."
+    first_middle = "First clean markdown middle."
+    first_bottom = "First bottom."
+    unselected = "UNSELECTED MARKDOWN BETWEEN RECTANGLES."
+    second_top = "Second top."
+    second_middle = "Second clean markdown middle."
+    second_bottom = "Second bottom."
+    markdown = "\n".join(
+        (
+            first_top,
+            first_middle,
+            first_bottom,
+            unselected,
+            second_top,
+            second_middle,
+            second_bottom,
+        )
+    )
+    first_bottom_start = markdown.index(first_bottom)
+    second_top_start = markdown.index(second_top)
+    second_bottom_start = markdown.index(second_bottom)
+    lines = [
+        alignment_line(
+            first_top,
+            global_line_index=0,
+            bbox_2d=(0, 0, 100, 20),
+            markdown_fragments=[
+                mapped_fragment(first_top, start=0, end=len(first_top))
+            ],
+        ),
+        alignment_line(
+            "First raw PDF middle.",
+            global_line_index=1,
+            line_index=1,
+            bbox_2d=(0, 20, 100, 40),
+        ),
+        alignment_line(
+            first_bottom,
+            global_line_index=2,
+            line_index=2,
+            bbox_2d=(0, 40, 100, 60),
+            markdown_fragments=[
+                mapped_fragment(
+                    first_bottom,
+                    start=first_bottom_start,
+                    end=first_bottom_start + len(first_bottom),
+                )
+            ],
+        ),
+        alignment_line(
+            second_top,
+            global_line_index=3,
+            line_index=3,
+            bbox_2d=(0, 80, 100, 100),
+            markdown_fragments=[
+                mapped_fragment(
+                    second_top,
+                    start=second_top_start,
+                    end=second_top_start + len(second_top),
+                )
+            ],
+        ),
+        alignment_line(
+            "Second raw PDF middle.",
+            global_line_index=4,
+            line_index=4,
+            bbox_2d=(0, 100, 100, 120),
+        ),
+        alignment_line(
+            second_bottom,
+            global_line_index=5,
+            line_index=5,
+            bbox_2d=(0, 120, 100, 140),
+            markdown_fragments=[
+                mapped_fragment(
+                    second_bottom,
+                    start=second_bottom_start,
+                    end=second_bottom_start + len(second_bottom),
+                )
+            ],
+        ),
+    ]
+
+    result = resolve_from_alignment_index(
+        alignment=alignment_page(lines),
+        pages=selection_geometry(
+            selection_page(
+                rects=[
+                    rect(x1=100, y1=60),
+                    rect(x1=100, y0=80, y1=140),
+                ]
+            )
+        ),
+        raw_text=(
+            "First top. First raw PDF middle. First bottom. "
+            "Second top. Second raw PDF middle. Second bottom."
+        ),
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == (
+        "First top.\nFirst clean markdown middle.\nFirst bottom. "
+        "Second top.\nSecond clean markdown middle.\nSecond bottom."
+    )
+    assert unselected not in result.text
+    assert "raw PDF middle" not in result.text
+    assert result.resolution_method == "alignment"
+    assert result.source_offsets == SelectionOffsets(start=None, end=None)
+    assert result.debug_metrics.inpainting_accepted_gap_count == 2
+    assert result.debug_metrics.inpainting_rejected_gap_count == 0
+    assert result.debug_metrics.mapped_line_count == 6
+    assert result.debug_metrics.raw_line_count == 0
+
+
+def test_resolve_from_alignment_index_deduplicates_context_raw_overlap() -> None:
+    markdown = "Context duplicate repeated phrase."
+    core_end = len("Context")
+    fragment = mapped_fragment(markdown, start=0, end=len(markdown))
+    fragment["context"] = {
+        "core_markdown_offsets": {"start": 0, "end": core_end},
+        "envelope_kind": "containing_sentence",
+    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Context",
+                global_line_index=0,
+                markdown_fragments=[fragment],
+            ),
+            alignment_line(
+                "duplicate repeated phrase.",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text=markdown,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.text.count("duplicate repeated phrase") == 1
+    assert result.debug_metrics.alignment_context_widened is True
+
+
+def test_resolve_from_alignment_index_tolerates_tiny_occurrence_core_overlap() -> None:
+    markdown = "Alpha middle Beta"
+    second_start = markdown.index("le Beta")
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Alpha middle",
+                global_line_index=0,
+                markdown_fragments=[
+                    mapped_fragment(
+                        markdown[: len("Alpha middle")],
+                        start=0,
+                        end=len("Alpha middle"),
+                    )
+                ],
+            ),
+            alignment_line(
+                "le Beta",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[
+                    mapped_fragment(
+                        markdown[second_start:],
+                        start=second_start,
+                        end=len(markdown),
+                    )
+                ],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text=markdown,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
+
+
+def test_nested_occurrence_anchors_in_either_direction_are_not_crossing() -> None:
+    markdown = "Alpha middle Beta"
+    first = mapped_fragment(markdown, start=0, end=len(markdown))
+    first["context"] = {
+        "core_markdown_offsets": {"start": 0, "end": len(markdown)},
+        "envelope_kind": "containing_sentence",
+    }
+    second = mapped_fragment(markdown, start=0, end=len(markdown))
+    second["context"] = {
+        "core_markdown_offsets": {
+            "start": markdown.index("middle"),
+            "end": markdown.index("middle") + len("middle"),
+        },
+        "envelope_kind": "containing_sentence",
+    }
+
+    for fragments in ((first, second), (second, first)):
+        alignment = alignment_page(
+            [
+                alignment_line(
+                    "Alpha middle",
+                    global_line_index=0,
+                    markdown_fragments=[fragments[0]],
+                ),
+                alignment_line(
+                    "middle Beta",
+                    global_line_index=1,
+                    line_index=1,
+                    bbox_2d=(0, 20, 100, 40),
+                    markdown_fragments=[fragments[1]],
+                ),
+            ]
+        )
+
+        result = resolve_from_alignment_index(
+            alignment=alignment,
+            pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+            raw_text=markdown,
+            markdown_text=markdown,
+        )
+
+        assert result is not None
+        assert result.text == markdown
+        assert result.debug_metrics.inpainting_accepted_gap_count == 0
+        assert result.debug_metrics.inpainting_crossing_gap_count == 0
+
+
+def test_adjacent_anchor_gap_cannot_reintroduce_repeated_raw_middle() -> None:
+    markdown = "alpha beta"
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "alpha",
+                global_line_index=0,
+                markdown_fragments=[mapped_fragment("alpha", start=0, end=5)],
+            ),
+            alignment_line(
+                "beta",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[mapped_fragment("beta", start=6, end=10)],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text="alpha raw OCR middle alpha beta",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == markdown
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.raw_edge_outcome_reason == (
+        "inpainted_markdown_preserved"
+    )
+
+
+def test_reverse_touching_half_open_anchors_fall_back_for_rectangle() -> None:
+    markdown = "EarlierLater"
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Later",
+                global_line_index=0,
+                markdown_fragments=[mapped_fragment("Later", start=7, end=12)],
+            ),
+            alignment_line(
+                "Earlier",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[mapped_fragment("Earlier", start=0, end=7)],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text="Later Earlier",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == "Later Earlier"
+    assert result.source_offsets == SelectionOffsets(start=None, end=None)
+    assert result.debug_metrics.inpainting_crossing_gap_count == 1
+    assert result.debug_metrics.raw_line_count == 2
+
+
+def test_rectangle_groups_keep_document_order_when_geometry_order_differs() -> None:
+    markdown = "Document first.\nDocument second."
+    second_start = markdown.index("Document second")
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Document first.",
+                global_line_index=0,
+                bbox_2d=(0, 80, 100, 100),
+                markdown_fragments=[
+                    mapped_fragment(
+                        "Document first.", start=0, end=len("Document first.")
+                    )
+                ],
+            ),
+            alignment_line(
+                "Document second.",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 0, 100, 20),
+                markdown_fragments=[
+                    mapped_fragment(
+                        "Document second.",
+                        start=second_start,
+                        end=len(markdown),
+                    )
+                ],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(
+            selection_page(
+                rects=[
+                    rect(x1=100, y1=20),
+                    rect(x1=100, y0=80, y1=100),
+                ]
+            )
+        ),
+        raw_text="Document first. Document second.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == "Document first. Document second."
+    assert [region.global_line_index for region in result.line_regions] == [0, 1]
+
+
+def test_crossing_anchors_fall_back_for_the_whole_rectangle() -> None:
+    markdown = "A" + ("x" * 19) + "BBBBBBBBBB"
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "A",
+                global_line_index=0,
+                markdown_fragments=[mapped_fragment("A", start=0, end=1)],
+            ),
+            alignment_line(
+                "raw gap",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+            ),
+            alignment_line(
+                "B",
+                global_line_index=2,
+                line_index=2,
+                bbox_2d=(0, 40, 100, 60),
+                markdown_fragments=[mapped_fragment("BBBBBBBBBB", start=20, end=30)],
+            ),
+            alignment_line(
+                "crossing",
+                global_line_index=3,
+                line_index=3,
+                bbox_2d=(0, 60, 100, 80),
+                markdown_fragments=[mapped_fragment("xxxxx", start=5, end=10)],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=80)])),
+        raw_text="A raw gap B crossing",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == "A raw gap B crossing"
+    assert result.debug_metrics.inpainting_accepted_gap_count == 0
+    assert result.debug_metrics.inpainting_crossing_gap_count == 1
+    assert result.debug_metrics.raw_line_count == 4
+
+
+def test_deduplication_is_bounded_to_added_context_at_touching_boundary() -> None:
+    core = "Context duplicate repeated phrase"
+    envelope = f"{core} tail"
+    fragment = mapped_fragment(envelope, start=0, end=len(envelope))
+    fragment["context"] = {
+        "core_markdown_offsets": {
+            "start": 0,
+            "end": len(core),
+        },
+        "envelope_kind": "containing_sentence",
+    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                core,
+                global_line_index=0,
+                markdown_fragments=[fragment],
+            ),
+            alignment_line(
+                "duplicate repeated phrase tail",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
+        raw_text=f"{core} duplicate repeated phrase tail",
+        markdown_text=envelope,
+    )
+
+    assert result is not None
+    assert result.text.count("duplicate repeated phrase") == 2

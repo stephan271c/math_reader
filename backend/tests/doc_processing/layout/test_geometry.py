@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from doc_processing.layout.geometry import line_regions_within_page_ratio
+import pytest
+
+from doc_processing.layout.geometry import (
+    bbox_overlap_ratio_by_smaller_area,
+    line_regions_within_page_ratio,
+)
 from doc_processing.layout.pdf_line_index import PdfLineIndex, PdfPageMeta
 
 
@@ -8,6 +13,51 @@ def _pdf_line_index(*, page_height: float = 400.0) -> PdfLineIndex:
     return PdfLineIndex(
         pages=[PdfPageMeta(page_index=0, width=300.0, height=page_height)],
         lines=[],
+    )
+
+
+def test_bbox_overlap_ratio_by_smaller_area_returns_zero_for_disjoint_boxes() -> None:
+    assert (
+        bbox_overlap_ratio_by_smaller_area(
+            (0.0, 0.0, 10.0, 10.0),
+            (20.0, 20.0, 30.0, 30.0),
+        )
+        == 0.0
+    )
+
+
+def test_bbox_overlap_ratio_by_smaller_area_returns_one_for_identical_boxes() -> None:
+    bbox = (0.0, 0.0, 10.0, 10.0)
+
+    assert bbox_overlap_ratio_by_smaller_area(bbox, bbox) == 1.0
+
+
+def test_bbox_overlap_ratio_by_smaller_area_normalizes_containment_to_one() -> None:
+    outer = (0.0, 0.0, 10.0, 10.0)
+    inner = (2.0, 2.0, 4.0, 5.0)
+
+    assert bbox_overlap_ratio_by_smaller_area(outer, inner) == 1.0
+
+
+def test_bbox_overlap_ratio_by_smaller_area_divides_by_smaller_area() -> None:
+    left = (0.0, 0.0, 10.0, 10.0)
+    right = (5.0, 0.0, 15.0, 5.0)
+
+    assert bbox_overlap_ratio_by_smaller_area(left, right) == pytest.approx(25.0 / 50.0)
+    assert bbox_overlap_ratio_by_smaller_area(right, left) == pytest.approx(25.0 / 50.0)
+
+
+def test_bbox_overlap_ratio_by_smaller_area_clamps_tiny_and_degenerate_areas() -> None:
+    assert bbox_overlap_ratio_by_smaller_area(
+        (0.0, 0.0, 0.0001, 0.0001),
+        (0.0, 0.0, 1.0, 1.0),
+    ) == pytest.approx(0.01)
+    assert (
+        bbox_overlap_ratio_by_smaller_area(
+            (0.0, 0.0, 0.0, 10.0),
+            (0.0, 0.0, 10.0, 10.0),
+        )
+        == 0.0
     )
 
 

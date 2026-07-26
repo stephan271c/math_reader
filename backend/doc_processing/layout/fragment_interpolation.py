@@ -6,11 +6,11 @@ from .bbox_index import IndexedOcrBlock
 from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
-    LineSpanCandidate,
     LineRegion,
     LineRegionSourceMode,
     MarkdownBlockSpan,
     PdfBlockRegion,
+    LineSpanCandidate,
     line_to_region,
 )
 from .line_match_modes import line_match_kind_from_region_source_mode
@@ -43,12 +43,13 @@ def line_region_from_candidate(
     mode: LineRegionSourceMode,
 ) -> LineRegion:
     match_kind = line_match_kind_from_region_source_mode(mode)
-    return line_to_region(
+    region = line_to_region(
         line.line,
         match_mode=match_kind.match_mode,
         inference_reason=match_kind.inference_reason,
         geometry_relation=line.geometry_relation,
     )
+    return region
 
 
 def interpolated_fragment_spans(
@@ -69,15 +70,22 @@ def interpolated_fragment_spans(
     fragments: list[DocumentFragmentSpan] = []
     left_boundary = token_window.start_token
     right_boundary = token_window.end_token
+    left_anchored = False
+    right_anchored = False
 
     if unresolved_line_indices[0] > 0:
         previous = selected[unresolved_line_indices[0] - 1]
         if previous is not None:
             left_boundary = previous.token_end
+            left_anchored = True
     if unresolved_line_indices[-1] + 1 < len(selected):
         following = selected[unresolved_line_indices[-1] + 1]
         if following is not None:
             right_boundary = following.token_start
+            right_anchored = True
+    interpolation_anchor_status = (
+        "anchored" if left_anchored and right_anchored else "unanchored"
+    )
 
     if left_boundary >= right_boundary and token_window.has_tokens:
         left_boundary = max(0, min(left_boundary, token_window.end_token - 1))
@@ -116,6 +124,11 @@ def interpolated_fragment_spans(
             raw_start = block_start
             raw_end = block_end
 
+        line_region = line_region_from_candidate(
+            lines[unresolved_index],
+            mode="interpolated",
+        )
+        line_region["interpolation_anchor_status"] = interpolation_anchor_status
         fragments.append(
             DocumentFragmentSpan(
                 start=raw_start,
@@ -127,11 +140,7 @@ def interpolated_fragment_spans(
                     pdf_region_for_block,
                 ),
                 ocr_block_region=None,
-                line_regions=(
-                    line_region_from_candidate(
-                        lines[unresolved_index], mode="interpolated"
-                    ),
-                ),
+                line_regions=(line_region,),
             )
         )
 

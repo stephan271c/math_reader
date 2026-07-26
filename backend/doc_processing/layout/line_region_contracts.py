@@ -10,6 +10,8 @@ from .layout_region_types import (
     GEOMETRY_RELATIONS,
     LINE_MATCH_MODES,
     GeometryRelation,
+    InferenceReason,
+    InterpolationAnchorStatus,
     LineMatchMode,
     LineRegion,
 )
@@ -27,6 +29,8 @@ class ResolvedLineRegion:
     line: PdfLine
     effective_line: PdfLine
     match_mode: LineMatchMode | None
+    inference_reason: InferenceReason | None
+    interpolation_anchor_status: InterpolationAnchorStatus | None
     geometry_relation: GeometryRelation
     sort_key: tuple[int, int, int, int]
 
@@ -167,6 +171,49 @@ def _validated_match_mode(
     return cast(LineMatchMode, match_mode)
 
 
+def _validated_inference_reason(
+    region: Mapping[str, object],
+    *,
+    page_index: int,
+    global_line_index: int,
+) -> InferenceReason | None:
+    value = region.get("inference_reason")
+    if value is None:
+        return None
+    allowed = {
+        "anchor_closure",
+        "edge_match",
+        "fuzzy_anchor",
+        "gapped_edge",
+        "anchor_interpolation",
+    }
+    if value not in allowed:
+        raise LineRegionContractError(
+            "PDF-backed alignment shard for page "
+            f"{page_index} line region {global_line_index} has invalid "
+            f"inference_reason {value!r}."
+        )
+    return cast(InferenceReason, value)
+
+
+def _validated_interpolation_anchor_status(
+    region: Mapping[str, object],
+    *,
+    page_index: int,
+    global_line_index: int,
+) -> InterpolationAnchorStatus | None:
+    value = region.get("interpolation_anchor_status")
+    if value is None:
+        return None
+    if value not in {"anchored", "unanchored"}:
+        raise LineRegionContractError(
+            "PDF-backed alignment shard for page "
+            f"{page_index} line region {global_line_index} has invalid "
+            f"interpolation_anchor_status {value!r}."
+        )
+    return cast(InterpolationAnchorStatus, value)
+
+
 def _validated_geometry_relation(
     region: Mapping[str, object],
     *,
@@ -261,6 +308,16 @@ def resolve_line_region(
             global_line_index=global_line_index,
         ),
         match_mode=_validated_match_mode(
+            region_mapping,
+            page_index=page_index,
+            global_line_index=global_line_index,
+        ),
+        inference_reason=_validated_inference_reason(
+            region_mapping,
+            page_index=page_index,
+            global_line_index=global_line_index,
+        ),
+        interpolation_anchor_status=_validated_interpolation_anchor_status(
             region_mapping,
             page_index=page_index,
             global_line_index=global_line_index,

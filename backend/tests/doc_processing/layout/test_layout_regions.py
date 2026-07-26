@@ -823,6 +823,7 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
     assert [region["global_line_index"] for region in line_regions] == [1]
     assert line_regions[0]["match_mode"] == "inferred"
     assert line_regions[0]["inference_reason"] == "anchor_interpolation"
+    assert line_regions[0]["interpolation_anchor_status"] == "anchored"
 
 
 def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -> None:

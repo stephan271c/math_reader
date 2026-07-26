@@ -396,6 +396,56 @@ def test_pdf_line_defaults_norm_with_required_geometry() -> None:
 
 
 @pytest.mark.parametrize(
+    ("latex", "rendered"),
+    [
+        (r"x \in A", "x ∈ A"),
+        (r"A \subseteq B", "A ⊆ B"),
+        (r"a \times b", "a × b"),
+        (r"a \neq b", "a ≠ b"),
+        (r"x \rightarrow y", "x → y"),
+        (r"x \Rightarrow y", "x ⇒ y"),
+        (r"x \lt y", "x < y"),
+        (r"x \gt y", "x > y"),
+        (r"x \pm y", "x ± y"),
+        (r"x \mp y", "x ∓ y"),
+        (r"p \wedge q", "p ∧ q"),
+        (r"p \vee q", "p ∨ q"),
+        (r"\neg p", "¬p"),
+        (r"x \mapsto y", "x ↦ y"),
+        (r"x \ni A", "x ∋ A"),
+        (r"\nexists x", "∄x"),
+        (r"A \setminus B", "A ∖ B"),
+        (r"\coprod_i A_i", "∐ i A i"),
+        (r"\oint f", "∮f"),
+        (r"a \ast b", "a ∗ b"),
+        (r"\partial f", "∂f"),
+        (r"\mathbb{R}", "ℝ"),
+    ],
+)
+def test_geometry_normalization_aligns_visible_latex_and_pdf_symbols(
+    latex: str,
+    rendered: str,
+) -> None:
+    assert normalize_geometry_match_text(latex) == normalize_geometry_match_text(
+        rendered
+    )
+
+
+def test_geometry_normalization_drops_non_rendered_latex_commands() -> None:
+    normalized = normalize_geometry_match_text(
+        r"\displaystyle \hat{x}=\frac{a}{b}\quad\tag{2}"
+    )
+
+    assert normalized == "x a b 2"
+
+
+def test_geometry_normalization_does_not_apply_statement_label_policy() -> None:
+    assert normalize_geometry_match_text("Theorem 2.1. Result") == (
+        "theorem 2 1 result"
+    )
+
+
+@pytest.mark.parametrize(
     "missing_key",
     [
         "page_index",

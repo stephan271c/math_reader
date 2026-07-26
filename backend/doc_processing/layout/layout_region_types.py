@@ -16,6 +16,7 @@ InferenceReason = Literal[
     "gapped_edge",
     "anchor_interpolation",
 ]
+InterpolationAnchorStatus = Literal["anchored", "unanchored"]
 LineCandidateMode = Literal[
     "full",
     "compact_full",
@@ -28,6 +29,13 @@ LineCandidateMode = Literal[
 ]
 LineRegionSourceMode = LineCandidateMode | Literal["interpolated"]
 GeometryRelation = Literal["contained", "overlap", "line_region"]
+ContextEnvelopeKind = Literal[
+    "core",
+    "containing_sentence",
+    "adjacent_sentences",
+    "formula_environment",
+    "ocr_block",
+]
 GEOMETRY_RELATIONS: tuple[GeometryRelation, ...] = (
     "contained",
     "overlap",
@@ -70,6 +78,7 @@ class LineRegion(TypedDict, total=False):
     text_excerpt: str
     match_mode: LineMatchMode
     inference_reason: InferenceReason | None
+    interpolation_anchor_status: InterpolationAnchorStatus
     geometry_relation: GeometryRelation | str | None
 
 
@@ -92,6 +101,29 @@ class DocumentFragmentSpan:
     pdf_block_region: PdfBlockRegion | None
     ocr_block_region: OcrBlockRegion | None
     line_regions: tuple[LineRegion, ...]
+    occurrence_core: TextSpanBounds | None = None
+    envelope_kind: ContextEnvelopeKind = "core"
+
+    def __post_init__(self) -> None:
+        if self.occurrence_core is not None and not (
+            self.start
+            <= self.occurrence_core.start
+            < self.occurrence_core.end
+            <= self.end
+        ):
+            raise ValueError(
+                "DocumentFragmentSpan occurrence core must be contained by its envelope"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class TextSpanBounds:
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        if self.start < 0 or self.start >= self.end:
+            raise ValueError("TextSpanBounds requires 0 <= start < end")
 
 
 @dataclass(frozen=True, slots=True)

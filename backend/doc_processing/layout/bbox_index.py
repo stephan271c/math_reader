@@ -7,19 +7,17 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard, TypedDict
 
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical as normalize_label,
-)
 from doc_processing.latex_utils.references.parsing import TAG_RE
+from doc_processing.references.equation_locator import canonical_equation_label
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .pdf_line_index import normalize_geometry_match_text
 
 logger = logging.getLogger(__name__)
 
-PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)+)\s*\)")
+PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)*)\s*\)")
 MATHY_CONTENT_RE = re.compile(
-    r"(?:\\tag\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+\-*/^_])",
+    r"(?:\\tag\*?\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+*/^_])",
     re.IGNORECASE,
 )
 
@@ -309,6 +307,18 @@ def is_equation_like_bbox_block(block: OcrTextBlock | IndexedOcrBlock) -> bool:
     return bool(MATHY_CONTENT_RE.search(block["content"]))
 
 
+def is_formula_classified_bbox_block(
+    block: OcrTextBlock | IndexedOcrBlock,
+) -> bool:
+    """Return categorical formula/equation classification, never content guesses."""
+
+    return any(
+        token in value
+        for value in (block["label"].lower(), block["native_label"].lower())
+        for token in ("formula", "equation", "math")
+    )
+
+
 def _indexed_block(
     *,
     document_id: str,
@@ -384,13 +394,13 @@ def build_document_statement_bbox_index(
         )
 
         for match in TAG_RE.finditer(page_block.content):
-            tag_label = normalize_label(match.group(1))
+            tag_label = canonical_equation_label(f"\\tag{{{match.group(1)}}}")
             if tag_label:
                 tag_to_blocks[tag_label].append(global_block_index)
 
         if is_equation_like_bbox_block(page_block.raw_block):
             for match in PAREN_BBOX_EQ_RE.finditer(page_block.content):
-                paren_label = normalize_label(match.group(1))
+                paren_label = canonical_equation_label(match.group(1))
                 if paren_label:
                     paren_eq_to_blocks[paren_label].append(global_block_index)
 
